@@ -1,6 +1,7 @@
 use std::ptr::{null, null_mut};
 
 use render_model::VoxelVolume;
+use render_presentation::{DebrisGround, DebrisProjectionOp};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use runtime_ui::RuntimeUiRuntimeBinding;
@@ -365,6 +366,7 @@ impl Game {
             burst: 0.0,
             split: true,
             rubble_below: 0,
+            ..Default::default()
         };
         let bodies = self.bodies();
         let mut result = std::mem::MaybeUninit::<NativeVoxelBodyEditResult>::zeroed();
@@ -846,6 +848,7 @@ impl Game {
             session,
             edits: edits.as_ptr(),
             edits_len: edits.len(),
+            ..Default::default()
         };
         let mut receipt = NativeVoxelEditReceipt::default();
         let code =
@@ -1166,4 +1169,393 @@ fn a_body_has_the_relief_of_its_material_until_the_player_or_the_game_takes_it()
     });
     game.wait_for_halves(true);
     assert!(game.tells_of_relief());
+}
+/// Where debris was thrown from in a call, and what of the ground went along.
+fn debris(output: &[render_presentation::PresentationFrameDiff]) -> Vec<DebrisProjectionOp> {
+    (output.iter().flat_map(|frame| &frame.ops))
+        .filter_map(|op| match op {
+            render_presentation::PresentationOp::Debris { op, .. } => Some(op.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn throws(ops: &[DebrisProjectionOp]) -> Vec<&render_presentation::DebrisThrow> {
+    (ops.iter())
+        .filter_map(|op| match op {
+            DebrisProjectionOp::Throw(throw) => Some(throw),
+            _ => None,
+        })
+        .collect()
+}
+
+fn grounds(ops: &[DebrisProjectionOp]) -> Vec<&render_presentation::DebrisGround> {
+    (ops.iter())
+        .filter_map(|op| match op {
+            DebrisProjectionOp::Ground(ground) => Some(ground),
+            _ => None,
+        })
+        .collect()
+}
+
+const FLIES: NativeVoxelDebris = NativeVoxelDebris {
+    most: 100,
+    speed: 2.0,
+    spread: 0.5,
+    push: NativeVec3 {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    },
+    gravity: NativeVec3 {
+        x: 0.0,
+        y: -9.81,
+        z: 0.0,
+    },
+    seconds: 3.0,
+    tumble: 12.0,
+};
+
+impl Game {
+    /// A product call of `operations` that took `seconds`, and the debris of it.
+    fn debris_of(
+        &mut self,
+        seconds: f64,
+        operations: impl FnOnce(&Self),
+    ) -> Vec<DebrisProjectionOp> {
+        self.services.begin_update_call(
+            RuntimeUiRuntimeBinding::new(
+                RuntimeInstanceId::new(1),
+                RuntimeGeneration::new(1),
+                RuntimeControlRevision::new(1),
+            ),
+            NativeProductUpdateFacts {
+                fixed_delta_seconds: seconds,
+                ..crate::ocean::tests::update(1, 1)
+            },
+        );
+        self.api = self.services.api();
+        operations(self);
+        let mut call = self.services.finish_call().expect("the call finishes");
+        debris(&call.take_output().presentation)
+    }
+
+    /// Clears cells of a session, each pushed one way.
+    fn shoot(
+        &self,
+        session: NativeSpatialSessionHandle,
+        cells: impl Iterator<Item = NativeVoxelAddress>,
+        debris: NativeVoxelDebris,
+        push: NativeVec3,
+    ) {
+        let edits: Vec<_> = cells
+            .map(|address| NativeVoxelEdit {
+                state: 0,
+                kind: NativeVoxelEditKind::Clear,
+                address,
+                material_slot: 0,
+            })
+            .collect();
+        let hits = vec![NativeVoxelDebrisHit { push, ..HIT }; edits.len()];
+        let request = NativeVoxelEditTransaction {
+            session,
+            edits: edits.as_ptr(),
+            edits_len: edits.len(),
+            debris,
+            debris_hits: hits.as_ptr(),
+            debris_hits_len: hits.len(),
+            ..Default::default()
+        };
+        let voxel = &self.api.voxel;
+        let mut receipt = NativeVoxelEditReceipt::default();
+        let code =
+            unsafe { (voxel.apply_edits)(voxel.context, &request, &mut receipt, null_mut()) };
+        assert_eq!(code, ABI_OK);
+    }
+
+    /// Takes cells out of a body, and what then hangs on nothing as rubble.
+    fn chip(&self, body: u64, cells: &[u32], debris: NativeVoxelDebris) {
+        let cells: Vec<_> = (cells.iter())
+            .flat_map(|x| (0..4).map(move |at| (*x, at % 2, at / 2)))
+            .map(|(x, y, z)| NativeVoxelBodyCellEdit {
+                cell: NativeVoxelBodyCell { x, y, z },
+                material_slot: 0,
+                state: 0,
+            })
+            .collect();
+        let request = NativeVoxelBodyEditRequest {
+            body: NativeVoxelBodyReference { value: body },
+            cells: cells.as_ptr(),
+            cells_len: cells.len(),
+            split: true,
+            rubble_below: 9,
+            debris,
+            ..Default::default()
+        };
+        let bodies = self.bodies();
+        let mut result = std::mem::MaybeUninit::<NativeVoxelBodyEditResult>::zeroed();
+        let code =
+            unsafe { (bodies.edit)(bodies.context, &request, result.as_mut_ptr(), null_mut()) };
+        assert_eq!(code, ABI_OK);
+    }
+}
+
+/// What a shot takes out of a scene flies off as it was drawn, on past the
+/// solid cells around it; and once it is gone the renderer holds nothing of
+/// the ground.
+#[test]
+fn what_an_edit_clears_of_a_scene_flies_off() {
+    let mut game = Game::new();
+    let ((session, ..), _) = game.call(|game| game.post(NativeVoxelSurfaceMode::GreedyCubes));
+    let at = |x, y, z| NativeVoxelAddress { x, y, z };
+    let push = NativeVec3 {
+        x: 50.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    // Nobody asked for any.
+    let none = game.debris_of(0.0, |game| {
+        game.shoot(
+            session,
+            std::iter::once(at(3, 0, 3)),
+            Default::default(),
+            push,
+        );
+    });
+    assert!(none.is_empty(), "{none:?}");
+    // Two of the post, one that was empty, and the post stands on.
+    let gone = [at(1, 2, 1), at(1, 3, 1), at(5, 5, 5)];
+    let ops = game.debris_of(0.0, |game| {
+        game.shoot(session, gone.into_iter(), FLIES, push);
+    });
+    let thrown = throws(&ops);
+    let [throw] = thrown[..] else {
+        panic!("{thrown:?}");
+    };
+    assert_eq!(throw.pieces.len(), 2);
+    assert_eq!(throw.pose.position, [1.0, 2.0, 1.0]);
+    assert_eq!(throw.cell_size, 1.0);
+    let [look] = &throw.looks[..] else {
+        panic!("{:?}", throw.looks);
+    };
+    // As the scene draws it.
+    let scene = game.scene();
+    let drawn = |id: &str| {
+        (scene.iter())
+            .any(|op| matches!(op, RenderDiff::DefineMaterial { material } if *material.id == *id))
+    };
+    assert!(look.materials.iter().all(|id| drawn(id)), "{look:?}");
+    let ground = grounds(&ops);
+    let [ground] = ground[..] else {
+        panic!("{ground:?}");
+    };
+    // The floor but for the cell the first shot took, and the post's foot.
+    let solid: u32 = ground.cells.iter().map(|word| word.count_ones()).sum();
+    assert_eq!((ground.pose.position, solid), ([0.0; 3], 15 + 1));
+    // Shot at again, only what changed is told of.
+    let ops = game.debris_of(0.1, |game| {
+        game.shoot(
+            session,
+            std::iter::once(at(1, 1, 1)),
+            Default::default(),
+            push,
+        );
+    });
+    let ground = grounds(&ops);
+    assert_eq!(ground.len(), 1);
+    let solid: u32 = ground[0].cells.iter().map(|word| word.count_ones()).sum();
+    assert_eq!((ground[0].bricks.len(), solid), (1, 15));
+    // Nothing is left to say while it flies, and it is let go of after.
+    assert!(game.debris_of(1.0, |_| ()).is_empty());
+    let ops = game.debris_of(2.5, |_| ());
+    assert!(
+        matches!(ops[..], [DebrisProjectionOp::DropGround { .. }]),
+        "{ops:?}"
+    );
+    assert!(game.debris_of(0.1, |_| ()).is_empty());
+}
+
+/// Of a body the cells that were shot out fly, and what was left hanging on
+/// nothing too, slower; a body no one sees throws nothing.
+#[test]
+fn what_an_edit_takes_out_of_a_body_flies_off() {
+    let mut game = Game::new();
+    let ((body, presentation), _) = game.call(|game| {
+        let body = game.beam();
+        let presentation = game.presentation(game.material());
+        (body, presentation)
+    });
+    let unseen = game.debris_of(0.0, |game| game.chip(body.value, &[11], FLIES));
+    assert!(unseen.is_empty(), "{unseen:?}");
+    let ops = game.debris_of(0.0, |game| {
+        game.show(presentation, body.value, true);
+        // Of 11 slices the third goes; the two before it are rubble.
+        game.chip(body.value, &[2], FLIES);
+    });
+    let thrown = throws(&ops);
+    let [shot, rubble] = thrown[..] else {
+        panic!("{thrown:?}");
+    };
+    assert_eq!((shot.pieces.len(), rubble.pieces.len()), (4, 8));
+    assert!(rubble.tumble < shot.tumble);
+    assert_eq!(shot.cell_size, CELL as f32);
+    // What stands is what it bounces off, where it stands.
+    let ground = grounds(&ops);
+    assert_eq!(ground.len(), 1);
+    let solid: u32 = ground[0].cells.iter().map(|word| word.count_ones()).sum();
+    assert_eq!(solid, 8 * 4);
+    let ops = game.debris_of(0.1, |game| game.place(body.value, 0.5));
+    let ground = grounds(&ops);
+    assert_eq!(ground.len(), 1, "{ops:?}");
+    assert!(ground[0].bricks.is_empty());
+    assert_eq!(ground[0].pose.position[0], 0.5);
+    // Out of its reach it is let go of.
+    let ops = game.debris_of(0.1, |game| game.place(body.value, 30.0));
+    assert!(
+        matches!(ops[..], [DebrisProjectionOp::DropGround { .. }]),
+        "{ops:?}"
+    );
+}
+
+/// What lies behind bricks that are solid all through is not told of, until an
+/// edit opens them; and what only debris that is gone had come to is let go.
+#[test]
+fn the_ground_is_followed_through_what_is_open() {
+    const EDGE: i64 = 16;
+    const WIDE: i64 = 3 * EDGE;
+    let mut game = Game::new();
+    let cells = |low: i64, high: i64| {
+        let level = move |y| {
+            (0..WIDE * WIDE).map(move |at| NativeVoxelAddress {
+                x: at % WIDE - EDGE,
+                y,
+                z: at / WIDE - EDGE,
+            })
+        };
+        (low..high).flat_map(level)
+    };
+    let (session, _) = game.call(|game| {
+        let (spatial, voxel) = (&game.api.spatial, &game.api.voxel);
+        let config = NativeSpatialSessionConfig {
+            collision_voxel_size: 0.25,
+            collision_chunk_size: 8,
+            voxel_surface_mode: NativeVoxelSurfaceMode::GreedyCubes,
+        };
+        let mut session = NativeSpatialSessionHandle::default();
+        let code =
+            unsafe { (spatial.create_session)(spatial.context, config, &mut session, null_mut()) };
+        assert_eq!(code, ABI_OK);
+        // A block two bricks deep and too wide to come round, and a layer
+        // under it.
+        let edits: Vec<_> = cells(-2 * EDGE, 0)
+            .chain(cells(-2 * EDGE - 1, -2 * EDGE))
+            .map(|address| NativeVoxelEdit {
+                state: 0,
+                kind: NativeVoxelEditKind::Set,
+                address,
+                material_slot: WOOD,
+            })
+            .collect();
+        let request = NativeVoxelEditTransaction {
+            session,
+            edits: edits.as_ptr(),
+            edits_len: edits.len(),
+            ..Default::default()
+        };
+        let mut receipt = NativeVoxelEditReceipt::default();
+        let code =
+            unsafe { (voxel.apply_edits)(voxel.context, &request, &mut receipt, null_mut()) };
+        assert_eq!(code, ABI_OK);
+        let bound = [binding(game.material())];
+        let scenes = &game.api.voxel_scene_presentation;
+        let mut drawn = NativeVoxelScenePresentationHandle::default();
+        let code = unsafe {
+            let request = NativeProjectVoxelSceneRequest {
+                session,
+                materials: bound.as_ptr(),
+                materials_len: bound.len(),
+            };
+            (scenes.project_scene)(scenes.context, &request, &mut drawn, null_mut())
+        };
+        assert_eq!(code, ABI_OK);
+        session
+    });
+    let deep = |y| NativeVoxelAddress { x: 8, y, z: 8 };
+    // The bricks told of right under the hole, and what each is, by how far
+    // down it is.
+    let told = |ops: &[DebrisProjectionOp]| {
+        let mut bricks: Vec<_> = (grounds(ops).iter())
+            .flat_map(|ground| {
+                let from = ground.pose.position.map(|along| (along / 4.0) as i32);
+                (ground.bricks.iter()).filter_map(move |[x, y, z, kind]| {
+                    let [x, y, z] = [
+                        from[0] + *x as i32,
+                        from[1] + *y as i32,
+                        from[2] + *z as i32,
+                    ];
+                    (x == 0 && z == 0).then_some((y, *kind))
+                })
+            })
+            .collect();
+        bricks.sort_unstable();
+        bricks
+    };
+    // They read as long as they may, and that may be more than one call.
+    let settled = |game: &mut Game, first: Vec<DebrisProjectionOp>, seconds: f64| {
+        let mut bricks = told(&first);
+        for _ in 0..200 {
+            bricks.extend(told(&game.debris_of(seconds / 200.0, |_| ())));
+        }
+        bricks.sort_unstable();
+        bricks
+    };
+    let still = NativeVec3::default();
+    let first = game.debris_of(0.0, |game| {
+        game.shoot(session, std::iter::once(deep(-1)), FLIES, still);
+    });
+    let (open, solid, cells) = (DebrisGround::OPEN, DebrisGround::SOLID, DebrisGround::CELLS);
+    assert_eq!(settled(&mut game, first, 1.2), [(-2, solid), (-1, cells)]);
+    // In a chunk of the scene's that is in the middle of the brick's side.
+    let second = game.debris_of(0.0, |game| {
+        let cell = NativeVoxelAddress { z: 3, ..deep(-20) };
+        game.shoot(session, std::iter::once(cell), Default::default(), still);
+    });
+    assert_eq!(settled(&mut game, second, 0.5), [(-3, cells), (-2, cells)]);
+    // Another breaks out higher up and to the side as the first is about to go.
+    let third = game.debris_of(1.2, |game| {
+        let slow = NativeVoxelDebris {
+            speed: 0.5,
+            ..FLIES
+        };
+        let cell = NativeVoxelAddress { x: 18, ..deep(-3) };
+        game.shoot(session, std::iter::once(cell), slow, still);
+    });
+    let after = settled(&mut game, third, 0.4);
+    assert!(after.contains(&(-3, open)), "{after:?}");
+    assert!(!after.contains(&(-1, open)), "{after:?}");
+}
+
+/// Of more voxels than are to fly, those that do are of all of them.
+#[test]
+fn a_budget_is_spent_evenly() {
+    let mut game = Game::new();
+    let ((session, ..), _) = game.call(|game| game.post(NativeVoxelSurfaceMode::GreedyCubes));
+    let floor = |game: &Game| {
+        let cells = (0..16).map(|at| NativeVoxelAddress {
+            x: at % 4,
+            y: 0,
+            z: at / 4,
+        });
+        let few = NativeVoxelDebris { most: 4, ..FLIES };
+        game.shoot(session, cells, few, NativeVec3::default());
+    };
+    let ops = game.debris_of(0.0, floor);
+    let throw = throws(&ops)[0];
+    assert_eq!(throw.pieces.len(), 4);
+    let mut rows: Vec<_> = (throw.pieces.iter())
+        .map(|piece| render_presentation::DebrisPiece::unpack(*piece).cell[2])
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    assert_eq!(rows, [0, 1, 2, 3]);
 }

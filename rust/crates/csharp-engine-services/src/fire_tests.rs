@@ -356,6 +356,7 @@ impl World {
             session: self.session,
             edits: edits.as_ptr(),
             edits_len: edits.len(),
+            ..Default::default()
         };
         let mut receipt = NativeVoxelEditReceipt::default();
         ask!(api.voxel, apply_edits, &edits, &mut receipt);

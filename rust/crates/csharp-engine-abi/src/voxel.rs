@@ -111,12 +111,99 @@ pub struct NativeVoxelEdit {
     pub material_slot: u32,
 }
 
+/// Has the voxels an edit takes away fly off as the cubes they were: born
+/// where they stood, looking as they did, they bounce off the voxels around
+/// them, come to rest, and go as they get smaller. They are drawn and nothing
+/// more: no body, no save and no receipt has them. All zero is none.
+///
+/// They leave by the way that is open to them, by as much as `speed` says,
+/// and as fast as what they broke out of was moving, with `push` and the
+/// push of their [`NativeVoxelDebrisHit`] on top.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelDebris {
+    /// How many cubes one edit throws at most, picked evenly from all of its
+    /// voxels.
+    pub most: u32,
+    /// How fast the fastest go off on their own, metres per second.
+    pub speed: f32,
+    /// How far they part from the open way: 0 is not at all, 1 is any way.
+    pub spread: f32,
+    /// Metres per second that all of them get, in the world.
+    pub push: NativeVec3,
+    /// What pulls them, metres per second squared, in the world.
+    pub gravity: NativeVec3,
+    /// How long the last of them are there. Each goes in its own time, after
+    /// half of that at the least.
+    pub seconds: f32,
+    /// How fast they turn over at most, radians per second.
+    pub tumble: f32,
+}
+
+/// How debris of one material differs. A material without a row flies as one
+/// with all of its numbers 1, bounces by 0.25 and rubs by 0.6.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVoxelDebrisMatter {
+    pub material_slot: u32,
+    /// How many of its voxels fly: 0 for none, 1 for all.
+    pub share: f32,
+    /// Times `NativeVoxelDebris.speed`.
+    pub speed: f32,
+    /// Times `NativeVoxelDebris.seconds`.
+    pub seconds: f32,
+    /// How much of its speed a bounce leaves, 0 to 1.
+    pub bounce: f32,
+    /// How much it is held back by what it slides on.
+    pub friction: f32,
+    /// How many of its voxels break further, into half cubes: 0 to 1.
+    pub halves: f32,
+}
+
+/// How the debris of one hit of an edit differs from the rest of it. Without
+/// one it gets no push, and all of its share and speed.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelDebrisHit {
+    /// Metres per second that it gets on top, in the world.
+    pub push: NativeVec3,
+    /// How many of its voxels fly: 0 for none, as of what burnt away, 1 for
+    /// all.
+    pub share: f32,
+    /// Times `NativeVoxelDebris.speed`. What goes off slower than half of it
+    /// turns over less as well, as what crumbles away does.
+    pub speed: f32,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelEditTransaction {
     pub session: NativeSpatialSessionHandle,
     pub edits: *const NativeVoxelEdit,
     pub edits_len: usize,
+    /// What flies off of the voxels that the edits clear.
+    pub debris: NativeVoxelDebris,
+    pub debris_matters: *const NativeVoxelDebrisMatter,
+    pub debris_matters_len: usize,
+    /// How the voxel of each edit flies, in the order of `edits`; those past
+    /// the last as the rest.
+    pub debris_hits: *const NativeVoxelDebrisHit,
+    pub debris_hits_len: usize,
+}
+
+impl Default for NativeVoxelEditTransaction {
+    fn default() -> Self {
+        Self {
+            session: NativeSpatialSessionHandle::default(),
+            edits: std::ptr::null(),
+            edits_len: 0,
+            debris: NativeVoxelDebris::default(),
+            debris_matters: std::ptr::null(),
+            debris_matters_len: 0,
+            debris_hits: std::ptr::null(),
+            debris_hits_len: 0,
+        }
+    }
 }
 
 #[repr(C)]

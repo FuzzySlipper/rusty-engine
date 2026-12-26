@@ -280,6 +280,9 @@ pub(crate) struct RuntimeAppearanceCall {
     pub(crate) outputs: Vec<RuntimeAppearanceCallOutput>,
     /// Presentation frames emitted in this call; their sequence numbers.
     presentation_frames: u32,
+    /// How far the call moved every place in the world, as the product says
+    /// where it moves the origin.
+    shifted: [f64; 3],
     /// The presentation timeline at the call's start, which its outputs
     /// take effect at, and at its end, which its poses are evaluated at.
     clock: (f64, f64),
@@ -302,6 +305,7 @@ impl RuntimeAppearanceCall {
             release_error: None,
             outputs: Vec::new(),
             presentation_frames: 0,
+            shifted: [0.0; 3],
             clock: (0.0, 0.0),
             host_seconds: 0.0,
             preparation_batched: false,
@@ -536,6 +540,11 @@ impl RuntimeAppearanceBridge {
         );
     }
 
+    /// How far the call has moved the world.
+    pub(crate) fn shifted(&self) -> [f64; 3] {
+        self.call.shifted
+    }
+
     pub(crate) fn tweens_playing(&self) -> bool {
         crate::tween::playing(&self.call.state)
     }
@@ -559,6 +568,7 @@ impl RuntimeAppearanceBridge {
         call.release_error = None;
         call.outputs.clear();
         call.presentation_frames = 0;
+        call.shifted = [0.0; 3];
         call.clock = self.presentation_clock;
         call.preparation_batched = false;
         call.host_seconds = clock.map_or(0.0, |clock| clock.host_seconds);

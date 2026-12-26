@@ -288,6 +288,7 @@ fn spatial_session_surface_mode_selects_only_the_derived_mesh_posture() {
                     session,
                     edits: edits.as_ptr(),
                     edits_len: edits.len(),
+                    ..Default::default()
                 },
                 &mut receipt,
                 &mut error,

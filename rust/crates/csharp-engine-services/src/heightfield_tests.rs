@@ -1125,6 +1125,7 @@ fn a_call_that_brings_terrain_something_new_to_draw_joins_a_preparation_batch() 
                     session,
                     edits: edits.as_ptr(),
                     edits_len: edits.len(),
+                    ..Default::default()
                 },
                 &mut receipt,
                 &mut error,

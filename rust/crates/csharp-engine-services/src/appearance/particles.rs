@@ -1,8 +1,8 @@
 use super::*;
 use render_presentation::{
-    ParticleAnchor, ParticleBlendMode, ParticleCollisionDescriptor, ParticleCollisionLimitBehavior,
-    ParticleCollisionVolume, ParticleEmissionAdmissionOutcome, ParticleEmitterDescriptor,
-    ParticleEmitterPatch, ParticleFacing, ParticleMotion, ParticlePlace,
+    DebrisProjectionOp, ParticleAnchor, ParticleBlendMode, ParticleCollisionDescriptor,
+    ParticleCollisionLimitBehavior, ParticleCollisionVolume, ParticleEmissionAdmissionOutcome,
+    ParticleEmitterDescriptor, ParticleEmitterPatch, ParticleFacing, ParticleMotion, ParticlePlace,
     ParticleProjectionDiagnosticCode, ParticleShape, ParticleSizeMode, ParticleSpriteRef,
     ParticleVisual,
 };
@@ -212,9 +212,17 @@ impl RuntimeAppearanceBridge {
         &mut self,
         offset: NativeVec3,
     ) -> Result<(), CsharpEngineServicesError> {
-        self.stage_particle(ParticleProjectionOp::Shift {
-            offset: native_vec3_array(offset),
-        })
+        let offset = native_vec3_array(offset);
+        for (shifted, by) in self.call.shifted.iter_mut().zip(offset) {
+            *shifted += f64::from(by);
+        }
+        self.stage_particle(ParticleProjectionOp::Shift { offset })?;
+        let op = PresentationOp::Debris {
+            meta: PresentationOpMeta::new(0),
+            op: DebrisProjectionOp::Shift { offset },
+        };
+        push_presentation_frame(&mut self.call, PresentationFrameDiff::from_ops(vec![op]));
+        Ok(())
     }
 
     pub(crate) fn presentation_set_particle_places(

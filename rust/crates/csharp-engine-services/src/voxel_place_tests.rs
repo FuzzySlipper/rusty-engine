@@ -274,6 +274,7 @@ impl House {
             session: self.session,
             edits: edits.as_ptr(),
             edits_len: edits.len(),
+            ..Default::default()
         };
         let mut receipt = NativeVoxelEditReceipt::default();
         let voxel = &api.voxel;
@@ -553,6 +554,7 @@ impl House {
                 burst: 0.0,
                 split: true,
                 rubble_below: 0,
+                ..Default::default()
             };
             let mut result = std::mem::MaybeUninit::uninit();
             let bodies = &api.voxel_bodies;

@@ -587,6 +587,7 @@ fn commit_voxel_presentation_for_recovery(
                     session,
                     edits: set.as_ptr(),
                     edits_len: set.len(),
+                    ..Default::default()
                 },
                 &mut voxel_receipt,
                 &mut voxel_error,

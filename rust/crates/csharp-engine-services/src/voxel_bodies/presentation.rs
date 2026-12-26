@@ -9,6 +9,7 @@
 
 use std::{cell::RefCell, collections::BTreeSet};
 
+use core_space::Direction6;
 use engine_spatial::{SurfaceMeshOptions, VoxelBodyEdit};
 use render_model::{
     InPlaceOf, RenderDiff, RenderFrameDiff, RenderLayer, RenderMaterialDescriptor, RenderMetadata,
@@ -21,7 +22,7 @@ use render_projection::{
 
 use super::*;
 use crate::{
-    appearance::RuntimeAppearanceBridge, diagnostics::RequestWarnings,
+    appearance::RuntimeAppearanceBridge, debris::Face, diagnostics::RequestWarnings,
     voxel_scene_presentation::material_bindings,
 };
 
@@ -269,6 +270,53 @@ impl Presentations {
         }
     }
 
+    /// The presentation a body is seen in; none out of sight, and none in the
+    /// backdrop, which nothing flies in.
+    pub(super) fn shown(&self, id: VoxelBodyId) -> Option<u64> {
+        let wanted = self.wanted.get(&id).filter(|wanted| wanted.visible)?;
+        let presentation = self.presentations.get(&wanted.presentation)?;
+        (presentation.look.layer == RenderLayer::Scene).then_some(wanted.presentation)
+    }
+
+    /// Whether a body only shows a presentation's materials to the renderer.
+    pub(super) fn is_swatch(&self, id: VoxelBodyId) -> bool {
+        self.presentations
+            .values()
+            .any(|presentation| presentation.swatches.contains_key(&id))
+    }
+
+    /// How far the call has moved the world.
+    pub(super) fn shifted(&self) -> [f64; 3] {
+        sibling(self.appearance).map_or([0.0; 3], |appearance| appearance.shifted())
+    }
+
+    /// The materials of a cube of `slot` toward each of the directions, which
+    /// `face` gives as the cell was authored, and whether it has relief.
+    fn faces(
+        &self,
+        presentation: u64,
+        slot: u16,
+        state: u16,
+        face: impl Fn(Direction6) -> Direction6,
+    ) -> Option<([Face; 6], bool)> {
+        let look = &self.presentations.get(&presentation)?.look;
+        let appearance = self.appearance().ok()?;
+        // One without a material looks as another side does.
+        let any = Direction6::ALL
+            .into_iter()
+            .find_map(|direction| look.material(slot, state, direction))?;
+        let faces = Direction6::ALL.map(|direction| {
+            let id = look.material(slot, state, face(direction)).unwrap_or(any);
+            Face {
+                material: id.into(),
+                period: (appearance.catalog_material(id))
+                    .and_then(|material| material.voxel_tile_period()),
+            }
+        });
+        let relief = (look.relief.as_ref()).is_some_and(|relief| relief.shows_on(slot));
+        Some((faces, relief))
+    }
+
     /// A body was taken out of a scene.
     pub(super) fn detached(&mut self, id: VoxelBodyId) {
         self.detached.insert(id);
@@ -443,6 +491,17 @@ impl RuntimeVoxelBodiesBridge {
         sink: runtime_diagnostics::RuntimeDiagnosticsSink,
     ) {
         self.presentations.warnings.bind(sink);
+    }
+
+    /// As [`Presentations::faces`].
+    pub(crate) fn debris_faces(
+        &self,
+        presentation: u64,
+        slot: u16,
+        state: u16,
+        face: impl Fn(Direction6) -> Direction6,
+    ) -> Option<([Face; 6], bool)> {
+        self.presentations.faces(presentation, slot, state, face)
     }
 
     pub(crate) fn begin_call(&mut self) {

@@ -190,6 +190,7 @@ impl Game {
             burst: 0.0,
             split: true,
             rubble_below: RUBBLE as u32,
+            ..Default::default()
         };
         let bodies = self.bodies();
         let mut result = std::mem::MaybeUninit::<NativeVoxelBodyEditResult>::zeroed();

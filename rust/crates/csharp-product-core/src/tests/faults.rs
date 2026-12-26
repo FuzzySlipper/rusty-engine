@@ -92,6 +92,7 @@ unsafe extern "C" fn voxel_failure_fixture_update(
                     },
                     edits: clear.as_ptr(),
                     edits_len: clear.len(),
+                    ..Default::default()
                 },
                 &mut receipt,
                 &mut error,

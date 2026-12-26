@@ -308,6 +308,14 @@ impl EngineServiceSet {
             &mut self.audio,
             listener,
         )?;
+        // What the call's edits threw flies, and bounces off what is there now.
+        let debris = self.debris.settle(
+            self.call_elapsed_seconds,
+            self.appearance.shifted(),
+            &mut self.voxel_bodies,
+            &mut self.spatial,
+            &self.voxel_scene_presentation,
+        );
         self.ocean.settle();
         environment.extend(self.ocean.take_drawing(&self.appearance));
         environment.extend(self.voxel_place.take_drawing());
@@ -336,6 +344,16 @@ impl EngineServiceSet {
                 0,
                 CsharpAppearanceCallOutput::Frame(render_model::RenderFrameDiff::from_ops(early)),
             );
+        }
+        if !debris.is_empty() {
+            let meta = render_presentation::PresentationOpMeta::new(0);
+            let ops = debris.into_iter();
+            output
+                .presentation
+                .push(render_presentation::PresentationFrameDiff::from_ops(
+                    ops.map(|op| render_presentation::PresentationOp::Debris { meta, op })
+                        .collect(),
+                ));
         }
         output.frames.append(&mut self.water_field.frames);
         output.frames.append(&mut self.voxel_place.frames);

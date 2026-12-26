@@ -73,6 +73,7 @@ impl Room {
                     session,
                     edits: edits.as_ptr(),
                     edits_len: edits.len(),
+                    ..Default::default()
                 };
                 let code =
                     (voxel.apply_edits)(voxel.context, &transaction, &mut receipt, null_mut());

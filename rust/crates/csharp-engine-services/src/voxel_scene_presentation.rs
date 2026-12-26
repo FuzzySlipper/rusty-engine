@@ -26,7 +26,7 @@ use render_projection::{
 };
 
 use crate::{
-    appearance::RuntimeAppearanceBridge, composition::borrowed_slice,
+    appearance::RuntimeAppearanceBridge, composition::borrowed_slice, debris::Face,
     spatial::SpatialCollisionSource, CsharpEngineServicesError,
 };
 
@@ -749,6 +749,59 @@ impl RuntimeVoxelScenePresentationBridge {
             self.frames.push(frame);
         }
         presentation_readout(request.presentation, session, &self.state, &spatial)
+    }
+
+    /// What draws a session in the scene; where several do, the first.
+    fn drawn_in_scene(
+        &self,
+        session: NativeSpatialSessionHandle,
+    ) -> Option<&RetainedVoxelScenePresentation> {
+        (self.state.presentations.values()).find(|presentation| {
+            presentation.session == session
+                && presentation.layer == render_model::RenderLayer::Scene
+        })
+    }
+
+    /// Whether a session is something to be in: not one that is seen in the
+    /// backdrop alone.
+    pub(crate) fn stands_in_scene(&self, session: NativeSpatialSessionHandle) -> bool {
+        let mut drawn = self.state.presentations.values();
+        self.drawn_in_scene(session).is_some()
+            || drawn.all(|presentation| presentation.session != session)
+    }
+
+    /// The materials of a cube of `slot` toward each of the directions, which
+    /// `face` gives as the voxel was authored, and whether it has relief.
+    pub(crate) fn debris_faces(
+        &self,
+        session: NativeSpatialSessionHandle,
+        slot: u16,
+        state: u16,
+        face: impl Fn(Direction6) -> Direction6,
+    ) -> Option<([Face; 6], bool)> {
+        let drawn = self.drawn_in_scene(session)?;
+        let base = *drawn.base_renderer_slots.get(&slot)?;
+        let faces = Direction6::ALL.map(|direction| {
+            let own = [state >> 2, 0].map(|variant| (slot, variant, face(direction)));
+            let own = (own.iter()).find(|key| drawn.face_renderer_slots.contains_key(key));
+            let (renderer, material) = match own {
+                Some(key) => (
+                    drawn.face_renderer_slots[key],
+                    drawn.face_materials.get(key),
+                ),
+                None => (base, drawn.base_materials.get(&slot)),
+            };
+            Face {
+                material: voxel_material_id(renderer).into(),
+                period: material.and_then(RenderMaterialDescriptor::voxel_tile_period),
+            }
+        });
+        let relief = (drawn.base_material_provenance.get(&slot).copied())
+            .zip(crate::voxel_bodies::sibling(self.appearance))
+            .is_some_and(|(material, appearance)| {
+                !appearance.cube_reliefs([(slot, material)]).is_empty()
+            });
+        Some((faces, relief))
     }
 
     fn retained_session(
@@ -1802,6 +1855,7 @@ mod tests {
                         session,
                         edits: edits.as_ptr(),
                         edits_len: edits.len(),
+                        ..Default::default()
                     },
                     &mut receipt,
                     &mut error,
@@ -1936,6 +1990,7 @@ mod tests {
                         session,
                         edits: edits.as_ptr(),
                         edits_len: edits.len(),
+                        ..Default::default()
                     },
                     &mut receipt,
                     &mut error,
@@ -2385,6 +2440,7 @@ mod tests {
                             session,
                             edits: &edit,
                             edits_len: 1,
+                            ..Default::default()
                         },
                         &mut receipt,
                         &mut error,
@@ -2632,6 +2688,7 @@ mod tests {
                         session,
                         edits: edits.as_ptr(),
                         edits_len: edits.len(),
+                        ..Default::default()
                     },
                     &mut receipt,
                     &mut error,
@@ -2929,6 +2986,7 @@ mod tests {
                             session,
                             edits: edits.as_ptr(),
                             edits_len: edits.len(),
+                            ..Default::default()
                         },
                         &mut receipt,
                         &mut error,
@@ -3076,6 +3134,7 @@ mod tests {
                         session,
                         edits: edits.as_ptr(),
                         edits_len: edits.len(),
+                        ..Default::default()
                     },
                     &mut receipt,
                     &mut error,
@@ -3380,6 +3439,7 @@ mod tests {
                         session,
                         edits: add_slot.as_ptr(),
                         edits_len: add_slot.len(),
+                        ..Default::default()
                     },
                     &mut voxel_receipt,
                     &mut error,

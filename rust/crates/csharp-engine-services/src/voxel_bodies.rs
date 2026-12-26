@@ -19,7 +19,7 @@ mod scene;
 pub(crate) use presentation::Surroundings;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     ffi::c_void,
     sync::Arc,
     time::{Duration, Instant},
@@ -37,6 +37,7 @@ use engine_spatial::{
 
 use crate::{
     composition::borrowed_slice,
+    debris::{evenly, Drawn, Flight, Gone, Grid, Thrown, CRUMBLES, HIT},
     dynamics::RuntimeDynamicsBridge,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::RuntimeSpatialBridge,
@@ -47,7 +48,7 @@ use crate::{
 const REGION_CELLS: u32 = 16;
 
 /// Another bridge of the same EngineServiceSet, for the length of one call.
-fn sibling<'a, T>(bridge: Option<*mut T>) -> Option<&'a mut T> {
+pub(crate) fn sibling<'a, T>(bridge: Option<*mut T>) -> Option<&'a mut T> {
     // SAFETY: each `bind_` method points at a sibling owner retained by
     // EngineServiceSet, whose bridges are called one at a time and never call
     // back into this one.
@@ -75,7 +76,65 @@ pub(crate) struct RuntimeVoxelBodiesBridge {
     models: model::Models,
     /// The bodies that came of others or of a session in this call.
     parted: Vec<(VoxelBodyId, Parent)>,
+    /// What the call's edits threw.
+    thrown: Vec<Thrown>,
     result: BorrowedResult,
+}
+
+/// How the debris of an edit's hits flies, each where it is.
+struct Hits {
+    cells: HashMap<[i64; 3], NativeVoxelDebrisHit>,
+    /// Those that are wider than a cell, in cells.
+    brushes: Vec<([f64; 3], NativeVoxelDebrisHit)>,
+}
+
+impl Hits {
+    /// `hits` are of `cells`, and then of `brushes`.
+    fn of(
+        cells: &[(LocalVoxelCoord, VoxelValue)],
+        brushes: &[VoxelBrush],
+        hits: &[NativeVoxelDebrisHit],
+        grid: Grid,
+    ) -> Self {
+        let (of_cells, of_brushes) = hits.split_at(hits.len().min(cells.len()));
+        let mut hits = Self {
+            cells: (cells.iter().zip(of_cells))
+                .map(|((cell, _), hit)| (cell.to_array().map(i64::from), *hit))
+                .collect(),
+            brushes: Vec::new(),
+        };
+        for (brush, hit) in brushes.iter().zip(of_brushes) {
+            let at = brush.center.map(|along| along / grid.cell_size);
+            // A box about one cell, as a blast's are.
+            let narrow = match brush.shape {
+                VoxelBrushShape::Sphere { radius } => radius <= grid.cell_size,
+                VoxelBrushShape::Box { half_extents, .. } => {
+                    half_extents.iter().all(|half| *half <= grid.cell_size)
+                }
+            };
+            if narrow {
+                let cell = at.map(|along| along.floor() as i64);
+                hits.cells.insert(cell, *hit);
+            } else {
+                hits.brushes.push((at, *hit));
+            }
+        }
+        hits
+    }
+
+    /// That of the hit nearest `cell`.
+    fn at(&self, cell: [i64; 3]) -> NativeVoxelDebrisHit {
+        if let Some(hit) = self.cells.get(&cell) {
+            return *hit;
+        }
+        let apart = |at: &[f64; 3]| {
+            let off = [0, 1, 2].map(|axis| at[axis] - cell[axis] as f64 - 0.5);
+            off.iter().map(|off| off * off).sum::<f64>()
+        };
+        (self.brushes.iter())
+            .min_by(|(a, _), (b, _)| apart(a).total_cmp(&apart(b)))
+            .map_or(HIT, |(_, hit)| *hit)
+    }
 }
 
 /// What a body was a part of before it was one.
@@ -115,6 +174,21 @@ impl RuntimeVoxelBodiesBridge {
     /// asked, in order.
     pub(crate) fn take_parted(&mut self) -> Vec<(VoxelBodyId, Parent)> {
         std::mem::take(&mut self.parted)
+    }
+
+    /// What the edits since this was last asked had fly off.
+    pub(crate) fn take_thrown(&mut self) -> Vec<Thrown> {
+        std::mem::take(&mut self.thrown)
+    }
+
+    /// Every body the product has, where the solver has it now.
+    pub(crate) fn where_they_are(&mut self) -> impl Iterator<Item = (VoxelBodyId, &VoxelBody)> {
+        let bound: Vec<_> = self.bound.keys().copied().collect();
+        for id in bound {
+            self.follow(id);
+        }
+        let presentations = &self.presentations;
+        (self.bodies.iter()).filter(|(id, _)| !presentations.is_swatch(*id))
     }
 
     /// A body where the solver has it now.
@@ -510,6 +584,26 @@ impl RuntimeVoxelBodiesBridge {
             return Err(refused("a voxel body went while it was being hit"));
         };
         let (stands, before) = (body.pose(), native_state(body.state()));
+        // What flies off looks as the body does: one not shown throws nothing.
+        // SAFETY: the generated caller keeps the request's arrays for the call.
+        let flight = unsafe {
+            Flight::asked(
+                request.debris,
+                request.debris_matters,
+                request.debris_matters_len,
+            )?
+        };
+        let flight = flight
+            .zip(self.presentations.shown(id))
+            .map(|(flight, drawn)| {
+                let grid = Grid {
+                    drawn: Drawn::Body(drawn),
+                    pose: stands,
+                    cell_size: body.cell_size(),
+                    texture_origin: body.texture_origin().to_array(),
+                };
+                (flight, grid)
+            });
         let resistances = resistances
             .iter()
             .map(|row| Ok((slot(row.material_slot)?, row.resistance)))
@@ -585,6 +679,18 @@ impl RuntimeVoxelBodiesBridge {
                 self.surfaces.remove(&id);
             }
         }
+        if let Some((edit, (flight, grid))) = edit.as_ref().zip(flight) {
+            // SAFETY: as above.
+            let hits = unsafe {
+                borrowed_slice(
+                    request.debris_hits,
+                    request.debris_hits_len,
+                    "voxel body debris hits",
+                )?
+            };
+            let hits = Hits::of(&cells, &brushes, hits, grid);
+            self.throw(edit, handle, flight, grid, &hits);
+        }
         let mut rows = edit.as_ref().map(Receipt::new);
         let mut physics = Duration::ZERO;
         if let (Some(handle), Some(dynamics)) = (handle, sibling(self.dynamics)) {
@@ -640,6 +746,60 @@ impl RuntimeVoxelBodiesBridge {
             self.presentations.edited(edit);
         }
         Ok(result)
+    }
+
+    /// Have what `edit` destroyed, or let go too small to be a body, fly off.
+    fn throw(
+        &mut self,
+        edit: &VoxelBodyEdit,
+        handle: Option<u64>,
+        flight: Flight,
+        grid: Grid,
+        hits: &Hits,
+    ) {
+        let left: Vec<_> = (edit.vacated.iter())
+            .filter(|gone| !matches!(gone.to, VacatedTo::Child(_)))
+            .map(|gone| {
+                let cell = gone.cell.to_array().map(i64::from);
+                let mut hit = hits.at(cell);
+                if matches!(gone.to, VacatedTo::Rubble(_)) {
+                    // It was beside the hit, and all of it goes.
+                    (hit.share, hit.speed) = (1.0, CRUMBLES);
+                }
+                Gone {
+                    cell,
+                    value: gone.before,
+                    hit,
+                }
+            })
+            .filter(|gone| gone.hit.share > 0.0)
+            .collect();
+        // More than fly, as some materials' do not all.
+        let some = evenly(left.len(), flight.most() * 2, left.len() as u32);
+        let gone: Vec<_> = some.map(|at| left[at]).collect();
+        let dynamics = sibling(self.dynamics).zip(handle);
+        let body = self.bodies.get(edit.body);
+        let dims = [edit.dims.x(), edit.dims.y(), edit.dims.z()].map(i64::from);
+        let thrown = flight.throw(
+            grid,
+            &gone,
+            |cell| {
+                let local = cell.map(|along| (along as f64 + 0.5) * grid.cell_size);
+                (dynamics.as_ref()).map_or([0.0; 3], |(dynamics, handle)| {
+                    dynamics.velocity_at(*handle, local)
+                })
+            },
+            |cell| {
+                let outside = (0..3).any(|axis| cell[axis] < 0 || cell[axis] >= dims[axis]);
+                let [x, y, z] = cell.map(|along| along as u32);
+                outside
+                    || body.is_none_or(|body| !body.solid().contains(LocalVoxelCoord::new(x, y, z)))
+            },
+        );
+        self.thrown.extend(thrown.map(|mut thrown| {
+            thrown.shifted = self.presentations.shifted();
+            thrown
+        }));
     }
 
     /// Which of the bodies an edit left takes an impulse: the one with a cell

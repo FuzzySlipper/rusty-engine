@@ -293,6 +293,7 @@ fn a_collision_edit_while_deriving_is_rederived_by_the_next_publication() {
                 session,
                 edits: edits.as_ptr(),
                 edits_len: edits.len(),
+                ..Default::default()
             },
             &mut edited,
             &mut refusal,

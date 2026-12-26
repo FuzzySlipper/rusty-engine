@@ -339,6 +339,7 @@ fn native_voxel_pick_returns_the_editable_hit_cell_from_the_same_session_revisio
                     session,
                     edits: admitted.as_ptr(),
                     edits_len: admitted.len(),
+                    ..Default::default()
                 },
                 &mut admitted_receipt,
                 &mut admitted_error,
@@ -481,6 +482,7 @@ fn native_voxel_pick_returns_the_editable_hit_cell_from_the_same_session_revisio
                     session,
                     edits: clear.as_ptr(),
                     edits_len: clear.len(),
+                    ..Default::default()
                 },
                 &mut clear_receipt,
                 &mut clear_error,

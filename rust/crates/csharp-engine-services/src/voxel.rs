@@ -19,7 +19,44 @@ use engine_spatial::{
     VoxelEditApplyError, VoxelEditRejection,
 };
 
-use crate::{composition::CsharpEngineServicesError, spatial::RuntimeSpatialBridge};
+use crate::{
+    composition::CsharpEngineServicesError,
+    debris::{evenly, Drawn, Flight, Gone, Grid, HIT},
+    spatial::RuntimeSpatialBridge,
+    voxel_bodies::value,
+};
+
+/// The voxels that `edits` take out of `scene`, as they are before: some of
+/// them, evenly, where they are far more than `most`. `hits` are the edits'.
+fn cleared(
+    scene: &engine_spatial::VoxelCollisionScene,
+    edits: &[VoxelEdit],
+    hits: &[NativeVoxelDebrisHit],
+    most: usize,
+) -> Vec<Gone> {
+    let hit = |index| hits.get(index).copied().unwrap_or(HIT);
+    let clears: Vec<_> = (edits.iter().enumerate())
+        .filter(|(_, edit)| matches!(edit, VoxelEdit::Clear { .. }))
+        .map(|(index, edit)| (hit(index), edit.address()))
+        .filter(|(hit, _)| hit.share > 0.0)
+        .collect();
+    let some = evenly(clears.len(), most.saturating_mul(2), clears.len() as u32);
+    let passes = scene.noncollidable_materials();
+    some.filter_map(|at| {
+        let (hit, cell) = clears[at];
+        let voxel = scene.material_voxel(cell)?;
+        // Water and the like break into nothing.
+        if passes.contains(&voxel.material_slot) {
+            return None;
+        }
+        Some(Gone {
+            cell,
+            value: value(u32::from(voxel.material_slot), u32::from(voxel.state)).ok()?,
+            hit,
+        })
+    })
+    .collect()
+}
 
 impl RuntimeSpatialBridge {
     fn read_voxel_scene(
@@ -591,7 +628,43 @@ impl RuntimeSpatialBridge {
             .copied()
             .map(native_edit)
             .collect::<Result<Vec<_>, _>>()?;
-        self.apply_scene_edits(request.session, &edits)
+        // SAFETY: the generated caller keeps the request's arrays for the call.
+        let flight = unsafe {
+            Flight::asked(
+                request.debris,
+                request.debris_matters,
+                request.debris_matters_len,
+            )?
+        };
+        let Some(flight) = flight else {
+            return self.apply_scene_edits(request.session, &edits);
+        };
+        // SAFETY: as above.
+        let hits = unsafe {
+            crate::composition::borrowed_slice(
+                request.debris_hits,
+                request.debris_hits_len,
+                "voxel debris hits",
+            )
+        }?;
+        let gone = cleared(
+            &self.session_mut(request.session)?.scene,
+            &edits,
+            hits,
+            flight.most(),
+        );
+        let receipt = self.apply_scene_edits(request.session, &edits)?;
+        let scene = &self.session_mut(request.session)?.scene;
+        let grid = Grid {
+            drawn: Drawn::Session(request.session),
+            pose: engine_spatial::VoxelBodyPose::IDENTITY,
+            cell_size: scene.voxel_size(),
+            texture_origin: [0; 3],
+        };
+        let open = |cell| scene.material_voxel(cell).is_none();
+        let thrown = flight.throw(grid, &gone, |_| [0.0; 3], open);
+        self.thrown.extend(thrown);
+        Ok(receipt)
     }
 
     /// Apply a batch of voxel edits to a session's scene, its collision and
@@ -1659,6 +1732,7 @@ mod tests {
                 session,
                 edits: edits.as_ptr(),
                 edits_len: edits.len(),
+                ..Default::default()
             })
             .unwrap();
         let scene = &bridge.session_mut(session).unwrap().scene;
@@ -1731,6 +1805,7 @@ mod tests {
                     session,
                     edits: edits.as_ptr(),
                     edits_len: edits.len(),
+                    ..Default::default()
                 })
                 .unwrap();
             bridge
@@ -1769,6 +1844,7 @@ mod tests {
                 session,
                 edits: floor.as_ptr(),
                 edits_len: floor.len(),
+                ..Default::default()
             })
             .unwrap();
         let mut readout = NativeVoxelSceneReadout::default();
@@ -1903,6 +1979,7 @@ mod tests {
                 session,
                 edits: floor.as_ptr(),
                 edits_len: floor.len(),
+                ..Default::default()
             })
             .unwrap();
         let surfaces = [NativeVoxelMaterialSurface {
@@ -2031,6 +2108,7 @@ mod tests {
                 session,
                 edits: floor.as_ptr(),
                 edits_len: floor.len(),
+                ..Default::default()
             })
             .unwrap();
         session
@@ -2469,6 +2547,7 @@ mod tests {
                 session,
                 edits: edits.as_ptr(),
                 edits_len: 1,
+                ..Default::default()
             })
             .unwrap();
         let light = NativeLightDescriptor {
@@ -2560,6 +2639,7 @@ mod tests {
             session,
             edits: edits.as_ptr(),
             edits_len: edits.len(),
+            ..Default::default()
         };
         let status =
             unsafe { (api.apply_edits)(api.context, &transaction, &mut edited, &mut error) };
@@ -2632,6 +2712,7 @@ mod tests {
                         session,
                         edits: edit.as_ptr(),
                         edits_len: edit.len(),
+                        ..Default::default()
                     },
                     &mut accepted,
                     &mut error,
@@ -2651,6 +2732,7 @@ mod tests {
                         session,
                         edits: edit.as_ptr(),
                         edits_len: edit.len(),
+                        ..Default::default()
                     },
                     &mut no_change,
                     &mut no_change_error,
@@ -2677,6 +2759,7 @@ mod tests {
                         session,
                         edits: invalid.as_ptr(),
                         edits_len: invalid.len(),
+                        ..Default::default()
                     },
                     &mut invalid_receipt,
                     &mut invalid_error,
@@ -2849,6 +2932,7 @@ mod tests {
                 session,
                 edits: edits.as_ptr(),
                 edits_len: edits.len(),
+                ..Default::default()
             });
         }
         // The edit installed what was building first, waiting for it.

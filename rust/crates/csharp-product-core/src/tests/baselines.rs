@@ -130,6 +130,7 @@ fn fresh_graphics_and_voxel_baseline_uses_committed_world_without_product_callba
                     session,
                     edits: &edit,
                     edits_len: 1,
+                    ..Default::default()
                 },
                 &mut receipt,
                 &mut error,

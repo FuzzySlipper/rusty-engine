@@ -497,6 +497,9 @@ pub struct NativeVoxelBodyLetGoResult {
 /// Dynamics world. Each goes to whichever of the body and its new pieces has a
 /// cell nearest its point, a free one before one that support holds when both
 /// are about as near.
+///
+/// With `debris`, the cells that were destroyed or came off as rubble fly off
+/// as cubes. A piece that became a body has all of its own.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeVoxelBodyEditRequest {
@@ -518,6 +521,44 @@ pub struct NativeVoxelBodyEditRequest {
     pub burst: f32,
     pub split: bool,
     pub rubble_below: u32,
+    pub debris: NativeVoxelDebris,
+    pub debris_matters: *const NativeVoxelDebrisMatter,
+    pub debris_matters_len: usize,
+    /// How debris of each of `cells`, and then of each of `brushes`, flies, or
+    /// of the first so many of them. What a brush took is of the nearest, and
+    /// so is rubble, which goes off slower than what was hit.
+    pub debris_hits: *const NativeVoxelDebrisHit,
+    pub debris_hits_len: usize,
+}
+
+impl Default for NativeVoxelBodyEditRequest {
+    fn default() -> Self {
+        Self {
+            body: NativeVoxelBodyReference::default(),
+            brushes: std::ptr::null(),
+            brushes_len: 0,
+            resistances: std::ptr::null(),
+            resistances_len: 0,
+            scorches: std::ptr::null(),
+            scorches_len: 0,
+            impulses: std::ptr::null(),
+            impulses_len: 0,
+            cells: std::ptr::null(),
+            cells_len: 0,
+            shatters: std::ptr::null(),
+            shatters_len: 0,
+            jolts: std::ptr::null(),
+            jolts_len: 0,
+            burst: 0.0,
+            split: false,
+            rubble_below: 0,
+            debris: NativeVoxelDebris::default(),
+            debris_matters: std::ptr::null(),
+            debris_matters_len: 0,
+            debris_hits: std::ptr::null(),
+            debris_hits_len: 0,
+        }
+    }
 }
 
 /// A body at one moment. The three revisions go up when it moves, when a cell

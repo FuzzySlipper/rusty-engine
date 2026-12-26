@@ -508,6 +508,7 @@ mod tests {
                         session,
                         edits: edits.as_ptr(),
                         edits_len: edits.len(),
+                        ..Default::default()
                     },
                     &mut edit_receipt,
                     &mut error,

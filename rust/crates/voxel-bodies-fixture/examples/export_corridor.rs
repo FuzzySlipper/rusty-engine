@@ -51,54 +51,6 @@ fn write_picture(path: &Path, picture: &Picture) {
         .expect("write a picture");
 }
 
-/// A picture's mean colour, linear: what a chip of the material looks like.
-fn mean(picture: &Picture) -> [f64; 3] {
-    let linear = |byte: u8| {
-        let share = f64::from(byte) / 255.0;
-        if share <= 0.04045 {
-            share / 12.92
-        } else {
-            ((share + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    let (texels, _) = picture.rgba.as_chunks::<4>();
-    let count = texels.len() as f64;
-    let mut sum = [0.0; 3];
-    for texel in texels {
-        for axis in 0..3 {
-            sum[axis] += linear(texel[axis]);
-        }
-    }
-    sum.map(|part| part / count)
-}
-
-/// A breath of dust for a particle: soft round lobes, white, in its alpha.
-fn dust() -> Picture {
-    const EDGE: u32 = 64;
-    // Middle and radius of each lobe, in shares of the picture.
-    const LOBES: [[f64; 3]; 5] = [
-        [0.50, 0.50, 0.34],
-        [0.36, 0.42, 0.24],
-        [0.63, 0.38, 0.22],
-        [0.58, 0.64, 0.25],
-        [0.37, 0.63, 0.20],
-    ];
-    let share = |at: u32| (f64::from(at) + 0.5) / f64::from(EDGE);
-    let texels = (0..EDGE * EDGE).flat_map(|texel| {
-        let (x, y) = (share(texel % EDGE), share(texel / EDGE));
-        let clear = LOBES.iter().fold(1.0, |clear, [across, down, radius]| {
-            let near = (1.0 - (x - across).hypot(y - down) / radius).max(0.0);
-            clear * (1.0 - 0.6 * near * near * (3.0 - 2.0 * near))
-        });
-        [255, 255, 255, ((1.0 - clear) * 255.0).round() as u8]
-    });
-    Picture {
-        width: EDGE,
-        height: EDGE,
-        rgba: texels.collect(),
-    }
-}
-
 fn view(camera: &Camera) -> Value {
     json!({
         "name": camera.name,
@@ -125,7 +77,6 @@ fn materials() -> Value {
                 "emissionIntensity": intensity,
                 "resistance": entry.resistance,
                 "scorched": entry.scorched,
-                "chip": mean(&entry.pattern.paint()),
             })
         })
         .collect()
@@ -237,7 +188,6 @@ fn main() {
         write_picture(&path, &Pattern::paint(pattern));
     }
     write_picture(&out.join("textures/sky.png"), &sky());
-    write_picture(&out.join("textures/dust.png"), &dust());
     let props: Value = [CRATE, DRONE]
         .iter()
         .map(|prop| {

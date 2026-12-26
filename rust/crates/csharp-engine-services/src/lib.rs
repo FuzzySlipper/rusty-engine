@@ -14,6 +14,7 @@ mod content;
 mod content_source;
 mod crowd;
 mod crowd_dangers;
+mod debris;
 mod diagnostics;
 mod dynamics;
 mod fire;

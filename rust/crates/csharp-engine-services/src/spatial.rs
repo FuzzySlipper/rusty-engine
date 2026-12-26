@@ -151,6 +151,8 @@ pub(crate) struct RuntimeSpatialBridge {
     distance_fields: bool,
     /// Where sessions report a deferred change they could not install.
     diagnostics: Option<RuntimeDiagnosticsSink>,
+    /// What the call's edits of voxels had fly off.
+    pub(crate) thrown: Vec<crate::debris::Thrown>,
     /// What a product request asked for outside its range and went on.
     pub(crate) request_warnings: crate::diagnostics::RequestWarnings,
 }
@@ -281,6 +283,7 @@ impl RuntimeSpatialBridge {
             distance_fields: false,
             diagnostics: None,
             request_warnings: Default::default(),
+            thrown: Vec::new(),
         }
     }
 

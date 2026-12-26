@@ -99,6 +99,11 @@ impl Reliefs {
         self.slots.is_empty()
     }
 
+    /// Whether cubes of a material slot have relief.
+    pub fn shows_on(&self, slot: u16) -> bool {
+        self.slots.contains_key(&slot)
+    }
+
     /// Whether any of `cells` may have relief: quick, and true for a grid that
     /// had such a cell and lost it.
     pub fn may_show_on(&self, cells: &VoxelChunk) -> bool {

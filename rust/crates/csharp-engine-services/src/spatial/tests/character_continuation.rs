@@ -64,6 +64,7 @@ fn set_continuation_floor(bridge: &mut RuntimeSpatialBridge, session: NativeSpat
                     session,
                     edits: edits.as_ptr(),
                     edits_len: edits.len(),
+                    ..Default::default()
                 },
                 &mut receipt,
                 &mut error,
