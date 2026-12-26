@@ -45,7 +45,7 @@
     <Compile Include="$(RustyEngineWebPack)/build/RustyEngineWebEntry.cs" />
     <NativeFileReference Include="$(RustyEngineWebPack)/lib/librusty_web_host.a" />
     <!-- What the game worker (game.mjs, driver.mjs) calls. -->
-    <EmccExportedFunction Include="_rusty_web_persistence;_rusty_web_installed_content;_rusty_web_video_options;_rusty_web_video_options_change;_rusty_web_player_options;_rusty_web_player_options_change" />
+    <EmccExportedFunction Include="_rusty_web_persistence;_rusty_web_installed_content;_rusty_web_player_options;_rusty_web_player_options_change" />
     <EmccExportedFunction Include="_rusty_web_start;_rusty_web_input;_rusty_web_observe;_rusty_web_lifecycle;_rusty_web_take;_rusty_web_stop;_rusty_web_presentation;_rusty_web_ui_file;_rusty_web_debug" />
     <EmccExportedFunction Include="_rusty_web_renderer_options;_rusty_web_renderer_take;_rusty_web_renderer_resource;_rusty_web_renderer_release;_rusty_web_renderer_report" />
     <EmccExportedFunction Include="_rusty_web_sound_take;_rusty_web_sound_report" />

@@ -351,10 +351,10 @@ test('after a lost device the next frame waits for the scene\'s pipelines, and t
     assert.deepEqual([page.failures, page.resting()], [['Load the page again.'], true]);
 });
 
-test('the browser project exports every driver call', () => {
+test('the browser project exports the driver calls and no others', () => {
     const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
     const names = (text) => new Set(text.match(/_rusty_web_\w+/g));
     const exported = names(read('../pack/RustyEngine.Web.csproj').match(/<EmccExportedFunction .*/g).join());
     const called = names(read('driver.mjs'));
-    assert.deepEqual([...called].filter((name) => !exported.has(name)), []);
+    assert.deepEqual([...exported].sort(), [...called].sort());
 });
