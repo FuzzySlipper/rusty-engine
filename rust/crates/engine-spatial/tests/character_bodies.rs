@@ -1,6 +1,8 @@
 //! A character among the bodies of a Dynamics world, met by their own shapes
 //! while they still move (#12319).
 
+use std::f64::consts::FRAC_PI_2;
+
 use core_math::{Vec2, Vec3};
 use core_space::{ChunkDims, WorldPos};
 use core_voxel::VoxelValue;
@@ -165,6 +167,12 @@ fn a_leaning_slab_that_is_still_falling_stops_a_character() {
     for _ in 0..40 {
         let receipt = stage.tick(FORWARD);
         assert!(!stage.sleeping(), "it is still falling");
+        // Once its face is no steeper than the maximum slope, it is a ramp.
+        let [x, _, _, w] = stage.solver.body(PIECE).unwrap().rotation;
+        let face = FRAC_PI_2 - 2.0 * x.abs().atan2(w);
+        if face <= f64::from(stage.config.surface.maximum_slope_radians) {
+            break;
+        }
         if let Some(touch) = touched(&receipt) {
             assert_eq!(touch.body, PIECE);
             assert!(touch.normal.z > 0.5, "{touch:?}");

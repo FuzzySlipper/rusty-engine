@@ -1672,7 +1672,10 @@ fn follow_ground(
                 let needed = if near { short * grade + skin } else { 0.0 };
                 [(long, climb(long)), (short, needed), (short, climb(short))]
             }
-            Some(_) if !near => [(short, 0.0), (short, climb(short)), (short, climb(short))],
+            Some(met) if !near => {
+                let up_to = (met.time_of_impact * long - skin).clamp(short * 0.5, short);
+                [(up_to, 0.0), (short, climb(short)), (short, climb(short))]
+            }
             Some(_) => {
                 let across = along(short, 0.0);
                 let across = Vec3::new(across.x as f32, 0.0, across.z as f32);
@@ -2870,6 +2873,7 @@ fn try_step(
         }
         None => false,
     };
+    let mut on_ramp = false;
     let accepted_support = if central_supported {
         support.expect("central support was checked above")
     } else {
@@ -2898,13 +2902,17 @@ fn try_step(
         // reconstructed riser leans, so the sweep down meets it below the
         // edge. Its tread is then the face's top, at or above the contact.
         let landed_on_riser = !standable(vec3_from_world(landing.normal)?, config);
-        let tread_matches_landing = if landed_on_riser {
-            tread.point.y >= landing.point.y - f64::from(landing_height_tolerance)
-        } else {
-            (tread.point.y - landing.point.y).abs() <= f64::from(landing_height_tolerance)
-        };
+        let above = tread.point.y - landing.point.y;
+        let level = f64::from(landing_height_tolerance);
+        // Landed on a ramp's face, its tread is as much higher as that face
+        // rises on the way there.
+        let face = (landing.normal.x * (landing.point.x - tread.point.x)
+            + landing.normal.z * (landing.point.z - tread.point.z))
+            / landing.normal.y;
+        on_ramp = !landed_on_riser && above > level && above <= face + level;
+        let tread_matches_landing = above >= -level && (landed_on_riser || above <= level);
         let tread_normal = vec3_from_world(tread.normal)?;
-        if !standable(tread_normal, config) || !tread_matches_landing {
+        if !standable(tread_normal, config) || !(tread_matches_landing || on_ramp) {
             return Ok((None, casts));
         }
         // A tilted tread touches the probe off its centre, by the offset its
@@ -2939,14 +2947,17 @@ fn try_step(
         }
         tread
     };
-    let landed = WorldPos::new(
-        forward.x,
-        accepted_support.point.y
-            + start_capsule.half_height
-            + start_capsule.radius
-            + f64::from(config.shape.contact_skin),
-        forward.z,
-    );
+    // On a ramp's face it rests where it landed. Elsewhere it is level with its
+    // tread.
+    let (accepted_support, landed_y) = if on_ramp {
+        let down = f64::from(downward_distance) * landing.time_of_impact;
+        (landing, forward.y - down)
+    } else {
+        let feet = accepted_support.point.y + f64::from(config.shape.contact_skin);
+        let offset = start_capsule.half_height + start_capsule.radius;
+        (accepted_support, feet + offset)
+    };
+    let landed = WorldPos::new(forward.x, landed_y, forward.z);
     let actual_rise = (landed.y - start.y).max(0.0) as f32;
     let support_fact = contact_fact(
         accepted_support,

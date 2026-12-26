@@ -2437,3 +2437,94 @@ fn a_ledge_over_the_maximum_drop_is_no_slope_wherever_it_stands() {
         }
     }
 }
+
+/// A slab with its top at 0.8, whose edge slopes at 45 degrees down to 0 at
+/// `edge`, then a `gap`, then an upright `face` whose top is the foot of a ramp
+/// rising by `grade`.
+fn ramp_foot_scene(edge: f64, gap: f64, face: f64, grade: f64) -> VoxelCollisionScene {
+    const END: f64 = 5.0;
+    let floor = (-4..6).flat_map(|x| (-2..2).map(move |z| [x, -3, z]));
+    let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, floor).unwrap();
+    let foot = edge + gap;
+    let lines = [
+        vec![(-3.0, 0.8), (edge - 0.8, 0.8), (edge, 0.0), (edge, -2.0)],
+        vec![
+            (foot, -2.0),
+            (foot, face),
+            (END, face + (END - foot) * grade),
+        ],
+    ];
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    for line in lines {
+        let first = positions.len() as u32;
+        positions.extend((line.iter()).flat_map(|&(x, y)| [[x, y, -2.0], [x, y, 2.0]]));
+        for a in (0..line.len() as u32 - 1).map(|part| first + part * 2) {
+            triangles.extend([[a, a + 1, a + 3], [a, a + 3, a + 2]]);
+        }
+    }
+    scene
+        .replace_static_mesh_colliders(
+            [StaticMeshColliderAsset::new(StaticMeshAssetId(1), positions, triangles).unwrap()],
+            [StaticMeshColliderInstance {
+                id: StaticMeshInstanceId(1),
+                asset: StaticMeshAssetId(1),
+                transform: StaticMeshTransform::IDENTITY,
+            }],
+        )
+        .unwrap();
+    scene
+}
+
+/// Out of a groove at a ramp's foot, a body steps up onto the ramp wherever the
+/// foot is no higher than its step, and the edge there says so.
+#[test]
+fn a_body_steps_onto_the_foot_of_a_ramp_and_so_does_an_edge() {
+    const RADIUS: f64 = 0.25;
+    let mut config = CharacterControllerConfig::default();
+    (config.shape.radius, config.shape.standing_height) = (RADIUS as f32, 1.8);
+    config.surface.maximum_slope_radians = 50.0f32.to_radians();
+    // How much higher a rounded foot stands on a slope than the slope under it.
+    let lift = |grade: f64| RADIUS * (grade.hypot(1.0) - 1.0);
+    let mut stepped = 0;
+    for (step, grade, edge, gap, face) in [0.3, 0.75].into_iter().flat_map(|step| {
+        [0.3, 0.6, 1.016].into_iter().flat_map(move |grade| {
+            [0.2, 0.3, 0.4].into_iter().flat_map(move |edge| {
+                [0.1, 0.15, 0.2].into_iter().flat_map(move |gap| {
+                    (2..=7).map(move |face| (step, grade, edge, gap, f64::from(face) * 0.1))
+                })
+            })
+        })
+    }) {
+        config.surface.maximum_step_height = step as f32;
+        let foot = edge + gap;
+        let start = WorldPos::new(0.0, edge + lift(1.0), 0.0);
+        let end = WorldPos::new(0.8, face + (0.8 - foot) * grade + lift(grade), 0.0);
+        let scene = ramp_foot_scene(edge, gap, face, grade);
+        let says = character_edge_outcome(&scene, &config, start, end, step).unwrap();
+        if says == CharacterEdgeOutcome::StartOverlap {
+            continue;
+        }
+        let named = format!("a step of {step}, {edge} and {gap} to a foot at {face} of {grade}");
+        let mut service = CharacterControllerService::default();
+        let mut walker = Walker::at(Vec3::new(0.0, start.y as f32 + 0.92, 0.0));
+        for sequence in 1..=90 {
+            let ahead = command(sequence, Vec2::new(1.0, 0.0));
+            // Wedged under a face too high to step, a body may fail (#12796).
+            if walker.step(&mut service, &scene, &config, ahead).is_err() {
+                break;
+            }
+        }
+        let walks = walker.position.x > 1.0;
+        // Where it stands on the slab's slope as it meets the face.
+        let groove = RADIUS - gap + lift(1.0);
+        if face - groove < step - 0.15 {
+            assert!(walks, "{named}: it stops at {:?}", walker.position);
+            stepped += 1;
+        }
+        if walks && end.y - start.y <= step {
+            assert_eq!(says, CharacterEdgeOutcome::Traversable, "{named}");
+        }
+    }
+    assert!(stepped > 100, "{stepped}");
+}

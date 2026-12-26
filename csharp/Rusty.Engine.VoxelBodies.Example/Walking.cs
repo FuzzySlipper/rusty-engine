@@ -12,7 +12,9 @@ internal static class Walking
     private const int WalkSteps = 40, SlideSteps = 12;
     private static readonly Vector2 Stay = Vector2.Zero, Forward = new(0, 1);
 
-    /// <summary>A slab leans away from the character and falls; walking at it, it is stopped by its face.</summary>
+    /// <summary>
+    /// A slab leans away from the character and falls; walking at it, it is stopped by its face until that is no steeper than what it walks up.
+    /// </summary>
     public static void IntoOneThatFalls(IEngineContext engine)
     {
         using SpatialSession ground = Falling.Ground(engine);
@@ -22,10 +24,13 @@ internal static class Walking
         DynamicsBodyReference body = engine.VoxelBodies.Read(slab).DynamicsBody;
 
         Person person = new(engine, ground, new Vector3(0, 0, 0.6f));
+        float walkable = engine.Spatial.DefaultCharacterControllerConfig().Surface.MaximumSlopeRadians;
         int stopped = 0;
         for (int step = 0; step < WalkSteps; step++)
         {
             engine.Dynamics.Step(new(world, StepSeconds, 1, default));
+            Quaternion lies = engine.VoxelBodies.Read(slab).Transform.Rotation;
+            if (MathF.PI / 2 - 2 * MathF.Atan2(MathF.Abs(lies.X), lies.W) <= walkable) break;
             CharacterStepReceipt receipt = person.Step(Forward, CharacterDynamics.In(world));
             Check.That(engine.VoxelBodies.Read(slab).State.Moving, "it is still loose");
             if (!receipt.BodyTouch.Present) continue;
