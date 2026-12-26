@@ -5,6 +5,7 @@ use core_space::{ChunkDims, GridId};
 use csharp_engine_abi::{NativeCubeMeshRequest, NativeMaterialHandle};
 use render_model::RenderMaterialDescriptor;
 use render_projection::{cube_mesh, cube_mesh_slots, CubeMeshCells, VoxelBodyLook};
+use svc_mesh::Reliefs;
 use svc_volume::VoxelChunk;
 
 use super::made_meshes::stand_in;
@@ -140,6 +141,10 @@ unsafe fn create(
         )));
     }
     let (materials, faces) = material_bindings(materials, faces)?;
+    let relief = match request.relief {
+        true => bridge.cube_reliefs(materials.iter().map(|(slot, own)| (*slot, own.value))),
+        false => Reliefs::default(),
+    };
     let state = &bridge.call.state;
     // The mesh holds the materials it draws with, by the ids it names.
     let mut handles = BTreeMap::new();
@@ -160,6 +165,7 @@ unsafe fn create(
         see_through: (see_through.iter())
             .filter_map(|slot| u16::try_from(*slot).ok())
             .collect(),
+        relief: (!relief.is_empty()).then(|| Arc::new(relief)),
         ..VoxelBodyLook::default()
     };
     let own = look.materials.iter().map(|(slot, id)| (*slot, id));

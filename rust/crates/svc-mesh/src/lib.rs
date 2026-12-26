@@ -40,8 +40,8 @@ pub use cube_faces::CubeFaces;
 pub use levels::{chunks_around, coarser_chunk, coarser_grid, mesh_level_seam};
 pub use reach::{reached_chunks, ChunkReach, VoxelChange};
 pub use relief::{
-    mesh_relief_chunk, mesh_relief_region, relief_cells, CubeRelief, ReliefMesh, Reliefs,
-    MAX_BORDER, RELIEF_REACH,
+    mesh_relief_chunk, mesh_relief_grid, mesh_relief_region, relief_cells, CubeRelief, ReliefMesh,
+    Reliefs, MAX_BORDER, RELIEF_GRID_MAX_EDGE, RELIEF_REACH,
 };
 pub use remesh::{remesh_chunk_in_world, ChunkMesh, Remesh};
 pub use surface::TriangleSource;

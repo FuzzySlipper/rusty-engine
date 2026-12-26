@@ -550,6 +550,37 @@ pub fn mesh_relief_region(
     }))
 }
 
+/// The most cells along an edge of a grid that [`mesh_relief_grid`] takes: a
+/// face counts half ones.
+pub const RELIEF_GRID_MAX_EDGE: u32 = svc_cube_faces::MAX_EDGE / 2;
+
+/// Mesh all of a grid with its relief as one mesh, as [`crate::mesh_cube_grid`]
+/// does without. `address` is the address its first cell has, by which
+/// pictures are placed. A grid with an edge above [`RELIEF_GRID_MAX_EDGE`] is
+/// refused.
+pub fn mesh_relief_grid(
+    cells: &VoxelChunk,
+    foot: [i32; 3],
+    cell_size: f64,
+    address: [i64; 3],
+    reliefs: &Reliefs,
+    options: &SurfaceMeshOptions,
+) -> Result<Option<CubeFaces>, MeshError> {
+    let dims = cells.dims().to_array();
+    if dims.iter().any(|edge| *edge > RELIEF_GRID_MAX_EDGE) {
+        return Err(MeshError::CoordinateRangeTooLarge);
+    }
+    let mut around = Around::new(reliefs, options, dims.map(|edge| edge as usize), address);
+    around.put(cells, [0; 3]);
+    let base = foot.map(|cell| -2 * cell);
+    let mesh = around.halves().mesh(base, cell_size, options)?;
+    Ok(mesh.map(|mut mesh| {
+        mesh.shape.brighter_diagonal = options.vertex_occlusion > 0.0;
+        mesh.origin = foot.map(i64::from);
+        mesh
+    }))
+}
+
 /// The cells of one region of a grid with nothing beyond it in half cubes,
 /// with their relief: twice as many along each edge, X-fastest. As
 /// [`mesh_relief_region`] else.
@@ -882,6 +913,17 @@ mod tests {
         }
         regions.sort();
         assert_eq!(regions, expected);
+
+        let foot = [5, 0, 3];
+        let mesh = mesh_relief_grid(&whole, foot, 1.0, [0; 3], &reliefs, &options);
+        let mut one = Vec::new();
+        half_faces(
+            &mesh.unwrap().unwrap(),
+            foot.map(|cell| 2 * i64::from(cell)),
+            &mut one,
+        );
+        one.sort();
+        assert_eq!(one, expected);
     }
 
     #[test]
