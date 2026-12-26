@@ -68,7 +68,7 @@ internal sealed class Quarter : IDisposable
             Rules = new()
             {
                 Ground = new[] { VoxelBodySceneRegion.Below(Plan.Foundation) }, SmallestBody = FewestToFall, MostVoxels = MostToFall, Weights = Materials.Table.Weights,
-                Debris = new(MostDebris), DebrisMatters = Materials.Table.Debris,
+                Debris = new(MostDebris), DebrisMatters = Materials.Table.Debris, LostBelow = Plan.LostBelow,
             },
         };
     }

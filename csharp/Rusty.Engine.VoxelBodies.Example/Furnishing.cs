@@ -26,6 +26,7 @@ internal static class Furnishing
         host.Call(Cling);
         host.Call(GoOn);
         host.Call(Picture);
+        host.Call(Lose);
     }
 
     /// <summary>Twenty tables lie asleep where they were put. One loses a leg and tips under the crate on that corner, and one falls and loses its legs whole.</summary>
@@ -370,6 +371,30 @@ internal static class Furnishing
 
     private static MaterialRequest Paint(float grey) => new(new Color(grey, grey, grey, 1), default, 0.9f, new Color(1, 1, 1, 1), Vector3.Zero, 0, false);
 
+    /// <summary>What goes over the edge of the world is gone once it is far down, with its hinges, and what lies on the floor stays.</summary>
+    private static void Lose(IEngineContext engine)
+    {
+        using Room room = new(engine);
+        const float Bottom = -20;
+        room.Kept.Rules = room.Kept.Rules with { LostBelow = Bottom };
+        CubeObjectKind table = room.Things.Open(Table, room.Slots), chest = room.Things.Open(Chest, room.Slots);
+        CubeObject stays = room.Things.Place(table, Vector3.Zero, Quaternion.Identity);
+        // More than an update looks at, at heights that part a chest from its lid.
+        CubeObject[] falls = [.. Enumerable.Range(0, 24).Select(at => room.Things.Place(at % 2 == 0 ? chest : table, new(20 + at * 2, at * 0.13f, 0), Quaternion.Identity, loose: true))];
+        VoxelBodyReference[] fell = [.. falls.SelectMany(one => one.Bodies).Select(body => (VoxelBodyReference)body.Body)];
+        HashSet<VoxelBodyReference> went = [];
+        float lowest = 0;
+        for (int step = 0; step < 240; step++)
+        {
+            foreach (VoxelBodyReference body in room.Step(1)) Check.That(went.Add(body), "each goes once");
+            foreach (LooseVoxelBody body in room.Kept.Bodies) lowest = MathF.Min(lowest, engine.VoxelBodies.Read(body.Body).Transform.Translation.Y);
+        }
+        Check.That(went.SetEquals(fell) && fell.All(body => !engine.VoxelBodies.Read(body).State.Present), $"{went.Count} of {fell.Length} are gone");
+        Check.That(lowest is < Bottom and > 1.5f * Bottom, $"soon after they are below it: {lowest}");
+        Check.That(room.Kept.Bodies.Single() == stays.Bodies.Single(), "and what stands on the floor stays");
+        Check.That(falls.All(one => !one.Bodies.Any()) && room.Things.Save().Skip(1).All(save => save.Bodies is []), "a save knows that they are gone");
+    }
+
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
 
     /// <summary>A top on four legs, each glued on.</summary>
@@ -462,14 +487,17 @@ internal static class Furnishing
         public void Strike(Vector3 from, Vector3 impulse, float energy) =>
             Kept.Strike(_engine.Dynamics.CastRay(new(_world, from, Vector3.Normalize(impulse), 5)), impulse, energy);
 
-        public void Step(int steps)
+        /// <summary>Gives the bodies that went.</summary>
+        public IReadOnlyList<VoxelBodyReference> Step(int steps)
         {
+            List<VoxelBodyReference> went = [];
             for (int step = 0; step < steps; step++)
             {
-                Kept.Follow();
+                went.AddRange(Kept.Follow().Went);
                 Things.Follow();
                 _engine.Dynamics.Step(new(_world, StepSeconds, 1, default));
             }
+            return went;
         }
 
         public void LayGrid(ulong grid) =>

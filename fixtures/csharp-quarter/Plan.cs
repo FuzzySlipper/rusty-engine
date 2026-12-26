@@ -78,6 +78,8 @@ internal static class Plan
     private const float CellarTop = 2.625f, Beam = 0.25f, CanalFrom = 31, CanalTo = 37;
     /// <summary>What nothing breaks, burns or lets go of: the ground under the cellars.</summary>
     public const int Foundation = 4;
+    /// <summary>Metres: what goes over the edge of the quarter and is this far down is gone.</summary>
+    public const float LostBelow = -10;
 
     public static readonly Box Canal = Box.Of(0, Bed, CanalFrom, 48, Street, CanalTo);
     public static readonly Box TavernCellar = Box.Of(3.5f, Cellar, 20, 13.75f, CellarTop, 30.25f);

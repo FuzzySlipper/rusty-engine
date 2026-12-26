@@ -618,6 +618,11 @@ house.Edit(hole);
   its own if the shot gives one (`Edit(hole, new(push))`).
   `Loosens` is the product's own rule instead, such as beams that carry only so far
   ([the burning house](../fixtures/csharp-fire/House.cs)).
+  Bodies below `LostBelow`, -1000 m by default, have fallen out of the world: they go, and
+  `Went` names them. A game with an open edge sets it some way under its lowest ground, where
+  nobody sees them go; one that builds further down than that sets it lower. It counts from
+  the world's origin as it is now, also after `RebaseWorldOrigin`. What the game has made for
+  itself in the Dynamics world, such as boxes and ragdolls, it takes away itself.
 
 It keeps the bodies until it is disposed, or until `Release` gives one back. What the
 product makes of voxels stays its own: ways to walk, sounds, a breath of dust.

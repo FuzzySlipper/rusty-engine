@@ -64,6 +64,13 @@ public sealed record VoxelUpkeepRules
     public float StepsOver { get; init; } = 0.3f;
 
     /// <summary>
+    /// A body whose place is below this height, in metres, has fallen out of the world and is gone, within a second or so. Set it
+    /// some way under the lowest ground, where nobody sees it go. Without it a piece that goes over an edge falls for ever, and
+    /// every step pays for it.
+    /// </summary>
+    public float LostBelow { get; init; } = -1_000;
+
+    /// <summary>
     /// The product's own say in what comes loose, for a beam that carries only so far or a wall that leans: given the edits
     /// since it was last asked, some of which may still be about to be made, the voxels of each piece that falls once they
     /// are, in any order. The rules above it that say what holds are left out then.
@@ -121,7 +128,7 @@ public sealed class VoxelUpkeepResult
     /// <summary>The bodies that are new: what fell, and what came off another body.</summary>
     public IReadOnlyList<LooseVoxelBody> Came { get; internal set; } = [];
 
-    /// <summary>The bodies of which nothing is left.</summary>
+    /// <summary>The bodies of which nothing is left, and those that fell below <see cref="VoxelUpkeepRules.LostBelow"/>.</summary>
     public IReadOnlyList<VoxelBodyReference> Went { get; internal set; } = [];
 
     /// <summary>How many voxels went as crumbs.</summary>
@@ -165,10 +172,16 @@ public sealed class VoxelUpkeep : IDisposable
     /// <summary>How the voxels that go fly off, where that is not as the rest: until their edits are made.</summary>
     private readonly Dictionary<VoxelAddress, VoxelDebrisHit> _hits = [];
     private readonly HashSet<VoxelBodyReference> _spared = [];
+    /// <summary>Those whose height is yet to be looked at, before it begins with all of them again.</summary>
+    private readonly Queue<VoxelBodyReference> _unseen = [];
+    private readonly List<VoxelBodyReference> _lost = [];
     private readonly VoxelObstacles _obstacles;
     private VoxelUpkeepRules _rules = new();
     private VoxelBodyResistance[] _resists = [];
     private VoxelBodyShatter[] _shatters = [];
+
+    /// <summary>Of how many bodies an update looks at the height: what is lost has time.</summary>
+    private const int SeenAtOnce = 16;
 
     /// <summary>How deep the middle of a bite is, by its radius.</summary>
     private const float BiteDepth = 0.3f;
@@ -246,12 +259,21 @@ public sealed class VoxelUpkeep : IDisposable
         ReadOnlyMemory<VoxelBodyBlow> knocked = _rules.Knocks.IsEmpty ? default : _engine.VoxelBodies.ReadBlows(_world).ToArray();
         ReadOnlyMemory<VoxelBodyBlow> dealt = _dealt.Count == 0 ? knocked : (VoxelBodyBlow[])[.. _dealt, .. knocked.Span];
         _dealt.Clear();
-        if (burnt.IsEmpty && broken.IsEmpty && dealt.IsEmpty && _made.Count == 0 && _late.Count == 0) return VoxelUpkeepResult.Nothing;
+        LookBelow();
+        if (burnt.IsEmpty && broken.IsEmpty && dealt.IsEmpty && _lost.Count == 0 && _made.Count == 0 && _late.Count == 0) return VoxelUpkeepResult.Nothing;
         Begin();
         VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken, Pressed = pressed, Knocked = dealt };
         long began = Stopwatch.GetTimestamp();
         broken.BreakBodies(_engine.VoxelBodies, burnt, Break, Rules.SmallestBody, _shatters, Rules.Debris, Rules.DebrisMatters);
         if (!knocked.IsEmpty) Knock(knocked);
+        foreach (VoxelBodyReference body in _lost)
+        {
+            // A knock may have been the end of it already.
+            if (!_loose.ContainsKey(body)) continue;
+            _obstacles.Alter(body, present: false);
+            Altered?.Invoke(body, false);
+            Lose(body);
+        }
         TimeSpan bodies = Lap(ref began);
         if (Place is not null)
         {
@@ -420,10 +442,24 @@ public sealed class VoxelUpkeep : IDisposable
             _obstacles.Alter(edited.Body, edited.After.Present);
             Altered?.Invoke(edited.Body, edited.After.Present);
         }
-        if (edited.After.Present) return;
-        _went.Add(edited.Body);
-        _spared.Remove(edited.Body);
-        if (_loose.Remove(edited.Body, out LooseVoxelBody? gone)) gone.Body.Dispose();
+        if (!edited.After.Present) Lose(edited.Body);
+    }
+
+    private void Lose(VoxelBodyReference body)
+    {
+        _went.Add(body);
+        _spared.Remove(body);
+        if (_loose.Remove(body, out LooseVoxelBody? gone)) gone.Body.Dispose();
+    }
+
+    /// <summary>Finds what has fallen out of the world among the next few bodies.</summary>
+    private void LookBelow()
+    {
+        _lost.Clear();
+        if (_unseen.Count == 0)
+            foreach (VoxelBodyReference body in _loose.Keys) _unseen.Enqueue(body);
+        for (int at = 0; at < SeenAtOnce && _unseen.TryDequeue(out VoxelBodyReference body); at++)
+            if (_loose.ContainsKey(body) && _engine.VoxelBodies.Read(body).Transform.Translation.Y < _rules.LostBelow) _lost.Add(body);
     }
 
     /// <summary>Told of each piece that comes off a body, and then of the body: whether anything is left of it.</summary>

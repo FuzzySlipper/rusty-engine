@@ -40,7 +40,7 @@ internal sealed class Things : IDisposable
     private readonly Clock clock;
     private readonly Random chance = new(12502);
     private readonly List<Thing> loose = [];
-    private readonly Queue<Thing> pieces = [];
+    private readonly List<Thing> pieces = [];
     private readonly List<(Thing Thing, float Left)> grenades = [];
     private readonly List<(Vector3 At, float Kilograms)> due = [];
     /// <summary>Kegs that have been under water: their powder stays wet, also where a blast shoves the water aside.</summary>
@@ -88,6 +88,8 @@ internal sealed class Things : IDisposable
         ReadOnlySpan<DynamicsBodyFact> read = engine.Dynamics.StepAndRead(request).Bodies.Span;
         clock.Add("- step", Stopwatch.GetElapsedTime(began).TotalMilliseconds);
         for (int at = 0; at < read.Length; at++) all[at].At = read[at].Readout.Transform with { Scale = all[at].Size };
+        Lose(loose);
+        Lose(pieces);
         for (int at = grenades.Count - 1; at >= 0; at--)
         {
             (Thing grenade, float left) = grenades[at];
@@ -247,9 +249,19 @@ internal sealed class Things : IDisposable
     {
         DynamicsBody body = Box(new(at, turn, Vector3.One), half, 8 * half.X * half.Y * half.Z * density, goes, spins);
         engine.Impacts.SetBody(body, Sounds.Of(kind));
-        pieces.Enqueue(new(named++, kind, half * 2, body) { At = new(at, turn, half * 2) });
-        if (pieces.Count > MostPieces) pieces.Dequeue().Body.Dispose();
+        pieces.Add(new(named++, kind, half * 2, body) { At = new(at, turn, half * 2) });
+        if (pieces.Count <= MostPieces) return;
+        pieces[0].Body.Dispose();
+        pieces.RemoveAt(0);
     }
+
+    /// <summary>What went over the edge falls for ever otherwise. <see cref="VoxelUpkeep"/> does the same for what is of voxels.</summary>
+    private static void Lose(List<Thing> things) => things.RemoveAll(thing =>
+    {
+        bool lost = thing.At.Translation.Y < Plan.LostBelow;
+        if (lost) thing.Body.Dispose();
+        return lost;
+    });
 
     private void Add(Kind kind, Vector3 at, Quaternion turn, Vector3 half, float density)
     {
