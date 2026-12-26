@@ -407,8 +407,9 @@ pub struct NativeVoxelBodyBlowsRequest {
 }
 
 /// A blow to a voxel body harder than its material stands where it landed, or
-/// than its weakest glue does, which is a part of that. Two bodies that meet are
-/// each told of.
+/// than its weakest glue does, which is a part of that. What has no stand of its
+/// own is told from the least of those there are, since it passes a blow on. Two
+/// bodies that meet are each told of.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeVoxelBodyBlow {
@@ -421,7 +422,7 @@ pub struct NativeVoxelBodyBlow {
     pub direction: NativeVec3,
     /// How fast they met, in metres per second, 12 at most.
     pub speed: f32,
-    /// The speed its material stands.
+    /// The speed its material stands; 0 if it has none of its own.
     pub stands: f32,
     /// Joules.
     pub energy: f32,
