@@ -677,6 +677,16 @@ pub struct NativeVoxelBodyCellsResult {
     pub cells_len: usize,
 }
 
+/// The cells that still hold a body in place, as boxes that `VoxelBodyCreateRequest`
+/// takes as its `support_cells`; none for a free body and one that is gone.
+/// Borrowed until the next VoxelBodies call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodySupportResult {
+    pub regions: *const NativeVoxelBodyRegion,
+    pub regions_len: usize,
+}
+
 /// A body's reconstructed surface, as `VoxelBodyCreateRequest` takes it: a
 /// density for every cell of its grid, x fastest, then y, then z, and the
 /// crossings it has. Both are empty for a body of cubes and for one that is
@@ -942,6 +952,13 @@ pub type NativeReadVoxelBodyCells = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeReadVoxelBodySupport = unsafe extern "C" fn(
+    context: *mut c_void,
+    body: NativeVoxelBodyReference,
+    result: *mut NativeVoxelBodySupportResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadVoxelBodySurface = unsafe extern "C" fn(
     context: *mut c_void,
     body: NativeVoxelBodyReference,
@@ -992,6 +1009,8 @@ pub struct NativeVoxelBodiesApi {
     pub read_rests: NativeReadVoxelBodyRests,
     pub read: NativeReadVoxelBody,
     pub read_cells: NativeReadVoxelBodyCells,
+    /// What cuts and `let_go` have left of the cells that hold a body.
+    pub read_support: NativeReadVoxelBodySupport,
     /// What `read` and `read_cells` leave out of a piece of a smooth scene. With
     /// all three the product can save it and make it again as it was.
     pub read_surface: NativeReadVoxelBodySurface,

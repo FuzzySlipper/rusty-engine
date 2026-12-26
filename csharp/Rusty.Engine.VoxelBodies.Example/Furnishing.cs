@@ -9,12 +9,12 @@ internal static class Furnishing
 {
     private const uint Stone = 1, Wood = 2, Glass = 3, Soot = 4;
     private const float Cell = 0.05f, FineCell = 0.025f, StepSeconds = 1f / 60;
-    private const string Table = "table.cubeobject", Chest = "chest.cubeobject", Lamp = "lamp.cubeobject", Crate = "crate.cubeobject", Sign = "sign.cubeobject";
+    private const string Table = "table.cubeobject", Chest = "chest.cubeobject", Lamp = "lamp.cubeobject", Crate = "crate.cubeobject", Sign = "sign.cubeobject", Rail = "rail.cubeobject";
     private const float Glued = 0.3f;
 
     public static void Run()
     {
-        Dictionary<string, ReadOnlyMemory<byte>> files = new() { [Table] = TableFile(), [Chest] = ChestFile(), [Lamp] = LampFile(), [Crate] = CrateFile(), [Sign] = SignFile() };
+        Dictionary<string, ReadOnlyMemory<byte>> files = new() { [Table] = TableFile(), [Chest] = ChestFile(), [Lamp] = LampFile(), [Crate] = CrateFile(), [Sign] = SignFile(), [Rail] = RailFile() };
         using EngineTestHost host = EngineTestHost.Create(new() { Content = files });
         host.Call(Stand);
         host.Call(Strike);
@@ -23,6 +23,8 @@ internal static class Furnishing
         host.Call(Push);
         host.Call(Obstruct);
         host.Call(Keep);
+        host.Call(Cling);
+        host.Call(GoOn);
         host.Call(Picture);
     }
 
@@ -142,7 +144,7 @@ internal static class Furnishing
         Check.That(lamp.IsLit(0) && room.Things.Save().All(save => save.Bodies is null), "it hangs and shines");
         room.Kept.Edit(Enumerable.Range(0, 9).Select(at => new VoxelEdit(VoxelEditKind.Clear, new(at % 3 - 1, at / 3 + 1, -10), 0)));
         room.Things.Follow();
-        Check.That(room.Things.Save()[0].Bodies is [{ Held: false, Cells: null }], "a save made before it has moved knows that nothing holds it");
+        Check.That(room.Things.Save()[0].Bodies is [{ Support: [], Cells: null }], "a save made before it has moved knows that nothing holds it");
         room.Step(20);
         Vector3 falls = engine.VoxelBodies.Read(lamp.Bodies.Single().Body).Transform.Translation;
         Check.That(falls.Y < 2 && lamp.IsLit(0), $"it falls with the wall, and shines: {falls}");
@@ -215,6 +217,7 @@ internal static class Furnishing
             CubeObject shot = room.Things.Place(table, new(0, 0, 0), Quaternion.Identity), gone = room.Things.Place(table, new(3, 0, 0), Quaternion.Identity);
             CubeObject dark = room.Things.Place(lamp, new(0.5f, 2.5f, -9), Quaternion.Identity);
             room.Things.Place(chest, new(3, 0, 3), Quaternion.Identity);
+            room.Step(60);
             room.Things.Place(table, new(-3, 3, 3), Quaternion.Identity, loose: true);
             room.Kept.Take(engine.VoxelBodies.Edit(new VoxelBodyEditRequest(shot.Bodies.Single().Body, VoxelBodyBrush.Sphere(new(-0.525f, 0.4f, -0.525f), 0.12f))));
             room.Kept.Take(engine.VoxelBodies.Edit(new VoxelBodyEditRequest(gone.Bodies.Single().Body, VoxelBodyBrush.Sphere(new(3, 0.4f, 0), 3))));
@@ -247,6 +250,69 @@ internal static class Furnishing
             && (one.Bodies is null) == (two.Bodies is null)
             && (one.Bodies is null || one.Bodies.Zip(two.Bodies!).All(pair => pair.First.Origin == pair.Second.Origin && Vector3.Distance(pair.First.Position, pair.Second.Position) < 1e-4f
                 && (pair.First.Cells ?? []).SequenceEqual(pair.Second.Cells ?? [])));
+    }
+
+    /// <summary>What was on the move when it was saved goes on as it would have.</summary>
+    private static void GoOn(IEngineContext engine)
+    {
+        using Room room = new(engine);
+        using Room other = new(engine);
+        CubeObjectKind table = room.Things.Open(Table, room.Slots), crate = room.Things.Open(Crate, room.Slots);
+        foreach (string file in (string[])[Table, Crate]) other.Things.Open(file, other.Slots);
+        // A crate and the half of a table in the air, and a crate that was pushed in this very step.
+        CubeObject thrown = room.Things.Place(crate, new(-4, 0, 0), Quaternion.Identity), cut = room.Things.Place(table, new(0, 0, 0), Quaternion.Identity);
+        CubeObject pushed = room.Things.Place(crate, new(4, 0, 0), Quaternion.Identity);
+        room.Kept.Take(engine.VoxelBodies.Edit(new(cut.Bodies.Single().Body, VoxelBodyBrush.Box(new Vector3(0, 0.4f, 0), new(0.06f, 1, 2), Quaternion.Identity))));
+        foreach (LooseVoxelBody body in thrown.Bodies.Concat(cut.Bodies)) room.Throw(body, new(1, 6, 0.5f));
+        room.Step(20);
+        room.Throw(pushed.Bodies.Single(), new(0, 5, 2));
+        other.Things.Load(JsonSerializer.Deserialize<CubeObjectSave[]>(JsonSerializer.Serialize(room.Things.Save(), Json), Json)!);
+        (Vector3 At, DynamicsReadout Moves)[] Now(Room of) => [.. of.Things.All.SelectMany(one => one.Bodies)
+            .Select(body => (engine.VoxelBodies.Read(body.Body).Transform.Translation, engine.Dynamics.Read(new DynamicsReadRequest(body.Moving))))];
+        (Vector3 At, DynamicsReadout Moves)[] before = Now(room), loaded = Now(other);
+        Check.That(before.Length == 4 && before.All(body => body.Moves.LinearVelocity.Length() > 1 && body.Moves.AngularVelocity.Length() > 0.5f), "all of them fly and spin");
+        Check.That(before.Zip(loaded).All(two => Vector3.Distance(two.First.Moves.LinearVelocity, two.Second.Moves.LinearVelocity) < 1e-3f
+            && Vector3.Distance(two.First.Moves.AngularVelocity, two.Second.Moves.AngularVelocity) < 1e-3f && !two.Second.Moves.Sleeping), "as fast after the load");
+        room.Step(20);
+        other.Step(20);
+        float apart = Now(room).Zip(Now(other)).Max(two => Vector3.Distance(two.First.At, two.Second.At));
+        Check.That(apart < 0.01f, $"and on the same way: {apart} m apart");
+    }
+
+    /// <summary>A rail that lost the wall behind one end hangs by the other, also after a load, and falls once that is gone.</summary>
+    private static void Cling(IEngineContext engine)
+    {
+        VoxelEdit[] west = [new(VoxelEditKind.Clear, new(-2, 2, -10), 0)], east = [new(VoxelEditKind.Clear, new(1, 2, -10), 0)];
+        CubeObjectSave[] saved;
+        using (Room room = new(engine))
+        {
+            CubeObject rail = room.Things.Place(room.Things.Open(Rail, room.Slots), new(0, 2.5f, -9), Quaternion.Identity);
+            room.Step(2);
+            Check.That(room.Things.Save()[0].Bodies is null, "it hangs as it was put");
+            room.Kept.Edit(west);
+            room.Step(30);
+            Check.That(engine.VoxelBodies.Read(rail.Bodies.Single().Body).State.SupportCount == 16, "one end holds it");
+            saved = JsonSerializer.Deserialize<CubeObjectSave[]>(JsonSerializer.Serialize(room.Things.Save(), Json), Json)!;
+        }
+        using Room other = new(engine);
+        other.Things.Open(Rail, other.Slots);
+        other.Kept.Edit(west);
+        other.Step(1);
+        other.Things.Load(saved);
+        VoxelBody loaded = other.Things.All[0].Bodies.Single().Body;
+        other.Step(30);
+        Transform hangs = engine.VoxelBodies.Read(loaded).Transform;
+        Check.That(engine.VoxelBodies.Read(loaded).State.SupportCount == 16 && Vector3.Distance(hangs.Translation, new(-1.6f, 2.4f, -9)) < 1e-3f, $"and does after a load: {engine.VoxelBodies.Read(loaded).State.SupportCount} cells at {hangs.Translation}");
+        other.Kept.Edit(east);
+        other.Things.Follow();
+        // Saved again before it has moved, it is not held either.
+        CubeObjectSave[] again = other.Things.Save();
+        other.Step(20);
+        Check.That(engine.VoxelBodies.Read(loaded) is { State.SupportCount: 0, Transform.Translation.Y: < 2.2f }, "until its wall is gone too");
+        foreach (CubeObject placed in other.Things.All.ToArray()) other.Things.Remove(placed);
+        other.Things.Load(again);
+        other.Step(20);
+        Check.That(engine.VoxelBodies.Read(other.Things.All[0].Bodies.First().Body).Transform.Translation.Y < 2.2f, "nor does a save bring it back");
     }
 
     /// <summary>Signs show their pictures, each choice of them with a look of its own, on what breaks off and in a save too.</summary>
@@ -334,6 +400,10 @@ internal static class Furnishing
         ""","pictures":[{"name":"board","shows":"inn","side":"south","from":[-8,0,0],"to":[8,8,1],"looks":[1]}]""",
         Body("", new(16, 8, 1), new(-8, 0, 0), (_, _, _) => 1));
 
+    /// <summary>A bar of 3.2 m that is held at both of its ends.</summary>
+    private static byte[] RailFile() => File("rail", Cell, "wall", ["""{"surface":0,"held":true}""", Look(0, 0)], [], "",
+        Body("", new(64, 4, 2), new(-32, -2, 0), (x, _, z) => z == 0 && x is < 4 or >= 60 ? 1 : 2));
+
     private static string Look(int surface, int part) => $$"""{"surface":{{surface}},"part":{{part}}}""";
 
     private static string Body(string part, (int X, int Y, int Z) size, (int, int, int) corner, Func<int, int, int, int> look, string hinge = "")
@@ -386,6 +456,9 @@ internal static class Furnishing
         /// <summary>Puts a body into the world, asleep.</summary>
         public DynamicsBody Bind(VoxelBody body) =>
             _engine.VoxelBodies.Bind(new VoxelBodyBindRequest(body, _world, Kept.Rules.Body with { Sleeping = true }) with { Weights = Kept.Rules.Weights });
+
+        /// <summary>Has a body go at a speed, and spin.</summary>
+        public void Throw(LooseVoxelBody body, Vector3 speed) => _engine.VoxelBodies.SetProperties(new(body.Body, Kept.Rules.Body with { LinearVelocity = speed, AngularVelocity = new(1, 2, 0.5f) }));
 
         public void Strike(Vector3 from, Vector3 impulse, float energy) =>
             Kept.Strike(_engine.Dynamics.CastRay(new(_world, from, Vector3.Normalize(impulse), 5)), impulse, energy);

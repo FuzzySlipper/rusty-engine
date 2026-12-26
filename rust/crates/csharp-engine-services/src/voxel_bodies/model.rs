@@ -390,9 +390,17 @@ impl RuntimeVoxelBodiesBridge {
         &mut self,
         request: &NativeVoxelBodyRestoreRequest,
     ) -> Result<NativeVoxelBodyHandle, CsharpEngineServicesError> {
-        // SAFETY: the generated caller keeps the request's array for the call.
-        let cells =
-            unsafe { borrowed_slice(request.cells, request.cells_len, "voxel body cells")? };
+        // SAFETY: the generated caller keeps the request's arrays for the call.
+        let (cells, support) = unsafe {
+            (
+                borrowed_slice(request.cells, request.cells_len, "voxel body cells")?,
+                borrowed_slice(
+                    request.support_cells,
+                    request.support_cells_len,
+                    "voxel body support",
+                )?,
+            )
+        };
         let model = self.models.get(request.model)?;
         let part = model.parts.get(request.part as usize).ok_or_else(|| {
             refused(format!(
@@ -413,29 +421,16 @@ impl RuntimeVoxelBodiesBridge {
             .map(|cell| value(cell.material_slot, cell.state))
             .collect::<Result<Vec<_>, _>>()?;
         let origin = request.texture_origin;
-        let origin = VoxelCoord::new(origin.x, origin.y, origin.z);
         let mut body = VoxelBody::new(dims, model.object.cell_size, &values)
             .map_err(|error| refused(error.to_string()))?
-            .with_texture_origin(origin)
+            .with_support(within(support, dims))
+            .with_texture_origin(VoxelCoord::new(origin.x, origin.y, origin.z))
             .with_pose(pose(request.transform)?);
         if body.occupied().is_none() {
             return Err(refused("a voxel body has at least one solid cell"));
         }
         if let Some(parts) = part.loose.parts() {
             body = body.with_parts(Arc::clone(parts));
-        }
-        if !request.loose {
-            let (from, to) = (part.held.texture_origin().to_array(), origin.to_array());
-            let held = part.held.support().iter().filter_map(|cell| {
-                let cell = cell.to_array();
-                let at = |axis: usize| {
-                    let at = u32::try_from(from[axis] + i64::from(cell[axis]) - to[axis]).ok()?;
-                    (at < dims.to_array()[axis]).then_some(at)
-                };
-                Some(LocalVoxelCoord::new(at(0)?, at(1)?, at(2)?))
-            });
-            let held: Vec<_> = held.collect();
-            body = body.with_support(held);
         }
         Ok(NativeVoxelBodyHandle {
             value: self.bodies.insert(body).0,
