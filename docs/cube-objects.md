@@ -116,8 +116,9 @@ DynamicsRayHit met = engine.Dynamics.CastRay(new(world, muzzle, aim, 40));
 if (met.VoxelBody != default) kept.Strike(met, aim * 6, 900);
 ```
 
-`VoxelUpkeepResult.Knocked` has every blow that was hard enough, with its place, material
-and joules, for dust and sound.
+What a bite takes and crumbs too small for a body [fly off](voxel-bodies.md#what-goes-flies-off)
+as the cubes they were, with `Debris` in the rules. `VoxelUpkeepResult.Knocked` has every blow
+that was hard enough, with its place, material and joules, for dust and sound.
 
 The calls under it are `VoxelBodies.ListenForBlows` and `ReadBlows`, and in an
 [edit](voxel-bodies.md#an-edit) `Shatters`, `Jolts` and `Burst`.

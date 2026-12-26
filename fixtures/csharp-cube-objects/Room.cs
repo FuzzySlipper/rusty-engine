@@ -34,7 +34,11 @@ internal sealed class Room : IDisposable
     private const float CutByKilogram = 0.8f;
     /// <summary>What a shot into the house sounds like: a stone thrown at it.</summary>
     private const float StruckMass = 0.5f, StruckSpeed = 8;
-    private const int MostOfPane = 700, MostSplinters = 260, MostChips = 36;
+    private const int MostOfPane = 700, MostChips = 36;
+    /// <summary>The most cubes that fly off at a time.</summary>
+    private const uint MostDebris = 800;
+    /// <summary>How fast what a shot takes out of the house flies, and how much faster than from a shot from a charge.</summary>
+    private const float ShotOut = 2, Blasted = 2.4f;
     private const float TorchWatts = 25_000, SmokeHides = 0.035f, CornerShade = 0.42f;
     private const uint Fog = 1;
     private const ulong Torch = 1;
@@ -94,7 +98,8 @@ internal sealed class Room : IDisposable
         engine.Impacts.Listen(world);
         matters.Tell(engine, place, fire, blast);
         engine.Impacts.SetSounds(matters.Sounds());
-        bangs = new(engine, new BlastLook { Splinters = matters.Splinters });
+        // The cubes that break off fly by themselves (Debris). This adds their dust, and the chips between shards, which lose no cube.
+        bangs = new(engine, new BlastLook { Splinters = slot => matters[slot].Knocks.Shard > 0 ? matters.Splinters(slot) : matters.Splinters(slot) with { Each = 0 }, MostSplinters = MostChips });
 
         // What keeps all of that in step, and the furniture in its care.
         kept = new VoxelUpkeep(engine, session, world)
@@ -103,7 +108,7 @@ internal sealed class Room : IDisposable
             Rules = new()
             {
                 Ground = new[] { VoxelBodySceneRegion.Below(House.Floor) }, MostVoxels = HeldFrom,
-                Weights = matters.Weights, Knocks = matters.Knocks,
+                Weights = matters.Weights, Knocks = matters.Knocks, Debris = new(MostDebris), DebrisMatters = matters.Debris,
             },
         };
         things = new CubeObjects(engine, session, world, kept);
@@ -140,7 +145,7 @@ internal sealed class Room : IDisposable
 
         bangs.Break(done.Broken.Span);
         bangs.Crack(done.Burnt.Span);
-        foreach (VoxelBodyBlow blow in done.Knocked.Span) Splinter(blow);
+        foreach (VoxelBodyBlow blow in done.Knocked.Span) Dust(blow);
         matters.Crack(engine.Impacts, done.Burnt);
         bangs.Update(steps * seconds);
         flames.Update(steps * seconds);
@@ -192,7 +197,7 @@ internal sealed class Room : IDisposable
     public void Explode(Vector3 at, float kilograms)
     {
         List<VoxelAddress> cut = Around(Address(at), CutByKilogram * MathF.Cbrt(kilograms) / Voxel);
-        if (cut.Count > 0) house.Follow(kept.Edit(cut.Select(voxel => new VoxelEdit(VoxelEditKind.Clear, voxel, 0))).Edits.Span);
+        if (cut.Count > 0) house.Follow(kept.Edit(cut.Select(voxel => new VoxelEdit(VoxelEditKind.Clear, voxel, 0)), new VoxelDebrisHit(default, 1, Blasted)).Edits.Span);
         engine.Blast.Detonate(blast, at, kilograms, smoke: 8 * kilograms, flame: BlastConvenience.TntFlame * kilograms);
         bangs.GoesOff(at, kilograms);
     }
@@ -276,9 +281,11 @@ internal sealed class Room : IDisposable
             (low, high) = (Vector3.Min(low, corner), Vector3.Max(high, corner + new Vector3(Voxel)));
         }
         if (gone.Count == 0) (low, high) = (at, at);
-        bangs.Break((low + high) / 2, slot == window ? along * 2 : along * -2, slot, Math.Clamp(gone.Count, 2, MostSplinters), (high - low) / 2);
+        // A pane goes with the shot, and out of a wall it comes back.
+        Vector3 away = along * (slot == window ? ShotOut : -ShotOut);
+        bangs.Break((low + high) / 2, away, slot, gone.Count, (high - low) / 2);
         engine.Impacts.Strike(at, slot, StruckMass, StruckSpeed);
-        house.Follow(kept.Edit(gone.Select(voxel => new VoxelEdit(VoxelEditKind.Clear, voxel, 0))).Edits.Span);
+        house.Follow(kept.Edit(gone.Select(voxel => new VoxelEdit(VoxelEditKind.Clear, voxel, 0)), new VoxelDebrisHit(away)).Edits.Span);
         return "the house";
     }
 
@@ -299,13 +306,12 @@ internal sealed class Room : IDisposable
         return near;
     }
 
-    /// <summary>What a knock breaks flies off the way it came.</summary>
-    private void Splinter(VoxelBodyBlow blow)
+    /// <summary>What a knock breaks gives off dust, or chips if it goes to shards.</summary>
+    private void Dust(VoxelBodyBlow blow)
     {
         if (blow.Stands <= 0 || blow.Speed < blow.Stands) return;
         KnockMatter struck = matters[blow.MaterialSlot].Knocks;
         float reach = MathF.Min(struck.Reach(blow.Energy), 0.3f);
-        int pieces = (int)Math.Clamp(4 * reach * reach * reach / (Voxel * Voxel * Voxel), 1, struck.Shard > 0 ? MostChips : MostSplinters);
-        bangs.Break(blow.Point, blow.Direction * -MathF.Min(blow.Speed, 4), blow.MaterialSlot, pieces, new(reach / 2));
+        bangs.Break(blow.Point, blow.Direction * -MathF.Min(blow.Speed, 4), blow.MaterialSlot, MostChips, new(reach / 2));
     }
 }
