@@ -262,14 +262,17 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         (26.7f, show => show.room.Move(new(7.4f, 0.8f, 5.95f), Vector3.UnitX, -Vector3.UnitX)),
         (28.8f, show => show.Shoot(8.4f, 1.72f, 5.36f)),
 
-        // Charges at the posts of the loft: those by the wall are cut, those to the room go whole, and it swings down with its furniture.
+        // Charges at the loft's ladder and posts, close against them: those by the wall are cut, those to the room go whole, and it swings
+        // down with its furniture.
         (30.5f, show => show.See(new(new(6.9f, 2.0f, 6.1f), new(1.7f, 1.9f, 2.0f), 60, new(6.5f, 1.8f, 5.6f), new(1.9f, 1.3f, 2.2f), 9))),
-        (32.0f, show => show.Explode(CutCharge, 0.82f, 1.9f, 3.59f)),
-        (32.3f, show => show.Explode(CutCharge, 0.82f, 1.9f, 0.66f)),
+        (31.7f, show => show.Explode(CutCharge, 2.16f, 1.2f, 3.97f)),
+        (32.0f, show => show.Explode(CutCharge, 0.78f, 1.9f, 3.59f)),
+        (32.3f, show => show.Explode(CutCharge, 0.78f, 1.9f, 0.66f)),
         (32.8f, show => show.Explode(PostCharge, 2.76f, 0.75f, 0.84f)),
         (32.95f, show => show.Explode(PostCharge, 2.76f, 1.65f, 0.84f)),
-        (33.2f, show => show.Explode(PostCharge, 2.76f, 0.75f, 3.76f)),
-        (33.35f, show => show.Explode(PostCharge, 2.76f, 1.65f, 3.76f)),
+        // The top of the last one first: what is left of a post under the loft would hold it up.
+        (33.2f, show => show.Explode(PostCharge, 2.76f, 1.65f, 3.76f)),
+        (33.35f, show => show.Explode(PostCharge, 2.76f, 0.75f, 3.76f)),
         (39.0f, show => show.See(new(new(8.3f, 3.5f, 6.2f), new(4.0f, 0.7f, 2.6f), 72, new(7.6f, 2.6f, 5.9f), new(3.6f, 0.8f, 2.4f), 5))),
 
         // A fire takes a bookcase and what is in it.

@@ -138,8 +138,8 @@ internal sealed class House
         Rail(east - 1, north, east, south);
         Rail(west, south - 1, 28, south);
         // The ladder leans on nothing below: it hangs on the loft, a voxel over the floor.
-        foreach (int x in (int[])[30, 38]) Box("timber", x, Floor + 1, south, x + 1, Loft + 14, south + 1);
-        for (int y = Floor + 4; y < Loft + 12; y += 4) Box("timber", 31, y, south, 38, y + 1, south + 1);
+        foreach (int x in (int[])[30, 38]) Box("post", x, Floor + 1, south, x + 1, Loft + 14, south + 1);
+        for (int y = Floor + 4; y < Loft + 12; y += 4) Box("post", 31, y, south, 38, y + 1, south + 1);
 
         void Rail(int x0, int z0, int x1, int z1)
         {
