@@ -234,6 +234,31 @@ impl RuntimeDynamicsBridge {
             .map_err(solver_error(CODE))
     }
 
+    /// Give a voxel body so many metres per second more as `velocity` says for
+    /// its centre of mass.
+    pub(crate) fn throw_voxel_body(
+        &mut self,
+        handle: u64,
+        velocity: impl FnOnce(core_space::WorldPos) -> Option<[f64; 3]>,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let world = self.active_body(handle)?;
+        let solver = &mut self.active_world_mut(world)?.solver;
+        let body = DynamicsBodyId(handle);
+        let Some(((mass, of), pose)) =
+            (solver.voxel_body_mass(body)).zip(solver.voxel_body_pose(body))
+        else {
+            return Ok(());
+        };
+        let center = pose.to_world(of.center_of_mass);
+        let Some(velocity) = velocity(center) else {
+            return Ok(());
+        };
+        let at = [center.x, center.y, center.z];
+        solver
+            .apply_impulse_at_point(body, at, velocity.map(|part| part * mass))
+            .map_err(solver_error(CODE))
+    }
+
     fn cast_ray(
         &self,
         request: &NativeDynamicsRayCastRequest,

@@ -11,6 +11,8 @@
 //! A body the product bound to a Dynamics world has its place from the solver.
 //! It is read here when something asks for it, and an edit starts from it.
 
+mod blows;
+mod model;
 mod presentation;
 mod scene;
 
@@ -29,7 +31,8 @@ use csharp_engine_abi::*;
 use engine_spatial::{
     DynamicsVoxelWeight, EdgeCrossing, SurfaceMeshOptions, VacatedTo, VoxelBodies, VoxelBody,
     VoxelBodyBatch, VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyState,
-    VoxelBrush, VoxelBrushShape, VoxelPieces, VoxelScorch, DEFAULT_DENSITY_MAGNITUDE,
+    VoxelBrush, VoxelBrushShape, VoxelJolt, VoxelPieces, VoxelScorch, VoxelShatter,
+    DEFAULT_DENSITY_MAGNITUDE,
 };
 
 use crate::{
@@ -68,6 +71,8 @@ pub(crate) struct RuntimeVoxelBodiesBridge {
     /// The sibling Spatial bridge (`bind_spatial`).
     spatial: Option<*mut RuntimeSpatialBridge>,
     presentations: presentation::Presentations,
+    /// The files that bodies are placed from.
+    models: model::Models,
     /// The bodies that came of others or of a session in this call.
     parted: Vec<(VoxelBodyId, Parent)>,
     result: BorrowedResult,
@@ -467,7 +472,7 @@ impl RuntimeVoxelBodiesBridge {
         request: &NativeVoxelBodyEditRequest,
     ) -> Result<NativeVoxelBodyEditResult, CsharpEngineServicesError> {
         // SAFETY: the generated caller keeps the request's arrays for the call.
-        let (cells, brushes, resistances, scorches, impulses) = unsafe {
+        let (cells, brushes, resistances, scorches, impulses, shatters, jolts) = unsafe {
             (
                 borrowed_slice(request.cells, request.cells_len, "voxel body cells")?,
                 borrowed_slice(request.brushes, request.brushes_len, "voxel body brushes")?,
@@ -486,6 +491,12 @@ impl RuntimeVoxelBodiesBridge {
                     request.impulses_len,
                     "voxel body impulses",
                 )?,
+                borrowed_slice(
+                    request.shatters,
+                    request.shatters_len,
+                    "voxel body shatters",
+                )?,
+                borrowed_slice(request.jolts, request.jolts_len, "voxel body jolts")?,
             )
         };
         let Some(id) = self.named(request.body.value)? else {
@@ -518,8 +529,25 @@ impl RuntimeVoxelBodiesBridge {
             .iter()
             .map(|row| Ok((cell(row.cell), value(row.material_slot, row.state)?)))
             .collect::<Result<Vec<_>, CsharpEngineServicesError>>()?;
+        let shatters = shatters
+            .iter()
+            .map(|row| {
+                Ok(VoxelShatter {
+                    slot: slot(row.material_slot)?,
+                    shard: f64::from(row.shard),
+                    reach: f64::from(row.reach),
+                })
+            })
+            .collect::<Result<Vec<_>, CsharpEngineServicesError>>()?;
         let started = Instant::now();
         let brushes: Vec<_> = brushes.iter().map(|row| brush(row, stands)).collect();
+        let jolts: Vec<_> = (jolts.iter())
+            .map(|row| VoxelJolt {
+                center: stands.to_local(world(row.point)),
+                strength: row.strength,
+                reach: f64::from(row.reach),
+            })
+            .collect();
         let edit = self.bodies.edit(
             id,
             &VoxelBodyBatch {
@@ -527,8 +555,8 @@ impl RuntimeVoxelBodiesBridge {
                 brushes: &brushes,
                 resistances: &resistances,
                 scorches: &scorches,
-                shatters: &[],
-                jolts: &[],
+                shatters: &shatters,
+                jolts: &jolts,
                 pieces: if request.split {
                     VoxelPieces::Split {
                         rubble_below: request.rubble_below,
@@ -539,6 +567,14 @@ impl RuntimeVoxelBodiesBridge {
             },
         );
         let deciding = started.elapsed();
+        // What comes off flies from the nearest of these.
+        let burst = Burst {
+            from: (brushes.iter().map(|brush| brush.center))
+                .chain(jolts.iter().map(|jolt| jolt.center))
+                .map(|center| stands.to_world(center))
+                .collect(),
+            speed: f64::from(request.burst),
+        };
         if let Some((edit, surface)) = edit.as_ref().zip(self.surfaces.get(&id).cloned()) {
             let pieces = edit
                 .children
@@ -557,12 +593,17 @@ impl RuntimeVoxelBodiesBridge {
             if let (Some(edit), Some(rows)) = (&edit, &mut rows) {
                 for (row, rubble) in rows.rubble.iter_mut().zip(&edit.rubble) {
                     let local = stands.to_local(rubble.center);
-                    row.velocity = narrow(dynamics.velocity_at(handle, local));
+                    let mut velocity = dynamics.velocity_at(handle, local);
+                    if let Some(more) = burst.at(rubble.center) {
+                        velocity = std::array::from_fn(|axis| velocity[axis] + more[axis]);
+                    }
+                    row.velocity = narrow(velocity);
                 }
                 let children =
                     dynamics.edit_voxel_body(handle, edit, &self.bodies, &self.surfaces)?;
                 for (row, handle) in rows.pieces.iter_mut().zip(children) {
                     row.dynamics_body.value = handle;
+                    dynamics.throw_voxel_body(handle, |center| burst.at(center))?;
                     reached.push((VoxelBodyId(row.body.value), handle));
                 }
                 self.bound.extend(reached.iter().copied());
@@ -655,6 +696,27 @@ impl RuntimeVoxelBodiesBridge {
         };
         self.result.hold(rows);
         result
+    }
+}
+
+/// How what comes off a body leaves it.
+struct Burst {
+    from: Vec<WorldPos>,
+    /// Metres per second.
+    speed: f64,
+}
+
+impl Burst {
+    /// The velocity something with its middle here gets of it.
+    fn at(&self, middle: WorldPos) -> Option<[f64; 3]> {
+        let away = |from: &WorldPos| [middle.x - from.x, middle.y - from.y, middle.z - from.z];
+        let length = |away: &[f64; 3]| away.iter().map(|part| part * part).sum::<f64>().sqrt();
+        let nearest = (self.from.iter())
+            .map(away)
+            .map(|away| (length(&away), away))
+            .min_by(|(one, _), (other, _)| one.total_cmp(other));
+        let (length, away) = nearest.filter(|&(length, _)| self.speed > 0.0 && length > 0.0)?;
+        Some(away.map(|part| part / length * self.speed))
     }
 }
 
@@ -807,6 +869,11 @@ fn wide(value: NativeVec3) -> [f64; 3] {
     [value.x, value.y, value.z].map(f64::from)
 }
 
+fn world(value: NativeVec3) -> WorldPos {
+    let [x, y, z] = wide(value);
+    WorldPos::new(x, y, z)
+}
+
 fn narrow([x, y, z]: [f64; 3]) -> NativeVec3 {
     NativeVec3 {
         x: x as f32,
@@ -896,6 +963,8 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelBodiesBridge) -> NativeVoxelBodiesApi
         take_dynamics_body,
         set_properties,
         edit,
+        listen_for_blows: blows::listen_for_blows,
+        read_blows: blows::read_blows,
         read,
         read_cells,
         read_surface,
@@ -904,6 +973,12 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelBodiesBridge) -> NativeVoxelBodiesApi
         update_presentation: presentation::update_presentation,
         show: presentation::show,
         read_presentation: presentation::read_presentation,
+        open_model: model::open_model,
+        destroy_model: model::destroy_model,
+        set_model_slots: model::set_model_slots,
+        read_model: model::read_model,
+        place: model::place,
+        restore: model::restore,
     }
 }
 

@@ -554,6 +554,15 @@ fn same_but_hits(one: Option<&AudioImpactSounds>, other: Option<&AudioImpactSoun
 
 /// The material slot of the cell of a voxel body a touch is on.
 fn body_slot(cells: &VoxelBody, pose: VoxelBodyPose, touch: &Touch) -> Option<u16> {
+    Some(touched_cell(cells, pose, touch)?.1.raw())
+}
+
+/// The cell of a voxel body a touch is on, and its material.
+pub(crate) fn touched_cell(
+    cells: &VoxelBody,
+    pose: VoxelBodyPose,
+    touch: &Touch,
+) -> Option<(core_space::LocalVoxelCoord, core_voxel::VoxelMaterialId)> {
     around(touch, cells.cell_size()).find_map(|at| {
         let local = pose.to_local(at).map(|at| (at / cells.cell_size()).floor());
         if local.iter().any(|at| *at < 0.0) {
@@ -561,7 +570,10 @@ fn body_slot(cells: &VoxelBody, pose: VoxelBodyPose, touch: &Touch) -> Option<u1
         }
         let [x, y, z] = local.map(|at| at as u32);
         let cell = core_space::LocalVoxelCoord::new(x, y, z);
-        cells.value(cell).material().map(|slot| slot.raw())
+        cells
+            .value(cell)
+            .material()
+            .map(|material| (cell, material))
     })
 }
 

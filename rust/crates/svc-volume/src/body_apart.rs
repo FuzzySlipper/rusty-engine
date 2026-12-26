@@ -8,7 +8,7 @@ use core_space::{ChunkDims, LocalVoxelCoord, VoxelCoord};
 use core_voxel::VoxelMaterialId;
 
 use crate::body::VoxelBody;
-use crate::body_cut::{Stamp, VoxelBodyBatch};
+use crate::body_cut::{Stamp, VoxelBodyBatch, VoxelPieces};
 use crate::body_pieces::Found;
 
 /// A brittle material: what is near a brush comes apart in shards.
@@ -75,6 +75,11 @@ impl GluedParts {
         self.parts.get(index).copied()
     }
 
+    /// The glue that gives way first.
+    pub fn weakest(&self) -> f32 {
+        self.glues.iter().copied().fold(f32::INFINITY, f32::min)
+    }
+
     fn glue(&self, one: u8, other: u8) -> f32 {
         self.glues[usize::from(one)].min(self.glues[usize::from(other)])
     }
@@ -113,6 +118,10 @@ impl<'a> Apart<'a> {
         };
         for shatter in batch.shatters {
             apart.shatter(shatter, stamps, taken);
+        }
+        // Cracks lose nothing: what would be rubble stays with a shard too.
+        if let (true, VoxelPieces::Split { rubble_below }) = (apart.sliver > 0, batch.pieces) {
+            apart.sliver = apart.sliver.max(rubble_below);
         }
         if !batch.jolts.is_empty() {
             apart.jolt(batch.jolts, taken);

@@ -110,6 +110,16 @@ fn a_vase_falls_into_shards_and_these_stay_whole() {
     for shard in ids {
         assert!(land(&mut bodies, shard, &again, BRITTLE).is_none());
     }
+    // What would be rubble is part of a shard.
+    let whole = bodies.insert(vase());
+    let batch = VoxelBodyBatch {
+        brushes: &blow,
+        shatters: BRITTLE,
+        pieces: VoxelPieces::Split { rubble_below: 25 },
+        ..Default::default()
+    };
+    let edit = bodies.edit(whole, &batch).expect("it breaks");
+    assert!(edit.rubble.is_empty() && edit.children.len() > 6);
     // Another vase has other shards.
     let other = bodies.insert(vase());
     land(&mut bodies, other, &blow, BRITTLE).expect("it breaks");

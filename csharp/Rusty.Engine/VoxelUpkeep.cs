@@ -37,6 +37,14 @@ public sealed record VoxelUpkeepRules
     public ReadOnlyMemory<VoxelBodyWeight> Weights { get; init; }
 
     /// <summary>
+    /// What knocks do to the bodies: a vase that falls comes apart in shards, a crate loses a corner, and what is glued comes
+    /// off where its glue gives way. <see cref="MatterTable.Knocks"/> has them. With none here no body breaks by itself. What is
+    /// only put down, leant on or walked into does not either, nor what <see cref="VoxelUpkeep.Spare"/> names. A material that is
+    /// not among them goes with what breaks beside it.
+    /// </summary>
+    public ReadOnlyMemory<KnockMatter> Knocks { get; init; }
+
+    /// <summary>
     /// The product's own say in what comes loose, for a beam that carries only so far or a wall that leans: given the edits
     /// since it was last asked, some of which may still be about to be made, the voxels of each piece that falls once they
     /// are, in any order. The rules above it that say what holds are left out then.
@@ -45,7 +53,11 @@ public sealed record VoxelUpkeepRules
 }
 
 /// <summary>A voxel body that moves by itself, and its body in the Dynamics world. Disposing the first takes away both.</summary>
-public sealed record LooseVoxelBody(VoxelBody Body, DynamicsBody Moving);
+public sealed record LooseVoxelBody(VoxelBody Body, DynamicsBody Moving)
+{
+    /// <summary>The body it came off, which may be gone; the default for one that came of the session or that the product made.</summary>
+    public VoxelBodyReference From { get; init; }
+}
 
 /// <summary>What <see cref="VoxelUpkeep"/> spent on each part of a change.</summary>
 /// <param name="Bodies">Burning and breaking the bodies there were.</param>
@@ -65,6 +77,9 @@ public sealed class VoxelUpkeepResult
 
     /// <summary>What the blast and the place's water broke, with how each piece leaves: for splinters and dust.</summary>
     public ReadOnlyMemory<BlastBreak> Broken { get; internal init; }
+
+    /// <summary>The knocks that broke bodies, or came near to: for dust and a cry.</summary>
+    public ReadOnlyMemory<VoxelBodyBlow> Knocked { get; internal init; }
 
     /// <summary>What of <see cref="Broken"/> gave way under the water, with no bang to hear it by: for <see cref="MatterTable.Crack(IImpactsService, ReadOnlyMemory{BlastBreak})"/>.</summary>
     public ReadOnlyMemory<BlastBreak> Pressed { get; internal init; }
@@ -128,6 +143,23 @@ public sealed class VoxelUpkeep : IDisposable
     private readonly List<VoxelBodyReference> _went = [];
     private readonly List<ReadOnlyMemory<VoxelAddress>> _falls = [], _crumbs = [];
     private readonly HashSet<VoxelAddress> _cut = [];
+    private readonly HashSet<VoxelBodyReference> _spared = [];
+    private VoxelUpkeepRules _rules = new();
+    private VoxelBodyResistance[] _resists = [];
+    private VoxelBodyShatter[] _shatters = [];
+
+    /// <summary>How deep the middle of a bite is, by its radius.</summary>
+    private const float BiteDepth = 0.3f;
+
+    /// <summary>
+    /// How far a joint feels a blow, by how far the blow breaks what it lands on: a table that falls on its foot feels it at the
+    /// top of the leg.
+    /// </summary>
+    private const float JoltReach = 40;
+
+    /// <summary>How much of a blow's speed what comes off leaves with. The rest of its fall the ground has taken already.</summary>
+    private const float Rebound = 0.25f;
+
     /// <summary>How many of the edits the session has.</summary>
     private int _applied;
 
@@ -151,7 +183,17 @@ public sealed class VoxelUpkeep : IDisposable
 
     public Fire? Fire { get; set; }
     public Blast? Blast { get; set; }
-    public VoxelUpkeepRules Rules { get; set; } = new();
+
+    public VoxelUpkeepRules Rules
+    {
+        get => _rules;
+        set
+        {
+            bool same = _rules.Knocks.Span.SequenceEqual(value.Knocks.Span);
+            _rules = value;
+            if (!same) Listen();
+        }
+    }
 
     /// <summary>The bodies it keeps: what fell, what came off, and what <see cref="Keep(VoxelBody, bool)"/> added.</summary>
     public IReadOnlyCollection<LooseVoxelBody> Bodies => _loose.Values;
@@ -170,11 +212,14 @@ public sealed class VoxelUpkeep : IDisposable
         ReadOnlyMemory<BlastBreak> blown = Blast is null ? default : _engine.Blast.ReadBreaks(Blast);
         ReadOnlyMemory<BlastBreak> pressed = Place is null ? default : _engine.PlaceWater.ReadBreaks(Place);
         ReadOnlyMemory<BlastBreak> broken = pressed.IsEmpty ? blown : blown.IsEmpty ? pressed : (BlastBreak[])[.. blown.Span, .. pressed.Span];
-        if (burnt.IsEmpty && broken.IsEmpty && _made.Count == 0 && _late.Count == 0) return VoxelUpkeepResult.Nothing;
+        // What the blast and the fire do to a body goes first: the knocks land on what is left of it.
+        ReadOnlyMemory<VoxelBodyBlow> knocked = _rules.Knocks.IsEmpty ? default : _engine.VoxelBodies.ReadBlows(_world).ToArray();
+        if (burnt.IsEmpty && broken.IsEmpty && knocked.IsEmpty && _made.Count == 0 && _late.Count == 0) return VoxelUpkeepResult.Nothing;
         Begin();
-        VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken, Pressed = pressed };
+        VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken, Pressed = pressed, Knocked = knocked };
         long began = Stopwatch.GetTimestamp();
-        broken.BreakBodies(_engine.VoxelBodies, burnt, Break, Rules.SmallestBody);
+        broken.BreakBodies(_engine.VoxelBodies, burnt, Break, Rules.SmallestBody, _shatters);
+        if (!knocked.IsEmpty) Knock(knocked);
         TimeSpan bodies = Lap(ref began);
         if (Place is not null)
         {
@@ -268,6 +313,13 @@ public sealed class VoxelUpkeep : IDisposable
         return _came.ToArray();
     }
 
+    /// <summary>Has no knock break a body, nor what comes off it: a chest that a quest needs. It burns and is blown up as before.</summary>
+    public void Spare(VoxelBodyReference body, bool spared = true)
+    {
+        if (spared) _spared.Add(body);
+        else _spared.Remove(body);
+    }
+
     public void Dispose()
     {
         foreach (LooseVoxelBody loose in _loose.Values) loose.Body.Dispose();
@@ -290,11 +342,87 @@ public sealed class VoxelUpkeep : IDisposable
             VoxelBody body = _engine.VoxelBodies.Take(piece.Body);
             DynamicsBody moving = piece.DynamicsBody.Value != 0 ? _engine.VoxelBodies.TakeDynamicsBody(piece.Body)
                 : Bind(body);
-            _came.Add(_loose[body] = new(body, moving));
+            _came.Add(_loose[body] = new(body, moving) { From = edited.Body });
+            if (_spared.Contains(edited.Body)) _spared.Add(body);
+            Parted?.Invoke(edited.Body, _loose[body]);
         }
+        if (edited.Changed) Altered?.Invoke(edited.Body, edited.After.Present);
         if (edited.After.Present) return;
         _went.Add(edited.Body);
+        _spared.Remove(edited.Body);
         if (_loose.Remove(edited.Body, out LooseVoxelBody? gone)) gone.Body.Dispose();
+    }
+
+    /// <summary>Told of each piece that comes off a body, and then of the body: whether anything is left of it.</summary>
+    internal event Action<VoxelBodyReference, LooseVoxelBody>? Parted;
+    internal event Action<VoxelBodyReference, bool>? Altered;
+
+    private void Listen()
+    {
+        ReadOnlySpan<KnockMatter> knocks = _rules.Knocks.Span;
+        List<VoxelBodyStand> stands = [];
+        List<VoxelBodyShatter> shatters = [];
+        _resists = new VoxelBodyResistance[knocks.Length];
+        for (int at = 0; at < knocks.Length; at++)
+        {
+            KnockMatter knock = knocks[at];
+            // What is brittle is not bitten into but cracks.
+            _resists[at] = new(knock.MaterialSlot, knock.Breaks && knock.Shard <= 0 ? knock.Stands : float.MaxValue);
+            if (!knock.Breaks) continue;
+            stands.Add(new(knock.MaterialSlot, knock.Stands));
+            if (knock.Shard > 0) shatters.Add(new(knock.MaterialSlot, knock.Shard, knock.Shard));
+        }
+        _shatters = shatters.ToArray();
+        _engine.VoxelBodies.ListenForBlows(new(_world, stands.ToArray()));
+    }
+
+    /// <summary>What the knocks since the last call broke, in one edit for each body.</summary>
+    private void Knock(ReadOnlyMemory<VoxelBodyBlow> knocked)
+    {
+        Dictionary<VoxelBodyReference, List<VoxelBodyBlow>> bodies = [];
+        foreach (VoxelBodyBlow blow in knocked.Span)
+        {
+            if (!_loose.ContainsKey(blow.Body) || _spared.Contains(blow.Body)) continue;
+            if (!bodies.TryGetValue(blow.Body, out List<VoxelBodyBlow>? blows)) bodies[blow.Body] = blows = [];
+            blows.Add(blow);
+        }
+        foreach ((VoxelBodyReference body, List<VoxelBodyBlow> blows) in bodies)
+        {
+            VoxelBodyBrush[] brushes = new VoxelBodyBrush[blows.Count];
+            VoxelBodyJolt[] jolts = new VoxelBodyJolt[blows.Count];
+            VoxelBodyShatter[] shatters = _shatters.ToArray();
+            for (int each = 0; each < shatters.Length; each++) shatters[each] = shatters[each] with { Reach = 0 };
+            float fastest = 0;
+            for (int at = 0; at < blows.Count; at++)
+            {
+                VoxelBodyBlow blow = blows[at];
+                KnockMatter struck = Knocks(blow.MaterialSlot);
+                float reach = struck.Reach(blow.Energy), bite = struck.Shard <= 0 && blow.Speed > struck.Stands ? reach : 0;
+                brushes[at] = VoxelBodyBrush.Sphere(blow.Point + blow.Direction * (bite * BiteDepth), bite, bite > 0 ? blow.Speed : -1);
+                jolts[at] = new(blow.Point, blow.Speed / blow.Stands, reach * JoltReach);
+                for (int each = 0; each < shatters.Length; each++)
+                {
+                    KnockMatter brittle = Knocks(shatters[each].MaterialSlot);
+                    float cracks = brittle.Reach(blow.Energy);
+                    if (blow.Speed > brittle.Stands && 2 * cracks > brittle.Shard)
+                        shatters[each] = shatters[each] with { Reach = MathF.Max(shatters[each].Reach, cracks - bite) };
+                }
+                fastest = MathF.Max(fastest, blow.Speed);
+            }
+            VoxelBodyEditResult edited = _engine.VoxelBodies.Edit(new VoxelBodyEditRequest(body, brushes) with
+            {
+                Resistances = _resists, Shatters = Array.FindAll(shatters, static shatter => shatter.Reach > 0), Jolts = jolts,
+                Burst = fastest * Rebound, RubbleBelow = Rules.SmallestBody,
+            });
+            if (edited.Before.Present) Break(edited);
+        }
+    }
+
+    private KnockMatter Knocks(uint slot)
+    {
+        foreach (KnockMatter knock in _rules.Knocks.Span)
+            if (knock.MaterialSlot == slot) return knock;
+        return default;
     }
 
     private DynamicsBody Bind(VoxelBody body) =>

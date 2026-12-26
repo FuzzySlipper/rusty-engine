@@ -362,6 +362,80 @@ pub struct NativeVoxelBodyCellEdit {
     pub state: u32,
 }
 
+/// A brittle material slot. What is left of it within `reach` metres of a brush
+/// comes apart in shards some `shard` metres wide, whether or not the brush
+/// cuts: no cell is lost by it, and each shard is a piece like others. A body
+/// cracks where it does: its shards do not crack anew.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVoxelBodyShatter {
+    pub material_slot: u32,
+    pub shard: f32,
+    pub reach: f32,
+}
+
+/// A blow at a point of the world that the glue of a body placed from a
+/// `VoxelBodyModel` has to stand. A part whose glue is weaker than what comes to
+/// its joint comes off whole. `strength` is what there is of it at its point; it
+/// weakens evenly to nothing `reach` metres away.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelBodyJolt {
+    pub point: NativeVec3,
+    pub strength: f32,
+    pub reach: f32,
+}
+
+/// How fast a blow the cells of a material slot stand, in metres per second.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVoxelBodyStand {
+    pub material_slot: u32,
+    pub speed: f32,
+}
+
+/// Says which blows of a Dynamics world `ReadBlows` tells, in place of what was
+/// said before; none tells no more. A body is struck by another or by the scene
+/// as fast as they met. What only lies on it, however heavy, is no blow, nor is
+/// what a body meets as it is put there or just after it broke off.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyBlowsRequest {
+    pub world: NativeDynamicsWorldHandle,
+    pub stands: *const NativeVoxelBodyStand,
+    pub stands_len: usize,
+}
+
+/// A blow to a voxel body harder than its material stands where it landed, or
+/// than its weakest glue does, which is a part of that. Two bodies that meet are
+/// each told of.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelBodyBlow {
+    pub body: NativeVoxelBodyReference,
+    /// The cell it landed on, and its material.
+    pub cell: NativeVoxelBodyCell,
+    pub material_slot: u32,
+    pub point: NativeVec3,
+    /// The way the body was pushed.
+    pub direction: NativeVec3,
+    /// How fast they met, in metres per second, 12 at most.
+    pub speed: f32,
+    /// The speed its material stands.
+    pub stands: f32,
+    /// Joules.
+    pub energy: f32,
+}
+
+/// The blows since they were last read. Borrowed until the next VoxelBodies
+/// call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyBlowsResult {
+    pub blows: *const NativeVoxelBodyBlow,
+    pub blows_len: usize,
+}
+
 /// Every hit that lands on a body at once, with the product's rules for them.
 ///
 /// The solid cells among `cells` become what the product says, whatever they
@@ -374,6 +448,11 @@ pub struct NativeVoxelBodyCellEdit {
 /// left its largest piece stays, and the others become bodies of their own, or
 /// rubble when they have fewer than `rubble_below` cells. Without `split` loose
 /// cells stay in the body until a batch that splits.
+///
+/// With `split`, brittle materials come apart in shards near the brushes
+/// (`shatters`), and parts at glue that does not stand the `jolts`. What comes
+/// off so leaves the brush or the jolt it is nearest to at `burst` metres per
+/// second, beside the velocity it had.
 ///
 /// The impulses push what is left, once the cut is made, of a body that is in a
 /// Dynamics world. Each goes to whichever of the body and its new pieces has a
@@ -393,6 +472,11 @@ pub struct NativeVoxelBodyEditRequest {
     pub impulses_len: usize,
     pub cells: *const NativeVoxelBodyCellEdit,
     pub cells_len: usize,
+    pub shatters: *const NativeVoxelBodyShatter,
+    pub shatters_len: usize,
+    pub jolts: *const NativeVoxelBodyJolt,
+    pub jolts_len: usize,
+    pub burst: f32,
     pub split: bool,
     pub rubble_below: u32,
 }
@@ -737,6 +821,19 @@ pub type NativeEditVoxelBody = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeListenForVoxelBodyBlows = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyBlowsRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeReadVoxelBodyBlows = unsafe extern "C" fn(
+    context: *mut c_void,
+    world: NativeDynamicsWorldHandle,
+    result: *mut NativeVoxelBodyBlowsResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadVoxelBody = unsafe extern "C" fn(
     context: *mut c_void,
     body: NativeVoxelBodyReference,
@@ -788,6 +885,10 @@ pub struct NativeVoxelBodiesApi {
     pub take_dynamics_body: NativeTakeVoxelDynamicsBody,
     pub set_properties: NativeSetVoxelBodyProperties,
     pub edit: NativeEditVoxelBody,
+    /// Has the blows that may break bodies told, for a product that breaks what
+    /// falls or is run into.
+    pub listen_for_blows: NativeListenForVoxelBodyBlows,
+    pub read_blows: NativeReadVoxelBodyBlows,
     pub read: NativeReadVoxelBody,
     pub read_cells: NativeReadVoxelBodyCells,
     /// What `read` and `read_cells` leave out of a piece of a smooth scene. With
@@ -799,4 +900,10 @@ pub struct NativeVoxelBodiesApi {
     pub update_presentation: NativeUpdateVoxelBodyPresentation,
     pub show: NativeShowVoxelBody,
     pub read_presentation: NativeReadVoxelBodyPresentation,
+    pub open_model: NativeOpenVoxelBodyModel,
+    pub destroy_model: NativeDestroyVoxelBodyModel,
+    pub set_model_slots: NativeSetVoxelBodyModelSlots,
+    pub read_model: NativeReadVoxelBodyModel,
+    pub place: NativePlaceVoxelBody,
+    pub restore: NativeRestoreVoxelBody,
 }
