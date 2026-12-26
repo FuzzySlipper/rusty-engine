@@ -99,10 +99,11 @@ step_on_pair() {
 # test host), and each failed
 # test with its whole error message (up to 12 lines, joined with " | "), so
 # the same test failing with other values is a different line. They tell a
-# repeat from a new failure and a pair's failures from Tales' own.
+# repeat from a new failure and a pair's failures from Tales' own. A test's
+# temporary folder has a new random name each run, so that name is left out.
 failure_lines() {
     [[ -f $1 ]] || return 0
-    sed -E "s|$checkout/||g" "$1" | awk '
+    sed -E "s|$checkout/||g; s/[0-9a-f]{8}(-?[0-9a-f]{4}){3}-?[0-9a-f]{12}/<random>/g" "$1" | awk '
         function flush() { if (name != "") print name (text != "" ? ": " text : ""); name = ""; text = ""; lines = 0; message = 0 }
         /Test Run Aborted|test run was aborted|Test host process crashed/ { flush(); print; next }
         /^ +Failed [A-Za-z_]/ { flush(); sub(/ \[[0-9.]+ m?s\]$/, ""); name = $0; next }
