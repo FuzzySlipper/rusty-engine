@@ -82,7 +82,7 @@ mod tests {
             files: vec![source.clone()],
             out: Some(out.clone()),
         };
-        let mut with = |first: &str, options: &CubeObjectsOptions| {
+        let with = |first: &str, options: &CubeObjectsOptions| {
             let file = format!("[{}, {}]", model("plank", first), model("peg", "w.."));
             fs::write(&source, file).expect("the models");
             pack_all(options).expect("a report")

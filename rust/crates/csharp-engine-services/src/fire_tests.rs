@@ -1142,7 +1142,7 @@ fn burns_through(finer: u32) {
     }
     let cells = finer.pow(3) as usize;
     let charred = world.count(NativeFireEvent::Charred);
-    assert!(charred > 0 && charred % cells == 0, "{charred}");
+    assert!(charred > 0 && charred.is_multiple_of(cells), "{charred}");
     assert!((world.changes.iter()).all(|change| match change.event {
         NativeFireEvent::Charred | NativeFireEvent::Burnt => change.size == edge as f32,
         _ => (change.size - 0.125).abs() < 1e-6,
