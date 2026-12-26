@@ -35,6 +35,7 @@ pub(crate) fn own(rays: bool) -> Vec<(Entry, Features)> {
         Entry::Precipitation,
         Entry::Compose,
         Entry::Particles,
+        Entry::Debris,
     ]));
     // One as its scene first has something for it, on the thread that draws.
     own.extend(plain(&[

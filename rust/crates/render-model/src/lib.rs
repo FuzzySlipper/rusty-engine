@@ -18,7 +18,7 @@ mod mesh_partition;
 mod mesh_resource;
 mod ocean;
 mod overlay;
-mod packed;
+pub mod packed;
 mod parts_rig;
 mod playback;
 mod pose;

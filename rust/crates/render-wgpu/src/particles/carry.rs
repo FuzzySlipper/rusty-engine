@@ -14,6 +14,7 @@ use super::{
     hold, let_go, same_row, Cohort, Cohorts, Emitter, EmitterKey, Look, Most, Particles, Segment,
     BLOCK, MAX_BLOCKS, SOFTWARE_BLOCKS,
 };
+use crate::debris::LivingDebris;
 use crate::Gpu;
 
 /// The words of a particle on the card, and where among them stand its age,
@@ -32,10 +33,12 @@ const PLACES: [usize; 3] = [0, 8, 12];
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LivingParticles {
     emitters: Vec<LivingEmitter>,
+    #[serde(default, skip_serializing_if = "LivingDebris::is_empty")]
+    pub(crate) debris: LivingDebris,
     /// Each living particle, segment by segment, as the card holds it but
     /// that its owner is its place in the segment and its row the number of
-    /// its description in the emitter. Not in the serialized form: a
-    /// snapshot keeps them beside it.
+    /// its description in the emitter; then the debris's own. Not in the
+    /// serialized form: a snapshot keeps them beside it.
     #[serde(skip)]
     pub particles: Vec<u32>,
 }
@@ -83,7 +86,14 @@ struct LivingCohort {
 
 impl LivingParticles {
     pub fn is_empty(&self) -> bool {
-        self.emitters.is_empty()
+        self.emitters.is_empty() && self.debris.is_empty()
+    }
+
+    /// The words of `particles` that are the debris's.
+    pub(crate) fn debris_words(&self) -> &[u32] {
+        let segments = self.emitters.iter().flat_map(|emitter| &emitter.segments);
+        let living: usize = segments.map(|segment| segment.living as usize).sum();
+        self.particles.get(living * WORDS..).unwrap_or_default()
     }
 }
 
@@ -170,6 +180,7 @@ impl Particles {
             .collect();
         LivingParticles {
             emitters,
+            debris: LivingDebris::default(),
             particles,
         }
     }

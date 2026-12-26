@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{AudioProjectionOp, BillboardProjectionOp, ParticleProjectionOp, VideoProjectionOp};
+use crate::{
+    AudioProjectionOp, BillboardProjectionOp, DebrisProjectionOp, ParticleProjectionOp,
+    VideoProjectionOp,
+};
 
 pub const PRESENTATION_FRAME_SCHEMA_VERSION: u32 = 1;
 
@@ -29,6 +32,10 @@ pub enum PresentationOp {
         meta: PresentationOpMeta,
         op: BillboardProjectionOp,
     },
+    Debris {
+        meta: PresentationOpMeta,
+        op: DebrisProjectionOp,
+    },
     Particle {
         meta: PresentationOpMeta,
         op: ParticleProjectionOp,
@@ -44,6 +51,7 @@ impl PresentationOp {
         match self {
             Self::Audio { meta, .. }
             | Self::Billboard { meta, .. }
+            | Self::Debris { meta, .. }
             | Self::Particle { meta, .. }
             | Self::Video { meta, .. } => *meta,
         }
@@ -78,8 +86,8 @@ impl PresentationFrameDiff {
         }
     }
 
-    /// Transient audio events from the current operation may accompany its
-    /// full baseline once. They are never copied into retained recovery state.
+    /// Transient events from the current operation, and all of its debris, may
+    /// accompany its full baseline once. They are never copied into retained recovery state.
     pub fn transient_events(&self) -> Self {
         let mut ops = Vec::new();
         for op in &self.ops {
@@ -109,6 +117,12 @@ impl PresentationFrameDiff {
                     ..
                 } => {
                     ops.push(PresentationOp::Particle {
+                        meta,
+                        op: op.clone(),
+                    });
+                }
+                PresentationOp::Debris { op, .. } => {
+                    ops.push(PresentationOp::Debris {
                         meta,
                         op: op.clone(),
                     });

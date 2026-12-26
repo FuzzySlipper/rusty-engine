@@ -2483,8 +2483,8 @@ impl Renderer {
             .collect();
     }
 
-    /// Apply the renderer ops of one presentation delta: particles, labels
-    /// and video. `entities` resolves entity-attached
+    /// Apply the renderer ops of one presentation delta: particles, debris,
+    /// labels and video. `entities` resolves entity-attached
     /// anchors (the runtime passes `PresentationWorld::entity_world_position`).
     /// Billboard labels are drawn by the primary views; telemetry overlays
     /// (DOM UI) and audio are not renderer ops. Video playbacks end in facts
@@ -2549,6 +2549,9 @@ impl Renderer {
                         Err(detail) => Some(("particle", detail)),
                     }
                 }
+                PresentationOp::Debris { op, .. } => {
+                    self.apply_debris(op).err().map(|detail| ("debris", detail))
+                }
                 PresentationOp::Billboard { op, .. } => self
                     .labels
                     .apply(op, resources, entities)
@@ -2580,6 +2583,10 @@ impl Renderer {
         entities: EntityPositions<'_>,
     ) -> Vec<ApplyIssue> {
         self.labels.refresh_anchors(entities);
+        if seconds > 0.0 && !self.debris.is_empty() {
+            self.scene_generation += 1;
+            self.debris.advance(seconds);
+        }
         if self.particles.is_empty() || seconds <= 0.0 {
             return Vec::new();
         }
@@ -2649,6 +2656,8 @@ impl Renderer {
         if living.is_empty() || self.ready_particles().is_err() {
             return;
         }
+        let mut living = living;
+        self.adopt_debris(std::mem::take(&mut living.debris), living.debris_words());
         let mut particles = std::mem::take(&mut self.particles);
         particles.adopt(living, &mut |visual| {
             self.particle_texture(visual, resources).ok()

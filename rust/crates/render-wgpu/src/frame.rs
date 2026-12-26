@@ -243,12 +243,12 @@ impl AddAssign<ViewStats> for FrameStats {
 
 /// What a run of batches encoded.
 #[derive(Clone, Copy, Default)]
-struct Encoded {
+pub(crate) struct Encoded {
     /// Batches drawn.
-    draws: u32,
+    pub draws: u32,
     /// The calls that drew them: a multi-draw is one.
-    draw_calls: u32,
-    pipeline_binds: u32,
+    pub draw_calls: u32,
+    pub pipeline_binds: u32,
 }
 
 impl AddAssign for Encoded {
@@ -799,8 +799,11 @@ impl Renderer {
         if let Some(card) = &mut self.particles.card {
             card.begin_frame(&self.gpu);
         }
+        if let Some(card) = &mut self.debris.card {
+            card.begin_frame(&self.gpu);
+        }
         let shift = std::mem::take(&mut self.particles.unseen_shift);
-        if !self.particles.is_empty() {
+        if !self.particles.is_empty() || !self.debris.is_empty() {
             let environment = &self.tables.environment;
             // As the last frame drew them.
             let mut shadows = self.shadows.surfaces();
@@ -878,6 +881,7 @@ impl Renderer {
         // After the pages, since a row says where its page is: marks are told
         // to it where it is now.
         let uploaded = self.upload_parts();
+        self.flush_debris();
         let regrouped = std::mem::take(&mut self.tables.parts.regrouped);
         let relisted = std::mem::take(&mut self.tables.parts.relisted);
         let moved = std::mem::take(&mut self.tables.parts.moved);
@@ -2010,25 +2014,7 @@ impl Renderer {
             self.frame_bind_group,
             self.marks_bind_group,
             self.ground_fog_bind_group,
-        ] = frame_bind_groups(
-            &self.gpu.device,
-            &self.layouts,
-            FrameBindings {
-                frame: &self.frame_buffer,
-                parts: &self.parts_buffer,
-                lights: &self.lights_buffer,
-                instances: &self.instances_buffer,
-                shadows: &self.shadows,
-                sky_light: &self.sky_light,
-                clusters: &self.light_clusters.clusters,
-                probes: &self.probes,
-                cloud_regions: &self.cloud_regions_buffer,
-                copies: self.scatter_copies.buffer(),
-                temporal: &self.temporal,
-                texels: [&self.terrain_pages.runs, &self.ground_marks.runs],
-                fog: self.volumetric_fog.frame_view(),
-            },
-        );
+        ] = frame_bind_groups(&self.gpu.device, &self.layouts, self.frame_bindings());
         self.caster_bind_group = caster_bind_group(
             &self.gpu.device,
             &self.layouts.casters,
@@ -2040,6 +2026,26 @@ impl Renderer {
             [&self.terrain_pages.runs, &self.ground_marks.runs],
         );
         self.bind_cast_copies();
+        self.bind_debris();
+    }
+
+    pub(crate) fn frame_bindings(&self) -> FrameBindings<'_> {
+        FrameBindings {
+            frame: &self.frame_buffer,
+            parts: &self.parts_buffer,
+            previous: self.temporal.previous_models(),
+            lights: &self.lights_buffer,
+            instances: &self.instances_buffer,
+            shadows: &self.shadows,
+            sky_light: &self.sky_light,
+            clusters: &self.light_clusters.clusters,
+            probes: &self.probes,
+            cloud_regions: &self.cloud_regions_buffer,
+            copies: self.scatter_copies.buffer(),
+            temporal: &self.temporal,
+            texels: [&self.terrain_pages.runs, &self.ground_marks.runs],
+            fog: self.volumetric_fog.frame_view(),
+        }
     }
 
     /// What the shadow maps draw the selected scatter copies with: the
@@ -4398,6 +4404,8 @@ pub(crate) fn frame_uniform_buffer(device: &wgpu::Device) -> wgpu::Buffer {
 pub(crate) struct FrameBindings<'a> {
     pub frame: &'a wgpu::Buffer,
     pub parts: &'a wgpu::Buffer,
+    /// Where the parts stood in the frame before.
+    pub previous: &'a wgpu::Buffer,
     pub lights: &'a wgpu::Buffer,
     pub instances: &'a wgpu::Buffer,
     pub shadows: &'a ShadowMaps,
@@ -4489,7 +4497,7 @@ pub(crate) fn frame_bind_groups(
         },
         wgpu::BindGroupEntry {
             binding: 16,
-            resource: bindings.temporal.previous_models().as_entire_binding(),
+            resource: bindings.previous.as_entire_binding(),
         },
     ];
     let mut entries: Vec<_> = (entries.into_iter())

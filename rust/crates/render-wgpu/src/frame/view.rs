@@ -83,6 +83,8 @@ struct ViewPlan<'a> {
     water_color: bool,
     /// Whether something else that blends reflects the opaque scene.
     panes: bool,
+    /// Debris flies in it (`debris/`).
+    debris: bool,
     /// The scene has a sea (`ocean.rs`).
     ocean: bool,
     /// The view's eye is in the sea, whose light and haze stand in for the
@@ -149,6 +151,7 @@ impl ViewPlan<'_> {
     /// ones, which then take a pass each.
     fn split(&self) -> bool {
         self.water
+            || self.debris
             || self.ocean
             || self.rays.gi
             || !self.blended.runs.is_empty()
@@ -161,7 +164,10 @@ impl ViewPlan<'_> {
     /// The world's own pass of what blends has something to draw
     /// (`draw_over`).
     fn draws_over(&self) -> bool {
-        !self.blended.order.is_empty() || self.effects.hard() || self.overlay_lines > 0
+        !self.blended.order.is_empty()
+            || self.effects.hard()
+            || self.overlay_lines > 0
+            || self.debris
     }
 
     /// A stage reads the camera's row of the shadow matrices: the depth-only
@@ -415,20 +421,8 @@ impl Renderer {
 
         // The view's pass, and what draws over it.
         let parts = self.encode_parts(&mut encoder, view, &plan, hdr);
-        if plan.world && !self.reading && self.particles.meets_world() {
-            let waters = self.waters_seen(view.layer, &plan);
-            if let Some(card) = &mut self.particles.card {
-                let area = view.viewport;
-                let seen = crate::particles::SeenView {
-                    view_proj: view.camera.view_proj,
-                    depth: view.target.depth,
-                    samples: view.target.samples,
-                    first: [area.x, area.y],
-                    size: [area.width, area.height],
-                    waters,
-                };
-                card.encode_seen(&self.gpu, &mut encoder, seen);
-            }
+        if !plan.debris && self.particles.meets_world() {
+            self.keep_seen(&mut encoder, view, &plan);
         }
         let powder = self.encode_powder(&mut encoder, view, &plan, hdr);
         self.encode_soft_effects(&mut encoder, view, &plan, hdr, powder);
@@ -490,6 +484,77 @@ impl Renderer {
             pipelines_created: plan.pipelines_created + shadows.pipelines_created,
             overlay_lines,
         }
+    }
+
+    /// Keep the view's depth as it is now, for particles and debris to meet
+    /// the scene by.
+    fn keep_seen(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+    ) {
+        if !plan.world || self.reading {
+            return;
+        }
+        let waters = self.waters_seen(view.layer, plan);
+        if let Some(card) = &mut self.particles.card {
+            let area = view.viewport;
+            let seen = crate::particles::SeenView {
+                view_proj: view.camera.view_proj,
+                depth: view.target.depth,
+                samples: view.target.samples,
+                first: [area.x, area.y],
+                size: [area.width, area.height],
+                waters,
+            };
+            card.encode_seen(&self.gpu, encoder, seen);
+        }
+    }
+
+    /// The debris that does not blend, over the opaque scene, whose depth is
+    /// kept without it.
+    fn encode_debris(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &ViewPass<'_>,
+        plan: &ViewPlan<'_>,
+        hdr: &HdrViews,
+    ) -> Encoded {
+        if !plan.debris {
+            return Encoded::default();
+        }
+        self.keep_seen(encoder, view, plan);
+        let Some(card) = &self.debris.card else {
+            return Encoded::default();
+        };
+        let timer = card.draw_timer.as_ref();
+        let mut pass = later_pass(
+            encoder,
+            "render-wgpu debris",
+            view,
+            plan,
+            hdr,
+            Some(view.target.depth),
+            timer.and_then(crate::timing::PassTimer::render_writes),
+        );
+        let occlusion = &self.ambient_occlusion;
+        self.bind_parts(
+            &mut pass,
+            plan,
+            occlusion.apply_bind_group(plan.occlusion.as_ref()),
+        );
+        pass.set_bind_group(0, &card.frame, &[]);
+        let pipelines = &self.pipelines[plan.pipelines];
+        let drawn = self.draw_debris(&mut pass, false, |pass, features| {
+            pipelines.found(pass, features)
+        });
+        drop(pass);
+        let card = self.debris.card.as_mut().expect("it was there");
+        if let Some(timer) = &mut card.draw_timer {
+            timer.resolve(encoder);
+        }
+        drawn
     }
 
     /// The water the view shows, for particles to float on.
@@ -1024,6 +1089,7 @@ impl Renderer {
             // reflects in what blends.
             water_color: water && (reads_scene || hdr_format.screen_reflections),
             panes,
+            debris: world && !reference && !self.debris.is_empty(),
             ocean,
             wet,
             submerged,
@@ -1641,6 +1707,13 @@ impl Renderer {
         }
         self.draw_depth(pass, &plan.prepass, pipeline);
         self.draw_ground_patches(pass, |pass, features| Some(pipeline(pass, features)));
+        if let Some(card) = self.debris.card.as_ref().filter(|_| plan.debris) {
+            pass.set_bind_group(0, &card.caster, &[]);
+            self.draw_debris(pass, false, |pass, features| {
+                self.layouts.prepass.found(pass, features, samples)
+            });
+            pass.set_bind_group(0, &self.caster_bind_group, &[]);
+        }
         if plan.selected {
             self.draw_selected(pass, None, layer, |pass, features| {
                 Some(pipeline(pass, features))
@@ -1845,6 +1918,7 @@ impl Renderer {
                 let mut pass = self.begin_opaque(encoder, view, plan, hdr);
                 drawn = self.draw_opaque(&mut pass, view, plan);
             }
+            drawn.encoded += self.encode_debris(encoder, view, plan, hdr);
             self.encode_volumetric_fog(encoder, view, plan);
             drawn += self.encode_reflecting(encoder, view, plan, hdr);
             self.encode_ray_light(encoder, plan, hdr);
@@ -2474,6 +2548,12 @@ impl Renderer {
                 self.bind_scene_of(pass, plan, &faces, panes.as_ref(), features);
             },
         );
+        if let Some(card) = self.debris.card.as_ref().filter(|_| plan.debris) {
+            pass.set_bind_group(0, &card.frame, &[]);
+            encoded +=
+                self.draw_debris(pass, true, |pass, features| pipelines.found(pass, features));
+            pass.set_bind_group(0, &self.frame_bind_group, &[]);
+        }
         self.effects.draw_particles(
             pass,
             plan.over_format,
@@ -3251,6 +3331,9 @@ impl Renderer {
         self.effects.grid_submitted();
         self.splats.submitted();
         if let Some(card) = &mut self.particles.card {
+            card.submitted();
+        }
+        if let Some(card) = self.debris.card.as_mut().filter(|_| plan.debris) {
             card.submitted();
         }
         if plan.fog {

@@ -95,6 +95,21 @@ impl CubeFace {
     }
 }
 
+/// The faces of the grid's first cell, turned by so many quarters, in
+/// [`Direction6::ALL`]'s order and lit whole.
+pub fn cell_faces(turns: u8) -> [PackedFace; 6] {
+    Direction6::ALL.map(|direction| {
+        CubeFace {
+            cell: [0; 3],
+            sides: [1; 2],
+            direction,
+            turns,
+            levels: [3; 4],
+        }
+        .pack()
+    })
+}
+
 /// The two axes in a face's plane, ordered so that u × v points along the
 /// positive axis across it.
 pub const fn in_plane_axes(direction: Direction6) -> (usize, usize) {

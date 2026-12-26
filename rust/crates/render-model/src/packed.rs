@@ -16,7 +16,7 @@ use serde::de::{Deserialize, Deserializer, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
 
 /// A value of a fixed number of little-endian bytes.
-pub(crate) trait Packed: Sized {
+pub trait Packed: Sized {
     const SIZE: usize;
     fn put(&self, bytes: &mut Vec<u8>);
     /// From `SIZE` bytes.
@@ -40,8 +40,8 @@ macro_rules! packed_number {
 }
 packed_number!(f32, u32, u16, u8);
 
-impl Packed for [u32; 2] {
-    const SIZE: usize = 2 * u32::SIZE;
+impl<const COUNT: usize> Packed for [u32; COUNT] {
+    const SIZE: usize = COUNT * u32::SIZE;
     fn put(&self, bytes: &mut Vec<u8>) {
         self.iter().for_each(|value| value.put(bytes));
     }
@@ -60,7 +60,7 @@ impl Packed for [f32; 4] {
     }
 }
 
-pub(crate) fn serialize<T: Packed + Serialize, S: Serializer>(
+pub fn serialize<T: Packed + Serialize, S: Serializer>(
     values: &[T],
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
@@ -118,7 +118,7 @@ pub(crate) mod faces {
     }
 }
 
-pub(crate) fn deserialize<'de, T, D>(deserializer: D) -> Result<Vec<T>, D::Error>
+pub fn deserialize<'de, T, D>(deserializer: D) -> Result<Vec<T>, D::Error>
 where
     T: Packed + Deserialize<'de>,
     D: Deserializer<'de>,

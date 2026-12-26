@@ -31,7 +31,7 @@ pub(crate) const ROW_BYTES: u64 = 96;
 pub(crate) const DRAW_BYTES: u64 = 20;
 /// A uniform's slot, and the slots of a list's sort: the compaction's, then
 /// its passes'.
-const SLOT: u64 = 256;
+pub(crate) const SLOT: u64 = 256;
 const SORT_SLOTS: u64 = 5;
 /// The digits of a key: two of how near, then two of its bucket.
 const NEARNESS: [u32; 2] = [0, 8];
@@ -257,11 +257,13 @@ pub(crate) struct Pipelines {
     scan_sums: wgpu::ComputePipeline,
     scan_add: wgpu::ComputePipeline,
     sort_scatter: wgpu::ComputePipeline,
+    debris: crate::debris::Kernel,
 }
 
-const STORAGE: wgpu::BufferUsages = wgpu::BufferUsages::STORAGE.union(wgpu::BufferUsages::COPY_DST);
+pub(crate) const STORAGE: wgpu::BufferUsages =
+    wgpu::BufferUsages::STORAGE.union(wgpu::BufferUsages::COPY_DST);
 
-fn buffer(
+pub(crate) fn buffer(
     device: &wgpu::Device,
     label: &str,
     bytes: u64,
@@ -273,6 +275,30 @@ fn buffer(
         usage,
         mapped_at_creation: false,
     })
+}
+
+/// What `buffer` holds now, waiting for it; none on a device that refuses
+/// reading back.
+pub(crate) fn read_words(gpu: &Gpu, held: &wgpu::Buffer) -> Option<Vec<u32>> {
+    if gpu.readback_refusal().is_some() {
+        return None;
+    }
+    let device = &gpu.device;
+    let copy = buffer(
+        device,
+        "render-wgpu particles read",
+        held.size(),
+        wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+    );
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.copy_buffer_to_buffer(held, 0, &copy, 0, copy.size());
+    gpu.queue.submit([encoder.finish()]);
+    copy.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    if !gpu.wait() {
+        return None;
+    }
+    let view = copy.slice(..).get_mapped_range().ok()?;
+    Some(bytemuck::pod_collect_to_vec(&view))
 }
 
 /// Makes `held` hold `bytes`, by doubling, if it does not. Whether it made
@@ -289,14 +315,18 @@ fn hold(gpu: &Gpu, held: &mut wgpu::Buffer, label: &str, bytes: u64) -> Result<b
     Ok(true)
 }
 
-fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
+pub(crate) fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry {
         binding,
         resource: buffer.as_entire_binding(),
     }
 }
 
-fn slot_entry(binding: u32, buffer: &wgpu::Buffer, bytes: u64) -> wgpu::BindGroupEntry<'_> {
+pub(crate) fn slot_entry(
+    binding: u32,
+    buffer: &wgpu::Buffer,
+    bytes: u64,
+) -> wgpu::BindGroupEntry<'_> {
     wgpu::BindGroupEntry {
         binding,
         resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
@@ -395,28 +425,50 @@ impl Card {
         })
     }
 
-    /// The pool's words as the card holds them now, waiting for them; none
-    /// on a device that refuses reading back.
+    /// The pool's words as the card holds them now.
     pub fn read_pool(&self, gpu: &Gpu) -> Option<Vec<u32>> {
-        if gpu.readback_refusal().is_some() {
-            return None;
-        }
-        let device = &gpu.device;
-        let copy = buffer(
-            device,
-            "render-wgpu particles read",
-            self.pool.size(),
-            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+        read_words(gpu, &self.pool)
+    }
+
+    /// Tell the kernels what the scene drew, where the view and `air`'s shadow
+    /// maps have it: before a step that reads [`Self::surroundings`].
+    pub fn write_surfaces(&self, gpu: &Gpu, air: &Air) {
+        let views: Vec<Surface> = (self.seen.surface.into_iter())
+            .chain(air.shadows.iter().copied())
+            .take(SURFACES)
+            .collect();
+        let Waters { sheets, sea } = &self.seen.waters;
+        let sheets = &sheets[..sheets.len().min(SHEETS)];
+        let [low, high] = sea.unwrap_or_default();
+        let counts = [views.len(), sheets.len()].map(|count| f32::from_bits(count as u32));
+        let mut words = vec![counts[0], counts[1], 0.0, 0.0, low, high, 0.0, 0.0];
+        words.extend(views.iter().flat_map(Surface::uniform));
+        words.resize((32 + SURFACES * SURFACE_BYTES as usize) / 4, 0.0);
+        words.extend(
+            sheets
+                .iter()
+                .flat_map(|Aabb { min, max }| [min.x, min.z, max.x, max.z, max.y, 0.0, 0.0, 0.0]),
         );
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.pool, 0, &copy, 0, copy.size());
-        gpu.queue.submit([encoder.finish()]);
-        copy.slice(..).map_async(wgpu::MapMode::Read, |_| {});
-        if !gpu.wait() {
-            return None;
-        }
-        let view = copy.slice(..).get_mapped_range().ok()?;
-        Some(bytemuck::pod_collect_to_vec(&view))
+        gpu.queue
+            .write_buffer(&self.surfaces, 0, bytemuck::cast_slice(&words));
+    }
+
+    /// The bindings of `rusty::surroundings`.
+    pub fn surroundings<'a>(&'a self, air: &'a Air) -> [wgpu::BindGroupEntry<'a>; 3] {
+        let texture = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        [
+            entry(18, &self.surfaces),
+            texture(19, &self.seen.texture),
+            texture(20, air.pages.as_ref().unwrap_or(&self.no_pages)),
+        ]
+    }
+
+    /// What debris is moved with.
+    pub fn debris(&self) -> &crate::debris::Kernel {
+        &self.pipelines.debris
     }
 
     /// The rows and the draws of a view's list, or of its submerged layer's.
@@ -632,48 +684,20 @@ impl Particles {
             let air = self.air.uniform();
             gpu.queue
                 .write_buffer(&card.air, 0, bytemuck::cast_slice(&air));
-            let views: Vec<Surface> = (card.seen.surface.into_iter())
-                .chain(self.air.shadows.iter().copied())
-                .take(SURFACES)
-                .collect();
-            let Waters { sheets, sea } = &card.seen.waters;
-            let sheets = &sheets[..sheets.len().min(SHEETS)];
-            let [low, high] = sea.unwrap_or_default();
-            let counts = [views.len(), sheets.len()].map(|count| f32::from_bits(count as u32));
-            let mut words = vec![counts[0], counts[1], 0.0, 0.0, low, high, 0.0, 0.0];
-            words.extend(views.iter().flat_map(Surface::uniform));
-            words.resize((32 + SURFACES * SURFACE_BYTES as usize) / 4, 0.0);
-            words.extend(
-                sheets.iter().flat_map(|Aabb { min, max }| {
-                    [min.x, min.z, max.x, max.z, max.y, 0.0, 0.0, 0.0]
-                }),
-            );
-            gpu.queue
-                .write_buffer(&card.surfaces, 0, bytemuck::cast_slice(&words));
-            let group = {
-                device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("render-wgpu particle step"),
-                    layout: &card.pipelines.step_layout,
-                    entries: &[
-                        slot_entry(0, &card.steps, STEP_BYTES),
-                        entry(1, &card.pool),
-                        entry(2, &card.tables),
-                        entry(3, &card.rows),
-                        entry(17, &card.air),
-                        entry(18, &card.surfaces),
-                        wgpu::BindGroupEntry {
-                            binding: 19,
-                            resource: wgpu::BindingResource::TextureView(&card.seen.texture),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 20,
-                            resource: wgpu::BindingResource::TextureView(
-                                self.air.pages.as_ref().unwrap_or(&card.no_pages),
-                            ),
-                        },
-                    ],
-                })
-            };
+            card.write_surfaces(gpu, &self.air);
+            let mut entries = vec![
+                slot_entry(0, &card.steps, STEP_BYTES),
+                entry(1, &card.pool),
+                entry(2, &card.tables),
+                entry(3, &card.rows),
+                entry(17, &card.air),
+            ];
+            entries.extend(card.surroundings(&self.air));
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("render-wgpu particle step"),
+                layout: &card.pipelines.step_layout,
+                entries: &entries,
+            });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("render-wgpu particle steps"),
                 timestamp_writes: card.step_timer.as_ref().and_then(PassTimer::compute_writes),
@@ -887,7 +911,7 @@ impl List {
 /// A kernel's bindings: a uniform, one with an offset per dispatch, a buffer
 /// it reads and one it writes.
 #[derive(Clone, Copy)]
-enum Binding {
+pub(crate) enum Binding {
     Uniform,
     Slots,
     Read,
@@ -899,7 +923,11 @@ enum Binding {
     WriteFloats,
 }
 
-fn layout(device: &wgpu::Device, label: &str, entries: &[(u32, Binding)]) -> wgpu::BindGroupLayout {
+pub(crate) fn layout(
+    device: &wgpu::Device,
+    label: &str,
+    entries: &[(u32, Binding)],
+) -> wgpu::BindGroupLayout {
     let entries: Vec<_> = (entries.iter())
         .map(|&(binding, kind)| wgpu::BindGroupLayoutEntry {
             binding,
@@ -942,6 +970,16 @@ fn layout(device: &wgpu::Device, label: &str, entries: &[(u32, Binding)]) -> wgp
     })
 }
 
+/// What a kernel binds of `rusty::surroundings` ([`Card::surroundings`]).
+pub(crate) const SURROUNDINGS: [(u32, Binding); 3] = [
+    (18, Binding::Uniform),
+    (19, Binding::Floats),
+    (
+        20,
+        Binding::Depths(wgpu::TextureViewDimension::D2Array, false),
+    ),
+];
+
 /// What particles are simulated with, being made on a thread of its own from
 /// [`Coming::start`] on, so that a game's first burst doesn't wait for it.
 pub(crate) struct Coming(Option<std::thread::JoinHandle<Pipelines>>);
@@ -978,21 +1016,14 @@ impl Pipelines {
             |entry| crate::pipelines::standard(shaders.module(device, entry, Default::default()));
         // A list is sorted as the splats' are.
         let (shader, sorting) = (&module(Entry::Particles), &module(Entry::Splats));
-        use wgpu::TextureViewDimension::{D2Array, D2};
-        use Binding::{Depths, Floats, Read, Slots, Uniform, Write, WriteFloats};
+        let debris = crate::debris::Kernel::new(device, &module(Entry::Debris));
+        use wgpu::TextureViewDimension::D2;
+        use Binding::{Depths, Read, Slots, Uniform, Write, WriteFloats};
+        let own = [(0, Slots), (1, Write), (2, Read), (3, Read), (17, Uniform)];
         let step_layout = layout(
             device,
             "render-wgpu particle step",
-            &[
-                (0, Slots),
-                (1, Write),
-                (2, Read),
-                (3, Read),
-                (17, Uniform),
-                (18, Uniform),
-                (19, Floats),
-                (20, Depths(D2Array, false)),
-            ],
+            &[&own[..], &SURROUNDINGS].concat(),
         );
         let list_layout = layout(
             device,
@@ -1106,6 +1137,7 @@ impl Pipelines {
             scan_sums: kernel(sorting, &sort_layout, "cs_scan_sums"),
             scan_add: kernel(sorting, &sort_layout, "cs_scan_add"),
             sort_scatter: kernel(sorting, &sort_layout, "cs_sort_scatter"),
+            debris,
             step_layout,
             list_layout,
             draws_layout,

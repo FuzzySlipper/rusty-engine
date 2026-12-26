@@ -759,7 +759,7 @@ impl BitOr for Features {
 }
 
 /// Importable modules, each after the modules it imports.
-const MODULES: [(&str, &str); 51] = [
+const MODULES: [(&str, &str); 52] = [
     ("shaders/depth.wgsl", DEPTH),
     (
         "shaders/powder_common.wgsl",
@@ -771,6 +771,10 @@ const MODULES: [(&str, &str); 51] = [
     (
         "shaders/depth_texels.wgsl",
         include_str!("shaders/depth_texels.wgsl"),
+    ),
+    (
+        "shaders/surroundings.wgsl",
+        include_str!("shaders/surroundings.wgsl"),
     ),
     (
         "shaders/hiz_common.wgsl",
@@ -978,6 +982,8 @@ pub enum Entry {
     /// Particles stepped, and a view's listed and their rows written
     /// (`particles.wgsl`, compute).
     Particles,
+    /// Debris moved, and its cubes' rows written (`debris.wgsl`, compute).
+    Debris,
     /// Powder smoke's cells filled and lit (`powder.wgsl`, compute).
     PowderCells,
     /// Powder smoke marched through a view and drawn over it
@@ -1160,6 +1166,7 @@ impl Entry {
                 "shaders/particles.wgsl",
                 include_str!("shaders/particles.wgsl"),
             ),
+            Self::Debris => ("shaders/debris.wgsl", include_str!("shaders/debris.wgsl")),
             Self::PowderCells => ("shaders/powder.wgsl", include_str!("shaders/powder.wgsl")),
             Self::PowderView => (
                 "shaders/powder_view.wgsl",
@@ -2074,6 +2081,7 @@ mod tests {
             Entry::ShadowRestore,
             Entry::Precipitation,
             Entry::Particles,
+            Entry::Debris,
             Entry::PowderCells,
             Entry::PowderView,
             Entry::VolumetricFog,

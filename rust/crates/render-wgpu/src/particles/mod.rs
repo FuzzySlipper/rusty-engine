@@ -45,8 +45,9 @@ use glam::Vec3;
 use render_presentation::{ParticleAnchor, ParticleEmitterDescriptor, ParticleProjectionOp};
 
 pub(crate) use card::{
-    Air, Bucket, BucketPart, Card, Coming, ListView, Pipelines, SeenView, Surface, Waters,
-    DRAW_BYTES, ROW_BYTES,
+    buffer, entry, layout, read_words, slot_entry, Air, Binding, Bucket, BucketPart, Card, Coming,
+    ListView, Pipelines, SeenView, Surface, Waters, DRAW_BYTES, ROW_BYTES, SLOT, STORAGE,
+    SURROUNDINGS,
 };
 pub use carry::LivingParticles;
 pub(crate) use shapes::{picture as shape_picture, sprite as shape_sprite, ALL as SHAPES};
@@ -385,6 +386,11 @@ impl Particles {
             let collision = &emitter.descriptor.collision;
             collision.as_ref().is_some_and(|collision| collision.world)
         })
+    }
+
+    /// How far this renderer has moved the world since it began.
+    pub fn shifted(&self) -> Vec3 {
+        self.shifted
     }
 
     /// Whether any living particle is the backdrop's.

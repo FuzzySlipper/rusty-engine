@@ -516,6 +516,7 @@ impl Renderer {
             }
             if motion || kept {
                 self.particles.drawn();
+                self.debris.drawn();
             }
             if motion {
                 self.settle_skinned_history();

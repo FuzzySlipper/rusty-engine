@@ -462,6 +462,11 @@ impl Pipelines {
         &self.world[&(features, pass)]
     }
 
+    /// The same, where it may not be made.
+    pub fn found(&self, pass: Pass, features: Features) -> Option<&wgpu::RenderPipeline> {
+        self.world.get(&(features, pass))
+    }
+
     /// The pipeline that draws what of `features` reflects the scene: all of
     /// it, or some of a voxel volume's faces.
     pub fn reflection(&self, pass: Pass, features: Features) -> &wgpu::RenderPipeline {
@@ -581,6 +586,16 @@ impl PrepassPipelines {
     /// (`Layouts::start_prepass`, `Layouts::prepare_occluder`).
     pub fn sampled(&self, pass: Pass, features: Features, samples: u32) -> &wgpu::RenderPipeline {
         &self.pipelines[&(features.caster(), pass, samples)]
+    }
+
+    /// The same, where it may not be made.
+    pub fn found(
+        &self,
+        pass: Pass,
+        features: Features,
+        samples: u32,
+    ) -> Option<&wgpu::RenderPipeline> {
+        self.pipelines.get(&(features.caster(), pass, samples))
     }
 }
 

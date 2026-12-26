@@ -39,6 +39,7 @@ mod convert;
 mod cube_corners;
 mod cube_pages;
 mod culling;
+mod debris;
 mod decals;
 mod depth;
 mod distance_fields;
@@ -206,6 +207,7 @@ pub struct ScatterUploadReadout {
     pub apply_microseconds: u64,
     pub row_bytes: u64,
 }
+pub use debris::LivingDebris;
 pub use fog_regions::{FogField, FogFieldRegion};
 pub use garments::{GarmentReadout, GarmentsDrawn};
 pub use gpu::{
@@ -725,6 +727,8 @@ pub struct Renderer {
     /// The product's image effect over each primary view (`image_effect.rs`).
     image_effect: image_effect::ImageEffect,
     particles: particles::Particles,
+    /// The voxels an edit took out, in flight (`debris/`).
+    debris: debris::Debris,
     labels: labels::Labels,
     video: video::Video,
     /// The size of the window surface last presented, if any.
@@ -895,6 +899,7 @@ impl Renderer {
             frame::FrameBindings {
                 frame: &frame_buffer,
                 parts: &parts_buffer,
+                previous: temporal.previous_models(),
                 lights: &lights_buffer,
                 instances: &instances_buffer,
                 shadows: &shadows,
@@ -1096,6 +1101,7 @@ impl Renderer {
             volumetric_fog,
             image_effect: image_effect::ImageEffect::new(gpu),
             particles: particles::Particles::new(gpu.is_software()),
+            debris: debris::Debris::new(gpu.is_software()),
             labels: labels::Labels::new(gpu.max_texture_dimension()),
             video: video::Video::new(device),
         };
@@ -1885,6 +1891,7 @@ impl Renderer {
                         .iter()
                         .flat_map(particles::Card::timings),
                 )
+                .chain(self.debris.card.iter().flat_map(debris::Card::timings))
                 .chain([
                     self.skinning.timing(),
                     self.garment_timing(),
@@ -2031,7 +2038,10 @@ impl Renderer {
     /// smoke. Empty without any, and on a device that refuses the readback
     /// (`RendererSettingsReadout::fog_field_readback`).
     pub fn read_living_particles(&mut self) -> LivingParticles {
-        self.particles.read(&self.gpu)
+        let mut living = self.particles.read(&self.gpu);
+        self.flush_debris();
+        living.debris = self.debris.read(&self.gpu, &mut living.particles);
+        living
     }
 
     /// Request the indirect light volume, move the one there is, or with
