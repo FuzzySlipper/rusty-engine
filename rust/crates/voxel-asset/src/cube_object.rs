@@ -46,6 +46,8 @@ pub struct CubeObject {
     pub bodies: Vec<ObjectBody>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lamps: Vec<ObjectLamp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<ObjectPicture>,
 }
 
 /// What a cell may be.
@@ -64,6 +66,10 @@ pub struct CellLook {
     /// It holds the object to what that stands on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub held: bool,
+    /// The variant its author gave a cell that has one of its own for its
+    /// picture: what its other sides look like.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub plain: u16,
 }
 
 fn is_zero(value: &u16) -> bool {
@@ -138,6 +144,34 @@ pub struct ObjectLamp {
     /// What a look turns to when it is out, both from 1.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spent: Vec<[u32; 2]>,
+}
+
+/// A side of an object as it is drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    North,
+    East,
+    South,
+    West,
+    Top,
+    Under,
+}
+
+/// One picture over a side of some of its cells.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ObjectPicture {
+    pub name: String,
+    /// The picture it has where a game names no other.
+    pub shows: String,
+    pub side: Side,
+    /// The box it covers, seen from that side: its first cell and the one past
+    /// its last, from the object's origin.
+    pub from: [i32; 3],
+    pub to: [i32; 3],
+    /// The looks of its cells, from 1. No other cell has one of them.
+    pub looks: Vec<u32>,
 }
 
 /// Read a packed file.

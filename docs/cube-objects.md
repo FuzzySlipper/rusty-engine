@@ -28,7 +28,7 @@ lamps, what holds them to a wall, and the save. `Find` says which object a body 
 or came off, for a shot or a hand.
 
 The demo is [`rusty demo objects`](../fixtures/csharp-cube-objects/README.md): a house of
-sixty-six things of seventeen kinds.
+sixty-seven things of eighteen kinds.
 
 ## The file
 
@@ -55,6 +55,7 @@ Beside its cubes a model has, all of it optional:
 | a mark's `part` | which part it is of |
 | a part's `joint` | how it hangs on its `parent`: `"glued"`, `{ "glue": 0.4 }`, `{ "hinge": "up", "from": 0, "to": 110, "drag": 0.05 }` about its `pivot`, or `"loose"` |
 | `lamps` | a light at a place, its `color`, `candela` and `reach`, an `aim` and `angle` for a cone, the `marks` that shine, and what they turn to when it is out (`spent`) |
+| `pictures` | places for a [picture](#pictures): the `side`, the `marks` it covers, what it `shows` |
 
 - **Materials stay names.** The file says `oak` and `glass`. The game says which slot
   each is, and so its look, relief, resistance, weight, fuel and sound. One slot of 0
@@ -80,6 +81,61 @@ falls when the wall behind it is shot away.
 
 Without `CubeObjects`, `VoxelBodies.OpenModel`, `SetModelSlots`, `ReadModel`, `Place`
 and `Restore` are the calls under it, for a product that keeps its bodies itself.
+
+## Pictures
+
+A painting, a poster, a label, a dial or a screen is one picture of any fineness, laid
+over a side of some cubes. The model has the place for it:
+
+```json
+"pictures": { "label": { "side": "south", "marks": ["p"], "shows": "wine", "image": "../content/pictures/wine.png" } }
+```
+
+- `side` is `north`, `east`, `south`, `west`, `top` or `under`.
+- It covers the box round the cubes of its `marks`, as whoever looks at that side sees
+  them, and is stretched to it. On each line of sight the first of these cubes shows its
+  part. Give it a mark of its own: one that is used elsewhere too makes the box larger.
+- It is upright on the four upright sides. On the top and under it, its upper edge is to
+  the north, and `turn` turns it by that many quarters by the clock, for whoever looks at
+  that side.
+- `shows` is the picture's name to the game; without it, the name of the place. `image`
+  is for the Voxel Lab only.
+
+The game says what a name looks like:
+
+```csharp
+VoxelBodyPresentationCreateRequest look = new(materials);
+kept.Drawn = engine.VoxelBodies.CreatePresentation(look);
+furniture.SetPictures(look, name => new MaterialRequest(white, textures[name], 0.75f, white, default, 0, false));
+
+furniture.Place(bottle, shelf, Quaternion.Identity, pictures: new Dictionary<string, string> { ["label"] = "cider" });
+furniture.SetPicture(screen, "screen", "news");
+```
+
+Open the textures with `TextureWrap.Clamp` and `TextureFilter.Linear`. The Engine sets the
+material's `TextureScale` and `TextureOffset`; the rest of it is the game's, such as
+an emission texture for a screen that glows.
+
+- **Each cube keeps its part of the picture.** A shot leaves a hole in it, a corner that
+  breaks off takes its corner along, and a picture over two doors parts as they open. The
+  other sides of those cubes, and what is behind, look as their material does.
+- **It burns and goes dark with its cubes**, as it is bound to their material: char and
+  the `spent` of a lamp show none.
+- **Relief** is that of the cubes' own material. The picture lies over it.
+- **A save** has the names that were chosen in place of the model's.
+
+The same works on a wall of a [voxel scene](voxel-bodies.md#drawn) and on any voxel body,
+by hand. Give the cells a variant of their own and bind a material to one side of it:
+
+```csharp
+// A poster 12 voxels wide and 16 high on the south side of a wall, its lower left corner at voxel (left, low).
+Material poster = engine.Graphics.CreateMaterial(paper with { TextureScale = new(1 / 12f, 1 / 16f), TextureOffset = new(-left / 12f, (low + 16) / 16f) });
+VoxelSceneFaceMaterialBinding[] faces = [new(Poster, plaster, SpatialFace.PosZ, poster)];
+```
+
+`TextureOffset` counts from the scene's voxel 0, or a body's `TextureOrigin`. For whoever
+looks at the side, X is minus the place of the picture's left edge where it looks south or
+west, and plus it where it looks north or east. Y is plus the height of its upper edge.
 
 ## Breaking
 
