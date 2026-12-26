@@ -48,6 +48,10 @@ fn brings(op: &RenderDiff) -> bool {
         RenderDiff::Environment(EnvironmentOp::SetSnow { snow }) => {
             snow.is_some_and(|snow| snow.amount > 0.0)
         }
+        RenderDiff::Environment(EnvironmentOp::SetClouds { clouds }) => {
+            clouds.is_some_and(|clouds| clouds.coverage > 0.0)
+        }
+        RenderDiff::Environment(EnvironmentOp::SetCloudRegion { .. }) => true,
         _ => false,
     }
 }
@@ -79,19 +83,18 @@ impl Renderer {
 
     fn has_open_air(&self) -> bool {
         let environment = &self.tables.environment;
-        let lights = || {
-            let node = |handle| self.tables.nodes.get(handle);
+        let node = |handle| self.tables.nodes.get(handle);
+        let mut lights =
             (self.tables.lights.iter().filter_map(node)).filter_map(|node| match &node.kind {
                 NodeKind::Light(light) => Some(light),
                 _ => None,
-            })
-        };
+            });
         environment.weather_map.is_some()
             || (environment.wetness).is_some_and(|wetness| wetness.wetness > 0.0)
             || environment.snow.is_some_and(|snow| snow.amount > 0.0)
-            || lights().any(is_sun)
-            || (environment.clouds.is_some() || !environment.cloud_regions.is_empty())
-                && lights().any(|light| matches!(light, LightDescriptor::Directional { .. }))
+            // They shade every directional light, the default ones too.
+            || crate::frame::drawn_clouds(environment).is_some()
+            || lights.any(is_sun)
     }
 
     /// Look whether the scene has come to have some. Nothing without it is

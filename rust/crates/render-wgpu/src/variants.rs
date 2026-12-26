@@ -852,6 +852,50 @@ mod tests {
         }
     }
 
+    /// Clouds shade the default lights' key light, with nothing else outdoors:
+    /// as the shaders that always had it do.
+    #[test]
+    fn clouds_alone_shade_the_default_lights() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let options = RendererOptions::default();
+        let target = OffscreenTarget::new(&gpu, 128, 72, Renderer::new(&gpu, options).samples());
+        let level = vec![
+            RenderDiff::DefineMaterial {
+                material: material(render_model::MaterialAlphaModeDescriptor::Opaque),
+            },
+            static_mesh("card", card(false), "material", false),
+            instance(1, "card"),
+        ];
+        let clouds = RenderDiff::Environment(EnvironmentOp::SetClouds {
+            clouds: Some(render_model::CloudsDescriptor {
+                coverage: 1.0,
+                ..Default::default()
+            }),
+        });
+        let draw = |outdoors: bool, calls: &[Vec<RenderDiff>]| {
+            let mut renderer = Renderer::new(&gpu, options);
+            if outdoors {
+                renderer.open_air = crate::open_air::OpenAir::Drawn;
+            }
+            for ops in calls {
+                renderer.name_world_targets();
+                let frame = RenderFrameDiff { ops: ops.clone() };
+                assert!(renderer.apply(&frame, &NoResources).is_empty());
+                renderer.name_world_targets();
+                assert!(renderer.settle_prepared().is_empty());
+                renderer.render_offscreen(&camera(), &target);
+            }
+            target.read_rgba(&gpu)
+        };
+        let calls = [level, vec![clouds]];
+        let bare = draw(false, &calls[..1]);
+        let shaded = draw(true, &calls);
+        // On the card, in the middle: behind it the clouds themselves draw.
+        let middle = (36 * 128 + 64) * 4;
+        assert!(shaded[middle] < bare[middle], "they shade it");
+        assert!(draw(false, &calls) == shaded, "clouds alone do too");
+    }
+
     /// Sky light turned on as a multisampled level draws names its
     /// capture's single-sample target, which the workers fill: the capture
     /// waits for them, so no frame makes the backdrop's pipelines there,
