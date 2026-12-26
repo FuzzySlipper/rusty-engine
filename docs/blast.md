@@ -246,13 +246,14 @@ game has for it: the worker falls behind and catches up. What waits is in
 `PendingSeconds`. In a game's level of halls and doors, with 7,000 cells of half a
 metre, a Ryzen 7 3700X takes 0.09 s for the first 0.033 s of air. By then the front of
 0.4 kg is 10 m away and has been felt there for 0.01 s, so `BlastExposure(tells: 0.01f)`
-tells it 0.1 s after the bang, and one made without `tells` after 0.17 s.
-1 kg there breaks walls all the while, which takes the worker 0.13 s for as much air and
-the game longer updates: it is told after 0.2 s. Neither a smaller `tells` nor batches
-half as long bring that to 0.1 s. The narrowest gaps of a place set how short a step of
-the air is, so the same charge is told sooner in plain rooms than among crates and beams.
-A charge that goes off within a quarter of a second of a change to the place, such as a
-door that opened, is told up to 0.025 s later: the worker takes the change over first.
+tells it 0.17 s after the bang, and one made without `tells`, which waits for twice as
+much air, after 0.23 s. Further charges at the same spot, when the game has less to do
+beside them, are told after 0.12 and 0.19 s. 1 kg there breaks walls all the while and
+makes the game's updates longer: it is told after 0.23 and 0.33 s. Neither a smaller
+`tells` nor batches half as long bring that to 0.1 s. The narrowest gaps of a place set
+how short a step of the air is, so the same charge is told sooner in plain rooms than
+among crates and beams. If a door opened less than a quarter of a second before a charge,
+the worker takes that over first, for up to 0.025 s.
 
 The worker tells of every 1/120 s that it ran, so a machine too slow for a blast shows
 it slowly, not in jumps, while the game keeps its speed. Over a second of work it lets
