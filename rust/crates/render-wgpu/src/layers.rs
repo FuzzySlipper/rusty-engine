@@ -280,7 +280,8 @@ impl LayerBuilder {
                     Images::Data => NORMAL_FORMAT,
                 },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    | wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             })
         })
@@ -302,7 +303,31 @@ impl LayerBuilder {
             Some(_) => source.texture.mip_level_count().min(place.levels()),
             None => 1,
         };
+        // The place has the texture's texels one for one. wgpu gives each pass
+        // a command buffer and keeps them with the encoder for its next use:
+        // passes for tens of maps would hold tens of megabytes of the driver's
+        // for good.
+        let copied = source.texture.format() == array.format()
+            && (source.texture.usage()).contains(wgpu::TextureUsages::COPY_SRC);
         for level in 0..levels {
+            if copied {
+                let [x, y, width, height] =
+                    [place.corner.0, place.corner.1, place.size.0, place.size.1]
+                        .map(|length| length >> level);
+                let part = |texture, origin| wgpu::TexelCopyTextureInfo {
+                    texture,
+                    mip_level: level,
+                    origin,
+                    aspect: wgpu::TextureAspect::All,
+                };
+                let z = place.slice;
+                encoder.copy_texture_to_texture(
+                    part(&source.texture, wgpu::Origin3d::ZERO),
+                    part(array, wgpu::Origin3d { x, y, z }),
+                    crate::target::extent(width, height),
+                );
+                continue;
+            }
             let from = match level {
                 0 => source.view.clone(),
                 _ => source.texture.create_view(&wgpu::TextureViewDescriptor {
