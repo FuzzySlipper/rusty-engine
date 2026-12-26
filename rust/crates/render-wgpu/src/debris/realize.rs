@@ -124,10 +124,12 @@ impl Renderer {
             };
             last = Some(id);
             let (color, emission) = crate::apply::instance_colors(&row.descriptor, None);
-            // Nothing marks it, and it marches no scene for what it reflects.
+            // Nothing marks it, and it reads no copy of the scene, as what
+            // reflects it does, and water.
             let own = (row.features | Features::CUBE_FACES)
-                .without(Features::SOFT_GROUND | Features::SCREEN_REFLECTION)
-                .without(Features::PRODUCT_DATA | Features::WATER_BED | Features::LAYER_WEIGHTS);
+                .without(Features::SCREEN_REFLECTION | Features::WATER | Features::WATER_SCENE)
+                .without(Features::SOFT_GROUND | Features::WATER_BED)
+                .without(Features::PRODUCT_DATA | Features::LAYER_WEIGHTS);
             let pass = Pass::of(
                 PartClass {
                     blend: color[3] < 1.0 || crate::apply::blends(&row.descriptor),

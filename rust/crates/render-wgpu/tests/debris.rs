@@ -254,6 +254,92 @@ fn a_voxel_looks_the_same_as_it_breaks_out() {
     }
 }
 
+/// What blends reads the opaque scene, each kind its own way: glass flies
+/// after water or a pane that reflects the scene as it does after nothing, and
+/// so do voxels of such materials themselves.
+#[test]
+fn glass_flies_in_front_of_water_and_panes() {
+    let water = MaterialWaterDescriptor {
+        shallow_color: [0.3, 0.9, 0.8],
+        deep_color: [0.0, 0.05, 0.3],
+        depth_scale: 1.0,
+        shoreline_width: 0.0,
+        foam_threshold: 0.0,
+        foam_scroll: [0.0; 2],
+        normal_scroll_a: [0.0; 2],
+        normal_scroll_b: [0.0; 2],
+        wave_scale: 4.0,
+        foam_texture: None,
+        ripple_texture: None,
+        ripple_scale: 1.0,
+        absorption_color: [1.0; 3],
+        absorption_distance: 2.0,
+        refraction: 0.1,
+    };
+    let blends = |id: &str, water: Option<&MaterialWaterDescriptor>, reflects| {
+        let mut material = material(id, [0.5, 0.8, 0.9, 0.4], None);
+        material.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+        material.roughness = 0.1;
+        material.water = water.cloned();
+        material.screen_reflection = if reflects { 0.4 } else { 0.0 };
+        material
+    };
+    const GLASS: u16 = 3;
+    const PANE: u16 = 5;
+    const WATER: u16 = 6;
+    for behind in [None, Some("water"), Some("pane")] {
+        for flies in [GLASS, PANE, WATER] {
+            let mut harness = stage(1);
+            let materials = [
+                blends("water", Some(&water), false),
+                blends("pane", None, true),
+                blends(&voxel_material_id(PANE), None, true),
+                blends(&voxel_material_id(WATER), Some(&water), false),
+            ];
+            harness.apply(
+                (materials.into_iter())
+                    .map(|material| RenderDiff::DefineMaterial { material })
+                    .collect(),
+            );
+            if let Some(behind) = behind {
+                let at = transform([0.0, 0.5, -3.0], 0.0, [1.0; 3]);
+                harness.apply(vec![
+                    static_mesh("mesh/behind", floor(6.0), behind),
+                    instance(1, None, "mesh/behind", at),
+                ]);
+            }
+            let before = harness.render(&eye()).1;
+            told(
+                &mut harness,
+                vec![DebrisProjectionOp::Throw(DebrisThrow {
+                    throw: 1,
+                    pose: POSE,
+                    cell_size: CELL,
+                    seed: 1,
+                    spin: [0.0; 3],
+                    tumble: 0.0,
+                    gravity: [0.0; 3],
+                    seconds: [9.0; 2],
+                    looks: vec![look(flies, 0)],
+                    pieces: vec![DebrisPiece {
+                        cell: [3, 0, 0],
+                        look: 0,
+                        velocity: [0.0; 3],
+                        half: None,
+                    }
+                    .pack()],
+                })],
+            );
+            // What draws them is made beside the first frame that has them.
+            harness.render(&eye());
+            harness.renderer.settle_prepared();
+            let after = harness.render(&eye()).1;
+            let shows = differing_pixels(&before, &after);
+            assert!(shows > 1_000, "{shows} pixels: {flies} over {behind:?}");
+        }
+    }
+}
+
 /// A floor of one brick a voxel thick on each side of the middle, its top at
 /// y = 0, with a wall a metre high along x = 1.
 fn ground() -> DebrisProjectionOp {

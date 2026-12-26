@@ -2551,6 +2551,11 @@ impl Renderer {
         );
         if let Some(card) = self.debris.card.as_ref().filter(|_| plan.debris) {
             pass.set_bind_group(0, &card.frame, &[]);
+            if plan.water {
+                // Whatever blended last may have left its own there.
+                let occlusion = self.ambient_occlusion.apply_bind_group(None);
+                pass.set_bind_group(2, occlusion, &[]);
+            }
             encoded +=
                 self.draw_debris(pass, true, |pass, features| pipelines.found(pass, features));
             pass.set_bind_group(0, &self.frame_bind_group, &[]);
