@@ -38,6 +38,13 @@ const TREAD_CENTRE_PROBE_FRACTION: f64 = 0.01;
 /// had no room beside, before none of them holds it.
 const ATTEMPTS_AMONG_BODIES: u32 = 2;
 
+/// The radius of the probe that looks for a tread behind an edge, as a share of
+/// the body's.
+const TREAD_EDGE_PROBE_FRACTION: f64 = 0.03;
+
+/// How far off what stops it a capsule is left, in metres.
+const CLEAR: f64 = 1.0e-3;
+
 macro_rules! defaulted_config {
     ($name:ident { $($field:ident : $ty:ty = $value:expr),+ $(,)? }) => {
         #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -2298,9 +2305,18 @@ impl CharacterControllerService {
                             if standable(support_normal, config) {
                                 let snap = config.surface.floor_snap_distance
                                     * finite_f32(support.time_of_impact)?;
-                                let snapped_center =
-                                    add_world(center, WorldVec::new(0.0, -f64::from(snap), 0.0));
+                                let (snapped_center, casts) = lowered(
+                                    surfaces,
+                                    center,
+                                    &capsule,
+                                    snap,
+                                    wish_velocity,
+                                    config,
+                                    &mut query_stats,
+                                )?;
+                                cast_count = cast_count.saturating_add(casts);
                                 if tether.admits_floor_snap(vec3_from_pos(snapped_center)?) {
+                                    let snap = finite_f32(center.y - snapped_center.y)?;
                                     center = snapped_center;
                                     controlled.y =
                                         if tether.fact.attached { -given.y } else { 0.0 };
@@ -2609,7 +2625,16 @@ where
     let mut casts = 0u16;
     let mut planes = Vec::new();
     let mut step_attempted = false;
-    let mut query_offset = Vec3::ZERO;
+    let mut query_offset = WorldVec::ZERO;
+    let mut touched = Faces::default();
+    // Off everything it touches together: off one side of a groove alone leads
+    // into the other.
+    let mut leave = |normal: WorldVec| {
+        let gap = config.shape.contact_skin + config.recovery.normal_nudge;
+        let way = touched.way_out(normal, f64::from(gap));
+        touched.moved(way);
+        way
+    };
     let requested_start = requested;
     let start_center = center;
     let slope_limit = config.surface.maximum_slope_radians
@@ -2629,7 +2654,7 @@ where
         casts = casts.saturating_add(1);
         let Some(hit) = cast_world(
             surfaces,
-            capsule(add_world(center, vec3_world(query_offset))),
+            capsule(add_world(center, query_offset)),
             vec3_world(remaining),
             f64::from(config.shape.contact_skin),
             query_stats,
@@ -2650,8 +2675,7 @@ where
             // character at a rejected step. Offset only the bounded query and
             // recast so later obstacles remain visible while authority stays
             // at the original center until movement is accepted.
-            query_offset =
-                query_offset + normal * (config.shape.contact_skin + config.recovery.normal_nudge);
+            query_offset = query_offset + leave(hit.normal);
             continue;
         }
         let kind = contact_kind(normal, slope_cos);
@@ -2744,8 +2768,7 @@ where
         velocity = clip_against_planes(velocity, &planes);
         moving = clip_against_planes(moving, &planes);
         if hit.start_solid {
-            query_offset =
-                query_offset + normal * (config.shape.contact_skin + config.recovery.normal_nudge);
+            query_offset = query_offset + leave(hit.normal);
         }
     }
     if remaining.length_squared() > 1.0e-8 {
@@ -2762,6 +2785,86 @@ where
             rise: 0.0,
         }),
         casts,
+    })
+}
+
+/// Lowers a body towards a support that a narrower probe found `by` metres down:
+/// along what is steep on the way, until it rests on something it can stand on.
+/// The edge of a tread it walks onto holds it as well, or it would slide down
+/// each step it has just gone up. Where it ends, and how many casts that took.
+#[allow(clippy::too_many_arguments)]
+fn lowered(
+    surfaces: Surfaces<'_>,
+    mut center: WorldPos,
+    capsule: &impl Fn(WorldPos) -> CharacterCapsule,
+    by: f32,
+    wish: Vec3,
+    config: &CharacterControllerConfig,
+    stats: &mut CharacterCollisionQueryStats,
+) -> Result<(WorldPos, u16), CharacterControllerError> {
+    let mut remaining = Vec3::new(0.0, -by, 0.0);
+    let mut planes = Vec::new();
+    let mut casts = 0;
+    while casts < u16::from(config.solver.maximum_slide_planes)
+        && remaining.length_squared() > 1.0e-10
+    {
+        casts += 1;
+        let translation = vec3_world(remaining);
+        let Some(hit) = cast_world(surfaces, capsule(center), translation, 0.0, stats)? else {
+            center = add_world(center, translation);
+            break;
+        };
+        let normal = vec3_from_world(hit.normal)?;
+        let length = remaining.length();
+        let rests = standable(normal, config);
+        // It rests a contact skin above the floor, as the broad probe leaves it.
+        let clear = if rests {
+            config.shape.contact_skin * length / -remaining.dot(normal).min(-1.0e-6)
+        } else {
+            CLEAR as f32
+        };
+        let share = (hit.time_of_impact - f64::from(clear / length)).max(0.0);
+        center = add_world(center, scale_world(translation, share));
+        if rests {
+            break;
+        }
+        if wish.dot(normal) < 0.0 {
+            casts += 1;
+            if is_tread_edge(surfaces, &hit, normal, config, stats)? {
+                break;
+            }
+        }
+        planes.push(normal);
+        remaining = clip_against_planes(remaining * (1.0 - share as f32), &planes);
+    }
+    Ok((center, casts))
+}
+
+/// Whether there is ground to stand on just past what a body hit, no higher than
+/// that: the edge of a tread rather than a face that goes on up.
+fn is_tread_edge(
+    surfaces: Surfaces<'_>,
+    hit: &CharacterCapsuleCastHit,
+    normal: Vec3,
+    config: &CharacterControllerConfig,
+    stats: &mut CharacterCollisionQueryStats,
+) -> Result<bool, CharacterControllerError> {
+    let radius = f64::from(config.shape.radius) * TREAD_EDGE_PROBE_FRACTION;
+    let level = Vec3::new(normal.x, 0.0, normal.z);
+    let past = scale_world(
+        vec3_world(level * (1.0 / level.length().max(1.0e-6))),
+        -2.0 * radius,
+    );
+    let probe = CharacterCapsule {
+        center: hit.point + past + WorldVec::new(0.0, 5.0 * radius, 0.0),
+        half_height: 0.0,
+        radius,
+    };
+    let down = WorldVec::new(0.0, -6.0 * radius, 0.0);
+    let tread = cast_world(surfaces, probe, down, 0.0, stats)?.filter(|tread| !tread.start_solid);
+    Ok(match tread {
+        Some(tread) => standable(vec3_from_world(tread.normal)?, config),
+        None => false,
     })
 }
 
@@ -3477,7 +3580,8 @@ struct Recovered {
     left: Option<f32>,
 }
 
-/// Move a character out of what it is in. A body may move it as far as the body
+/// Move a character out of what it is in, out of several things together: out of
+/// one alone may lead back into another. A body may move it as far as the body
 /// itself came, but not through the scene.
 #[allow(clippy::too_many_arguments)]
 fn recover(
@@ -3494,12 +3598,15 @@ fn recover(
     let mut center = start.center;
     let (mut passes, mut distance) = (0, 0.0);
     let mut farthest = limits.maximum_distance;
+    let mut faces = Faces::default();
     for _ in 0..config.solver.maximum_recovery_passes {
         let Some(overlap) = overlap_world(surfaces, capsule(center), stats)? else {
             break;
         };
         passes += 1;
-        let wanted = finite_f32(overlap.penetration_depth)? + limits.normal_nudge;
+        let depth = overlap.penetration_depth + f64::from(limits.normal_nudge);
+        let way = faces.way_out(overlap.normal, depth);
+        let wanted = finite_f32(dot_world(way, way).sqrt())?;
         let mut fastest = limits.maximum_speed * dt;
         let body = body_of(bodies, overlap.source);
         if let Some(body) = body {
@@ -3520,14 +3627,15 @@ fn recover(
         if correction <= 0.0 {
             break;
         }
-        if body.is_some() {
-            let moved = pushed_out(surfaces, center, capsule, overlap.normal, correction, stats)?;
-            center = add_world(center, moved);
-            distance += finite_f32(dot_world(moved, moved).sqrt())?;
+        let moved = if body.is_some() {
+            let out = scale_world(way, 1.0 / f64::from(wanted));
+            pushed_out(surfaces, center, capsule, out, correction, stats)?
         } else {
-            center = add_world(center, scale_world(overlap.normal, f64::from(correction)));
-            distance += correction;
-        }
+            scale_world(way, f64::from(correction / wanted))
+        };
+        center = add_world(center, moved);
+        distance += finite_f32(dot_world(moved, moved).sqrt())?;
+        faces.moved(moved);
     }
     let left = match overlap_world(surfaces, capsule(center), stats)? {
         Some(overlap) => Some(finite_f32(overlap.penetration_depth)?)
@@ -3540,6 +3648,65 @@ fn recover(
         distance,
         left,
     })
+}
+
+/// The faces a character has moved off together, and how far it is still to go
+/// along each one's normal: less than nothing where it is past that.
+#[derive(Default)]
+struct Faces(Vec<(WorldVec, f64)>);
+
+impl Faces {
+    /// The shortest way that leads `depth` out of one more face and back into
+    /// none of these, or where there is none, out of that face alone.
+    fn way_out(&mut self, normal: WorldVec, depth: f64) -> WorldVec {
+        /// A way this many times as long as the character is deep, as between
+        /// two faces less than ten degrees apart, is none.
+        const LONGEST: f64 = 12.0;
+        const PARALLEL: f64 = 1.0e-6;
+        const CLOSE: f64 = 1.0e-9;
+        let alone = scale_world(normal, depth);
+        let mut shortest = alone;
+        let mut least = (LONGEST * depth).powi(2);
+        let mut offer = |way: WorldVec| {
+            let length = dot_world(way, way);
+            if length < least
+                && (self.0.iter()).all(|&(other, left)| dot_world(way, other) >= left - CLOSE)
+            {
+                (shortest, least) = (way, length);
+            }
+        };
+        offer(alone);
+        for (index, &(a, a_left)) in self.0.iter().enumerate() {
+            // Along the edge between two faces.
+            let lean = dot_world(normal, a);
+            let opening = 1.0 - lean * lean;
+            if opening > PARALLEL {
+                offer(
+                    scale_world(normal, (depth - lean * a_left) / opening)
+                        + scale_world(a, (a_left - lean * depth) / opening),
+                );
+            }
+            // To the corner of three.
+            for &(b, b_left) in &self.0[..index] {
+                let edge = cross_world(a, b);
+                let volume = dot_world(normal, edge);
+                if volume.abs() > PARALLEL {
+                    let way = scale_world(edge, depth)
+                        + scale_world(cross_world(b, normal), a_left)
+                        + scale_world(cross_world(normal, a), b_left);
+                    offer(scale_world(way, 1.0 / volume));
+                }
+            }
+        }
+        self.0.push((normal, depth));
+        shortest
+    }
+
+    fn moved(&mut self, by: WorldVec) {
+        for (normal, left) in &mut self.0 {
+            *left -= dot_world(by, *normal);
+        }
+    }
 }
 
 /// How a body moves a character by `depth` along `out`: up to what stands there,
@@ -3581,8 +3748,6 @@ fn moved_in_scene(
     by: WorldVec,
     stats: &mut CharacterCollisionQueryStats,
 ) -> Result<(WorldVec, Option<WorldVec>), CharacterControllerError> {
-    /// How far off what stops it a capsule is left, in metres.
-    const CLEAR: f64 = 1.0e-3;
     let (hit, cast) = projection.cast_character_capsule_with_stats(capsule, by, 0.0)?;
     stats.saturating_add_assign(cast);
     let Some(hit) = hit else {
@@ -3825,6 +3990,13 @@ fn add_world(point: WorldPos, vector: WorldVec) -> WorldPos {
 }
 fn dot_world(a: WorldVec, b: WorldVec) -> f64 {
     a.x * b.x + a.y * b.y + a.z * b.z
+}
+fn cross_world(a: WorldVec, b: WorldVec) -> WorldVec {
+    WorldVec::new(
+        a.y * b.z - a.z * b.y,
+        a.z * b.x - a.x * b.z,
+        a.x * b.y - a.y * b.x,
+    )
 }
 fn scale_world(value: WorldVec, scalar: f64) -> WorldVec {
     WorldVec::new(value.x * scalar, value.y * scalar, value.z * scalar)

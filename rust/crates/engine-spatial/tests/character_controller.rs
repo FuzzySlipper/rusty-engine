@@ -3,12 +3,12 @@ use core_math::{Vec2, Vec3};
 use core_space::{WorldPos, WorldVec};
 use engine_spatial::{
     character_edge_is_traversable, character_edge_outcome, character_jump_outcome,
-    character_jump_plan, CharacterBlockKind, CharacterContactKind, CharacterControllerCommand,
-    CharacterControllerConfig, CharacterControllerError, CharacterControllerService,
-    CharacterEdgeOutcome, CharacterJumpOutcome, CharacterMeshInstance, CharacterMotion,
-    CharacterStance, CharacterSupporter, Quat, StaticMeshAssetId, StaticMeshColliderAsset,
-    StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform, VoxelCollisionScene,
-    VoxelEdit, VoxelEditService,
+    character_jump_plan, CharacterBlockKind, CharacterCapsule, CharacterContactKind,
+    CharacterControllerCommand, CharacterControllerConfig, CharacterControllerError,
+    CharacterControllerService, CharacterEdgeOutcome, CharacterJumpOutcome, CharacterMeshInstance,
+    CharacterMotion, CharacterStance, CharacterSupporter, Quat, StaticMeshAssetId,
+    StaticMeshColliderAsset, StaticMeshColliderInstance, StaticMeshInstanceId, StaticMeshTransform,
+    VoxelCollisionScene, VoxelEdit, VoxelEditService,
 };
 
 #[path = "support/walker.rs"]
@@ -2510,10 +2510,7 @@ fn a_body_steps_onto_the_foot_of_a_ramp_and_so_does_an_edge() {
         let mut walker = Walker::at(Vec3::new(0.0, start.y as f32 + 0.92, 0.0));
         for sequence in 1..=90 {
             let ahead = command(sequence, Vec2::new(1.0, 0.0));
-            // Wedged under a face too high to step, a body may fail (#12796).
-            if walker.step(&mut service, &scene, &config, ahead).is_err() {
-                break;
-            }
+            walker.step(&mut service, &scene, &config, ahead).unwrap();
         }
         let walks = walker.position.x > 1.0;
         // Where it stands on the slab's slope as it meets the face.
@@ -2615,6 +2612,192 @@ fn a_body_climbs_a_stair_less_deep_than_its_radius() {
             {
                 let named = format!("{rise} by {depth} from {:?}", ends[0]);
                 assert_eq!(says, CharacterEdgeOutcome::Traversable, "{named}");
+            }
+        }
+    }
+}
+
+/// Faces along z over `line` in x and y, and one across it at `wall` in z.
+fn groove_scene(line: [(f64, f64); 3], wall: Option<f64>) -> VoxelCollisionScene {
+    let far = [[0, -40, 0]];
+    let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, far).unwrap();
+    let mut positions: Vec<_> = (line.iter())
+        .flat_map(|&(x, y)| [[x, y, -40.0], [x, y, 30.0]])
+        .collect();
+    let mut triangles = vec![[0, 1, 3], [0, 3, 2], [2, 3, 5], [2, 5, 4]];
+    if let Some(z) = wall {
+        positions
+            .extend([[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]].map(|[x, y]| [x, y, z]));
+        triangles.extend([[6, 7, 8], [6, 8, 9]]);
+    }
+    scene
+        .replace_static_mesh_colliders(
+            [StaticMeshColliderAsset::new(StaticMeshAssetId(1), positions, triangles).unwrap()],
+            [StaticMeshColliderInstance {
+                id: StaticMeshInstanceId(1),
+                asset: StaticMeshAssetId(1),
+                transform: StaticMeshTransform::IDENTITY,
+            }],
+        )
+        .unwrap();
+    scene
+}
+
+fn depth_in(scene: &VoxelCollisionScene, config: &CharacterControllerConfig, at: Vec3) -> f64 {
+    let radius = f64::from(config.shape.radius);
+    let capsule = CharacterCapsule {
+        center: WorldPos::new(at.x.into(), at.y.into(), at.z.into()),
+        half_height: f64::from(config.shape.standing_height) * 0.5 - radius,
+        radius,
+    };
+    let overlap = scene.character_capsule_overlap(capsule).unwrap();
+    overlap.map_or(0.0, |overlap| overlap.penetration_depth)
+}
+
+/// Pressed into a groove between a slope and another face, sharp or wide, and
+/// into the corner where a third closes it, a body comes to rest, in neither
+/// face, and walks out again.
+#[test]
+fn a_body_pressed_into_a_groove_rests_there_and_walks_out() {
+    let mut config = CharacterControllerConfig::default();
+    for (slope, other) in [10.0f64, 30.0, 45.0, 49.0]
+        .into_iter()
+        .flat_map(|slope| [20.0f64, 49.0, 65.0, 75.0, 85.0, 90.0].map(move |other| (slope, other)))
+    {
+        let grade = slope.to_radians().tan();
+        let side = match other {
+            90.0 => (0.0, 9.0),
+            _ => (4.0, 4.0 * other.to_radians().tan()),
+        };
+        for (radius, wall) in [0.25f32, 0.35, 0.45]
+            .into_iter()
+            .flat_map(|radius| [None, Some(-1.3)].map(move |wall| (radius, wall)))
+        {
+            config.shape.radius = radius;
+            let scene = groove_scene([(-4.0, 4.0 * grade), (0.0, 0.0), side], wall);
+            let lift = f64::from(radius) * (grade.hypot(1.0) - 1.0) + 0.93;
+            for across in [0.0, 0.6] {
+                let named = format!("{slope} and {other}, {radius} wide, {wall:?}, {across}");
+                let mut service = CharacterControllerService::default();
+                let mut walker = Walker::at(Vec3::new(-1.0, (grade + lift) as f32, 0.0));
+                let mut sequence = 0;
+                let mut walk = |walker: &mut Walker, way: Vec2, steps: u32| {
+                    for _ in 0..steps {
+                        sequence += 1;
+                        let step = command(sequence, way);
+                        if let Err(error) = walker.step(&mut service, &scene, &config, step) {
+                            panic!("{named}, step {sequence}: {error}");
+                        }
+                        let deep = depth_in(&scene, &config, walker.position);
+                        assert!(deep < 0.002, "{named}, step {sequence}: {deep} deep");
+                    }
+                };
+                let ahead = Vec2::new(0.8, across);
+                walk(&mut walker, ahead, 150);
+                let before = walker.position;
+                walk(&mut walker, ahead, 1);
+                let moved = walker.position - before;
+                let along = if wall.is_some() { moved.z } else { 0.0 };
+                let still = Vec3::new(moved.x, moved.y, along).length();
+                // Up the other side, if it can be walked.
+                assert!(other < 50.0 || still < 0.001, "{named}: moves {still}");
+                let rest = walker.position;
+                walk(&mut walker, Vec2::new(-1.0, 0.0), 30);
+                let out = rest.x - walker.position.x;
+                assert!(out > 0.5, "{named}: out by {out} from {rest:?}");
+            }
+        }
+    }
+}
+
+/// A wall that closes on a body on a slope pushes it up that, and leaves it
+/// there as it goes.
+#[test]
+fn a_wall_that_moves_in_pushes_a_body_up_a_slope() {
+    let wall = EntityId::new(7);
+    let mut config = CharacterControllerConfig::default();
+    for (slope, speed) in [20.0f64, 40.0, 49.0]
+        .into_iter()
+        .flat_map(|slope| [0.5f32, 2.0, 4.0].map(move |speed| (slope, speed)))
+    {
+        let grade = slope.to_radians().tan();
+        let scene = groove_scene([(-4.0, 4.0 * grade), (0.0, 0.0), (4.0, 0.0)], None);
+        for (radius, way) in [0.25f32, 0.35, 0.45]
+            .into_iter()
+            .flat_map(|radius| [0.0, 1.0].map(move |way| (radius, way)))
+        {
+            config.shape.radius = radius;
+            let named = format!("{slope} at {speed}, {radius} wide, {way}");
+            let lift = f64::from(radius) * (grade.hypot(1.0) - 1.0) + 0.93;
+            let start = Vec3::new(-0.5, (0.5 * grade + lift) as f32, 0.0);
+            let mut walker = Walker::at(start).with_box(
+                wall,
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, -1.0, -3.0),
+                Vec3::new(1.0, 6.0, 3.0),
+            );
+            let mut service = CharacterControllerService::default();
+            let there = (2.0 / speed * 60.0) as u32;
+            let mut sequence = 0;
+            for (steps, way_of_wall) in [(there, -1.0), (20, 0.0), (there, 1.0)] {
+                for _ in 0..steps {
+                    sequence += 1;
+                    walker.translate(wall, Vec3::new(way_of_wall * speed / 60.0, 0.0, 0.0));
+                    let step = command(sequence, Vec2::new(way, 0.0));
+                    if let Err(error) = walker.step(&mut service, &scene, &config, step) {
+                        panic!("{named}, step {sequence}: {error}");
+                    }
+                    let deep = depth_in(&scene, &config, walker.position);
+                    assert!(deep < 0.002, "{named}, step {sequence}: {deep} deep");
+                }
+                if way_of_wall == 0.0 {
+                    let room = walker.pose(wall).translation.x - walker.position.x - radius;
+                    assert!(room.abs() < 0.05, "{named}: {room} from the wall");
+                }
+            }
+        }
+    }
+}
+
+/// The edge of the tread a body has stepped on holds it, however slowly and
+/// askew it goes on: sliding down that, it would step up there for good.
+#[test]
+fn a_slow_walk_askew_climbs_a_stair() {
+    let scene = stair_scene(0.216, 0.342, 5);
+    let mut config = CharacterControllerConfig::default();
+    config.shape.radius = 0.25;
+    let mut service = CharacterControllerService::default();
+    let mut walker = Walker::at(Vec3::new(-0.6, 0.92, 1.0));
+    for sequence in 1..=300 {
+        let ahead = command(sequence, Vec2::new(0.225, 0.1));
+        walker.step(&mut service, &scene, &config, ahead).unwrap();
+    }
+    let top = 5.0 * 0.216 + 0.92;
+    assert!(
+        (walker.position.y - top).abs() < 0.01,
+        "{:?}",
+        walker.position
+    );
+}
+
+/// A body dropped between columns closer than it is wide hangs on their edges:
+/// the way out of all three together is up.
+#[test]
+fn a_body_falls_between_three_columns_too_close_for_it() {
+    let columns = [[-1, 0], [0, -1], [1, 1]];
+    let solid = (-1..4).flat_map(|y| columns.map(|[x, z]| [x, y, z]));
+    let scene = VoxelCollisionScene::from_solid_voxels(0.5, 16, solid).unwrap();
+    let mut config = CharacterControllerConfig::default();
+    for radius in [0.3, 0.35, 0.45] {
+        config.shape.radius = radius;
+        for (place, way) in (0..25).flat_map(|place| [0.0, 0.4].map(|way| (place, way))) {
+            let (x, z) = ((place % 5) as f32 * 0.05, (place / 5) as f32 * 0.05);
+            let mut service = CharacterControllerService::default();
+            let mut walker = Walker::at(Vec3::new(0.15 + x, 3.2, 0.15 + z));
+            for sequence in 1..=60 {
+                let ahead = command(sequence, Vec2::new(way, -way));
+                let stepped = walker.step(&mut service, &scene, &config, ahead);
+                assert!(stepped.is_ok(), "{radius} wide from {x}, {z}: {stepped:?}");
             }
         }
     }
