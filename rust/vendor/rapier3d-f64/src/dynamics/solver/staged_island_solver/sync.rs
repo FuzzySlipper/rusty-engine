@@ -113,6 +113,14 @@ impl StageSync {
             return next;
         }
 
+        // Rusty (#12784): upstream yields each 10,000 spins. On Windows that gives the
+        // processor to any other program that is ready for its whole turn, milliseconds
+        // for a stage of microseconds. After so long, though, the worker waited for may
+        // itself be waiting for a processor.
+        #[cfg(feature = "std")]
+        const HOLDS_ON: std::time::Duration = std::time::Duration::from_millis(2);
+        #[cfg(feature = "std")]
+        let mut since = None;
         let mut spins = 0u32;
         while self.published.load(Ordering::Acquire) == stage {
             core::hint::spin_loop();
@@ -122,7 +130,13 @@ impl StageSync {
                 // another), so `std` is always available here in practice; the
                 // `alloc`-only build still needs this to compile.
                 #[cfg(feature = "std")]
-                std::thread::yield_now();
+                if since
+                    .get_or_insert_with(std::time::Instant::now)
+                    .elapsed()
+                    > HOLDS_ON
+                {
+                    std::thread::yield_now();
+                }
                 spins = 0;
             }
         }

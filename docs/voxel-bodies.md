@@ -166,8 +166,10 @@ cells at 15 m/s, every way, take 8 ms in the first tick and 5 ms without it.
 A crowded world is stepped on up to eight threads, half of what the machine has. A
 crowd is 256 awake bodies, where a voxel body counts as four and one more for each 64
 cells: 37 pieces of 6 by 6 by 6, or four of 16 by 16 by 16. Fewer are done sooner on
-the update's own thread, and there other busy programs hold them up less. In a browser
-there is only that one, and a crowd takes several times as long.
+the update's own thread. Beside programs that keep every processor busy a crowd's step
+takes up to 1.6 times as long on Windows, and three to five times on Linux, where a
+game may not go before them. In a browser there is only the one thread, and a crowd
+takes several times as long.
 
 Disposing the `DynamicsBody` takes the body out of the world and leaves it where
 it last stood; destroying the world does so to every body in it. Disposing the

@@ -292,6 +292,8 @@ pub struct DynamicsSolver {
 
 impl DynamicsSolver {
     pub fn new(gravity: [f64; 3]) -> Self {
+        #[cfg(not(target_family = "wasm"))]
+        crate::threads::start();
         let environment = Environment::default();
         let mut world = PhysicsWorld {
             gravity: vector(gravity),

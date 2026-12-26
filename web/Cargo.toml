@@ -20,6 +20,9 @@ parry3d-f64 = { path = "../rust/vendor/parry3d-f64" }
 # rapier that keeps four contacts of a fast body, not one
 # (rust/vendor/rapier3d-f64/RUSTY_PATCH.md).
 rapier3d-f64 = { path = "../rust/vendor/rapier3d-f64" }
+# rayon-core whose threads can look out for work without yielding
+# (rust/vendor/rayon-core/RUSTY_PATCH.md).
+rayon-core = { path = "../rust/vendor/rayon-core" }
 # kira with streaming sounds in a Wasm build, which end where their file does
 # (rust/vendor/kira/RUSTY_PATCH.md).
 kira = { path = "../rust/vendor/kira" }

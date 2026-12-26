@@ -141,14 +141,23 @@ anew in every step, 0.04 ms of 1.6. It is made now if a body needs it, and throw
 as something changes that is or was fixed
 (`ground_that_comes_and_goes_stops_a_fast_body` in `svc-collision`).
 
+## A worker of the solver keeps its processor (Engine #12784)
+
+In `src/dynamics/solver/staged_island_solver/sync.rs`. A worker that waits for the
+others to end a stage yielded its processor after each 10,000 spins. On Windows that
+gives it to any program that is ready, for its whole turn: beside programs that keep
+the machine busy a heap of 400 boxes took 8 ms a step, not 4. It now yields only
+after 2 ms.
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does all ten: picks from the contacts a step
+When a `rapier3d-f64` release does all eleven: picks from the contacts a step
 brings, shares out few pairs that are slow or lets the caller say how many to
 take, orders pairs by nothing that comes from elsewhere, describes a sweep only
 when it is needed, leaves asleep what was put there asleep and holds what wakes,
 never only waits on a thread of the pool, lets a shape change without waking all that
 lies on it, without a pool steps on the caller's thread, judges how far a small
-thing moved by its own size, and lists what is fixed anew only when that changed. Offering the change
-upstream is Patch's call, and has not been done. Keep the version at the one
-`Cargo.lock` names.
+thing moved by its own size, lists what is fixed anew only when that changed, and
+yields no processor in the middle of a step. Offering the change upstream is
+Patch's call, and has not been done. Keep the version at the one `Cargo.lock`
+names.
