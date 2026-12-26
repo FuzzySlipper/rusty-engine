@@ -28,7 +28,9 @@ engine.CameraView.SetSkyLight(new(Intensity: 1));
   ambient light, so a cave stays dark.
 - `Intensity` (0 or more) scales the background's radiance: panorama colours
   are read as linear light, so at 1 a white surface under a white sky is
-  white.
+  white. A new intensity under a sky that stays shows in the next frame. One
+  set in the same update as a new sky waits for that sky's light: until it is
+  built, the last sky's light holds at its own intensity.
 - The Engine builds it on the GPU whenever the background changes (its
   selection, blend amount or colour). The first build lands in its frame. A
   blend that moves every frame is built over the next three frames while the

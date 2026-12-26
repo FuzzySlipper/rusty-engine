@@ -562,6 +562,8 @@ pub struct Renderer {
     /// The sky's light was captured after the first primary view of this
     /// frame (`frame.rs` `capture_sky`).
     sky_captured: bool,
+    /// The last frame drew a view that can capture the sky.
+    sky_viewed: bool,
     shadow_timer: Option<timing::PassTimer>,
     /// The backdrop's cascades (`backdrop_shadows`), in their own passes.
     backdrop_shadow_timer: Option<timing::PassTimer>,
@@ -1004,6 +1006,7 @@ impl Renderer {
             shadows_limited: false,
             shadows_rendered: (0, 0),
             sky_captured: false,
+            sky_viewed: false,
             shadow_timer,
             backdrop_shadow_timer,
             exposure_adapted: false,

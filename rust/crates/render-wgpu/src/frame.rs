@@ -682,15 +682,21 @@ impl Renderer {
     /// while the clouds or a backdrop draw (`capture_sky`).
     pub(crate) fn progress_sky_light(&mut self) {
         let wanted = self.sky_light_source();
+        let environment = &self.tables.environment;
+        let intensity = environment.sky_light.map_or(0.0, |light| light.intensity);
+        let clouded = drawn_clouds(environment).is_some();
         let textures = &self.tables.textures;
         if self.sky_light.progress(
             &self.gpu,
             &mut self.layouts.shaders,
             wanted,
-            self.scene_generation,
+            (self.scene_generation, intensity),
             |id| textures.get(id).map(|texture| &texture.view),
         ) {
             self.rebind_frame();
+        }
+        if intensity > 0.0 {
+            (self.sky_light).follow_intensity(intensity, clouded, self.sky_viewed);
         }
         // A bake took the sky's last change with the light from before it.
         if self.sky_light.caught_up() {
@@ -787,7 +793,7 @@ impl Renderer {
         self.shadows_chosen = false;
         self.horizon_followed = false;
         self.squares_wait = None;
-        self.sky_captured = false;
+        self.sky_viewed = std::mem::take(&mut self.sky_captured);
         self.clouds_prepared = false;
         self.shadows_rendered = (0, 0);
         for layer in &mut self.shadows.layers {
@@ -1505,7 +1511,11 @@ impl Renderer {
         rows.extend(backdrop_rows.iter().flatten());
         self.retained_light_rows(&mut rows, ViewLayer::Backdrop, None);
         self.shadow_candidates = candidates;
-        self.sun = self.brightest_sun();
+        let sun = self.brightest_sun();
+        if self.sun != sun {
+            self.sun = sun;
+            self.sky_light.look(self.scene_generation);
+        }
         let layers_changed = self.choose_shadows(Some(&mut rows));
         let total = (rows.len() / LIGHT_ROW_FLOATS) as u32;
         self.lights = LightRanges {
@@ -3646,13 +3656,10 @@ impl Renderer {
             return false;
         }
         use crate::sky_light::{
-            CaptureState, CAPTURE_FACES, CAPTURE_FORMAT, CAPTURE_SIZE, CAPTURE_VIEWS,
+            CaptureState, Moment, CAPTURE_FACES, CAPTURE_FORMAT, CAPTURE_SIZE, CAPTURE_VIEWS,
         };
-        let on = self
-            .tables
-            .environment
-            .sky_light
-            .is_some_and(|sky_light| sky_light.intensity > 0.0);
+        let intensity = (self.tables.environment.sky_light).map_or(0.0, |light| light.intensity);
+        let on = intensity > 0.0;
         let clouds = drawn_clouds(&self.tables.environment).is_some();
         let wanted = on && (clouds || self.backdrop_shown(camera, camera_id));
         if wanted && !self.sky_capture_ready() {
@@ -3665,9 +3672,12 @@ impl Renderer {
             scene: self.scene_generation,
             time: moving.then_some(self.presentation_time),
         };
-        let faces = self
-            .sky_light
-            .capture_faces(&self.gpu, wanted, state, self.sky_source());
+        let of = Moment {
+            background: self.sky_source(),
+            scene: self.scene_generation,
+            intensity,
+        };
+        let faces = self.sky_light.capture_faces(&self.gpu, wanted, state, of);
         if faces.is_empty() {
             return false;
         }
@@ -4268,9 +4278,12 @@ impl Renderer {
         put(at::MOONS, moons.as_flattened());
         put(at::MOON_LIGHT, &moon_light);
         put(at::MOON_LIGHT_COLOR, &moon_light_color);
-        // The sky's light, once its first build is in.
+        // The sky's light, once its first build is in, as bright as it is of
+        // its own sky.
         let sky_intensity = match self.tables.environment.sky_light {
-            Some(sky_light) if self.sky_light.built() => sky_light.intensity,
+            Some(light) if light.intensity > 0.0 && self.sky_light.built() => {
+                self.sky_light.intensity()
+            }
             _ => 0.0,
         };
         let roughest = (crate::sky_light::SKY_LEVELS - 1) as f32;
@@ -4681,7 +4694,7 @@ impl SkyClouds {
 }
 
 /// The world's sun: the direction toward it, its colour and intensity.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Sun {
     toward: Vec3,
     color: [f32; 3],

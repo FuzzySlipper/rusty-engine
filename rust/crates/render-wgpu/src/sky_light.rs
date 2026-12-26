@@ -16,6 +16,11 @@
 //! once a first capture exists, never while a build is under way, then
 //! their mips. A capture begins again once the last one is built if the eye,
 //! the scene or (for drifting clouds and backdrop particles) the time moved.
+//!
+//! The light is drawn at the intensity its sky was taken with, so a sky and
+//! an intensity that change together show together, once the light is built.
+//! While it is the light of the sky as it is, a new intensity counts at once
+//! (`follow_intensity`).
 
 use std::ops::Range;
 use std::sync::mpsc::{Receiver, TryRecvError};
@@ -93,6 +98,16 @@ pub(crate) struct CaptureState {
     pub time: Option<f64>,
 }
 
+/// A sky as a light is taken of it.
+#[derive(Debug, Clone)]
+pub(crate) struct Moment {
+    pub background: SkySource,
+    /// The renderer's count of applied changes then (`scene_generation`).
+    pub scene: u64,
+    /// The sky light's intensity then.
+    pub intensity: f32,
+}
+
 /// The six faces (`CAPTURE_FACES`) as the layers of one array with mips,
 /// rendered a face at a time, which a build reads in place of the
 /// panorama.
@@ -110,10 +125,12 @@ struct Capture {
     generation: u64,
     /// The scene when the capture under way, or the last, began.
     began: Option<CaptureState>,
-    /// The background when the one under way began.
-    background: Option<SkySource>,
-    /// The background and the scene the last finished one began with.
-    finished: Option<(SkySource, u64)>,
+    /// The sky the one under way began with.
+    of: Option<Moment>,
+    /// It has begun again already, for a sky that changed under it.
+    again: bool,
+    /// The sky the last finished one began with.
+    finished: Option<Moment>,
 }
 
 impl Capture {
@@ -171,7 +188,8 @@ impl Capture {
             next: 0,
             generation: 0,
             began: None,
-            background: None,
+            of: None,
+            again: false,
             finished: None,
         }
     }
@@ -188,6 +206,8 @@ struct Copy {
     background: Option<SkySource>,
     /// The scene (the renderer's `scene_generation`) whose sky it shows.
     scene: u64,
+    /// The intensity it is drawn at.
+    intensity: f32,
 }
 
 impl Copy {
@@ -235,6 +255,7 @@ impl Copy {
             source: None,
             background: None,
             scene: 0,
+            intensity: 0.0,
         }
     }
 
@@ -265,9 +286,9 @@ pub(crate) struct SkyLight {
     copies: [Copy; 2],
     /// The copy the shader samples.
     front: usize,
-    /// The source the back copy is being built from, the background in it,
-    /// the scene it shows, and its next level.
-    building: Option<(SkySource, SkySource, u64, u32)>,
+    /// The source the back copy is being built from, the sky in it, and its
+    /// next level.
+    building: Option<(SkySource, Moment, u32)>,
     pub sampler: wgpu::Sampler,
     timer: Option<PassTimer>,
     /// Made when first wanted, kept after.
@@ -278,24 +299,25 @@ pub(crate) struct SkyLight {
     reading: Option<Reading>,
     /// The scene of the sky's last change.
     changed: u64,
+    /// The scene of the last change of anything a capture shows.
+    looked: u64,
     /// The last irradiance read was of a sky before that change.
     read_behind: bool,
     /// The last irradiance read was of a capture, not of the background alone.
     read_captured: bool,
 }
 
-/// Staging memory being mapped, word of when it is, and the background it
-/// shows with its scene and whether it was captured.
+/// Staging memory being mapped, word of when it is, and the sky it shows and
+/// whether that was captured.
 type Reading = (
     wgpu::Buffer,
     Receiver<Result<(), wgpu::BufferAsyncError>>,
-    Option<SkySource>,
-    u64,
+    Option<Moment>,
     bool,
 );
 
-/// Nine irradiance coefficients, and the background they were made from.
-type Irradiance = (SkySource, [[f32; 4]; 9]);
+/// Nine irradiance coefficients, and the sky they are of.
+type Irradiance = (Moment, [[f32; 4]; 9]);
 
 impl SkyLight {
     pub fn new(gpu: &Gpu) -> Self {
@@ -317,6 +339,7 @@ impl SkyLight {
             capturing: false,
             reading: None,
             changed: 0,
+            looked: 0,
             read_behind: false,
             read_captured: false,
         }
@@ -333,7 +356,7 @@ impl SkyLight {
     /// The faces to capture this frame while the scene wants a capture
     /// (`wanted`; none otherwise, and the light goes back to the
     /// background): all six for the first, then two a frame of one begun
-    /// when `state` differs from the last one's, of `background`, never while
+    /// when `state` differs from the last one's, of the sky `of`, never while
     /// a build is under way. Each renders into `capture_target`; `captured_faces`
     /// follows.
     pub fn capture_faces(
@@ -341,19 +364,26 @@ impl SkyLight {
         gpu: &Gpu,
         wanted: bool,
         state: CaptureState,
-        background: SkySource,
+        of: Moment,
     ) -> Range<u32> {
         self.capturing = wanted;
         if !wanted || self.building.is_some() {
             return 0..0;
         }
         let capture = self.capture.get_or_insert_with(|| Capture::new(gpu));
+        // Faces of the sky before a change and after it are of neither
+        // intensity. Only once, or a sky that keeps changing is never done.
+        let mixed = (capture.of.as_ref())
+            .is_some_and(|began| began.scene < self.looked && began.intensity != of.intensity);
+        if capture.next > 0 && mixed && !std::mem::replace(&mut capture.again, true) {
+            capture.next = 0;
+        }
         if capture.next == 0 {
             if capture.generation > 0 && capture.began == Some(state) {
                 return 0..0;
             }
             capture.began = Some(state);
-            capture.background = Some(background);
+            capture.of = Some(of);
         }
         let count = if capture.generation == 0 {
             CAPTURE_FACES.len() as u32
@@ -419,8 +449,8 @@ impl SkyLight {
             }
             capture.next = 0;
             capture.generation += 1;
-            let scene = capture.began.map(|began| began.scene);
-            capture.finished = capture.background.take().zip(scene);
+            capture.finished = capture.of.take();
+            capture.again = false;
         } else {
             capture.next = end;
         }
@@ -471,7 +501,7 @@ impl SkyLight {
     }
 
     /// The shader's copy's nine irradiance coefficients, read back (144
-    /// bytes), and the background they are of; `None` before a build. The
+    /// bytes), and the sky they are of; `None` before a build. The
     /// probe bake takes them as the sky a missed ray sees. The first call
     /// waits on the device for them, a short while. A browser cannot wait:
     /// there it is pending, and a later frame's call answers.
@@ -480,7 +510,7 @@ impl SkyLight {
             self.read_behind = true;
             return Poll::Ready(None);
         }
-        let ((staging, mapped, background, scene, captured), waited) = match self.reading.take() {
+        let ((staging, mapped, of, captured), waited) = match self.reading.take() {
             Some(reading) => (reading, false),
             None => (self.begin_reading(gpu), gpu.wait()),
         };
@@ -494,21 +524,21 @@ impl SkyLight {
         match read {
             Ok(Ok(())) => {}
             Err(TryRecvError::Empty) => {
-                self.reading = Some((staging, mapped, background, scene, captured));
+                self.reading = Some((staging, mapped, of, captured));
                 return Poll::Pending;
             }
             // The device was lost.
             Ok(Err(_)) | Err(TryRecvError::Disconnected) => return Poll::Ready(None),
         }
-        self.read_behind = scene < self.changed;
+        self.read_behind = of.as_ref().is_none_or(|of| of.scene < self.changed);
         self.read_captured = captured;
         let bytes = staging.slice(..).get_mapped_range().ok();
-        Poll::Ready(background.zip(bytes).map(|(background, bytes)| {
+        Poll::Ready(of.zip(bytes).map(|(of, bytes)| {
             let mut coefficients = [[0.0; 4]; 9];
             coefficients
                 .as_flattened_mut()
                 .copy_from_slice(bytemuck::cast_slice(&bytes));
-            (background, coefficients)
+            (of, coefficients)
         }))
     }
 
@@ -533,20 +563,41 @@ impl SkyLight {
                 let _ = sender.send(result);
             });
         let shown = &self.copies[self.front];
-        let captured = shown.captured();
-        (
-            staging,
-            mapped,
-            shown.background.clone(),
-            shown.scene,
-            captured,
-        )
+        let of = shown.background.clone().map(|background| Moment {
+            background,
+            scene: shown.scene,
+            intensity: shown.intensity,
+        });
+        (staging, mapped, of, shown.captured())
     }
 
     /// No bake is due: a reading begun for one is of a sky that may have
     /// changed before the next.
     pub fn forget_reading(&mut self) {
         self.reading = None;
+    }
+
+    /// Something a capture shows changed in `scene`.
+    pub fn look(&mut self, scene: u64) {
+        self.looked = scene;
+    }
+
+    /// What the shader's copy is drawn at.
+    pub fn intensity(&self) -> f32 {
+        self.copies[self.front].intensity
+    }
+
+    /// The shader's copy goes by the scene's `intensity` while it is the light
+    /// of the sky as it is, and keeps the one of its own sky until then. That
+    /// of the background alone is not, where clouds are drawn over it
+    /// (`clouded`). Where no view is drawn (`viewed`) nothing captures the sky
+    /// as it is, so there is no light to wait for.
+    pub fn follow_intensity(&mut self, intensity: f32, clouded: bool, viewed: bool) {
+        let shown = &mut self.copies[self.front];
+        let current = shown.scene >= self.looked && (shown.captured() || !clouded);
+        if current || !(viewed || self.building.is_some()) {
+            shown.intensity = intensity;
+        }
     }
 
     /// The sky changed in `scene`.
@@ -571,18 +622,18 @@ impl SkyLight {
             .map_or_else(|| untimed(PASS), PassTimer::readout)
     }
 
-    /// Move toward the light of `wanted`, the sky of `scene` unless it is a
-    /// capture, which knows its own (none while the sky light is off):
-    /// start a build when it differs from the shader's copy, and encode the
-    /// levels this frame takes, finding panoramas by id with `panorama`.
-    /// Returns whether the shader's copy changed (the frame bind group must
-    /// be rebuilt).
+    /// Move toward the light of `wanted`, the sky of `scene` at `intensity`
+    /// unless it is a capture, which knows its own (none while the sky light
+    /// is off): start a build when it differs from the shader's copy, and
+    /// encode the levels this frame takes, finding panoramas by id with
+    /// `panorama`. Returns whether the shader's copy changed (the frame bind
+    /// group must be rebuilt).
     pub fn progress<'a>(
         &mut self,
         gpu: &Gpu,
         shaders: &mut Shaders,
         wanted: Option<SkySource>,
-        scene: u64,
+        (scene, intensity): (u64, f32),
         panorama: impl Fn(&str) -> Option<&'a wgpu::TextureView>,
     ) -> bool {
         if let Some(timer) = &mut self.timer {
@@ -603,10 +654,14 @@ impl SkyLight {
                 self.copies[self.front].scene = scene;
             }
         } else if self.building.is_none() {
-            let (background, scene) = captured.unwrap_or_else(|| (wanted.clone(), scene));
-            self.building = Some((wanted, background, scene, 0));
+            let of = captured.unwrap_or_else(|| Moment {
+                background: wanted.clone(),
+                scene,
+                intensity,
+            });
+            self.building = Some((wanted, of, 0));
         }
-        let Some((source, background, scene, next)) = self.building.clone() else {
+        let Some((source, of, next)) = self.building.clone() else {
             return false;
         };
         let textures = match &source {
@@ -691,13 +746,14 @@ impl SkyLight {
         }
         if finishing {
             self.copies[back].source = Some(source);
-            self.copies[back].background = Some(background);
-            self.copies[back].scene = scene;
+            self.copies[back].background = Some(of.background);
+            self.copies[back].scene = of.scene;
+            self.copies[back].intensity = of.intensity;
             self.front = back;
             self.building = None;
             true
         } else {
-            self.building = Some((source, background, scene, end));
+            self.building = Some((source, of, end));
             false
         }
     }

@@ -1466,11 +1466,9 @@ impl Renderer {
             // The light read may still be an earlier sky's: later ones are
             // compared with that.
             let wanted = self.baked_sky();
-            self.probes.followed_sky =
-                (read.as_ref()).and_then(|(background, _)| self.baked_sky_of(background.clone()));
-            self.probes.sky_light = lit
-                .zip(read)
-                .map(|(light, (_, coefficients))| (light.intensity, coefficients));
+            self.probes.followed_sky = (read.as_ref())
+                .and_then(|(of, _)| self.baked_sky_of(of.background.clone(), of.intensity));
+            self.probes.sky_light = read.map(|(of, coefficients)| (of.intensity, coefficients));
             // What drifted so far is in this batch, but for a sky not read yet.
             let drifted = &mut self.probes.schedule.drifted;
             *drifted =
@@ -1481,16 +1479,15 @@ impl Renderer {
 
     /// The sky the bake reads now, while its light is on.
     fn baked_sky(&self) -> Option<BakedSky> {
-        self.baked_sky_of(self.sky_source())
+        let light = self.tables.environment.sky_light?;
+        self.baked_sky_of(self.sky_source(), light.intensity)
     }
 
-    /// `source` as the bake reads it now, while the sky's light is on.
-    fn baked_sky_of(&self, source: SkySource) -> Option<BakedSky> {
-        let light = self
-            .tables
-            .environment
-            .sky_light
-            .filter(|light| light.intensity > 0.0)?;
+    /// `source` at `intensity` as the bake reads it, unless that is none.
+    fn baked_sky_of(&self, source: SkySource, intensity: f32) -> Option<BakedSky> {
+        if intensity <= 0.0 {
+            return None;
+        }
         let mean = |id| Some(self.tables.texture_thumbs.get(id)?.mean_all());
         let color = match &source {
             SkySource::Color(color) => Some(*color),
@@ -1503,7 +1500,7 @@ impl Renderer {
                 .map(|(a, b)| std::array::from_fn(|c| a[c] + (b[c] - a[c]) * amount)),
             SkySource::Captured { .. } => None,
         };
-        let level = color.map(|color| color.map(|c| c * light.intensity));
+        let level = color.map(|color| color.map(|c| c * intensity));
         Some(BakedSky { source, level })
     }
 

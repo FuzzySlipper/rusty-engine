@@ -235,6 +235,22 @@ impl Renderer {
         change: &EnvironmentOp,
         resources: &dyn ResourceSource,
     ) -> Result<(), String> {
+        // What the sky's light is captured from, but for its sun.
+        if matches!(
+            change,
+            EnvironmentOp::SetSkyBackground { .. }
+                | EnvironmentOp::SetBackgroundColor { .. }
+                | EnvironmentOp::SetAtmosphere { .. }
+                | EnvironmentOp::SetStars { .. }
+                | EnvironmentOp::SetMoon { .. }
+                | EnvironmentOp::SetClouds { .. }
+                | EnvironmentOp::SetCloudRegion { .. }
+                | EnvironmentOp::RemoveCloudRegion { .. }
+                | EnvironmentOp::SetWeatherMap { .. }
+                | EnvironmentOp::SetBackdrop { .. }
+        ) {
+            self.sky_light.look(self.scene_generation);
+        }
         let environment = &mut self.tables.environment;
         match change {
             EnvironmentOp::SetDecal { id, decal } => self.decals.set(*id, decal.clone()),

@@ -765,3 +765,80 @@ fn a_sun_past_the_half_float_range_leaves_the_sky_light_finite() {
         "the floor under the capped sun: {floor:?}"
     );
 }
+
+/// The floor's brightness under a bright sky at a low intensity and a dark one
+/// at a high intensity, both changed in one update, there and back: before and
+/// in each of the frames after. The intensity of one under the other would be
+/// brighter or darker than both.
+fn sky_and_intensity_changed_together(clouds: bool) {
+    let mut harness = unlit_world();
+    let solid = |harness: &mut Harness, id: &str, level: u8| {
+        let rgba: Vec<u8> = (0..8 * 4)
+            .flat_map(|_| [level, level, level, 255])
+            .collect();
+        let texture = harness
+            .resources
+            .texture(id, 8, 4, &rgba, TextureWrap::Clamp);
+        RenderDiff::DefineTexture { texture }
+    };
+    let textures = vec![
+        solid(&mut harness, "texture/bright", 200),
+        solid(&mut harness, "texture/dark", 110),
+    ];
+    harness.apply(textures);
+    let sky = |id: &str, intensity: f32| {
+        vec![
+            RenderDiff::Environment(EnvironmentOp::SetSkyBackground {
+                background: Some(SkyBackgroundDescriptor {
+                    texture: id.to_owned(),
+                    blend: None,
+                }),
+            }),
+            sky_light(intensity),
+        ]
+    };
+    slab(&mut harness, [0.8, 0.8, 0.8, 1.0], 1.0, 0.0);
+    if clouds {
+        harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
+            clouds: Some(CloudsDescriptor {
+                coverage: 0.05,
+                ..Default::default()
+            }),
+        })]);
+    }
+    let view = over_the_floor();
+    harness.apply(sky("texture/bright", 0.5));
+    let bright = rgb(&settle(&mut harness, &view), FLOOR)[1];
+    let mut before = bright;
+    for (id, intensity) in [("texture/dark", 1.0), ("texture/bright", 0.5)] {
+        harness.apply(sky(id, intensity));
+        let frames: Vec<i32> = (0..10)
+            .map(|_| rgb(&harness.render(&view).1, FLOOR)[1])
+            .collect();
+        let after = frames[9];
+        assert!((after - before).abs() > 15, "{before} to {frames:?}");
+        for shown in &frames {
+            let nearest = (shown - before).abs().min((shown - after).abs());
+            assert!(nearest <= 3, "{id}: {before} to {frames:?}");
+        }
+        before = after;
+    }
+    assert!((before - bright).abs() <= 3, "{bright} {before}");
+
+    // Under a sky that stays, a new intensity shows in the next frame.
+    harness.apply(vec![sky_light(1.0)]);
+    let next = rgb(&harness.render(&view).1, FLOOR)[1];
+    let settled = rgb(&settle(&mut harness, &view), FLOOR)[1];
+    assert!(next > bright + 30, "{bright} to {next}");
+    assert!((next - settled).abs() <= 3, "{next} {settled}");
+}
+
+#[test]
+fn an_intensity_waits_for_the_light_of_the_sky_it_came_with() {
+    sky_and_intensity_changed_together(false);
+}
+
+#[test]
+fn an_intensity_waits_for_the_capture_of_the_sky_it_came_with() {
+    sky_and_intensity_changed_together(true);
+}
