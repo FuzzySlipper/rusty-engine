@@ -63,7 +63,8 @@ pub struct RendererSettingOption {
     /// (`RendererSettingsDescriptor::ray_traced`). The renderer
     /// applies every other setting on its next frame.
     pub restart: bool,
-    /// What the setting costs, as measured: a sentence for a menu.
+    /// Whether the setting is cheap or dear, and when: a sentence for a player
+    /// of any game. What was measured is in docs/performance.md.
     pub cost: &'static str,
     /// What the feature gallery tries (render-verify `gallery::plan`). A
     /// new feature names its experiment here and joins the gallery with no
@@ -165,8 +166,6 @@ const ANTIALIASING_CHOICES: &[RendererSettingChoice] = &[
         label: "NVIDIA DLSS",
     },
 ];
-
-const SURFACE_RELIEF_COST: &str = "A hall of 6.25 cm cubes at 1920×1080 on a Radeon 8060S: 0.6 to 0.8 ms a frame, 1.4 ms at 4x multisampling. Three processor threads work for a moment on what comes near.";
 
 const SMALLEST_CUBE_CHOICES: &[RendererSettingChoice] = &[
     RendererSettingChoice {
@@ -275,32 +274,6 @@ const VOLUMETRIC_FOG_CHOICES: &[RendererSettingChoice] = &[
 ];
 
 /// Every renderer setting, in the order a menu shows them.
-/// Measured on CraftSurvive's forest, pond, cave-mouth and lamp views (Den
-/// `evidence/rt-cost-10613`).
-const RAY_TRACED_SHADOWS_COST: &str = "On CraftSurvive at 2560×1440 on an RTX 3080, a moving view's frame is 0.5 to 3.3 ms shorter than with the sun's shadow maps and a still view's 3.5 to 7 ms longer, since maps that have not moved cost nothing. The acceleration structures hold about 95 MB.";
-
-/// Measured at 1920×1080 on the lighting scenes' night market, torch cave and
-/// colour room (`csharp-product-runtime` `lighting-scenes`, #12195).
-const RAY_TRACED_DIRECT_LIGHT_COST: &str = "At 1920×1080 on a Radeon 8060S the rays take 2.7 ms in a room lit by glowing panels, 5.9 ms in a cave with torches and 7.4 ms in a market of 77 lamps. There the world pass falls from 4.0 to 1.2 ms, and the 512 MiB of shadow maps, whose redrawing took 1.8 ms in a moving view, are not held. Shadow maps that have not moved cost nothing, so a still view is slower with rays. On an RTX 4090 with global illumination and Ray Reconstruction the market takes 6.0 ms in a moving view against 6.3 with maps, and 5.7 against 5.5 in a still one. The view holds 20 bytes a pixel more, or 28 where something glows.";
-
-/// Measured on the lighting scenes' pond, and their market with wet paving.
-const RAY_TRACED_REFLECTIONS_COST: &str = "0.9 ms for a pond that fills the view and 3.4 ms for wet paving under 77 lamps, at 1080p on a Radeon 8060S";
-
-/// Measured on CraftSurvive's forest, pond, cave-mouth and lamp views (Den
-/// `evidence/rt-cost-10613`).
-const GLOBAL_ILLUMINATION_COST: &str = "On CraftSurvive at 2560×1440 on an RTX 3080, at DLSS quality the rays take 2.4 to 7.5 ms and Ray Reconstruction 6.8 ms, for still frames of 24 to 31 ms against 13 to 18 ms with TAAU; at native resolution the rays take 5.5 to 16.5 ms and Ray Reconstruction 13.5 ms. The most foliage costs most. The world cache and light tiles hold 92 MiB, and every shown mesh's vertices are copied for the rays.";
-
-/// Measured at 1920×1080 on still water before a wall and on glazed
-/// pillars in a lit cave (#11314).
-const SCREEN_REFLECTIONS_COST: &str = "At 1920×1080 with 4× multisampling on an RX 9070 XT: still water filling the lower view, Low about 0.18 ms and High about 0.30 ms; five glazed pillars, Low about 0.16 ms and High about 0.20 ms, and 0.28 and 0.42 ms with a reflecting floor filling the lower half as well; about 0.07 ms of it the copy of the scene's colour. Nothing in views without water or reflecting materials.";
-
-/// Measured at 1920×1080 on rippled and flat glossy sheets under a near
-/// lamp (#11360).
-const SPECULAR_ANTIALIASING_COST: &str = "At 1920×1080 with 4× multisampling on an RX 9070 XT (measured beside another game's GPU load), a rippled glossy sheet filling half the view adds about 0.01 ms to the world pass (0.300 to 0.311 ms). Nothing with it off.";
-
-/// Measured on the garment fixture (`fixtures/csharp-garments`).
-const GARMENT_SOLVING_COST: &str = "8 to 9 ms on an RTX 3080 and 5.1 ms on a Radeon 8060S for a skirt of 2,300 points and a cloak of 1,600, whatever the resolution. Nothing where no character near you has clothes made for it.";
-
 pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
     RendererSettingOption {
         id: "renderScale",
@@ -316,7 +289,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             unit: "×",
         },
         restart: false,
-        cost: "At 0.75 a CraftSurvive meadow at 1920×1080 on an RX 9070 XT draws in 1.7 ms less (10.7 to 9.0 ms): the world's passes cost about the share of pixels drawn.",
+        cost: "Lowering it saves much on a slow graphics card or a large screen.",
         gallery: GalleryExperiment::Try { values: &["1"], alternatives: false, everything: Some("1"), requires: None, setup: None },
     },
     RendererSettingOption {
@@ -328,7 +301,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             choices: ANTIALIASING_CHOICES,
         },
         restart: false,
-        cost: "4x costs about 0.3 ms over off in a CraftSurvive meadow at 1920×1080 on an RX 9070 XT (world and finish passes). Temporal costs 0.3 ms of its own at 2560×1440 on an RTX 3080 (0.15 to 0.18 ms at 1920×1080); at render scale 0.67 a CraftSurvive forest draws in 10.0 ms against 19.4 ms with 4x at full size.",
+        cost: "MSAA costs a little, more with more samples. Temporal costs a little too, and with a lower render scale the game runs faster than at full size.",
         gallery: GalleryExperiment::Try { values: &["4x"], alternatives: false, everything: Some("4x"), requires: None, setup: None },
     },
     RendererSettingOption {
@@ -338,7 +311,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Waits for the display's refresh before showing a frame: no tearing, frame rate capped at the refresh rate.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: "No GPU cost: the frame rate is capped at the display's refresh.",
+        cost: "Costs nothing: the frame rate is held to the display's.",
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
@@ -350,7 +323,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             choices: WINDOW_MODE_CHOICES,
         },
         restart: false,
-        cost: "No GPU cost beyond drawing the window's size.",
+        cost: "A larger window costs more to draw.",
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
@@ -360,7 +333,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Lights that the game asks to cast shadows do.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: "About 3.6 ms in a CraftSurvive meadow at 1920×1080 on an RX 9070 XT (the sun's cascades 0.5 ms, the rest sampling them in the world pass).",
+        cost: "Costs much: everything in view is checked for shade.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: None, setup: None },
     },
     RendererSettingOption {
@@ -370,7 +343,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "The sun shades distant ranges and valleys in the backdrop the game draws beyond the world.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: "About 0.06 ms with a 64×64 heightfield of ranges at 1280×720 on an RX 9070 XT while the camera moves (its cascades 0.025 ms, the rest sampling them), 0.03 ms while it stands. Nothing without a backdrop.",
+        cost: "Costs next to nothing.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: Some("shadows"), setup: Some(GallerySetup::Product("a backdrop (CameraView.SetBackdrop)")) },
     },
     RendererSettingOption {
@@ -380,7 +353,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "The sun's shadows hold still on the ground as you move and look around, and reach further at the same cost.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: "Less than the cascades it replaces. At 1920×1080 on a Radeon 8060S, a valley of 12,000 trees with shadows to 1 km: running through it 0.05 ms of maps and 0.5 ms of CPU a frame (cascades 0.76 and 2.2 ms), a turning sun 0.29 and 1.0 ms (1.02 and 2.0). Nothing while camera, sun and casters stand. A map of 2048 takes 32 MB, twice a cascade's.",
+        cost: "Costs less than the shadows it replaces, and holds a little more graphics memory.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: Some("shadows"), setup: Some(GallerySetup::Product("a sun that casts (LightShadowIntent.Requested)")) },
     },
     RendererSettingOption {
@@ -390,7 +363,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Distant ridges throw their full shadows across the land when the sun is low.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: "At 1920×1080 on a Radeon 8060S, 780 terrain tiles over 5 km: about 0.13 ms while the camera moves (one 512² map a frame), 0.05–0.15 ms to read, and 0.7 ms once when the view cuts to another place. 20 MB of maps. Nothing without a heightfield.",
+        cost: "Costs little.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: Some("shadows"), setup: Some(GallerySetup::Product("a heightfield (engine.Heightfield) under a shadowed sun")) },
     },
     RendererSettingOption {
@@ -402,7 +375,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             choices: SHADOW_BUDGET_CHOICES,
         },
         restart: false,
-        cost: "No limit cost 0.13 ms more than the meadow's budget at 1920×1080 on an RX 9070 XT; each layer renders only when its casters move.",
+        cost: "Costs little while the things around the lights stand still, and more the more of them move.",
         gallery: GalleryExperiment::Try { values: &["none"], alternatives: false, everything: Some("none"), requires: Some("shadows"), setup: None },
     },
     RendererSettingOption {
@@ -417,7 +390,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             unit: "",
         },
         restart: false,
-        cost: "No cost of its own: a minified card reads its atlas's smaller levels at any bias.",
+        cost: "Costs nothing.",
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
@@ -429,7 +402,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             choices: AMBIENT_OCCLUSION_CHOICES,
         },
         restart: false,
-        cost: "Screen space 0.6 ms and distance field 0.25 to 0.9 ms at 1920×1080 on an RX 9070 XT, across a voxel canyon, a room and a hotel corridor. Ray traced 0.7 to 2.2 ms and its ray scene 0.5 to 0.8 ms at 2560×1440 on an RTX 3080 across CraftSurvive's forest, pond, cave mouth and lamp, with about 95 MB of acceleration structures.",
+        cost: "Screen space and distance field cost a little. Ray traced costs more, and graphics memory too.",
         gallery: GalleryExperiment::Try { values: &["screenSpace", "distanceField", "rayTraced"], alternatives: true, everything: Some("screenSpace"), requires: None, setup: None },
     },
     RendererSettingOption {
@@ -444,7 +417,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             unit: "",
         },
         restart: false,
-        cost: "No cost of its own.",
+        cost: "Costs nothing.",
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
@@ -459,43 +432,43 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             unit: "m",
         },
         restart: false,
-        cost: "No measurable cost: a wider radius samples farther, not more.",
+        cost: "Costs nothing.",
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
         id: "volumetricFog",
         label: "Volumetric fog",
         group: "Lighting",
-        description: "Fog lit by the sun and lamps through their shadows: light shafts, glowing haze and fog banks. Costs most on large screens.",
+        description: "Fog lit by the sun and lamps through their shadows: light shafts, glowing haze and fog banks.",
         kind: RendererSettingKind::Choice {
             choices: VOLUMETRIC_FOG_CHOICES,
         },
         restart: false,
-        cost: "Low 0.05 to 0.16 ms and High 0.08 to 0.37 ms on an RX 9070 XT across a meadow, a canyon, a room and a corridor of 23 shadowed lamps (0.05 to 0.12 and 0.10 to 0.29 on an RTX 3080), at any resolution. Nothing while the scene has no fog.",
+        cost: "Low costs little and High about twice that. Nothing where there is no fog.",
         gallery: GalleryExperiment::Try { values: &["low"], alternatives: false, everything: Some("low"), requires: None, setup: Some(GallerySetup::SceneFog) },
     },
     RendererSettingOption {
         id: "volumetricClouds",
         label: "Volumetric clouds",
         group: "Lighting",
-        description: "Clouds, storms and their rain with depth, lit through themselves, instead of a flat sheet. Costs most on large screens.",
+        description: "Clouds, storms and their rain with depth, lit through themselves, instead of a flat sheet.",
         kind: RendererSettingKind::Choice {
             choices: VOLUMETRIC_FOG_CHOICES,
         },
         restart: false,
-        cost: "At 1920×1080 on a Radeon 8060S, an integrated GPU, Low 0.7 to 1.2 ms and High 0.9 to 1.6 ms, and 1.9 and 2.9 ms with a line of storms overhead (the flat layer: 0.2 to 0.3 ms). On an RTX 3080 Low 0.6 to 1.0 ms and High 0.7 to 1.5 ms, and 1.7 and 2.8 ms with the storms overhead (the flat layer: 0.1 to 0.2 ms). Nothing without clouds.",
+        cost: "Costs a fair amount, High a little more than Low, and about twice as much under a storm. Most on large screens. Nothing without clouds.",
         gallery: GalleryExperiment::Try { values: &["low"], alternatives: false, everything: Some("low"), requires: None, setup: Some(GallerySetup::Product("a cloud layer or regions (CameraView.SetClouds)")) },
     },
     RendererSettingOption {
         id: "screenReflections",
         label: "Screen reflections",
         group: "Lighting",
-        description: "Water and glossy surfaces such as ice or wet stone mirror what is on screen around them, such as banks, lamps and cave walls, instead of only the sky. Costs most where they fill the screen.",
+        description: "Water and glossy surfaces such as ice or wet stone mirror what is on screen around them, such as banks, lamps and cave walls, instead of only the sky.",
         kind: RendererSettingKind::Choice {
             choices: VOLUMETRIC_FOG_CHOICES,
         },
         restart: false,
-        cost: SCREEN_REFLECTIONS_COST,
+        cost: "Low costs little and High up to twice that, most where water and glossy surfaces fill the screen. Nothing where there are none.",
         gallery: GalleryExperiment::Try { values: &["low"], alternatives: false, everything: Some("low"), requires: None, setup: Some(GallerySetup::Product("water materials (MaterialRequest.Water) or reflecting materials (MaterialRequest.ScreenReflection)")) },
     },
     RendererSettingOption {
@@ -505,7 +478,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Softens the bright highlights on rippled water, ice and wet stone where the surface turns faster than a pixel, so they stop flickering from pixel to pixel as the view moves. Glossy surfaces stay glossy.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: SPECULAR_ANTIALIASING_COST,
+        cost: "Costs next to nothing.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: None, setup: None },
     },
     RendererSettingOption {
@@ -515,7 +488,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Traces the sun's shadows as rays: crisp contact shadows from every leaf and blade of grass, softened under temporal antialiasing, without the blurred, shimmering edges of shadow maps. Needs a graphics card with ray tracing and a restart.",
         kind: RendererSettingKind::Toggle,
         restart: true,
-        cost: RAY_TRACED_SHADOWS_COST,
+        cost: "While you move, as fast as shadow maps or faster. While you stand still, slower. Needs more graphics memory.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: None, requires: Some("shadows"), setup: None },
     },
     RendererSettingOption {
@@ -525,7 +498,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Reaches every solid surface with rays from the sun and the lamps in place of shadow maps: every lamp throws its own shadow, however many there are, down to the contact. Needs a graphics card with ray tracing and a restart.",
         kind: RendererSettingKind::Toggle,
         restart: true,
-        cost: RAY_TRACED_DIRECT_LIGHT_COST,
+        cost: "Costs much. Compared with shadow maps it does best among many lamps and while you move, and is slower while you stand still.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: None, requires: Some("shadows"), setup: None },
     },
     RendererSettingOption {
@@ -535,7 +508,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Sends a ray wherever water, glass or a glossy surface mirrors something the view does not show: a tower stays in the pond when it leaves the screen. Needs a graphics card with ray tracing and a restart.",
         kind: RendererSettingKind::Toggle,
         restart: true,
-        cost: RAY_TRACED_REFLECTIONS_COST,
+        cost: "Costs a little for a pond and much where wet ground fills the view.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: None, requires: None, setup: Some(GallerySetup::Product("water, glass or glossy materials (MaterialRequest.ScreenReflection)")) },
     },
     RendererSettingOption {
@@ -547,7 +520,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             choices: GLOBAL_ILLUMINATION_CHOICES,
         },
         restart: true,
-        cost: GLOBAL_ILLUMINATION_COST,
+        cost: "One of the dearest settings, most of all among dense plants. A lower render scale takes much of that back. Needs more graphics memory.",
         gallery: GalleryExperiment::Try { values: &["rayTraced"], alternatives: false, everything: None, requires: None, setup: None },
     },
     RendererSettingOption {
@@ -557,7 +530,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Draws broken walls and flying debris straight from their voxels. Off, they are drawn as meshes and look the same: much faster on an older graphics card, with a little more work for the processor in a firefight.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: "The voxel corridor in sustained fire at 1920×1080: 49 ms a frame on and 12 ms off on a GTX 1050, 176 and 60 ms on an Intel HD 630.",
+        cost: "Costs much on an older graphics card while walls break.",
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
@@ -569,7 +542,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
             choices: SMALLEST_CUBE_CHOICES,
         },
         restart: false,
-        cost: "Woods in 6.25 cm cubes at 1920×1080 on an RTX A4500: 14.7 ms a frame with every cube and 6.7 ms at 2 pixels. On a Radeon 8060S, woods 500 m deep take 20.5 ms and 60 GB with every cube, 5.2 ms and 0.9 GB at 2.4 pixels.",
+        cost: "Drawing every cube costs much more in wide views, and many times the graphics memory.",
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
@@ -579,7 +552,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Walls and floors made of cubes show rivets, planks and seams as real depth near you, where the game has them. Off, they are flat; what breaks is the same.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: SURFACE_RELIEF_COST,
+        cost: "Costs a little, more with MSAA.",
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
@@ -589,7 +562,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Skirts, robes and cloaks of the character nearest you swing, drape and rest on the body, where the game has clothes made for it. Otherwise they follow the skeleton.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: GARMENT_SOLVING_COST,
+        cost: "One of the dearest settings, whatever the size of the screen. Nothing while nobody near you wears such clothes.",
         gallery: GalleryExperiment::None,
     },
     RendererSettingOption {
@@ -599,7 +572,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Sorts lights into screen clusters first: much faster with many lights in view, the same with few.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: "The binning pass costs 0.07 to 0.15 ms at 1920×1080 on an RTX 3080, and a world view with no ranged light skips it. With up to four ranged lights the world pass costs what the light loop does; with eight it takes about 0.4 ms against the loop's 1 to 1.3 ms, and Daggerfall's city, with 1,229 lights, 1.1 to 1.8 ms against 22.",
+        cost: "Costs next to nothing with few lights, and saves much with many.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: None, setup: None },
     },
     RendererSettingOption {
@@ -609,7 +582,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Decides what is in view on the graphics card instead of the processor: helps only very full scenes.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: "Slower in every scene measured at 1920×1080 on an RX 9070 XT: +0.5 ms in a hotel corridor, +0.9 ms in a canyon, +5.8 ms in a CraftSurvive meadow. Only scenes of many thousand parts could gain.",
+        cost: "Mostly costs more than it saves.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: None, setup: None },
     },
     RendererSettingOption {
@@ -619,7 +592,7 @@ pub const RENDERER_SETTING_OPTIONS: &[RendererSettingOption] = &[
         description: "Skips buildings, props, grass and trees hidden behind nearer walls, buildings and terrain: helps in towns and forests, costs a little in open country.",
         kind: RendererSettingKind::Toggle,
         restart: false,
-        cost: "On an RTX 3080 at 1920×1080 with 4× antialiasing: the depth pass and pyramid take 0.2 to 0.3 ms of GPU and the renderer CPU 0.2 to 0.6 ms more. Daggerfall's city world pass fell from 22.1 to 16.6 ms; a CraftSurvive forest's from 11.6 to 10.9 ms; open terrain gained nothing. With clustered lighting a city roughly breaks even.",
+        cost: "Costs a little, also for the processor. Saves more than that where walls and buildings hide much.",
         gallery: GalleryExperiment::Try { values: &["true"], alternatives: false, everything: Some("true"), requires: None, setup: None },
     },
 ];
@@ -932,6 +905,20 @@ mod tests {
             assert_eq!(overrides.apply(settings), settings, "{}", option.id);
             overrides.forget(option.id).unwrap();
             assert!(overrides.is_empty(), "{}", option.id);
+        }
+    }
+
+    /// A figure is one scene's on one card, and the note is read in every game.
+    #[test]
+    fn a_note_on_cost_has_words_and_no_figures() {
+        for option in RENDERER_SETTING_OPTIONS {
+            assert!(!option.cost.is_empty(), "{}", option.id);
+            assert!(
+                !option.cost.contains(|at: char| at.is_ascii_digit()),
+                "{}: {}",
+                option.id,
+                option.cost
+            );
         }
     }
 

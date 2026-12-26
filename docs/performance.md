@@ -316,6 +316,46 @@ room draws without motion history, and wireframe edges without room draw as
 triangles.
 Any other wgpu error is a renderer bug and panics.
 
+## What the settings cost
+
+The [video options](renderer-settings.md#video-options) tell a player in words
+whether a setting is cheap or dear. These are the measured figures behind the
+words, at 1920×1080 unless a row says otherwise. Each is one scene's: measure a
+game's own with the [feature gallery](#feature-gallery).
+
+| Setting | Scene and card | Cost |
+| --- | --- | --- |
+| Render scale 0.75 | a CraftSurvive meadow, RX 9070 XT | 10.7 → 9.0 ms a frame |
+| 4× MSAA | the same | 0.3 ms over off |
+| Temporal antialiasing | RTX 3080 | 0.15 to 0.18 ms, 0.3 ms at 2560×1440; at render scale 0.67 a CraftSurvive forest takes 10.0 ms a frame, 19.4 ms with 4× at full size |
+| Shadows | the meadow, RX 9070 XT | 3.6 ms: 0.5 ms the sun's cascades, the rest reading them |
+| Shadow budget, no limit | the same | 0.13 ms over the game's budget |
+| Backdrop shadows | 64×64 heightfield of ranges at 1280×720, RX 9070 XT | 0.06 ms while the camera moves, 0.03 ms while it stands |
+| Steady sun shadows | valley of 12,000 trees, shadows to 1 km, Radeon 8060S | running: 0.05 ms and 0.5 ms of CPU (cascades 0.76 and 2.2 ms); sun turning: 0.29 and 1.0 ms (1.02 and 2.0 ms); a 2048 map takes 32 MB, twice a cascade's |
+| Long terrain shadows | 780 tiles over 5 km, Radeon 8060S | 0.13 ms while the camera moves, 0.05 to 0.15 ms to read, 0.7 ms once at a cut; 20 MB |
+| Ambient occlusion | voxel canyon, room and hotel corridor, RX 9070 XT | screen space 0.6 ms, distance field 0.25 to 0.9 ms |
+| the same, ray traced | CraftSurvive at 2560×1440, RTX 3080 | 0.7 to 2.2 ms, its ray scene 0.5 to 0.8 ms and 95 MB |
+| Volumetric fog | meadow, canyon, room and corridor of 23 shadowed lamps, any resolution | Low 0.05 to 0.16 ms and High 0.08 to 0.37 ms on an RX 9070 XT; 0.05 to 0.12 and 0.10 to 0.29 ms on an RTX 3080 |
+| Volumetric clouds | Radeon 8060S | Low 0.7 to 1.2 ms, High 0.9 to 1.6 ms, under storms 1.9 and 2.9 ms; the flat layer 0.2 to 0.3 ms |
+| the same | RTX 3080 | Low 0.6 to 1.0 ms, High 0.7 to 1.5 ms, under storms 1.7 and 2.8 ms; the flat layer 0.1 to 0.2 ms |
+| Screen reflections, 4× MSAA | still water in the lower view, RX 9070 XT | Low 0.18 ms, High 0.30 ms |
+| the same | five glazed pillars; with a reflecting floor | 0.16 and 0.20 ms; 0.28 and 0.42 ms |
+| Glossy highlight smoothing, 4× MSAA | rippled sheet over half the view, RX 9070 XT | 0.01 ms |
+| Ray-traced sun shadows | CraftSurvive at 2560×1440, RTX 3080 | 0.5 to 3.3 ms less than shadow maps in motion, 3.5 to 7 ms more at rest; 95 MB |
+| Ray-traced direct light | lit room, torch cave, market of 77 lamps, Radeon 8060S | rays 2.7, 5.9 and 7.4 ms; the market's world pass 4.0 → 1.2 ms, and no 512 MiB of shadow maps |
+| the same, with global illumination | the market, RTX 4090 | 6.0 ms in motion (maps 6.3), 5.7 at rest (maps 5.5) |
+| Ray-traced reflections | a pond filling the view; wet paving under 77 lamps, Radeon 8060S | 0.9 ms; 3.4 ms |
+| Global illumination | CraftSurvive at 2560×1440 and DLSS quality, RTX 3080 | rays 2.4 to 7.5 ms, Ray Reconstruction 6.8 ms; at full size 5.5 to 16.5 and 13.5 ms; 92 MiB |
+| Voxel debris as volumes | voxel corridor in sustained fire | a frame with and without: 49 and 12 ms on a GTX 1050, 176 and 60 ms on an Intel HD 630 |
+| Distant cubes | woods of 6.25 cm cubes, RTX A4500 | 14.7 ms a frame with every cube, 6.7 ms at 2 pixels |
+| the same | woods 500 m deep, Radeon 8060S | 20.5 ms and 60 GB with every cube, 5.2 ms and 0.9 GB at 2.4 pixels |
+| Surface relief | hall of 6.25 cm cubes, Radeon 8060S | 0.6 to 0.8 ms, 1.4 ms with 4× MSAA |
+| Cloth simulation | skirt of 2,300 points and cloak of 1,600, any resolution | 8 to 9 ms on an RTX 3080, 5.1 ms on a Radeon 8060S |
+| Clustered lighting | RTX 3080 | binning 0.07 to 0.15 ms; eight ranged lights 0.4 ms (unclustered 1 to 1.3); Daggerfall's city with 1,229 lights 1.1 to 1.8 ms (unclustered 22) |
+| GPU culling | hotel corridor, canyon, the meadow, RX 9070 XT | 0.5, 0.9 and 5.8 ms more |
+
+[Occlusion culling](#occlusion-culling) has a table of its own.
+
 ## Occlusion culling
 
 With the renderer setting `OcclusionCulling` (`RustyEngineProductOcclusionCulling`

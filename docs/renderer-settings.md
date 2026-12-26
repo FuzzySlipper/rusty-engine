@@ -20,7 +20,8 @@ same one the Engine's options menu draws under [Video](#video-options). Each
 - its refusal;
 - whether a change needs a restart (only `RayTracedShadows`,
   `RayTracedDirectLight`, `RayTracedReflections` and `GlobalIllumination` do);
-- its measured cost.
+- whether it is cheap or dear, in words for a player of any game
+  ([measured costs](performance.md#what-the-settings-cost)).
 
 `Choices` lists each choice setting's values and labels by option id.
 The request holds shadows on or off and their budget (0 for no limit),
@@ -341,8 +342,8 @@ note with the toggle still offered. The menu's route,
 player's options (each option's `value` drawn, `requested`, `gameDefault`, `chosen`,
 `refused` and `pending`, whether a change needs a `restart` (only
 `rayTracedShadows`, `rayTracedDirectLight`, `rayTracedReflections` and
-`globalIllumination` do) and its measured
-`cost`, which the menu shows with the description) and `POST` with one change: `{"choose": {"id", "value"}}`,
+`globalIllumination` do) and its `cost`
+in words, which the menu shows with the description) and `POST` with one change: `{"choose": {"id", "value"}}`,
 `{"forget": id}`, `{"forget": null}` for every choice, or
 `{"preset": id}`. A scene snapshot records the player's choices, and
 `rusty-scene-render` applies them, with its own feature flags as choices
@@ -357,8 +358,10 @@ open; the GPU lane [fits its scenes to it](verification.md#the-gpu-lane). The
 commit that adds it also adds:
 - its entry in `RENDERER_SETTING_OPTIONS`
   (`render-model/src/settings_options.rs`): how a menu shows it, its
-  `restart`, its measured `cost` and its `gallery` experiment, so the menu
-  and the feature gallery offer it to every game on that pair;
+  `restart`, its `cost` in words without figures (what was measured goes to
+  [What the settings cost](performance.md#what-the-settings-cost)) and its
+  `gallery` experiment, so the menu and the feature gallery offer it to every
+  game on that pair;
 - its ABI field, mapped in `csharp-engine-services/src/renderer_settings.rs`,
   for `RendererSettings`;
 - its MSBuild property's line in `_RustyEngineRendererSetting`

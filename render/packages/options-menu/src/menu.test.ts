@@ -219,6 +219,30 @@ test('a game played with keys alone has no column for a controller', () => onPag
   assert.equal(await page.locator('[data-rusty-key="action-kick-1"]').isVisible(), true);
 }));
 
+test('the headings of the keys stand over their columns, at every size', () => onPage(async (page) => {
+  // How far the middle of a heading's words is from the middle of each slot below it, at most.
+  const off = () => page.evaluate(`(() => {
+    const middle = (box) => box.left + box.width / 2;
+    const words = [...document.querySelectorAll('.rusty-options__columns span')].filter((one) => one.textContent && one.offsetParent);
+    return Math.max(...words.flatMap((one, place) => {
+      const range = document.createRange();
+      range.selectNodeContents(one);
+      return [...document.querySelectorAll('[data-rusty-key^="action-"][data-rusty-key$="-' + place + '"]')]
+        .map((slot) => Math.abs(middle(range.getBoundingClientRect()) - middle(slot.getBoundingClientRect())));
+    }));
+  })()`) as Promise<number>;
+  await open(page, 'video');
+  for (const [width, height, text] of [[1920, 1080, 'Home'], [1920, 1080, 'End'], [1280, 720, 'End'], [700, 500, 'Home'], [700, 500, 'End']] as const) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(`menu.open('video')`);
+    await press(page, 'textSize', text);
+    await page.waitForFunction(`Math.round(100 * (document.documentElement.style.getPropertyValue('--rusty-text-scale') || 1)) ===
+      Number(document.querySelector('[data-rusty-key="option-textSize"]').getAttribute('aria-value${text === 'Home' ? 'min' : 'max'}'))`);
+    await page.evaluate(`menu.open('controls')`);
+    assert.ok(await off() < 1.5, `${width}x${height}, text ${text}: ${await off()}`);
+  }
+}));
+
 test('a slider follows the hand to both ends, steps by key and takes a typed number', () => onPage(async (page) => {
   await open(page, 'video');
   const slider = page.locator('[data-rusty-key="option-viewDistance"]');

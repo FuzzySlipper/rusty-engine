@@ -312,7 +312,7 @@ pub struct NativeRendererSettingOptionReadout {
     pub refusal: NativeRendererSettingRefusal,
     /// A change takes effect only when the product restarts.
     pub restart: bool,
-    /// What it costs, as measured: a sentence for a menu.
+    /// Whether it is cheap or dear, and when: a sentence for a player.
     pub cost: NativeUtf8Slice,
 }
 

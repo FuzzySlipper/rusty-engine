@@ -92,7 +92,8 @@ html[data-rusty-input=pointer] .rusty-options button:hover { border-color: var(-
 .rusty-options .rusty-options__slot--missing { color: var(--_ro-warning); border-color: var(--_ro-warning); }
 .rusty-options .rusty-options__slot--listening { background: var(--_ro-accent); color: var(--_ro-on-accent); }
 .rusty-options__columns { display: flex; justify-content: flex-end; gap: 0.4rem; padding: 0 0.6rem; color: var(--_ro-muted); font-size: 0.85em; }
-.rusty-options__columns > span { text-align: center; }
+.rusty-options__columns span { flex: 1 1 0; min-width: 0; text-align: center; }
+.rusty-options__columns span:last-child { flex: none; width: calc(4rem * var(--_ro-text-scale)); }
 .rusty-options__presets { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; padding: 0.3rem 0.6rem 0.8rem; }
 .rusty-options__presets > span { flex: 1 1 calc(9rem * var(--_ro-text-scale)); }
 .rusty-options__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; padding: 0.7rem 1.25rem; border-top: 1px solid var(--_ro-border); }

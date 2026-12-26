@@ -546,7 +546,7 @@ mod tests {
         );
         assert_eq!(fog.refusal, NativeRendererSettingRefusal::SoftwareAdapter);
         assert!(!fog.restart);
-        assert!(read(fog.cost).contains("ms"));
+        assert!(read(fog.cost).starts_with("Low costs little"));
         let fog_choices: Vec<String> = choices
             .iter()
             .filter(|choice| read(choice.option_id) == "volumetricFog")

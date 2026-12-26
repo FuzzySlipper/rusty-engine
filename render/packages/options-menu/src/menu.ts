@@ -124,8 +124,8 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
   const columns = element('div', 'columns');
   {
     const names = element('div', 'control control--action');
-    for (const name of ['Key', 'Second key', 'Controller']) names.append(Object.assign(element('span', '', name), { style: 'flex: 1 1 0' }));
-    names.append(Object.assign(element('span'), { style: 'width: 4rem' }));
+    // One for each slot of a row, and one for its Reset.
+    for (const name of ['Key', 'Second key', 'Controller', '']) names.append(element('span', '', name));
     columns.append(names);
   }
 
