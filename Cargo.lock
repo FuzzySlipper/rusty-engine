@@ -2016,6 +2016,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "svc-crowd",
+ "svc-cube-faces",
  "svc-ground-marks",
  "svc-host",
  "svc-http",
