@@ -191,6 +191,28 @@ pub struct VoxelBodies {
 }
 
 impl VoxelBodies {
+    /// Has some of a body's support cells hold it no more, as when the wall
+    /// behind them has gone. The record of that has no cell in it. `None` when
+    /// they held nothing.
+    pub fn let_go(&mut self, id: VoxelBodyId, cells: &[LocalVoxelCoord]) -> Option<VoxelBodyEdit> {
+        let body = self.bodies.get_mut(&id)?;
+        let before = body.state();
+        body.let_go(cells);
+        let after = body.state();
+        (after.support_count != before.support_count).then(|| VoxelBodyEdit {
+            body: id,
+            dims: body.dims(),
+            pose: body.pose(),
+            before,
+            after: Some(after),
+            vacated: Vec::new(),
+            repainted: Vec::new(),
+            painted_count: 0,
+            children: Vec::new(),
+            rubble: Vec::new(),
+        })
+    }
+
     /// Hold `body` under a new identity. Identities count up and are never
     /// used again, so the same edits in the same order name the same pieces.
     pub fn insert(&mut self, mut body: VoxelBody) -> VoxelBodyId {

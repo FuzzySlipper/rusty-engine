@@ -436,6 +436,27 @@ pub struct NativeVoxelBodyBlowsResult {
     pub blows_len: usize,
 }
 
+/// Bodies that hang on a session's voxels by their support cells, and boxes in
+/// which those voxels changed.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyLetGoRequest {
+    pub session: NativeSpatialSessionHandle,
+    pub bodies: *const NativeVoxelBodyReference,
+    pub bodies_len: usize,
+    pub regions: *const NativeVoxelBodySceneRegion,
+    pub regions_len: usize,
+}
+
+/// The bodies that nothing holds any more. Borrowed until the next VoxelBodies
+/// call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyLetGoResult {
+    pub bodies: *const NativeVoxelBodyReference,
+    pub bodies_len: usize,
+}
+
 /// Every hit that lands on a body at once, with the product's rules for them.
 ///
 /// The solid cells among `cells` become what the product says, whatever they
@@ -834,6 +855,13 @@ pub type NativeReadVoxelBodyBlows = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeLetGoOfVoxelBodies = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyLetGoRequest,
+    result: *mut NativeVoxelBodyLetGoResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadVoxelBody = unsafe extern "C" fn(
     context: *mut c_void,
     body: NativeVoxelBodyReference,
@@ -885,6 +913,9 @@ pub struct NativeVoxelBodiesApi {
     pub take_dynamics_body: NativeTakeVoxelDynamicsBody,
     pub set_properties: NativeSetVoxelBodyProperties,
     pub edit: NativeEditVoxelBody,
+    /// Takes the hold from each support cell that touches no solid voxel of the
+    /// session now. A body that has none left falls.
+    pub let_go: NativeLetGoOfVoxelBodies,
     /// Has the blows that may break bodies told, for a product that breaks what
     /// falls or is run into.
     pub listen_for_blows: NativeListenForVoxelBodyBlows,
