@@ -599,7 +599,7 @@ pub use vulkan_dmabuf::build_dmabuf_capable_device;
 pub use vulkan_dmabuf::build_dmabuf_capable_device_with;
 
 #[cfg(windows)]
-pub use d3d11::D3d11CallbackFrameCopier;
+pub use d3d11::{D3d11CallbackFrameCopier, device_luid};
 
 // ── Importer ─────────────────────────────────────────────────────────────────
 

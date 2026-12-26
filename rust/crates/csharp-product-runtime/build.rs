@@ -14,6 +14,17 @@ fn main() {
         Ok("windows") => {
             println!("cargo:rustc-link-arg-bin=rusty-product-host=/DELAYLOAD:libcef.dll");
             println!("cargo:rustc-link-arg-bin=rusty-product-host=delayimp.lib");
+            // Without a manifest that names Windows 10, kernel32.dll in
+            // C:\Windows\System32 reads as Windows 8's. Chromium looks for
+            // it in the working folder first, so a game started there ("as
+            // administrator") stopped at a check for a known version.
+            let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("host.manifest");
+            println!("cargo:rerun-if-changed={}", manifest.display());
+            println!("cargo:rustc-link-arg-bin=rusty-product-host=/MANIFEST:EMBED");
+            println!(
+                "cargo:rustc-link-arg-bin=rusty-product-host=/MANIFESTINPUT:{}",
+                manifest.display()
+            );
         }
         _ => {}
     }

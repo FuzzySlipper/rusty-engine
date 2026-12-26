@@ -45,6 +45,11 @@ into D3D12 only.
   `src/runtime.rs` uses the last, which 0.15.0 has only when wgpu's OpenGL
   backend asks for it.
 
+Engine #12767: on a laptop with two GPUs Chromium drew on the other one, each
+copy failed and only a log line said so. `device_luid` is public, for the
+host's `use-adapter-luid` switch, and `FrameSlot` hands a failed copy to
+`acquire_frame`/`acquire_popup` as their error (`src/windows_cef/`).
+
 The frame type keeps its upstream name, `Dx12SharedTexture`. Upstream, this
 fits as an `InteropBackend::Vulkan` arm beside the DX12 one, with the generic
 import in grafting.

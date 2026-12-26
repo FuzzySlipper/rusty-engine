@@ -230,7 +230,7 @@ pub(crate) fn device_on(
 
 /// The LUID of the GPU behind the host's Vulkan or D3D12 device, which
 /// names the same adapter to DXGI (WARP's included).
-pub(crate) fn device_luid(
+pub fn device_luid(
     ctx: &HostWgpuContext,
 ) -> Result<windows::Win32::Foundation::LUID, ImportError> {
     use ash::vk;

@@ -675,7 +675,13 @@ impl Shell {
             }
             self.report.ui_imports = stats.imports;
             self.report.ui_import_errors = stats.import_errors;
-            self.report.last_ui_error = ui.last_error();
+            let error = ui.last_error();
+            if let (None, Some(error)) = (&self.report.last_ui_error, &error) {
+                eprintln!(
+                    "desktop-shell: a repaint of the UI page did not reach the window: {error}"
+                );
+            }
+            self.report.last_ui_error = error;
         }
     }
 

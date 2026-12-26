@@ -693,7 +693,7 @@ impl UiOverlay {
         controller: bool,
         proxy: EventLoopProxy<()>,
     ) -> Result<Self, String> {
-        let runtime = WebRuntime::initialize(config.clone(), move || {
+        let runtime = WebRuntime::initialize(config.clone(), gpu, move || {
             let _ = proxy.send_event(());
         })?;
         let mut page = Self::load(config, &runtime, gpu, url, window)?;

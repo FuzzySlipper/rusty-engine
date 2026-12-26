@@ -120,21 +120,16 @@ cef::wrap_render_handler! {
                     return;
                 }
             };
-            match WgpuTextureImporter::copy_d3d11_callback_frame_to_owned(
+            let frame = WgpuTextureImporter::copy_d3d11_callback_frame_to_owned(
                 frame,
                 &self.handler.callback_copier,
-            ) {
-                Ok(frame) => {
-                    if is_popup {
-                        *self.handler.popup_slot.lock().unwrap() = Some(frame);
-                    } else {
-                        *self.handler.frame_slot.lock().unwrap() = Some(frame);
-                    }
-                }
-                Err(err) => {
-                    log::error!("failed to copy CEF accelerated frame: {err}");
-                }
-            }
+            );
+            let slot = if is_popup {
+                &self.handler.popup_slot
+            } else {
+                &self.handler.frame_slot
+            };
+            *slot.lock().unwrap() = Some(frame);
         }
 
         fn on_ime_composition_range_changed(

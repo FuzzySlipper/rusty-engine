@@ -125,6 +125,8 @@ pub use error::WeldError;
 pub use gl_target::{GL_TARGET_BUFFERS, GlSharedTarget, GlTargetError};
 #[cfg(target_os = "linux")]
 pub use native_frame::build_dmabuf_capable_device;
+#[cfg(windows)]
+pub use native_frame::device_luid;
 #[cfg(all(target_os = "linux", feature = "wgpu-30"))]
 pub use native_frame::build_dmabuf_capable_device_with;
 pub use native_frame::{

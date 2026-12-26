@@ -99,11 +99,12 @@ impl WebRuntime {
         welding::CefRuntime::execute_process_from(cef_dir, SANDBOX).map_err(|e| e.to_string())
     }
 
-    /// Start the engine. `wake` is called, from any thread, when the engine
-    /// has work for [`WebRuntime::pump`]; Chromium is pumped on a timer
-    /// instead and never calls it.
+    /// Start the engine for pages on `gpu`. `wake` is called, from any
+    /// thread, when the engine has work for [`WebRuntime::pump`]; Chromium is
+    /// pumped on a timer instead and never calls it.
     pub fn initialize(
         config: WebRuntimeConfig,
+        #[cfg_attr(not(all(feature = "web-overlay", windows)), allow(unused_variables))] gpu: &Gpu,
         wake: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let engine = match config.engine {
@@ -127,6 +128,19 @@ impl WebRuntime {
                 .into_iter()
                 .map(|(switch, value)| (switch.to_owned(), value.map(str::to_owned)))
                 .collect();
+                // Left alone, Chromium may draw on another adapter than the
+                // game, as on a laptop with two; then its textures cannot be
+                // opened here and the page never shows.
+                #[cfg(windows)]
+                {
+                    let queue = wgpu::Queue::clone(&gpu.queue);
+                    let host = HostWgpuContext::new(gpu.device.clone(), queue);
+                    let luid = welding::device_luid(&host).map_err(|e| e.to_string())?;
+                    runtime.command_line_switches.push((
+                        "use-adapter-luid".to_owned(),
+                        Some(format!("{},{}", luid.HighPart, luid.LowPart)),
+                    ));
+                }
                 runtime.command_line_switches.extend(switches);
                 Engine::Chromium(
                     welding::CefRuntime::initialize(runtime).map_err(|e| e.to_string())?,
@@ -1152,6 +1166,7 @@ mod tests {
                 },
                 cache_dir: None,
             },
+            &gpu,
             || {},
         )
         .expect("Servo starts");

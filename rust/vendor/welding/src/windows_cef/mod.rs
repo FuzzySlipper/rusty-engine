@@ -36,7 +36,8 @@ use crate::native_frame::D3d11CallbackFrameCopier;
 use crate::{
     error::WeldError,
     native_frame::{
-        Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame, WgpuTextureImporter,
+        Dx12SharedTexture, HostWgpuContext, ImportError, ImportedTexture, NativeFrame,
+        WgpuTextureImporter,
     },
     runtime::CefRuntime,
     surface::{
@@ -60,13 +61,17 @@ pub struct WindowsCefConfig {
 
 // ── Shared callback state ─────────────────────────────────────────────────────
 
+/// The newest repaint the callback copied, or why it could not, until the
+/// host asks for it.
+type FrameSlot = Arc<Mutex<Option<Result<Dx12SharedTexture, ImportError>>>>;
+
 // Under cef-runtime the render handler and the producer share this Arc so that
 // resize() can update the size the render handler reports in view_rect().
 #[cfg(feature = "cef-runtime")]
 #[derive(Clone)]
 struct WeldRenderHandlerInner {
-    frame_slot: Arc<Mutex<Option<Dx12SharedTexture>>>,
-    popup_slot: Arc<Mutex<Option<Dx12SharedTexture>>>,
+    frame_slot: FrameSlot,
+    popup_slot: FrameSlot,
     popup: Arc<crate::popup::PopupState>,
     cursor: Arc<crate::cursor::LatestCursor>,
     ime: Arc<crate::ime::LatestComposition>,
@@ -112,9 +117,9 @@ pub struct WindowsCefProducer {
     close_requested: Arc<AtomicBool>,
     #[cfg(feature = "cef-runtime")]
     visible: Arc<AtomicBool>,
-    frame_slot: Arc<Mutex<Option<Dx12SharedTexture>>>,
+    frame_slot: FrameSlot,
     #[cfg(feature = "cef-runtime")]
-    popup_slot: Arc<Mutex<Option<Dx12SharedTexture>>>,
+    popup_slot: FrameSlot,
     #[cfg(feature = "cef-runtime")]
     popup: Arc<crate::popup::PopupState>,
     #[cfg(feature = "cef-runtime")]
@@ -173,7 +178,7 @@ impl WindowsCefProducer {
         #[cfg(feature = "cef-runtime")]
         {
             let initial_size = config.surface.initial_size;
-            let frame_slot = Arc::new(Mutex::new(None));
+            let frame_slot = FrameSlot::default();
             let next_generation = Arc::new(AtomicU64::new(0));
             let events = Arc::new(WebEventQueue::default());
             let metrics = Arc::new(Mutex::new(crate::view::ViewMetrics::new(
@@ -187,7 +192,7 @@ impl WindowsCefProducer {
             let browser = Arc::new(Mutex::new(None));
             let callback_copier = Arc::new(D3d11CallbackFrameCopier::new(host_ctx)?);
 
-            let popup_slot: Arc<Mutex<Option<Dx12SharedTexture>>> = Arc::new(Mutex::new(None));
+            let popup_slot = FrameSlot::default();
             let popup = Arc::new(crate::popup::PopupState::default());
             let cursor = Arc::new(crate::cursor::LatestCursor::default());
             let ime = Arc::new(crate::ime::LatestComposition::default());
@@ -340,7 +345,7 @@ impl WindowsCefProducer {
     /// this and `CefSurfaceProducer::acquire_frame` are alternatives; each
     /// consumes the single-slot mailbox.
     pub fn acquire_native_frame(&mut self) -> Option<Dx12SharedTexture> {
-        self.frame_slot.lock().unwrap().take()
+        self.frame_slot.lock().unwrap().take()?.ok()
     }
 
     #[cfg(feature = "cef-runtime")]
@@ -473,7 +478,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
             .lock()
             .unwrap()
             .take()
-            .map(|frame| WgpuTextureImporter::import(NativeFrame::Dx12SharedTexture(frame), ctx))
+            .map(|frame| WgpuTextureImporter::import(NativeFrame::Dx12SharedTexture(frame?), ctx))
             .transpose()
             .map_err(Into::into)
     }
@@ -493,7 +498,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
                 return Ok(None);
             };
             let texture =
-                WgpuTextureImporter::import(NativeFrame::Dx12SharedTexture(frame), ctx)?;
+                WgpuTextureImporter::import(NativeFrame::Dx12SharedTexture(frame?), ctx)?;
             return Ok(Some(crate::surface::PopupSurface { texture, rect }));
         }
         #[cfg(not(feature = "cef-runtime"))]

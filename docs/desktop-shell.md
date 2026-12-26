@@ -303,7 +303,9 @@ rusty dev --project <product.csproj> --output window
 
   SwiftShader and the bundled Vulkan loader are left out. The overlay imports
   Chromium's frames as GPU textures, so it needs the system GPU driver and
-  Vulkan loader the world renderer already uses.
+  Vulkan loader the world renderer already uses. On Windows the host tells
+  Chromium the window's GPU by LUID (`use-adapter-luid`), since textures of
+  another one cannot be opened.
 
 ## UI engine
 
