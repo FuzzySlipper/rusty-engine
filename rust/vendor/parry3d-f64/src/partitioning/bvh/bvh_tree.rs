@@ -186,6 +186,11 @@ impl BvhNodeData {
         self.0 |= CHANGE_PENDING << 30;
     }
 
+    #[inline(always)]
+    pub(super) fn clear_change(&mut self) {
+        self.0 &= 0x3fff_ffff;
+    }
+
     /// Collapses any change flag (pending or resolved) into the resolved `CHANGED` state.
     ///
     /// Used by partial refitting on internal nodes: a pending flag on an internal node
@@ -2320,6 +2325,14 @@ impl Bvh {
             0
         } else {
             self.nodes[0].leaf_count()
+        }
+    }
+
+    /// Has the next traversal with change detection pass a leaf over that was inserted or
+    /// updated, unless it meets one that did change. Call [`Self::refit`] after it.
+    pub fn forget_change(&mut self, leaf_index: u32) {
+        if let Some(at) = self.leaf_node_indices.get(leaf_index as usize) {
+            self.nodes[*at].data.clear_change();
         }
     }
 

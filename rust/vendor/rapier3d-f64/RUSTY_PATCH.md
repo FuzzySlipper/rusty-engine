@@ -49,6 +49,21 @@ the order of `pair_rank`: what has no body first, by where it is, then each
 body's colliders by their place in it
 (`a_pile_goes_the_same_way_whenever_far_ground_comes` in `svc-collision`).
 
+## The scene in the tree of boxes (Engine #12864)
+
+In `src/geometry/broad_phase_bvh/update.rs`:
+
+- **A scene that enters an empty world** was marked as changed, all of it, so the
+  first step asked of 2,452 chunks which touch each other and threw 28,682 pairs away
+  again, half of its time. In the first step whatever could meet a fixed collider is
+  new and marked itself, so fixed ones are not marked then
+  (`what_never_moves_is_met_and_not_asked_about` in `svc-collision`).
+- **A collider that goes** had the whole tree gone over, as `Bvh::remove` once left
+  marks and unused nodes behind. It mends both on its way up, so the ways up of what
+  changed are enough, as for an insertion
+  (`a_tree_that_loses_leaves_needs_no_look_at_the_rest`). Beside 22,500 chunks the step
+  after a body went took 0.23 ms and takes 0.005.
+
 ## A sweep described when it meets something (Engine #12294)
 
 In `src/dynamics/ccd/sweeps.rs`. A body is swept when it moves more than half the

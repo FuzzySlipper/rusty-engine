@@ -270,6 +270,11 @@ were all of Rayon's own when the caller was in no pool. Now they are the caller'
 pool's, or the caller's thread. Four boards on 280 boxes each take as long on one
 thread as on 32, and beside other busy programs 0.8 ms instead of 10.
 
+## A leaf that need not be asked about (Engine #12864)
+
+In `src/partitioning/bvh/bvh_tree.rs`, `Bvh::forget_change` takes the mark off a
+leaf. Rapier's broad phase uses it; the reason is in its `RUSTY_PATCH.md`.
+
 ## When the copy goes
 
 When a `parry3d-f64` release finds predicted contacts here, slides over the

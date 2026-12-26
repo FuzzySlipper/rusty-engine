@@ -279,6 +279,28 @@ impl BroadPhaseBvh {
 
         self.update_workspace = update_workspace;
 
+        // A whole scene enters an empty tree. Whatever could meet what never moves is as
+        // new and marked as changed itself, so the walk below need not ask which parts of
+        // the scene touch each other, only to throw those pairs away.
+        if first_pass {
+            let tree = &mut self.tree;
+            self.updated_colliders.retain(|handle| {
+                let changed = colliders.get(*handle).is_some_and(|collider| {
+                    let fixed = RigidBodyType::Fixed;
+                    let body = collider.parent.and_then(|parent| bodies.get(parent.handle));
+                    body.is_some_and(|body| body.body_type != fixed)
+                        || collider.flags.active_collision_types.test(fixed, fixed)
+                });
+                if !changed {
+                    tree.forget_change(handle.into_raw_parts().0);
+                }
+                changed
+            });
+            self.curr_updated_leaves.clear();
+            let leaves = self.updated_colliders.iter();
+            (self.curr_updated_leaves).extend(leaves.map(|handle| handle.into_raw_parts().0));
+        }
+
         // The incremental optimizer (and its O(tree) full refit) only runs when enough quality-degrading
         // changes accumulated: every frame under bulk volumes, every 8th for moderate, never for small
         // ones (SAH re-insertion accrues no debt — mostly-static scenes stay O(moving set)).
@@ -297,9 +319,11 @@ impl BroadPhaseBvh {
             && self.optimization_strategy == BvhOptimizationStrategy::SubtreeOptimizer;
 
         // The optimizer is quality-only: defer it (plus its flag-preserving refit) to overlap the narrow
-        // phase and solver; inline only when a full refit is needed anyway. Insertions need
-        // NO full refit (`Bvh` maintains ancestor AABBs/counts; `refit_partial` resolves their flags — vital for huge mostly-static scenes); removals do (flag raw-merge into ancestors + orphaned wide nodes).
-        let must_full_refit = first_pass || !removed_colliders.is_empty() || forced_reinsertion;
+        // phase and solver; inline only when a full refit is needed anyway. Insertions and removals need
+        // NO full refit: `Bvh` maintains ancestor AABBs/counts and reuses the nodes a removal leaves, and
+        // `refit_partial` resolves their flags — vital for huge mostly-static scenes, where one body gone
+        // or one chunk edited would otherwise cost a pass over every leaf.
+        let must_full_refit = first_pass || forced_reinsertion;
         let defer_optimize = run_optimizer && !must_full_refit;
 
         if run_optimizer {
