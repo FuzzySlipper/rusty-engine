@@ -215,11 +215,13 @@ thinner than a cell still closes its doorway. A gap wider than 0.5 m always
 stays open; a slit narrower than that may close. Each chunk keeps its
 **pockets** (the air its joined cells connect) and its **ports**, where a
 pocket meets a chunk face, in tiles 4 m square. A chunk with no solid in it,
-or no air, is kept without cells. A route runs over ports between chunks and
-is then pulled straight. Between two points within 16 m of each other it is
-also searched cell by cell for a shorter way, so a way through a doorway or
-round a wall comes out within about half a metre; a farther one may be a few
-metres too long, since it passes each opening by one middle cell.
+or no air, is kept without cells. Between two points within 16 m of each other
+a route goes over the cells themselves, and beyond that over ports; either is
+then pulled straight. Among houses with one doorway each, 99 of 100 near ways
+came out within 0.4 m of the shortest and the worst 1.6 m too long. A far way
+passes each opening by one middle cell: there it is typically 1.5 m too long,
+one in ten by 5 m or more, and one in a hundred by 13 m. Allow for that in a
+hearing threshold beyond 16 m.
 
 Chunks are built within 64 m of the listener and of recent query sources,
 nearest first, and dropped once all of those are 80 m away; at most 512
@@ -256,7 +258,7 @@ Limits and cost:
   routes.
 - A query routes on the calling update. It takes at most 64 points and
   routes only when a point in range is occluded; its readout reports
-  `CellsSearched` (ports and cells the route settled), `RaysCast` and
+  `CellsSearched` (ports and rows of cells the route went through), `RaysCast` and
   `Truncated`. There is no per-update query limit.
 - In a 96 × 24 × 96 m cave, measured on a quiet Ryzen 7 3700X (release):
   a query to one occluded point costs about 70 µs on the update and one to
@@ -268,13 +270,20 @@ Limits and cost:
   about 27 ms, and 1.5 ms for an open one. A door rebuilds 2 chunks and
   shows in 13–23 ms; a 2 m voxel edit rebuilds 8–12 chunks and shows in
   about 85 ms.
-- A query to one point within 16 m, round a wall on open ground or through a
-  gateway, costs about 0.1–0.5 ms. To four points within 17 m among houses it
-  costs about 0.35 ms, in one of ten 0.9 ms or more and at most about 1.1 ms,
-  and to 64 there 4–5 ms (Core i7-12700K, in use). One call spends at most
-  about half a millisecond on searching for shorter ways, the shortest first,
-  and leaves the rest as the ports give them: ask for the same points together
-  where the answers must be the same.
+- Among houses, with every point behind a wall (quiet Ryzen AI Max+ 395,
+  release), a query costs:
+
+  | Points | Typical | Nine of ten below | 99 of 100 below | Most |
+  | --- | --- | --- | --- | --- |
+  | 1, within 16 m | 0.13 ms | 0.24 ms | 0.42 ms | 0.51 ms |
+  | 4, within 16 m | 0.38 ms | 0.55 ms | 0.78 ms | 1.1 ms |
+  | 1, at 12 to 40 m | 0.08 ms | 0.15 ms | 0.26 ms | 0.29 ms |
+  | 4, at 12 to 40 m | 0.34 ms | 0.54 ms | 0.83 ms | 1.0 ms |
+  | 64, up to 40 m | 4.8 ms | 5.4 ms | | 5.7 ms |
+
+  The long winding ways are the dear ones. Each point's way is the same whoever
+  else is asked about, so a product that must stay below a cost asks about
+  fewer points in a call, or in an update, and gets the same answers.
 
 ### Doors
 

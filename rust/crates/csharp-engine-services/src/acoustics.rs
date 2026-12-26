@@ -340,7 +340,7 @@ pub fn query(
         arrivals,
         cells_searched: routes
             .as_ref()
-            .map_or(0, |routes| routes.ports_settled + routes.cells_marched),
+            .map_or(0, |routes| routes.ports_settled + routes.rows_spread),
         rays_cast: rays,
         truncated: routes.as_ref().is_some_and(|routes| {
             routes.incomplete

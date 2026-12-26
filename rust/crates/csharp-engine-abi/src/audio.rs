@@ -432,10 +432,10 @@ pub struct NativeAudioArrival {
 
 /// Borrowed query result: `arrivals` matches the request's points in order
 /// and stays valid until the next call on the same context. The route
-/// round solid settled `cells_searched` ports and cells of the session's air
-/// graph; `rays_cast` counts straight rays; `truncated` says the route met
-/// air not yet built into the graph, or not again since what is solid there
-/// changed: ask again later for the answer of the world as it is.
+/// round solid went through `cells_searched` ports and rows of cells of the
+/// session's air graph; `rays_cast` counts straight rays; `truncated` says the
+/// route met air not yet built into the graph, or not again since what is
+/// solid there changed: ask again later for the answer of the world as it is.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAudioArrivalResult {

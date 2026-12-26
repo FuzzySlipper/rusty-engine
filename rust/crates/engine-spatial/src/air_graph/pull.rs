@@ -1,28 +1,18 @@
-//! The shortest way between two cells over the lattice itself, across
-//! chunks, for a route short enough to be worth it.
-//!
-//! The port graph passes each opening by one middle cell, which makes a
-//! short way much longer than it is. This search goes cell by cell towards
-//! the goal and looks only where a shorter way than one already known can
-//! still lie, so a tight answer costs few cells.
+//! A way through cells pulled tight over the lattice itself, across chunks:
+//! straight wherever its cells see each other.
 
-use std::cmp::Ordering;
-use std::collections::{BinaryHeap, HashMap};
+use std::collections::HashMap;
 
 use super::*;
 
-/// Cells along each side of a brick, the search's unit of memory.
+/// Cells along each side of a brick, the unit of what is read.
 const BRICK: i64 = 8;
 const BRICK_CELLS: usize = (BRICK * BRICK * BRICK) as usize;
 const UNREAD: u8 = u8::MAX;
-const NO_WAY: u8 = u8::MAX;
 const NO_BRICK: u32 = u32::MAX;
 /// Times a way is pulled tight at most, and what a pull must gain to go on.
 const PULLS: usize = 6;
 const PULL_GAIN_METRES: f64 = 0.05;
-/// How much more than the way so far the way ahead counts where any way will
-/// do: found sooner, a little longer, and pulled tight after.
-const HURRY: f32 = 1.5;
 
 /// A cell by its coordinates over all chunks.
 pub(super) type Global = [i64; 3];
@@ -36,38 +26,51 @@ pub(super) fn cell_of(point: [f64; 3]) -> Global {
     point.map(|value| (value / AIR_CELL_METRES).floor() as i64)
 }
 
-fn centre(cell: Global) -> [f64; 3] {
+pub(super) fn centre(cell: Global) -> [f64; 3] {
     cell.map(|value| (value as f64 + 0.5) * AIR_CELL_METRES)
 }
 
-/// A way found, from cell to cell.
-pub(super) struct NearWay {
+/// A way from cell to cell.
+pub(super) struct Tight {
     pub metres: f64,
     /// The cells' centres it turns at, its two ends among them.
     pub points: Vec<[f64; 3]>,
+}
+
+impl Tight {
+    /// It with its ends, past those of its corners the walls let it pass.
+    pub fn between(self, walls: SoundWalls<'_>, start: &Anchor, end: &Anchor) -> AirRoute {
+        let mut waypoints = vec![start.point];
+        let mut ahead = self.points.into_iter().chain([end.point]).peekable();
+        while let Some(point) = ahead.next() {
+            let from = waypoints[waypoints.len() - 1];
+            if !(ahead.peek()).is_some_and(|next| walls.segment_clear(from, *next)) {
+                waypoints.push(point);
+            }
+        }
+        AirRoute {
+            metres: (waypoints.windows(2))
+                .map(|leg| distance(leg[0], leg[1]))
+                .sum(),
+            waypoints,
+        }
+    }
 }
 
 struct Brick<'a> {
     /// Its lowest cell.
     low: Global,
     chunk: Option<&'a AirChunk>,
-    metres: [f32; BRICK_CELLS],
-    near: [Beside; BRICK_CELLS],
-    /// The direction (`axis * 2 + up`) back towards the start.
-    back: [u8; BRICK_CELLS],
-    settled: [u64; BRICK_CELLS / 64],
     /// The directions each cell joins in; [`UNREAD`] until asked.
     joins: [u8; BRICK_CELLS],
     beside: [u32; 6],
 }
 
-/// One search's cells.
-pub(super) struct Near<'a> {
+/// The cells looked at to pull ways tight.
+pub(super) struct Pull<'a> {
     graph: &'a AirGraph,
     bricks: Vec<Brick<'a>>,
     by_place: HashMap<Global, u32, std::hash::BuildHasherDefault<NodeHasher>>,
-    /// Cells settled by every search of this one.
-    pub settled: u32,
     /// It came to a chunk that is not built as the world is now.
     pub incomplete: bool,
 }
@@ -75,137 +78,32 @@ pub(super) struct Near<'a> {
 /// A brick and a cell in it.
 type At = (u32, u16);
 
-/// A cell on the front: its order, how far it is, and it.
-#[derive(PartialEq)]
-struct Ahead(f32, f32, At);
-
-impl Eq for Ahead {}
-
-impl PartialOrd for Ahead {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Ahead {
-    fn cmp(&self, other: &Self) -> Ordering {
-        // Nearest first from a max-heap; of equals the one farther along.
-        (other.0.total_cmp(&self.0))
-            .then_with(|| self.1.total_cmp(&other.1))
-            .then_with(|| other.2.cmp(&self.2))
-    }
-}
-
-impl<'a> Near<'a> {
+impl<'a> Pull<'a> {
     pub fn new(graph: &'a AirGraph) -> Self {
         Self {
             graph,
             bricks: Vec::new(),
             by_place: HashMap::default(),
-            settled: 0,
             incomplete: false,
         }
     }
 
-    /// The shortest way from `from` to `to`, if it is shorter than `limit`
-    /// and found within `most` cells.
-    pub fn way(&mut self, from: Global, to: Global, limit: f64, most: u32) -> Option<NearWay> {
-        if most == 0 {
-            return None;
-        }
-        // What joins what is kept from one search to the next.
-        for brick in &mut self.bricks {
-            brick.metres = [f32::INFINITY; BRICK_CELLS];
-            brick.near = [Beside::default(); BRICK_CELLS];
-            brick.settled = [0; BRICK_CELLS / 64];
-        }
-        let goal = centre(to);
-        let start = self.at(from);
-        let end = self.at(to);
-        let limit = limit as f32;
-        let hurry = if limit.is_finite() { 1.0 } else { HURRY };
-        self.bricks[start.0 as usize].metres[usize::from(start.1)] = 0.0;
-        let mut front = BinaryHeap::new();
-        front.push(Ahead(distance(centre(from), goal) as f32, 0.0, start));
-        let mut settled = 0;
-        while let Some(Ahead(_, metres, at)) = front.pop() {
-            let brick = &mut self.bricks[at.0 as usize];
-            let cell = usize::from(at.1);
-            if get(&brick.settled, cell) || metres > brick.metres[cell] {
-                continue;
-            }
-            if at == end {
-                self.settled += settled;
-                let cells = self.back(to, from);
-                return Some(self.tightened(cells));
-            }
-            if settled == most {
-                break;
-            }
-            set(&mut brick.settled, cell);
-            settled += 1;
-            for direction in 0..6 {
-                let Some(next) = self.step(at, direction) else {
-                    continue;
-                };
-                let brick = &mut self.bricks[next.0 as usize];
-                let cell = usize::from(next.1);
-                if get(&brick.settled, cell) {
-                    continue;
-                }
-                let (value, axis, up) = brick.near[cell].reached(
-                    metres,
-                    usize::from(direction / 2),
-                    direction % 2 == 0,
-                );
-                if value < brick.metres[cell] {
-                    let order = value + distance(centre(self.place(next)), goal) as f32;
-                    if order < limit {
-                        let brick = &mut self.bricks[next.0 as usize];
-                        brick.metres[cell] = value;
-                        brick.back[cell] = axis as u8 * 2 + u8::from(up);
-                        front.push(Ahead(value + hurry * (order - value), value, next));
-                    }
-                }
-            }
-        }
-        self.settled += settled;
-        None
-    }
-
     /// The way through `points`, pulled tight; none if two of them in turn
-    /// are not joined within `most` cells.
-    pub fn through(&mut self, points: &[Global], most: u32) -> Option<NearWay> {
+    /// do not see each other.
+    pub fn through(&mut self, points: &[Global]) -> Option<Tight> {
         let mut cells = vec![points[0]];
         for pair in points.windows(2) {
-            if self.sees(pair[0], pair[1]) {
-                push_line(&mut cells, pair[1]);
-            } else {
-                let leg = self.way(pair[0], pair[1], f64::INFINITY, most)?;
-                for corner in &leg.points[1..] {
-                    push_line(&mut cells, cell_of(*corner));
-                }
+            if !self.sees(pair[0], pair[1]) {
+                return None;
             }
+            push_line(&mut cells, pair[1]);
         }
         Some(self.tightened(cells))
     }
 
-    /// The cells the search came by, from `from` to `cell`.
-    fn back(&mut self, cell: Global, from: Global) -> Vec<Global> {
-        let mut cells = vec![cell];
-        let mut at = self.at(cell);
-        while cells[cells.len() - 1] != from {
-            let back = self.bricks[at.0 as usize].back[usize::from(at.1)];
-            at = self.step(at, back).expect("it came this way");
-            cells.push(self.place(at));
-        }
-        cells.reverse();
-        cells
-    }
-
     /// A way pulled tight from either end in turn until that gains little:
     /// straight wherever its cells see each other.
-    fn tightened(&mut self, mut cells: Vec<Global>) -> NearWay {
+    pub fn tightened(&mut self, mut cells: Vec<Global>) -> Tight {
         let (mut metres, mut corners) = self.pulled(&cells);
         for turn in 1..=PULLS {
             cells.clear();
@@ -221,7 +119,7 @@ impl<'a> Near<'a> {
                 break;
             }
         }
-        NearWay {
+        Tight {
             metres,
             points: corners.into_iter().map(centre).collect(),
         }
@@ -297,10 +195,6 @@ impl<'a> Near<'a> {
             self.bricks.push(Brick {
                 low,
                 chunk: self.graph.chunks.get(&key).map(Arc::as_ref),
-                metres: [f32::INFINITY; BRICK_CELLS],
-                near: [Beside::default(); BRICK_CELLS],
-                back: [NO_WAY; BRICK_CELLS],
-                settled: [0; BRICK_CELLS / 64],
                 joins: [UNREAD; BRICK_CELLS],
                 beside: [NO_BRICK; 6],
             });
