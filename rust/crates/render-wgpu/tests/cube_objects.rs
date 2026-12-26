@@ -62,7 +62,8 @@ fn kinds() -> [VoxelBody; 4] {
 }
 
 struct Room {
-    harness: Harness,
+    /// Boxed: two rooms by value fill a test's stack.
+    harness: Box<Harness>,
     bodies: VoxelBodies,
     drawings: VoxelBodyDrawings,
     materials: BTreeMap<String, RenderMaterialDescriptor>,
@@ -72,7 +73,7 @@ impl Room {
     /// `count` objects 1.1 m apart on a floor, sharing their kinds' meshes or
     /// each with its own, near enough for relief if that is wanted.
     fn new(count: u32, shared: bool, relief: bool, options: RendererOptions) -> Self {
-        let mut harness = Harness::new(options);
+        let mut harness = Box::new(Harness::new(options));
         let grain = checker(32, [150, 105, 60, 255], [120, 80, 45, 255]);
         let texture =
             (harness.resources).texture("texture/wood", 32, 32, &grain, TextureWrap::Repeat);
