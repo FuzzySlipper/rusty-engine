@@ -309,25 +309,11 @@ fn change(
                 shown.sets_in.remove(*view);
             }
         }
-        ["set", name] => {
-            if show {
-                shown.sets.insert((*name).to_owned());
-                shown.hidden.remove(*name);
-            } else {
-                shown.sets.remove(*name);
-                shown.hidden.insert((*name).to_owned());
-            }
-            shown.only_in.remove(*name);
-        }
+        ["set", name] => shown.show_set(name, show),
         ["set", name, "in", view] => {
+            shown.show_set(name, show);
             if show {
-                shown.sets.insert((*name).to_owned());
-                shown.hidden.remove(*name);
                 shown.only_in.insert((*name).to_owned(), (*view).to_owned());
-            } else {
-                shown.sets.remove(*name);
-                shown.hidden.insert((*name).to_owned());
-                shown.only_in.remove(*name);
             }
         }
         ["debug-layer"] => shown.debug_layer = show,

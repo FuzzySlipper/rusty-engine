@@ -1051,6 +1051,7 @@ impl Arguments {
             .with_default_lights(world_lights, viewmodel_lights)
             .with_renderer_settings(product.renderer_settings())
             .with_audio_output(product.audio_output)
+            .with_product_overlays(self.live_debug())
             .with_product(
                 &product.bootstrap.product.id,
                 &product.bootstrap.product.title,

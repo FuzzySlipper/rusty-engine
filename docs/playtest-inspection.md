@@ -227,8 +227,8 @@ to read them again. It holds no product state.
 ## Overlays
 
 Overlays are inspection drawing: lines, shapes and labels over the primary
-views, drawn only while inspection shows them. While it shows nothing,
-nothing is resolved, uploaded or drawn (`FrameStats.overlay_lines` is 0), and
+views, drawn only while inspection or the product shows them. While nothing is
+shown, nothing is resolved, uploaded or drawn (`FrameStats.overlay_lines` is 0), and
 nodes on `RenderLayer.Debug` are hidden too.
 
 A product publishes named sets with `Graphics.PublishOverlaySet(new(name,
@@ -250,6 +250,15 @@ and blue), `WireBox`, `WireSphere`, `Frustum` and `Label`. Each has a linear
 colour, and `onTop` draws it over the scene instead of depth-tested against
 it. Labels use the Engine's billboard text; a label in viewmodel or camera
 space draws on top, placed by each view's own camera as its lines are. An item whose entity or joint draws nothing is not drawn.
+
+`Graphics.ShowOverlaySet(new(name, true))` shows one of the product's own sets
+and `false` hides it, so a game's own console command or key needs no second,
+Engine command. It does what `engine.inspect.overlay show|hide set NAME` does,
+and the later of the two holds: a developer who hides a set keeps it hidden,
+however often the product publishes it, until the product says again that it is
+shown. Say it when it changes, not in every update. The set may be published
+before or after, and the world may be held. It works in a host started with
+`--live-debug` and does nothing in any other, a released game among them.
 
 The renderer draws its own inspection from what it already draws:
 

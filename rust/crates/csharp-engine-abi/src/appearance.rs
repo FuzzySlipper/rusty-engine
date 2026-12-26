@@ -1587,7 +1587,7 @@ pub struct NativeLandmarkPair {
 }
 
 /// Replaces the named overlay set: inspection drawing on the Debug layer,
-/// drawn only while inspection shows it, and landmark pairs the renderer
+/// drawn only while it is shown, and landmark pairs the renderer
 /// measures as drawn. An empty set removes it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -1598,6 +1598,17 @@ pub struct NativeOverlaySetRequest {
     pub pairs: *const NativeLandmarkPair,
     pub pairs_len: usize,
 }
+/// Shows or hides the product's overlay set of this name in a host started
+/// with `--live-debug`, as `engine.inspect.overlay show|hide set NAME` does;
+/// nothing in any other. The later of the two holds. The set may be
+/// published before or after.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeOverlaySetShowRequest {
+    pub name: NativeUtf8Slice,
+    pub shown: bool,
+}
+
 /// Which overlay set's landmark pairs to read.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -1652,6 +1663,12 @@ pub type NativeReadLandmarks = unsafe extern "C" fn(
 pub type NativePublishOverlaySet = unsafe extern "C" fn(
     *mut std::ffi::c_void,
     *const NativeOverlaySetRequest,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeShowOverlaySet = unsafe extern "C" fn(
+    *mut std::ffi::c_void,
+    *const NativeOverlaySetShowRequest,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 

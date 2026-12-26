@@ -52,7 +52,7 @@ pub(crate) use materials::{
     create_authored_material, create_material, create_terrain_layer_material, destroy_material,
     replace_material, set_cube_relief, update_material,
 };
-pub(crate) use overlays::{publish_overlay_set, read_landmarks};
+pub(crate) use overlays::{publish_overlay_set, read_landmarks, show_overlay_set};
 pub use overlays::{LandmarkPairDrawn, LandmarkPairReport, LandmarkSetReport};
 pub(crate) use presentation_diagnostics::read_presentation;
 pub(crate) use resources::{
@@ -168,6 +168,8 @@ pub(crate) struct RuntimeAppearanceState {
     /// The latest batch of deferred textures and meshes: one per call that
     /// opens any (`NativeResourcePreparationReadout`).
     pub(crate) preparation_batch: u64,
+    /// Counts `ShowOverlaySet` calls (`RenderDiff::ShowOverlaySet`).
+    overlay_sayings: u64,
     appearances: BTreeMap<u64, String>,
     /// Appearances released while published objects showed them, with
     /// their identity and value: what they draw stays held, joints and all,
@@ -387,6 +389,7 @@ impl RuntimeAppearanceBridge {
         let state = RuntimeAppearanceState {
             projector: RuntimeAppearanceProjector::new(catalog),
             preparation_batch: 0,
+            overlay_sayings: 0,
             appearances: BTreeMap::new(),
             next_appearance: 1,
             generated_meshes: GeneratedMeshes::default(),

@@ -115,6 +115,7 @@ pub(super) fn engine_api(
         graphics: NativeGraphicsApi {
             publish_changes: crate::appearance::publish_appearance_changes,
             publish_overlay_set: crate::appearance::publish_overlay_set,
+            show_overlay_set: crate::appearance::show_overlay_set,
             read_landmarks: crate::appearance::read_landmarks,
             context: (appearance_bridge as *mut RuntimeAppearanceBridge).cast(),
             open_resource: open_render_resource,

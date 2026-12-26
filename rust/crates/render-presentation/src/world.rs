@@ -134,6 +134,9 @@ struct RetainedGraphics {
     environment: SceneEnvironment,
     /// The named overlay sets (`SetOverlaySet`), none of them empty.
     overlays: BTreeMap<String, Arc<OverlaySetDescriptor>>,
+    /// Whether the product last showed or hid an overlay set, by name, and
+    /// the count it said so at (`ShowOverlaySet`).
+    overlays_shown: BTreeMap<String, (bool, u64)>,
 }
 
 impl RetainedGraphics {
@@ -420,6 +423,7 @@ impl PresentationWorld {
             environment,
             // Overlays are inspection drawing, not part of a captured scene.
             overlays: _,
+            overlays_shown: _,
         } = &*self.retained;
         if !live_nodes.contains_key(&source) {
             return Err(PresentationWorldError::UnknownNode(source));
@@ -630,6 +634,13 @@ impl PresentationWorld {
             ops.push(RenderDiff::SetOverlaySet {
                 name: name.clone(),
                 set: set.as_ref().clone(),
+            });
+        }
+        for (name, &(shown, said)) in &self.retained.overlays_shown {
+            ops.push(RenderDiff::ShowOverlaySet {
+                name: name.clone(),
+                shown,
+                said,
             });
         }
         // Creation requires an existing parent and parents cannot be changed,
@@ -1182,6 +1193,9 @@ impl PresentationWorld {
             RenderDiff::Environment(change) => {
                 self.retained.environment.apply(change);
             }
+            RenderDiff::ShowOverlaySet { name, shown, said } => {
+                (self.retained.overlays_shown).insert(name.clone(), (*shown, *said));
+            }
             RenderDiff::SetOverlaySet { name, set } => {
                 if set.is_empty() {
                     self.retained.overlays.remove(name);
@@ -1303,6 +1317,27 @@ mod tests {
                 },
             },
         ]
+    }
+
+    #[test]
+    fn a_snapshot_says_last_what_the_product_shows_of_its_overlays() {
+        let say = |name: &str, shown, said| RenderDiff::ShowOverlaySet {
+            name: name.to_owned(),
+            shown,
+            said,
+        };
+        let mut world = PresentationWorld::default();
+        // Every one goes on to the renderer, also one that says the same.
+        for op in [
+            say("ways", true, 1),
+            say("ways", true, 2),
+            say("beds", false, 3),
+        ] {
+            assert_eq!(world.apply(frame(vec![op])).unwrap().ops.len(), 1);
+        }
+        let mut said = world.snapshot().frame.ops;
+        said.retain(|op| matches!(op, RenderDiff::ShowOverlaySet { .. }));
+        assert_eq!(said, [say("beds", false, 3), say("ways", true, 2)]);
     }
 
     #[test]

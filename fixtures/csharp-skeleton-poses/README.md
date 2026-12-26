@@ -47,4 +47,6 @@ same set from C# (`Graphics.ReadLandmarks`) with the command's field names.
 
 - `pose.curl <0..1>` sets the finger curl weight.
 - `pose.reach <true|false>` turns the IK on or off.
+- `pose.guide <true|false>` shows or hides `fixture.guide` from C#
+  (`Graphics.ShowOverlaySet`).
 - `pose.reset` clears the worst-case readings.

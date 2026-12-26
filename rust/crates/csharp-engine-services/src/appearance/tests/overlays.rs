@@ -246,3 +246,36 @@ fn an_overlay_set_reaches_the_call_as_one_set_overlay_op() {
     );
     bridge.end_call();
 }
+
+#[test]
+fn showing_an_overlay_set_counts_up_and_carries_its_name() {
+    let mut bridge =
+        RuntimeAppearanceBridge::over_content(RuntimeAppearanceCatalog::default(), BTreeMap::new());
+    let context = (&mut bridge as *mut RuntimeAppearanceBridge).cast();
+    let mut said = Vec::new();
+    for shown in [true, false, false] {
+        let name = b"ways";
+        let request = NativeOverlaySetShowRequest {
+            name: NativeUtf8Slice {
+                bytes: name.as_ptr(),
+                len: name.len(),
+            },
+            shown,
+        };
+        let mut receipt = unsafe { std::mem::zeroed::<NativeOperationErrorReceipt>() };
+        assert_eq!(
+            unsafe { show_overlay_set(context, &request, &mut receipt) },
+            ABI_OK
+        );
+        let Some(RuntimeAppearanceCallOutput::Frame(frame)) = bridge.call.outputs.last() else {
+            panic!("a frame output");
+        };
+        said.extend(frame.ops.clone());
+    }
+    let word = |shown, said| RenderDiff::ShowOverlaySet {
+        name: "ways".to_owned(),
+        shown,
+        said,
+    };
+    assert_eq!(said, [word(true, 1), word(false, 2), word(false, 3)]);
+}

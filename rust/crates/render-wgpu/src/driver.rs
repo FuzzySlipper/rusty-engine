@@ -219,6 +219,9 @@ struct Scene {
     viewport_anchors: RendererViewportAnchors,
     /// What inspection shows, kept across rebaselines.
     overlay_shown: crate::OverlayShown,
+    /// The count of the product's last `ShowOverlaySet` this followed; none
+    /// where the product does not show its sets.
+    overlays_said: Option<u64>,
     /// The inspection views, kept across rebaselines.
     inspection_views: Vec<crate::InspectionView>,
     /// The inspection view pointer input goes to.
@@ -277,6 +280,7 @@ impl SceneDriver {
                 composition_revision: 0,
                 observer: None,
                 overlay_shown: crate::OverlayShown::default(),
+                overlays_said: None,
                 inspection_views: Vec::new(),
                 selected_view: None,
                 viewport_anchors: RendererViewportAnchors::new(),
@@ -430,6 +434,12 @@ impl SceneDriver {
         scene.overlay_shown = shown.clone();
         scene.renderer.set_overlay_shown(shown);
         scene.changed = true;
+    }
+
+    /// The product shows and hides its own overlay sets from now on, beside
+    /// inspection (`RenderDiff::ShowOverlaySet`); without this it does not.
+    pub fn follow_product_overlays(&self) {
+        self.scene().overlays_said.get_or_insert(0);
     }
 
     /// Replaces the collision wires inspection draws while
@@ -1046,6 +1056,29 @@ impl Scene {
         self.renderer.set_presentation_time(time);
     }
 
+    /// Shows and hides the product's overlay sets as it said since the last
+    /// call, where it may. A baseline says again what was followed already.
+    fn follow_overlay_sayings(&mut self) {
+        let sayings = self.renderer.take_overlay_sayings();
+        let Some(followed) = &mut self.overlays_said else {
+            return;
+        };
+        let before = *followed;
+        let mut shown = None;
+        for (name, show, said) in sayings {
+            if said > before {
+                shown
+                    .get_or_insert_with(|| self.overlay_shown.clone())
+                    .show_set(&name, show);
+                *followed = said.max(*followed);
+            }
+        }
+        if let Some(shown) = shown {
+            self.overlay_shown = shown.clone();
+            self.renderer.set_overlay_shown(shown);
+        }
+    }
+
     fn collect_facts(&mut self) {
         let animation = self.renderer.take_animation_facts();
         self.animation_facts.extend(animation);
@@ -1092,6 +1125,7 @@ impl Scene {
             applied = true;
             self.record_issues(issues);
         }
+        self.follow_overlay_sayings();
         // A setting the call changed draws into other targets.
         if !changes.is_empty() {
             self.renderer.name_world_targets();

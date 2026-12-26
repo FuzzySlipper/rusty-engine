@@ -96,7 +96,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         // The character's hand has a thumb and an index finger only, so it has no palm landmark.
         rightHand = HandRig.FromJoints(rig.Span, BodyId, HandSide.Right, "RightHand",
             ["RightHandThumb1", "RightHandThumb2"], Finger, [], [], []);
-        // Drawn only while inspection shows it: engine.inspect.overlay show.
+        // Drawn only while it is shown: pose.guide true, or engine.inspect.overlay show.
         engine.Graphics.PublishOverlaySet(new(GuideSet, [
             OverlayItem.Segment(OverlayPlace.World, new(-1, 0, 0), new(1, 0, 0), GuideColor),
             OverlayItem.WireBox(OverlayPlace.Model(BodyId), new(0, 1.9f, 0), new(1.8f, 1.9f, 0.55f), Quaternion.Identity, GuideColor),
@@ -260,6 +260,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             LandmarkPair.Distance("trigger", rightHand.Pad(Digit.Index), Landmark.At(OverlayPlace.Model(HeldId), HeldTip), TriggerTolerance),
             LandmarkPair.Facing("pointing", rightHand.Pad(Digit.Index), centre, LandmarkAim.Point, AimTolerance),
         ]));
+    }
+
+    [DebugCommand("pose.guide")]
+    public string Guide(bool shown)
+    {
+        engine.Graphics.ShowOverlaySet(new(GuideSet, shown));
+        return Inspect();
     }
 
     [DebugCommand("pose.reset")]

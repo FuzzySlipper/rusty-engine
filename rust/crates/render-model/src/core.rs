@@ -1790,6 +1790,15 @@ pub enum RenderDiff {
         name: String,
         set: crate::OverlaySetDescriptor,
     },
+    /// The product shows or hides its overlay set of this name. `said`
+    /// counts these over the product's run: a baseline brings the latest
+    /// again, and what already followed it keeps what inspection changed
+    /// since.
+    ShowOverlaySet {
+        name: String,
+        shown: bool,
+        said: u64,
+    },
     DefineSpriteAtlas {
         atlas: SpriteAtlasDescriptor,
     },
@@ -1986,6 +1995,7 @@ impl RenderFrameDiff {
                 | RenderDiff::ReleaseShader { .. }
                 | RenderDiff::Environment(_)
                 | RenderDiff::SetOverlaySet { .. }
+                | RenderDiff::ShowOverlaySet { .. }
                 | RenderDiff::DefineSpriteAtlas { .. }
                 | RenderDiff::ReleaseSpriteAtlas { .. }
                 | RenderDiff::ReleaseStaticMesh { .. }

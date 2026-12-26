@@ -9,7 +9,10 @@ mod support;
 
 use render_host_contracts::{RendererCameraInterpolation, RendererCameraMotion};
 use render_model::*;
-use render_wgpu::{CollisionShown, LandmarkDrawn, OverlayLine, OverlayShown, RendererOptions};
+use render_wgpu::{
+    CollisionShown, LandmarkDrawn, NoResources, OverlayLine, OverlayShown, RendererOptions,
+    SceneCall, SceneChange, SceneDriver, SceneState,
+};
 use support::*;
 
 const MARKED: u64 = 77;
@@ -488,4 +491,69 @@ fn a_landmark_readout_places_camera_points_by_the_camera_the_last_frame_drew_wit
         !moved.within && (moved.distance - 0.5).abs() < 1e-3,
         "{moved:?}"
     );
+}
+
+/// The product shows and hides its sets; inspection and the product each
+/// have the last word until the other speaks again, also over a baseline.
+#[test]
+fn a_product_shows_its_sets_and_the_later_word_holds() {
+    let gpu = gpu();
+    let calls = std::cell::Cell::new(0);
+    let call = |ops: Vec<RenderDiff>| {
+        calls.set(calls.get() + 1);
+        SceneCall {
+            changes: vec![SceneChange::Frame(RenderFrameDiff { ops })],
+            entities: Default::default(),
+            state: SceneState {
+                elapsed_seconds: 0.0,
+                world_revision: calls.get(),
+                step: 1,
+                held: true,
+                lead: None,
+                preparation_batch: 0,
+                update: 0,
+            },
+        }
+    };
+    let say = |shown, said| RenderDiff::ShowOverlaySet {
+        name: "guide".to_owned(),
+        shown,
+        said,
+    };
+    let shown = |driver: &SceneDriver| {
+        let (all, sets) = driver.overlays();
+        assert_eq!(all.any(), sets.iter().any(|set| set.shown));
+        sets.iter().any(|set| set.name == "guide" && set.shown)
+    };
+    let inspect = |driver: &SceneDriver, show| {
+        let mut all = driver.overlays().0;
+        all.show_set("guide", show);
+        driver.set_overlay_shown(all);
+    };
+
+    let deaf = SceneDriver::new(gpu.clone(), RendererOptions::default());
+    deaf.apply(call(vec![guide(), say(true, 1)]), NoResources);
+    assert!(!shown(&deaf), "a host without live debug draws none");
+
+    let driver = SceneDriver::new(gpu, RendererOptions::default());
+    driver.follow_product_overlays();
+    // Said before the set is there, and in a held world.
+    driver.apply(call(vec![say(true, 1)]), NoResources);
+    driver.apply(call(vec![guide()]), NoResources);
+    assert!(shown(&driver));
+    // Publishing it again is not saying so again.
+    inspect(&driver, false);
+    driver.apply(call(vec![guide()]), NoResources);
+    assert!(!shown(&driver), "inspection hid it");
+    driver.rebaseline(call(vec![guide(), say(true, 1)]), NoResources);
+    assert!(!shown(&driver), "a baseline says nothing new");
+    driver.apply(call(vec![say(true, 2)]), NoResources);
+    assert!(shown(&driver), "the product says it again");
+    driver.apply(call(vec![say(false, 3)]), NoResources);
+    assert!(!shown(&driver));
+    inspect(&driver, true);
+    assert!(shown(&driver), "inspection shows it again");
+    // A word lost with a renderer comes with the baseline.
+    driver.rebaseline(call(vec![guide(), say(false, 4)]), NoResources);
+    assert!(!shown(&driver));
 }

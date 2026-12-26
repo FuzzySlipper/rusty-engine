@@ -69,6 +69,8 @@ pub struct OutputConfig {
     window_gpu: Option<render_wgpu::Gpu>,
     /// The Product a scene snapshot names.
     product: Option<scene_snapshot::SceneSnapshotProduct>,
+    /// The product shows and hides its own overlay sets.
+    product_overlays: bool,
 }
 
 impl Default for OutputConfig {
@@ -79,11 +81,19 @@ impl Default for OutputConfig {
             audio_output: AudioOutputSelection::Device { required: false },
             window_gpu: None,
             product: None,
+            product_overlays: false,
         }
     }
 }
 
 impl OutputConfig {
+    /// Has the product show and hide its own overlay sets
+    /// (`Graphics.ShowOverlaySet`), as a host with live debug does.
+    pub fn with_product_overlays(mut self, followed: bool) -> Self {
+        self.product_overlays = followed;
+        self
+    }
+
     /// The Product's manifest identity, which a scene snapshot records.
     pub fn with_product(mut self, id: impl Into<String>, title: impl Into<String>) -> Self {
         self.product = Some(scene_snapshot::SceneSnapshotProduct {
@@ -460,6 +470,9 @@ impl NativeOutputs {
         })?;
         if let Some(frames) = &frame_output {
             let driver = frames.driver();
+            if config.product_overlays {
+                driver.follow_product_overlays();
+            }
             presentation.set_anchor_listener(move |anchors| {
                 driver.set_viewport_anchors(anchors.clone());
             });

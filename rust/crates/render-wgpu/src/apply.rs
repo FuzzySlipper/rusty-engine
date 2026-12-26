@@ -450,6 +450,9 @@ impl Renderer {
             }
             RenderDiff::Environment(change) => self.change_environment(change, resources)?,
             RenderDiff::SetOverlaySet { name, set } => self.overlays.set(name, set),
+            RenderDiff::ShowOverlaySet { name, shown, said } => {
+                self.overlays.said.push((name.clone(), *shown, *said));
+            }
             RenderDiff::Create {
                 handle,
                 parent,
@@ -4694,6 +4697,7 @@ fn op_name(op: &RenderDiff) -> &'static str {
         // No other change of the environment can fail.
         RenderDiff::Environment(_) => "environment",
         RenderDiff::SetOverlaySet { .. } => "setOverlaySet",
+        RenderDiff::ShowOverlaySet { .. } => "showOverlaySet",
         RenderDiff::DefineSpriteAtlas { .. } => "defineSpriteAtlas",
         RenderDiff::ReleaseSpriteAtlas { .. } => "releaseSpriteAtlas",
         RenderDiff::DefineStaticMesh { .. } => "defineStaticMesh",

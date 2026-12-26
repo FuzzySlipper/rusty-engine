@@ -150,6 +150,18 @@ impl OverlayShown {
             || self.collision.is_some()
     }
 
+    /// Shows or hides the set of this name in every view.
+    pub fn show_set(&mut self, name: &str, show: bool) {
+        if show {
+            self.sets.insert(name.to_owned());
+            self.hidden.remove(name);
+        } else {
+            self.sets.remove(name);
+            self.hidden.insert(name.to_owned());
+        }
+        self.only_in.remove(name);
+    }
+
     fn shows_set(&self, name: &str) -> bool {
         self.sets.contains(name) || (self.all_sets && !self.hidden.contains(name))
     }
@@ -330,6 +342,8 @@ pub(crate) struct Overlays {
     sets: BTreeMap<String, RetainedSet>,
     revisions: u64,
     pub shown: OverlayShown,
+    /// What the product said of its sets since the driver last asked.
+    pub said: Vec<(String, bool, u64)>,
     /// This frame's vertices, by bucket (see [`bucket`]): every view's,
     /// and each view's own.
     ranges: [Range<u32>; 4],
@@ -374,6 +388,7 @@ impl Overlays {
             sets: BTreeMap::new(),
             revisions: 0,
             shown: OverlayShown::default(),
+            said: Vec::new(),
             ranges: Default::default(),
             view_ranges: BTreeMap::new(),
             vertices: Vec::new(),
@@ -718,6 +733,10 @@ impl Renderer {
     /// The overlay sets this renderer holds.
     pub fn overlay_sets(&self) -> Vec<OverlaySetReadout> {
         self.overlays.readout()
+    }
+
+    pub(crate) fn take_overlay_sayings(&mut self) -> Vec<(String, bool, u64)> {
+        std::mem::take(&mut self.overlays.said)
     }
 
     /// The revisions of the overlay sets shown in any of `views`.

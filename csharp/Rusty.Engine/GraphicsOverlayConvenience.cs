@@ -21,8 +21,9 @@ public readonly record struct OverlayPlace(OverlaySpace Space, ulong Entity = 0,
 }
 
 /// <summary>
-/// Overlay items: inspection drawing on the Debug layer, drawn only while
-/// inspection shows it (<c>engine.inspect.overlay show</c>). Publish a named
+/// Overlay items: inspection drawing on the Debug layer, drawn only while it
+/// is shown, by <see cref="IGraphicsService.ShowOverlaySet"/> in a host with
+/// live debug or by <c>engine.inspect.overlay show</c>. Publish a named
 /// set with <see cref="IGraphicsService.PublishOverlaySet"/>; it stays until
 /// replaced, and an empty set removes it.
 /// </summary>

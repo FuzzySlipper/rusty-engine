@@ -172,6 +172,35 @@ pub(super) fn landmark(row: &NativeLandmark) -> Landmark {
     }
 }
 
+pub(crate) unsafe extern "C" fn show_overlay_set(
+    context: *mut c_void,
+    request: *const NativeOverlaySetShowRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let request = &*request;
+            let name =
+                unsafe { borrowed_utf8(request.name.bytes, request.name.len, "overlay set name") }?;
+            let call = &mut bridge.call;
+            call.state.overlay_sayings += 1;
+            let said = call.state.overlay_sayings;
+            push_extra_frame(
+                call,
+                render_model::RenderFrameDiff::from_ops(vec![RenderDiff::ShowOverlaySet {
+                    name: name.to_owned(),
+                    shown: request.shown,
+                    said,
+                }]),
+            );
+            Ok::<(), CsharpEngineServicesError>(())
+        },
+    )
+}
+
 pub(crate) unsafe extern "C" fn publish_overlay_set(
     context: *mut c_void,
     request: *const NativeOverlaySetRequest,
