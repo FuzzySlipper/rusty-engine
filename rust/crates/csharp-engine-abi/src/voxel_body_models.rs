@@ -107,6 +107,34 @@ pub struct NativeVoxelBodyModelLampCell {
     pub spent: NativeVoxelBodyCellValue,
 }
 
+/// A place on a model for a picture over one side of some of its cells: a label,
+/// a poster, a screen. The game says what the picture `shows` names.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyModelPicture {
+    pub name: NativeUtf8Slice,
+    /// The picture that the model's author gave it.
+    pub shows: NativeUtf8Slice,
+}
+
+/// What draws a picture on the cells of a slot and variant that a model has for
+/// it alone: a material bound to this `face` of them
+/// (`NativeVoxelSceneFaceMaterialBinding`), with these `texture_scale` and
+/// `texture_offset`, which lay one repeat of its texture over the whole place.
+/// Their other faces look like those of `plain_variant`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct NativeVoxelBodyModelPictureFit {
+    /// Of the model's pictures, from 0.
+    pub picture: u32,
+    pub material_slot: u32,
+    pub variant: u32,
+    pub plain_variant: u32,
+    pub face: NativeSpatialFace,
+    pub texture_scale: NativeVec2,
+    pub texture_offset: NativeVec2,
+}
+
 /// All of a model but its cells, with the slots it has now. Borrowed until the
 /// next VoxelBodies call.
 #[repr(C)]
@@ -123,6 +151,10 @@ pub struct NativeVoxelBodyModelResult {
     pub lamps_len: usize,
     pub lamp_cells: *const NativeVoxelBodyModelLampCell,
     pub lamp_cells_len: usize,
+    pub pictures: *const NativeVoxelBodyModelPicture,
+    pub pictures_len: usize,
+    pub picture_fits: *const NativeVoxelBodyModelPictureFit,
+    pub picture_fits_len: usize,
 }
 
 /// Makes a body of one part of a model, where it is when the object's origin is

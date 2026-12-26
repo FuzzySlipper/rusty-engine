@@ -18,6 +18,7 @@ flow-water.workspace = true
 runtime-diagnostics.workspace = true
 rayon = "1.10"
 svc-crowd.workspace = true
+svc-cube-faces.workspace = true
 core-assets.workspace = true
 core-ids.workspace = true
 core-math.workspace = true
