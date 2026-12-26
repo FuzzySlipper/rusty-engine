@@ -51,7 +51,7 @@ Beside its cubes a model has, all of it optional:
 | `cube` | metres across a cube, 0.0625 by default |
 | `stands` | `floor`, `wall` or `ceiling`: what its origin lies on. A wall is to the north of it |
 | a mark's `held` | these cubes hold it to the wall, ceiling or floor. Without any it stands free |
-| a mark's `turn`, `variant` | the cube's quarter turns about the vertical and its variant, so that cubes of one material differ, as a voxel's cell state does |
+| a mark's `turn`, `variant` | the cube's quarter turns about the vertical and its variant, so that cubes of one material differ, as a voxel's cell state does. In a model with pictures at most 4095 |
 | a mark's `part` | which part it is of |
 | a part's `joint` | how it hangs on its `parent`: `"glued"`, `{ "glue": 0.4 }`, `{ "hinge": "up", "from": 0, "to": 110, "drag": 0.05 }` about its `pivot`, or `"loose"` |
 | `lamps` | a light at a place, its `color`, `candela` and `reach`, an `aim` and `angle` for a cone, the `marks` that shine, and what they turn to when it is out (`spent`) |
@@ -125,6 +125,10 @@ an emission texture for a screen that glows.
   behind, look as their material does.
 - **It burns and goes dark with its cubes**, as it is bound to their material: char and
   the `spent` of a lamp show none.
+- **Its cubes have variants of their own**, from 4096 up, so the game's variants of a
+  material are those below. A `VoxelBodyScorch` that turns the material to one of them
+  takes the picture off the scorched cubes. It has to be the material's rule for
+  variant 0, which covers all variants without a rule.
 - **Relief** is that of the cubes' own material. The picture lies over it.
 - **A save** has the names that were chosen in place of the model's.
 

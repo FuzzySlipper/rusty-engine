@@ -319,10 +319,11 @@ internal static class Furnishing
     private static void Picture(IEngineContext engine)
     {
         using Room room = new(engine);
-        using Material pine = engine.Graphics.CreateMaterial(Paint(0.6f)), planed = engine.Graphics.CreateMaterial(Paint(0.8f));
+        const uint Charred = 1;
+        using Material pine = engine.Graphics.CreateMaterial(Paint(0.6f)), planed = engine.Graphics.CreateMaterial(Paint(0.8f)), char_ = engine.Graphics.CreateMaterial(Paint(0));
         VoxelBodyPresentationCreateRequest look = new VoxelBodyPresentationCreateRequest(new VoxelSceneMaterialBinding[] { new(Wood, pine) }) with
         {
-            FaceMaterials = new VoxelSceneFaceMaterialBinding[] { new(3, Wood, SpatialFace.PosY, planed) },
+            FaceMaterials = new VoxelSceneFaceMaterialBinding[] { new(3, Wood, SpatialFace.PosY, planed), new(Charred, Wood, SpatialFace.NegZ, char_) },
         };
         using VoxelBodyPresentation drawn = engine.VoxelBodies.CreatePresentation(look);
         room.Kept.Drawn = drawn;
@@ -337,7 +338,7 @@ internal static class Furnishing
         CubeObjectKind sign = room.Things.Open(Sign, room.Slots);
         Check.That(sign.Pictures is [{ Name: "board", Shows: "inn" }], "a place for a picture, and the one it was made with");
         VoxelBodyModelPictureFit fit = engine.VoxelBodies.ReadModel(sign.Model).PictureFits.Span[0];
-        Check.That(fit is { MaterialSlot: Wood, Variant: 4, PlainVariant: 3, Face: SpatialFace.PosZ }, $"on the south of cubes of its own: {fit}");
+        Check.That(fit is { MaterialSlot: Wood, Variant: 4096, PlainVariant: 3, Face: SpatialFace.PosZ }, $"on the south of cubes of its own: {fit}");
         Check.That(fit.TextureScale == new Vector2(1 / 16f, 1 / 8f) && fit.TextureOffset == new Vector2(0.5f, 1), $"once over all of it: {fit}");
 
         CubeObject first = room.Things.Place(sign, new(-3, 0, 0), Quaternion.Identity);
@@ -352,6 +353,12 @@ internal static class Furnishing
         Check.That(asked.Count == 2, "one that is there is not made again");
         room.Things.SetPicture(first, "board", null);
         Check.That(asked.SequenceEqual(["inn", "smith", "inn"]), "and one is gone with the last that shows it");
+
+        // Scorched at its left end, those cubes are the game's charred ones, and no longer the picture's.
+        VoxelBody burns = second.Bodies.Single().Body;
+        uint Variants(uint variant) => (uint)engine.VoxelBodies.ReadCells(burns).ToArray().Count(cell => cell.MaterialSlot == Wood && VoxelCellState.Variant(cell.State) == variant);
+        engine.VoxelBodies.Edit(new VoxelBodyEditRequest(burns, VoxelBodyBrush.Sphere(new(-0.4f, 0.2f, 0), 0.15f, power: -1, scorch: 0)) with { Scorches = new[] { new VoxelBodyScorch(Wood, Charred) } });
+        Check.That(Variants(Charred) is > 8 and < 64 && Variants(Charred) + Variants(4096) == 128, $"scorched cubes lose their picture: {Variants(Charred)} of 128");
 
         // Shot in two: a strip through the middle.
         VoxelBody board = smith.Bodies.Single().Body;
@@ -420,7 +427,7 @@ internal static class Furnishing
         Body("", new(12, 12, 12), new(-6, 0, -6), (x, y, z) => x is 0 or 11 || y is 0 or 11 || z is 0 or 11 ? 1 : 0));
 
     /// <summary>A board with a picture on its south, of wood that has a variant.</summary>
-    private static byte[] SignFile() => File("sign", Cell, "floor", ["""{"surface":0,"state":16,"plain":3}"""], [],
+    private static byte[] SignFile() => File("sign", Cell, "floor", ["""{"surface":0,"state":16384,"plain":3}"""], [],
         ""","pictures":[{"name":"board","shows":"inn","side":"south","from":[-8,0,0],"to":[8,8,1],"looks":[1]}]""",
         Body("", new(16, 8, 1), new(-8, 0, 0), (_, _, _) => 1));
 

@@ -17,6 +17,9 @@ const DEFAULT_CUBE: f64 = 0.0625;
 const BODY: &str = "body";
 const MOST_TURNS: u16 = 3;
 const MOST_VARIANT: u16 = 8191;
+/// Cubes with a picture have variants from here up. A game's own, such as that
+/// of a scorched cube, are below, so that none is taken for the other.
+const FIRST_PICTURED_VARIANT: u16 = 4096;
 /// Newton metre seconds a radian: a small door swings out in a second or two.
 const DEFAULT_DRAG: f32 = 0.05;
 /// Degrees across a lamp's cone.
@@ -666,13 +669,12 @@ impl<'a> Packing<'a> {
         let mut known: HashMap<(u32, Carried), u32> = HashMap::new();
         // Cells of one material that differ only in what holds them share theirs.
         let mut variants: HashMap<(u16, u16, Carried), u16> = HashMap::new();
-        let last = looks.iter().map(|look| look.state >> 2).max().unwrap_or(0);
         for (at, on) in carried {
             let mark = self.cells[at];
             let look = *known.entry((mark, on.clone())).or_insert_with(|| {
                 let was = &looks[mark as usize - 1];
                 let turn = on.turn.unwrap_or(was.state & MOST_TURNS);
-                let next = last + 1 + variants.len() as u16;
+                let next = FIRST_PICTURED_VARIANT + variants.len() as u16;
                 let variant = *(variants)
                     .entry((was.surface, was.state, on.clone()))
                     .or_insert(next);
@@ -690,9 +692,18 @@ impl<'a> Packing<'a> {
             });
             drawn.cells[at] = look;
         }
-        if usize::from(last) + variants.len() > usize::from(MOST_VARIANT) {
+        let last = looks.iter().map(|look| look.state >> 2).max().unwrap_or(0);
+        if !variants.is_empty() && last >= FIRST_PICTURED_VARIANT {
             told.error(format!(
-                "its marks go up to variant {last}, which leaves too few for its pictures"
+                "its marks go up to variant {last}: at most {} in a model with pictures",
+                FIRST_PICTURED_VARIANT - 1
+            ));
+        }
+        let most = usize::from(MOST_VARIANT - FIRST_PICTURED_VARIANT) + 1;
+        if variants.len() > most {
+            told.error(format!(
+                "its pictures lie on {} kinds of cubes: at most {most}",
+                variants.len()
             ));
         }
         drawn
@@ -1162,10 +1173,8 @@ mod tests {
         );
         for &picture in object.pictures.iter().flat_map(|picture| &picture.looks) {
             let look = look(picture);
-            let plain = object.looks[..4]
-                .iter()
-                .any(|mark| mark.state >> 2 == look.state >> 2);
-            assert!(!plain, "a variant that no mark has: {look:?}");
+            // A game's own variants, such as that of a scorched cube, are below.
+            assert!(look.state >> 2 >= 4096, "{look:?}");
             let was = if object.surfaces[look.surface as usize] == "pine" {
                 4
             } else {
@@ -1227,6 +1236,15 @@ mod tests {
                 "{pictures}: {errors}"
             );
         }
+        let high = |pictures: &str| {
+            one(&format!(
+                r#"{{ "type": "voxel_model", "id": "x", "size": [1, 1, 1], "legend": {{ "w": {{ "surface": "oak", "variant": 4096 }} }},
+                    "layers": [{{ "rows": ["w"] }}], "pictures": {{ {pictures} }} }}"#
+            ))
+            .errors
+        };
+        assert!(high("").is_empty());
+        assert!(high(r#""a": { "side": "south", "marks": ["w"] }"#)[0].contains("at most 4095"));
         let hidden = crate_with(r#""a": { "side": "north", "marks": ["h"] }"#);
         assert!(
             hidden.errors.is_empty() && hidden.warnings[0].contains("before all of the picture"),
