@@ -2,7 +2,7 @@ const CONTRACT = 'objects.hud.v1';
 const PANEL = 'position:absolute;white-space:pre;line-height:17px;padding:8px 10px;border-radius:6px;background:rgba(16,12,10,.6)';
 const KEYS = [
   ['WASD', 'walk, Shift faster, Space jump'], ['Left', 'shoot'], ['Right', 'kick'], ['E', 'open a door or a lid'], ['F', 'hold a flame to it'], ['O', 'spill oil there'],
-  ['B', 'a charge there'], ['K L', 'save, load'], ['1 to 6', 'look from a place, 0 walk'], ['H', 'the show'], ['R', 'start over'],
+  ['B', 'a charge there'], ['K L', 'save, load'], ['1 to 7', 'look from a place, 0 walk'], ['H', 'the show'], ['R', 'start over'],
 ];
 
 export function mountProductUi(root, context) {

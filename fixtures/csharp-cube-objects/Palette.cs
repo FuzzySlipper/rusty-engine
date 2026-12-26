@@ -90,7 +90,7 @@ internal static class Palette
     private const string Worn = "#";
 
     private static readonly Matter
-        Wood = Quick(Matters.Boards(CharSlot)), Beam = Matters.Timber(CharSlot), Fabric = Quick(Matters.Cloth),
+        Wood = Quick(Matters.Boards(CharSlot)), Beam = Matters.Timber(CharSlot), Fabric = Quick(Matters.Cloth) with { Knocks = new(0, 3, 40) },
         Book = Fabric with { Weighs = BookWeighs, Knocks = KnockMatters.Boards(0) },
         Leaf = Fabric with { Weighs = LeafWeighs, Knocks = new(0, 2, 5), Splinters = BlastSplinters.Timber with { Colour = new(0.05f, 0.13f, 0.03f, 1) } },
         Blue = Clay(new(0.03f, 0.08f, 0.3f, 1)), Cream = Clay(new(0.7f, 0.6f, 0.42f, 1)), Red = Clay(new(0.4f, 0.12f, 0.05f, 1)),
@@ -148,11 +148,7 @@ internal static class Palette
         new("book_ochre", new("snow", 0xB07C24) { Roughness = 0.8f }, Book),
         new("book_black", new("snow", 0x302A28) { Roughness = 0.7f }, Book),
         new("clock_face", new("snow", 0xF4ECD0) { Roughness = 0.4f }, Cream),
-        new("paint_sky", new("snow", 0x90BCD8), Fabric),
-        new("paint_sun", new("snow", 0xFFE080), Fabric),
-        new("paint_hill", new("snow", 0x4C7050), Fabric),
-        new("paint_field", new("snow", 0xC0A048), Fabric),
-        new("paint_water", new("snow", 0x386C90), Fabric),
+        new("canvas", new("snow", 0xD8CCB0) { Roughness = 0.9f }, Fabric),
         new("soil", new("earth", 0x8C7868) { Roughness = 1, Tones = new(0.3f, 0.2f, 0.1f) }, Matters.Earth),
         new("stem", new("leaf", 0x7C7440) { Roughness = 0.9f }, Wood),
         new("leaf", new("leaf", 0x4C8C38) { Tones = new(0.4f, 0.14f, 0.2f) }, Leaf),
@@ -180,14 +176,21 @@ internal static class Palette
     };
 }
 
-/// <summary>The palette as the Engine draws it: one material a slot, for the house and for the things alike.</summary>
+/// <summary>
+/// The palette as the Engine draws it: one material a slot, for the house and for the things alike, and the pictures that some
+/// of the things show.
+/// </summary>
 internal sealed class Paints : IDisposable
 {
+    private const float PictureRoughness = 0.75f;
+    private static readonly Color White = new(1, 1, 1, 1);
+    private readonly IEngineContext engine;
     private readonly List<IDisposable> owned = [];
+    private readonly Dictionary<string, RenderResource> hung = [];
 
     public Paints(IEngineContext engine)
     {
-        Color white = new(1, 1, 1, 1);
+        this.engine = engine;
         RenderResource shader = Keep(engine.Graphics.OpenResource(new RenderResourceRequest("shaders/cubes.wgsl")).Handle);
         Dictionary<string, RenderResource> pictures = [];
         List<VoxelSceneMaterialBinding> bindings = [];
@@ -199,8 +202,8 @@ internal sealed class Paints : IDisposable
                 pictures[look.Picture] = picture = Keep(engine.Graphics.OpenResource(new($"textures/{look.Picture}.png", TextureFilter.NearestMipmapped, TextureWrap.Repeat)).Handle);
             Vector3 tint = Linear(look.Tint);
             MaterialRequest request = look.Alpha < 1
-                ? new(new(tint.X, tint.Y, tint.Z, look.Alpha), default(RenderResourceReference), look.Roughness, white, default, 0, false, MaterialAlphaMode.Blend, 0)
-                : new MaterialRequest(white, picture, look.Roughness, new(tint.X, tint.Y, tint.Z, 1), Linear(look.Glow.Color), look.Glow.Intensity, false) with
+                ? new(new(tint.X, tint.Y, tint.Z, look.Alpha), default(RenderResourceReference), look.Roughness, White, default, 0, false, MaterialAlphaMode.Blend, 0)
+                : new MaterialRequest(White, picture, look.Roughness, new(tint.X, tint.Y, tint.Z, 1), Linear(look.Glow.Color), look.Glow.Intensity, false) with
                 {
                     Metalness = look.Metalness,
                     TextureScale = new(1 / look.Span),
@@ -219,6 +222,14 @@ internal sealed class Paints : IDisposable
     }
 
     public VoxelSceneMaterialBinding[] Bindings { get; }
+
+    /// <summary>A painting, poster, label or dial by its name, for <see cref="CubeObjects.SetPictures"/>, which lays it over its place.</summary>
+    public MaterialRequest Picture(string name)
+    {
+        if (!hung.TryGetValue(name, out RenderResource? picture))
+            hung[name] = picture = Keep(engine.Graphics.OpenResource(new($"pictures/{name}.png", TextureFilter.Linear, TextureWrap.Clamp)).Handle);
+        return new(White, picture, PictureRoughness, White, default, 0, false);
+    }
 
     public static Vector3 Linear(uint color) => new(Decode(color >> 16), Decode(color >> 8), Decode(color));
 
