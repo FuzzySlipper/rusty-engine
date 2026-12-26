@@ -81,6 +81,15 @@ struct Born {
     words: Vec<u32>,
 }
 
+/// What goes early in the next step: `share` of those born before `before`, on
+/// the clock of debris. `count` has it be others each time.
+#[derive(Default)]
+struct Hurry {
+    before: f64,
+    share: f32,
+    count: u32,
+}
+
 pub(crate) struct Debris {
     pub card: Option<Card>,
     ground: Ground,
@@ -93,6 +102,7 @@ pub(crate) struct Debris {
     /// Time that has passed since the last step.
     waits: f32,
     shift: Vec3,
+    hurry: Hurry,
     /// A frame drew the pieces since the last step.
     frame_drew: bool,
     /// They moved in the last step: the next frame's is taken though no time
@@ -135,6 +145,7 @@ impl Debris {
             clock: 0.0,
             waits: 0.0,
             shift: Vec3::ZERO,
+            hurry: Hurry::default(),
             frame_drew: false,
             moved: false,
             most: if software {
@@ -185,6 +196,11 @@ impl Debris {
             DebrisProjectionOp::Ground(ground) => self.ground.tell(ground),
             DebrisProjectionOp::DropGround { grid } => self.ground.drop_grid(*grid),
             DebrisProjectionOp::Shift { offset } => self.shift(Vec3::from(*offset)),
+            DebrisProjectionOp::Hurry { older_than, share } => {
+                let hurry = &mut self.hurry;
+                hurry.before = hurry.before.max(self.clock - f64::from(*older_than));
+                hurry.share = 1.0 - (1.0 - hurry.share) * (1.0 - share);
+            }
             DebrisProjectionOp::Throw(_) => {}
         }
     }

@@ -68,12 +68,13 @@ struct Grid {
 };
 
 struct Step {
-    // x: seconds; y: 1 when a frame drew since the last step.
+    // x: seconds; y: 1 when a frame drew since the last step; z, w: of those
+    // older than z seconds, w go now.
     time: vec4<f32>,
     // xyz: what the world's origin moved every place by before it.
     shift: vec4<f32>,
     // x: the pieces' places in use; y: the grids; z: the places in `bricks`,
-    // less one.
+    // less one; w: another number each time.
     counts: vec4<u32>,
 };
 
@@ -477,6 +478,9 @@ fn cs_step(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     var piece = pieces[slot];
     piece.place += step.shift.xyz;
+    if piece.age > step.time.z && random(slot ^ (step.counts.w << 14u)) < step.time.w {
+        piece.seconds = min(piece.seconds, piece.age + min(GOES, piece.seconds * 0.25));
+    }
     var seconds = step.time.x;
     if piece.age < 0.0 {
         let waits = min(-piece.age, seconds);

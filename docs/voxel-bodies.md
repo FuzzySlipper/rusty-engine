@@ -153,9 +153,11 @@ whole go over them:
   the most throws 1.5 for each.
 - **`Voxel.ConfigureDebris`** says both for the whole game: a share that goes on top of every
   edit's, and how many cubes there are at once. It is what a video option of the game would
-  set. A game that says nothing has `VoxelDebrisSettings.Default`: 1, and 4,096 at once. An
-  edit adds no more than half of the room that is left, so that under heavy fire each hit
-  throws less, and none throws nothing.
+  set. A game that says nothing has `VoxelDebrisSettings.Default`: 1, and 4,096 at once.
+  Where a new hit would make it more, as many of the cubes that flew before shrink away
+  early, picked evenly. So a new hit always shows, and nothing vanishes; for the half
+  second they take there are a few more. One edit throws half of the number at most, and
+  those of one moment share it.
 
 ```csharp
 kept.Rules = kept.Rules with { Debris = new(1_500) with { Share = 0.5f }, DebrisMatters = matters.Debris };

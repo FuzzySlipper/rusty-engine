@@ -357,6 +357,9 @@ impl RuntimeDebris {
             self.send(thrown, shifted, bodies, spatial, scenes, &mut throws);
         }
         let mut ops = self.grounds.settle(bodies, spatial, scenes);
+        if let Some((older_than, share)) = self.air.make_way(most) {
+            ops.push(DebrisProjectionOp::Hurry { older_than, share });
+        }
         ops.extend(throws.into_iter().map(DebrisProjectionOp::Throw));
         ops
     }

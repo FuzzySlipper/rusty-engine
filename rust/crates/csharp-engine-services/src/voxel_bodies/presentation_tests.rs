@@ -1574,8 +1574,8 @@ fn the_game_says_how_much_debris_there_is() {
     });
     let mut layer = 0;
     // Of 16 voxels of the scene and 4 of a body.
-    let mut flown = |game: &mut Game, share, most| {
-        let ops = game.debris_of(10.0, |game| {
+    let mut thrown = |game: &mut Game, after, share, most| {
+        let ops = game.debris_of(after, |game| {
             let settings = NativeVoxelDebrisSettings { share, most };
             let voxel = &game.api.voxel;
             let code = unsafe { (voxel.configure_debris)(voxel.context, &settings, null_mut()) };
@@ -1591,6 +1591,10 @@ fn the_game_says_how_much_debris_there_is() {
             game.chip(body.value, &[11 - layer], FLIES);
         });
         layer += 1;
+        ops
+    };
+    let mut flown = |game: &mut Game, share, most| {
+        let ops = thrown(game, 10.0, share, most);
         let pieces = throws(&ops).into_iter().flat_map(|throw| &throw.pieces);
         let (halves, whole): (Vec<_>, Vec<_>) = pieces
             .map(|piece| render_presentation::DebrisPiece::unpack(*piece).half)
@@ -1603,6 +1607,14 @@ fn the_game_says_how_much_debris_there_is() {
     assert_eq!(flown(&mut game, 0.0, 1_000), (0, 0));
     // The body's take 4 of the first 5, the scene's half of the 6 left.
     assert_eq!(flown(&mut game, 1.0, 10), (7, 0));
+    // As many come a moment later: four of those there make way for them.
+    let ops = thrown(&mut game, 0.5, 1.0, 10);
+    let pieces: usize = throws(&ops).iter().map(|throw| throw.pieces.len()).sum();
+    let go = ops.iter().find_map(|op| match op {
+        DebrisProjectionOp::Hurry { share, .. } => Some(7.0 * share),
+        _ => None,
+    });
+    assert_eq!((pieces, go.map(f32::round)), (7, Some(4.0)));
 }
 
 /// Of more voxels than are to fly, those that do are of all of them.

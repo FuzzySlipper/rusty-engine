@@ -187,6 +187,7 @@ impl Debris {
         }
         let Some(card) = self.card.as_mut().filter(|_| !self.lots.is_empty()) else {
             (self.waits, self.shift, self.moved) = (0.0, glam::Vec3::ZERO, false);
+            self.hurry.share = 0.0;
             self.born.clear();
             return;
         };
@@ -243,6 +244,13 @@ impl Debris {
             queue.write_buffer(&card.grids, 0, bytemuck::cast_slice(&ground.rows()));
         }
 
+        // How long those that may go had flown at the step before.
+        let hurry = &mut self.hurry;
+        let older_than = (clock - f64::from(seconds) - hurry.before) as f32;
+        let goes = std::mem::take(&mut hurry.share);
+        hurry.count = hurry.count.wrapping_add(1);
+        let salt = hurry.count;
+
         let last = self.lots.iter().map(|lot| lot.slots.end).max().unwrap_or(0);
         let count = ((seconds / LONGEST_STEP).ceil() as usize).clamp(1, MOST_STEPS);
         let mut uniforms = vec![[0u32; SLOT as usize / 4]; count];
@@ -252,8 +260,10 @@ impl Debris {
             let shift = if first { shift } else { glam::Vec3::ZERO };
             step[0] = (seconds / count as f32).to_bits();
             step[1] = follows.to_bits();
+            step[2] = older_than.to_bits();
+            step[3] = if first { goes.to_bits() } else { 0 };
             step[4..7].copy_from_slice(&shift.to_array().map(f32::to_bits));
-            step[8..11].copy_from_slice(&[last, card.grid_count, card.places - 1]);
+            step[8..12].copy_from_slice(&[last, card.grid_count, card.places - 1, salt]);
         }
         self.frame_drew = false;
         queue.write_buffer(

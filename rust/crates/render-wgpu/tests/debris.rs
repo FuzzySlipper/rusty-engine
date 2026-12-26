@@ -351,6 +351,26 @@ fn cubes_come_to_rest_on_voxels_out_of_view() {
     assert_eq!(harness.renderer.debris_count(), 0);
 }
 
+/// Some of those that lie there shrink away before their time, others each
+/// time, and what has only just flown off stays.
+#[test]
+fn older_ones_make_way() {
+    let mut harness = stage(1);
+    let hurry = || DebrisProjectionOp::Hurry {
+        older_than: 0.25,
+        share: 0.5,
+    };
+    told(&mut harness, vec![ground(), toward_the_wall(200)]);
+    later(&mut harness, 30);
+    told(&mut harness, vec![hurry(), toward_the_wall(100)]);
+    assert_eq!(later(&mut harness, 5).len(), 300);
+    let left = later(&mut harness, 40).len();
+    assert!((180..=220).contains(&left), "{left}");
+    told(&mut harness, vec![hurry()]);
+    let left = later(&mut harness, 45).len();
+    assert!((80..=120).contains(&left), "{left}");
+}
+
 #[test]
 fn another_renderer_goes_on_with_them() {
     let mut first = stage(1);

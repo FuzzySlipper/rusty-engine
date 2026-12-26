@@ -135,6 +135,12 @@ pub enum DebrisProjectionOp {
     DropGround {
         grid: u64,
     },
+    /// Of the pieces that have flown longer than `older_than` seconds, `share`
+    /// go now, from all over: something new needs their room.
+    Hurry {
+        older_than: f32,
+        share: f32,
+    },
     /// Every place in the world is `offset` further on: debris and the grids
     /// it bounces off move with it.
     Shift {

@@ -173,9 +173,9 @@ pub struct NativeVoxelDebrisMatter {
 pub struct NativeVoxelDebrisSettings {
     /// Times `NativeVoxelDebris.share`: 0 for no debris at all.
     pub share: f32,
-    /// How many cubes are in the air or lie there at once, at most. An edit
-    /// adds no more than half of what is left of it, so that the next one
-    /// shows as well.
+    /// How many cubes are in the air or lie there at once, at most. Where an
+    /// edit adds more, some of those that flew before go early, from all over.
+    /// One edit adds half of it at most.
     pub most: u32,
 }
 
