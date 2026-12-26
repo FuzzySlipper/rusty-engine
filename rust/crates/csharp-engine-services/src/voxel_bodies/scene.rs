@@ -7,6 +7,10 @@ use engine_spatial::{SettledCell, VoxelEdit};
 
 use super::*;
 
+/// How far into a voxel, by its edge, a support cell has to reach to be held by
+/// it: a thing on a wall may stand a little off it.
+const TOUCHES: f64 = 0.25;
+
 impl RuntimeVoxelBodiesBridge {
     pub(crate) fn bind_spatial(&mut self, spatial: &mut RuntimeSpatialBridge) {
         // As `bind_dynamics`.
@@ -17,6 +21,77 @@ impl RuntimeVoxelBodiesBridge {
         &self,
     ) -> Result<&'a mut RuntimeSpatialBridge, CsharpEngineServicesError> {
         sibling(self.spatial).ok_or_else(|| refused("the host has no Spatial"))
+    }
+
+    fn let_go(
+        &mut self,
+        request: &NativeVoxelBodyLetGoRequest,
+    ) -> Result<NativeVoxelBodyLetGoResult, CsharpEngineServicesError> {
+        // SAFETY: the generated caller keeps the request's arrays for the call.
+        let (bodies, regions) = unsafe {
+            (
+                borrowed_slice(request.bodies, request.bodies_len, "held voxel bodies")?,
+                borrowed_slice(request.regions, request.regions_len, "changed regions")?,
+            )
+        };
+        let spatial = self.spatial()?;
+        spatial.settle_deferred(request.session)?;
+        let scene = &spatial.session_mut(request.session)?.scene;
+        let voxels = scene.voxel_world().grid();
+        let regions: Vec<_> = regions.iter().map(scene_region).collect();
+        // What changed there, or beside it: a cell's middle is no further from
+        // the voxel it touches.
+        let near = |at: VoxelCoord| {
+            let at = at.to_array();
+            (regions.iter()).any(|region| {
+                let (min, max) = (region.min.to_array(), region.max.to_array());
+                (0..3).all(|axis| at[axis] + 1 >= min[axis] && at[axis] <= max[axis])
+            })
+        };
+        let solid = |at: WorldPos| {
+            let at = voxels.world_to_voxel(at).to_array();
+            scene.material_voxel(at).is_some()
+        };
+        let mut free = Vec::new();
+        for named in bodies {
+            let Some(id) = self.named(named.value)? else {
+                continue;
+            };
+            let handle = self.follow(id);
+            let Some(body) = self.bodies.get(id) else {
+                continue;
+            };
+            // From a cell's middle to just inside of the voxel beside it.
+            let reach = 0.5 * body.cell_size() + TOUCHES * voxels.voxel_size();
+            let pose = body.pose();
+            let holds = |cell: LocalVoxelCoord| {
+                let middle = body.cell_center(cell);
+                (0..6).any(|way| {
+                    let mut at = middle;
+                    at[way / 2] += if way % 2 == 0 { reach } else { -reach };
+                    solid(pose.to_world(at))
+                })
+            };
+            let lost: Vec<_> = (body.support().iter())
+                .filter(|&cell| {
+                    near(voxels.world_to_voxel(pose.to_world(body.cell_center(cell))))
+                        && !holds(cell)
+                })
+                .collect();
+            let Some(edit) = self.bodies.let_go(id, &lost).filter(VoxelBodyEdit::freed) else {
+                continue;
+            };
+            if let (Some(handle), Some(dynamics)) = (handle, sibling(self.dynamics)) {
+                dynamics.edit_voxel_body(handle, &edit, &self.bodies, &self.surfaces)?;
+            }
+            free.push(*named);
+        }
+        let result = NativeVoxelBodyLetGoResult {
+            bodies: free.as_ptr(),
+            bodies_len: free.len(),
+        };
+        self.result.hold(free);
+        Ok(result)
     }
 
     fn detach(
@@ -232,5 +307,19 @@ pub(super) unsafe extern "C" fn settle(
         result,
         error,
         |bridge: &mut RuntimeVoxelBodiesBridge| bridge.settle(&*request),
+    )
+}
+
+pub(super) unsafe extern "C" fn let_go(
+    context: *mut c_void,
+    request: *const NativeVoxelBodyLetGoRequest,
+    result: *mut NativeVoxelBodyLetGoResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.let_go(&*request),
     )
 }

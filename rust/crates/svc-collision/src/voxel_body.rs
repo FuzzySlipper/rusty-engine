@@ -702,7 +702,7 @@ impl DynamicsSolver {
         for paint in &edit.repainted {
             reweighed |= voxels.mass.repaint(paint.cell, paint.before, paint.after);
         }
-        if edit.vacated.is_empty() && !reweighed {
+        if edit.vacated.is_empty() && !reweighed && !edit.freed() {
             return Ok(Vec::new());
         }
 
