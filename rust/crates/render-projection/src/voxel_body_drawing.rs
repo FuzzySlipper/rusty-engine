@@ -38,7 +38,7 @@ use render_model::{
 use svc_mesh::{MeshError, SurfaceMeshOptions};
 
 use crate::{
-    voxel_body_mesh::{Blocks, Meshes, VoxelBodyMeshReadout},
+    voxel_body_mesh::{Blocks, Meshes, SharedMesh, VoxelBodyMeshReadout},
     voxel_volume::{carve, may_be_carved, Carved, Volumes},
     VoxelBodyLook,
 };
@@ -311,16 +311,17 @@ pub struct VoxelBodyDrawings {
 }
 
 impl VoxelBodyDrawings {
-    /// `name` heads every volume's id, and differs from any other's in the
+    /// `name` heads the id of every volume and shared mesh, and differs from any other's in the
     /// scene. Meshes are of blocks `region_edge` cells long (at most
     /// [`svc_mesh::CUBE_REGION_MAX_EDGE`]), or of the whole body for one no
     /// longer than two. `options` gives their limits
     /// ([`svc_mesh::mesh_cube_region`]); the corner shade and the see-through
     /// slots are each look's.
     pub fn new(name: impl Into<String>, region_edge: u32, options: SurfaceMeshOptions) -> Self {
+        let name = name.into();
         Self {
+            meshes: Meshes::new(name.clone(), region_edge, options),
             volumes: Volumes::new(name),
-            meshes: Meshes::new(region_edge, options),
             shown: BTreeMap::new(),
             looks: Vec::new(),
             draws_volumes: true,
@@ -447,11 +448,17 @@ impl VoxelBodyDrawings {
             VoxelBodyDrawing::Meshes => true,
             VoxelBodyDrawing::Automatic => {
                 shown.read(body, self.beyond_volumes(&shown.look));
-                shown.stands || shown.beyond_volumes || !self.draws_volumes
+                // An object as its kind is stands somewhere until it is moved.
+                let still = shown.stands || body.kind().is_some();
+                still || shown.beyond_volumes || !self.draws_volumes
             }
         };
         if shown.meshed && shown.wants_relief(body, &self.eyes) {
-            let cells = body.dims().volume();
+            let cells = match self.meshes.shared_mesh(body, &shown.look, true) {
+                SharedMesh::None => body.dims().volume(),
+                SharedMesh::Building => u64::MAX,
+                SharedMesh::There => 0,
+            };
             shown.relief = cells <= self.at_once;
             self.at_once -= if shown.relief { cells } else { 0 };
         }
@@ -552,7 +559,7 @@ impl VoxelBodyDrawings {
                 };
                 self.put(edit.body, body, &shown, place, &mut ops);
             } else if shown.meshed {
-                self.meshes.edit(edit);
+                self.meshes.edit(edit, body, &mut ops);
             } else {
                 ops.extend(self.volumes.edit(edit, body));
                 shown.relief = self.volumes.is_carved(edit.body);
@@ -744,7 +751,13 @@ impl VoxelBodyDrawings {
                 f64::MAX
             } else if automatic && shown.rested >= RESTED_CALLS {
                 let eye = self.eyes.on(shown.look.layer);
-                VOLUME_WALK * shown.fills(body.pose(), eye).powi(2) - RESTING_MESH
+                let walk = VOLUME_WALK * shown.fills(body.pose(), eye).powi(2);
+                // One as its kind is goes back to the mesh the others have.
+                walk - if body.kind().is_some() {
+                    0.0
+                } else {
+                    RESTING_MESH
+                }
             } else {
                 0.0
             };
@@ -821,11 +834,15 @@ impl VoxelBodyDrawings {
             // What must be meshes in this call has no time for relief.
             let relief = shown.building.unwrap_or(wanted && !at_once);
             if shown.building.is_none() {
+                let shared = self.meshes.shared_mesh(body, &shown.look, relief);
+                if relief && shared == SharedMesh::Building {
+                    continue;
+                }
                 shown.building = Some(relief);
                 let place = in_place_of(node);
                 let drawing = (id, relief);
                 ops.push(self.meshes.show(drawing, body, &shown.look, place, true));
-                shown.asked = relief.then(|| {
+                shown.asked = (relief && shared == SharedMesh::None).then(|| {
                     let mesher = self.meshes.mesher(drawing, body);
                     (self.relief).ask(false, move || (id, Made::Meshes(mesher.blocks())))
                 });

@@ -388,22 +388,35 @@ impl VoxelPalette {
 /// materials.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VoxelBody {
-    /// Shared with whoever meshes them.
+    /// Shared with whoever meshes them, and with the bodies of its kind.
     cells: Arc<VoxelChunk>,
+    pub(crate) known: Arc<Known>,
     cell_size: f64,
     texture_origin: VoxelCoord,
-    pub(crate) palette: VoxelPalette,
-    solid: CellMask,
-    support: CellMask,
-    protected: CellMask,
     /// How many six-connected pieces the solid cells are in, when the last
     /// split found out and no cell has left since.
     pub(crate) pieces: Option<u32>,
+    pose: VoxelBodyPose,
+    pub(crate) revisions: VoxelBodyRevisions,
+    kind: Option<VoxelBodyKind>,
+}
+
+/// Objects of one kind are copies of one body and share all but their pose, as
+/// long as no cell of theirs changes. What is made of the cells of one, such
+/// as a mesh or a collision shape, serves them all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct VoxelBodyKind(pub u64);
+
+/// What is known of a body's cells beside their values.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Known {
+    pub palette: VoxelPalette,
+    solid: CellMask,
+    support: CellMask,
+    protected: CellMask,
     /// How many solid cells stand in each plane across x, y and z, so the
     /// occupied bounds follow an edit without a scan of the grid.
     planes: [Vec<u32>; 3],
-    pose: VoxelBodyPose,
-    pub(crate) revisions: VoxelBodyRevisions,
 }
 
 impl VoxelBody {
@@ -427,28 +440,44 @@ impl VoxelBody {
         }
         Ok(Self {
             cells: Arc::new(cells),
+            known: Arc::new(Known {
+                palette,
+                solid,
+                support: CellMask::new(dims),
+                protected: CellMask::new(dims),
+                planes,
+            }),
             cell_size,
             texture_origin: VoxelCoord::ORIGIN,
-            palette,
-            solid,
-            support: CellMask::new(dims),
-            protected: CellMask::new(dims),
             pieces: None,
-            planes,
             pose: VoxelBodyPose::IDENTITY,
             revisions: VoxelBodyRevisions::default(),
+            kind: None,
         })
+    }
+
+    /// The same body as the one all objects of `kind` are copies of: a clone of
+    /// it costs no more for more cells.
+    pub fn of_kind(mut self, kind: VoxelBodyKind) -> Self {
+        self.kind = Some(kind);
+        self
+    }
+
+    /// The kind it is an unchanged copy of.
+    pub fn kind(&self) -> Option<VoxelBodyKind> {
+        self.kind
     }
 
     /// The same body held by the solid cells among `cells`. It stays fixed
     /// while one of them is left.
     pub fn with_support(mut self, cells: impl IntoIterator<Item = LocalVoxelCoord>) -> Self {
-        self.support = CellMask::new(self.dims());
+        let mut support = CellMask::new(self.dims());
         for cell in cells {
-            if self.solid.contains(cell) {
-                self.support.insert(cell);
+            if self.solid().contains(cell) {
+                support.insert(cell);
             }
         }
+        Arc::make_mut(&mut self.known).support = support;
         self
     }
 
@@ -456,12 +485,13 @@ impl VoxelBody {
     /// brush. They can still leave with a piece that comes loose, and stay
     /// protected in it.
     pub fn with_protected(mut self, cells: impl IntoIterator<Item = LocalVoxelCoord>) -> Self {
-        self.protected = CellMask::new(self.dims());
+        let mut protected = CellMask::new(self.dims());
         for cell in cells {
-            if self.solid.contains(cell) {
-                self.protected.insert(cell);
+            if self.solid().contains(cell) {
+                protected.insert(cell);
             }
         }
+        Arc::make_mut(&mut self.known).protected = protected;
         self
     }
 
@@ -538,21 +568,21 @@ impl VoxelBody {
 
     /// The solid cells.
     pub fn solid(&self) -> &CellMask {
-        &self.solid
+        &self.known.solid
     }
 
     /// The support cells that are still solid. A body without any is free.
     pub fn support(&self) -> &CellMask {
-        &self.support
+        &self.known.support
     }
 
     /// The cells no brush removes ([`VoxelBody::with_protected`]).
     pub fn protected(&self) -> &CellMask {
-        &self.protected
+        &self.known.protected
     }
 
     pub fn palette(&self) -> &VoxelPalette {
-        &self.palette
+        &self.known.palette
     }
 
     /// The cell that cell `(0, 0, 0)` is for placing textures: tile coordinates
@@ -585,7 +615,7 @@ impl VoxelBody {
     pub fn occupied(&self) -> Option<LocalVoxelRegion> {
         let mut min = [0; 3];
         let mut max = [0; 3];
-        for (axis, plane) in self.planes.iter().enumerate() {
+        for (axis, plane) in self.known.planes.iter().enumerate() {
             min[axis] = plane.iter().position(|&count| count > 0)? as u32;
             max[axis] = plane.iter().rposition(|&count| count > 0)? as u32 + 1;
         }
@@ -595,9 +625,9 @@ impl VoxelBody {
 
     pub fn state(&self) -> VoxelBodyState {
         VoxelBodyState {
-            solid_count: self.solid.count(),
+            solid_count: self.solid().count(),
             occupied: self.occupied(),
-            support_count: self.support.count(),
+            support_count: self.support().count(),
             revisions: self.revisions,
         }
     }
@@ -637,11 +667,11 @@ impl VoxelBody {
                 LocalVoxelCoord::new(from(0), from(1), from(2)),
                 LocalVoxelCoord::new(to(0), to(1), to(2)),
             );
-            let nearest = self
-                .solid
+            let solid = self.solid();
+            let nearest = solid
                 .words_of(region)
                 .into_iter()
-                .flat_map(|(word, bits)| self.solid.cells_of(word, bits & self.solid.words[word]))
+                .flat_map(|(word, bits)| solid.cells_of(word, bits & solid.words[word]))
                 .map(|cell| (cell, apart(cell.to_array().map(f64::from))))
                 .min_by(|(_, a), (_, b)| a.total_cmp(b));
             if let Some((cell, cells)) =
@@ -653,21 +683,36 @@ impl VoxelBody {
         }
     }
 
-    /// Empty a solid cell. Returns the value it had, or `None` for a cell that
-    /// was not solid.
-    pub(crate) fn vacate(&mut self, cell: LocalVoxelCoord) -> Option<VoxelValue> {
-        if !self.solid.remove(cell) {
-            return None;
+    /// Empty the solid cells among `cells`, and say of each what it was.
+    pub(crate) fn vacate(
+        &mut self,
+        cells: &[LocalVoxelCoord],
+        mut left: impl FnMut(LocalVoxelCoord, VoxelValue),
+    ) {
+        if !cells.iter().any(|&cell| self.solid().contains(cell)) {
+            return;
         }
-        self.support.remove(cell);
-        self.protected.remove(cell);
+        self.kind = None;
         self.pieces = None;
-        for (plane, at) in self.planes.iter_mut().zip(cell.to_array()) {
-            plane[at as usize] -= 1;
+        // Once for all of them: a copy is made here of what others share.
+        let (grid, known) = (
+            Arc::make_mut(&mut self.cells),
+            Arc::make_mut(&mut self.known),
+        );
+        for &cell in cells {
+            if !known.solid.remove(cell) {
+                continue;
+            }
+            known.support.remove(cell);
+            known.protected.remove(cell);
+            for (plane, at) in known.planes.iter_mut().zip(cell.to_array()) {
+                plane[at as usize] -= 1;
+            }
+            let value = grid.get(cell).unwrap_or_default();
+            grid.set(cell, VoxelValue::EMPTY)
+                .expect("a solid cell is inside the grid");
+            left(cell, value);
         }
-        let value = self.value(cell);
-        self.write(cell, VoxelValue::EMPTY);
-        Some(value)
     }
 
     /// Give a solid cell another solid value. Returns the value it had, or
@@ -681,15 +726,14 @@ impl VoxelBody {
         if before.is_empty() || value.is_empty() || before == value {
             return None;
         }
-        self.palette.add(value);
-        self.write(cell, value);
-        Some(before)
-    }
-
-    fn write(&mut self, cell: LocalVoxelCoord, value: VoxelValue) {
+        self.kind = None;
+        if self.palette().entry(value).is_none() {
+            Arc::make_mut(&mut self.known).palette.add(value);
+        }
         Arc::make_mut(&mut self.cells)
             .set(cell, value)
             .expect("a solid cell is inside the grid");
+        Some(before)
     }
 
     /// Break the surface where the `vacated` cells left it, by a break at
@@ -705,6 +749,7 @@ impl VoxelBody {
             let [x, y, z] = std::array::from_fn(|axis| (at[axis] - origin[axis]) as u32);
             LocalVoxelCoord::new(x, y, z)
         };
+        self.kind = None;
         let cells = Arc::make_mut(&mut self.cells);
         for cell in vacated {
             for axis in 0..3 {
@@ -817,10 +862,13 @@ mod tests {
             body.occupied(),
             Some(LocalVoxelRegion::new(l(0, 1, 0), l(4, 2, 2)))
         );
-        assert_eq!(body.vacate(solid[0]), Some(VoxelValue::solid_raw(1)));
+        let mut left = Vec::new();
+        for _ in 0..2 {
+            body.vacate(&solid[..1], |cell, value| left.push((cell, value)));
+        }
+        assert_eq!(left, [(solid[0], VoxelValue::solid_raw(1))]);
         assert_eq!(body.occupied(), Some(LocalVoxelRegion::of(solid[1])));
-        assert_eq!(body.vacate(solid[0]), None);
-        body.vacate(solid[1]);
+        body.vacate(&solid[1..], |_, _| {});
         assert_eq!(body.occupied(), None);
         assert_eq!(body.state().solid_count, 0);
     }
@@ -881,5 +929,40 @@ mod tests {
         assert!((world.x - 1.0).abs() < 1e-12 && (world.z - 1.0).abs() < 1e-12);
         let local = pose.to_local(world);
         assert!((local[0] - 2.0).abs() < 1e-12 && local[2].abs() < 1e-12);
+    }
+
+    #[test]
+    fn bodies_of_a_kind_share_their_cells_until_one_is_cut() {
+        use crate::{VoxelBodies, VoxelBodyPlan};
+        let dims = ChunkDims::new(4, 1, 1).unwrap();
+        let value = VoxelValue::solid_raw(1);
+        let made = VoxelBody::new(dims, 0.25, &[value; 4]).unwrap();
+        let chair = made.with_support([l(0, 0, 0)]).of_kind(VoxelBodyKind(7));
+        let mut bodies = VoxelBodies::default();
+        let [one, other] = [0; 2].map(|_| bodies.insert(chair.clone()));
+        let shares = |bodies: &VoxelBodies, id| {
+            let body = bodies.get(id).unwrap();
+            let shares = Arc::ptr_eq(&body.cells, &chair.cells);
+            assert_eq!(shares, Arc::ptr_eq(&body.known, &chair.known));
+            assert_eq!(body.kind(), shares.then_some(VoxelBodyKind(7)));
+            shares
+        };
+        assert!(shares(&bodies, one) && shares(&bodies, other));
+        let plan = VoxelBodyPlan {
+            destroyed: vec![l(3, 0, 0)],
+            ..VoxelBodyPlan::default()
+        };
+        bodies.commit(one, &plan).expect("a cut");
+        assert!(!shares(&bodies, one) && shares(&bodies, other));
+        assert_eq!(bodies.get(one).unwrap().state().solid_count, 3);
+        assert_eq!(bodies.get(other).unwrap().state().solid_count, 4);
+        let paint = VoxelValue::solid_raw(2);
+        let plan = VoxelBodyPlan {
+            repainted: vec![(l(1, 0, 0), paint)],
+            ..VoxelBodyPlan::default()
+        };
+        bodies.commit(other, &plan).expect("a coat");
+        assert!(!shares(&bodies, other));
+        assert_eq!(chair.value(l(1, 0, 0)), value);
     }
 }

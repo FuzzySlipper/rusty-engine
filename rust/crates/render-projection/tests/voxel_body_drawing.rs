@@ -8,7 +8,8 @@ use std::time::Duration;
 use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
 use core_voxel::VoxelValue;
 use engine_spatial::{
-    SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyPlan, VoxelBodyPose,
+    SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyKind, VoxelBodyPlan,
+    VoxelBodyPose,
 };
 use render_model::{
     InPlaceOf, MaterialAlphaModeDescriptor, MaterialShaderDescriptor, MeshPayloadDescriptor,
@@ -35,11 +36,13 @@ struct Node {
     volume: Option<String>,
     parent: Option<RenderHandle>,
     mesh: Option<MeshPayloadDescriptor>,
+    asset: Option<String>,
 }
 
 /// What the renderer holds.
 #[derive(Default)]
 struct Retained {
+    meshes: BTreeMap<String, MeshPayloadDescriptor>,
     nodes: BTreeMap<RenderHandle, Node>,
     volumes: BTreeMap<String, VoxelVolume>,
 }
@@ -70,6 +73,7 @@ impl Retained {
                     let node = Node {
                         visible: instance.visible,
                         parent,
+                        asset: Some(instance.asset),
                         ..Node::default()
                     };
                     assert!(self.nodes.insert(handle, node).is_none());
@@ -116,7 +120,15 @@ impl Retained {
                 RenderDiff::ReleaseVoxelVolume { volume } => {
                     assert!(self.volumes.remove(&volume).is_some());
                 }
-                RenderDiff::DefineStaticMesh { .. } | RenderDiff::ChangeDetail { .. } => {}
+                RenderDiff::DefineStaticMesh { asset } => {
+                    self.meshes.insert(asset.asset, asset.payload);
+                }
+                RenderDiff::ReleaseStaticMesh { asset } => {
+                    assert!(self.meshes.remove(&asset).is_some());
+                    let mut drawn = self.nodes.values().filter_map(|node| node.asset.as_ref());
+                    assert!(drawn.all(|drawn| *drawn != asset), "{asset} is drawn");
+                }
+                RenderDiff::ChangeDetail { .. } => {}
                 other => panic!("unexpected {other:?}"),
             }
         }
@@ -149,7 +161,12 @@ impl Retained {
                 let children = self.nodes.values();
                 let mut meshes: Vec<_> = children
                     .filter(|child| child.parent == Some(*handle))
-                    .map(|child| format!("{:?}", child.mesh.as_ref().expect("a mesh").source))
+                    .map(|child| {
+                        let shared = child.asset.as_ref().and_then(|id| self.meshes.get(id));
+                        let mesh = child.mesh.as_ref().or(shared).expect("a mesh");
+                        assert!(mesh.layout.index_count > 0);
+                        format!("{:?}", mesh.source)
+                    })
                     .collect();
                 meshes.sort();
                 format!("meshes {at:?} {meshes:?}")
@@ -1014,4 +1031,132 @@ fn a_body_near_the_viewer_has_its_relief_and_so_have_its_pieces() {
     scene.settle_for(3);
     assert!(!scene.drawings.waits(wall) && !scene.drawings.waits(piece));
     assert_eq!(scene.retained.volumes.len(), 1);
+}
+
+/// Rough stone, cut where a picture of it is dark.
+fn rough() -> Arc<Reliefs> {
+    let cut = (0..64).map(|at| (at * 7 + at / 8) % 5 == 0);
+    let relief = Arc::new(CubeRelief::new(8, cut.collect(), 2, 0.2).unwrap());
+    Arc::new(Reliefs::of([(STONE, relief)]))
+}
+
+#[test]
+fn objects_of_a_kind_share_a_mesh_until_one_is_cut() {
+    // How many meshes are the kinds', beside the empty one.
+    let shared = |scene: &Scene| {
+        let ids = scene.retained.meshes.keys();
+        ids.filter(|id| id.contains("-kind/")).count()
+    };
+    for relief in [0.0, 100.0] {
+        let [mut scene, mut alone] = [0; 2].map(|_| {
+            let mut scene = Scene::new();
+            scene.relief = Some(rough());
+            scene.eye.as_mut().unwrap().relief = relief;
+            scene
+        });
+        // Loose, and asleep where they were put.
+        let chair = pillar([4, 8, 4], 0.0, false);
+        let places = (0..6).map(|at| VoxelBodyPose::at(WorldPos::new(f64::from(at), 0.0, -4.0)));
+        let show = |scene: &mut Scene, kind: Option<u64>| -> Vec<VoxelBodyId> {
+            let of = kind.map_or(chair.clone(), |kind| {
+                chair.clone().of_kind(VoxelBodyKind(kind))
+            });
+            let places = places.clone();
+            places
+                .map(|at| scene.show(of.clone().with_pose(at)))
+                .collect()
+        };
+        let chairs = show(&mut scene, Some(1));
+        alone.choice = VoxelBodyDrawing::Meshes;
+        show(&mut alone, None);
+        let near = |scene: &Scene| {
+            let mut bodies = scene.bodies.iter();
+            bodies.all(|(id, _)| scene.drawings.has_relief(id) == (relief > 0.0))
+        };
+        // The first call has them all, as if each had its own.
+        let ops = scene.settle();
+        alone.settle();
+        assert!(near(&scene) && near(&alone));
+        assert_eq!(scene.last.meshed_regions, 1);
+        assert_eq!(shared(&scene), 1);
+        assert_eq!(scene.retained.picture(), alone.retained.picture());
+        let made = |op: &&RenderDiff| matches!(op, RenderDiff::ReplaceMeshPayload { .. });
+        assert_eq!(ops.iter().filter(made).count(), 0);
+        // Another kind has a mesh of its own.
+        let others = show(&mut scene, Some(2));
+        scene.settle();
+        assert_eq!(shared(&scene), 2);
+        for id in others {
+            let ops = scene.drawings.release(id);
+            scene.retained.apply(&ops);
+            scene.bodies.remove(id);
+        }
+        assert_eq!(shared(&scene), 1);
+        // One that is pushed is a volume, and one that is cut its own.
+        scene.awake.insert(chairs[0]);
+        let moved = VoxelBodyPose::at(WorldPos::new(0.0, 0.5, -4.0));
+        scene.place(chairs[0], moved);
+        scene.commit(chairs[1], destroy(vec![at(0, 7, 0)]));
+        scene.settle_until(|scene| {
+            let broken = [chairs[0], chairs[1]];
+            broken.iter().all(|id| !scene.drawings.waits(*id)) && near(scene)
+        });
+        assert!(!scene.meshed(chairs[0]));
+        assert_eq!(shared(&scene), 1);
+        assert_eq!(scene.retained.picture(), scene.afresh());
+        // At rest again, the one shares the mesh as before.
+        scene.awake.clear();
+        scene.settle_until(|scene| scene.meshed(chairs[0]) && near(scene));
+        assert_eq!(scene.retained.picture(), scene.afresh());
+        assert_eq!(scene.last.meshed_regions, 0);
+        for id in chairs {
+            scene.commit(id, destroy(rows(&scene, id, 0..8)));
+        }
+        assert_eq!(shared(&scene), 0);
+        assert!(scene.retained.nodes.is_empty());
+    }
+}
+
+#[test]
+fn objects_that_stand_and_are_cut_are_meshes_of_their_own_at_once() {
+    let mut scene = Scene::new();
+    let shelf = pillar([20, 24, 4], 5.0, true).of_kind(VoxelBodyKind(4));
+    let [cut, whole] = [0; 2].map(|_| scene.show(shelf.clone()));
+    scene.settle();
+    assert_eq!(scene.last.meshed_regions, 1);
+    scene.commit(cut, destroy(vec![at(19, 23, 3)]));
+    scene.settle();
+    assert!(scene.meshed(cut) && scene.meshed(whole));
+    assert_eq!(scene.drawings.mesh_count(cut), 9);
+    assert_eq!(scene.drawings.mesh_count(whole), 1);
+    // A cut after that meshes what it reached.
+    scene.commit(cut, destroy(vec![at(18, 23, 3)]));
+    scene.settle();
+    assert!(scene.last.meshed_regions <= 2);
+}
+
+#[test]
+fn a_crowd_of_a_kind_that_comes_near_has_its_relief_made_once() {
+    let mut scene = Scene::new();
+    scene.relief = Some(rough());
+    let chair = pillar([4, 8, 4], 30.0, false).of_kind(VoxelBodyKind(1));
+    let chairs: Vec<_> = (0..40).map(|_| scene.show(chair.clone())).collect();
+    scene.settle_for(3);
+    let has = |scene: &Scene| {
+        let relief = chairs.iter().map(|id| scene.drawings.has_relief(*id));
+        relief.filter(|has| *has).count()
+    };
+    assert_eq!(has(&scene), 0);
+    scene.eye.as_mut().unwrap().relief = 1000.0;
+    let mut meshed = 0;
+    for _ in 0..5_000 {
+        scene.settle();
+        meshed += scene.last.meshed_regions;
+        if has(&scene) > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!((has(&scene), meshed), (40, 1), "all in one frame");
+    assert_eq!(scene.retained.picture(), scene.afresh());
 }

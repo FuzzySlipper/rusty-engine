@@ -25,7 +25,7 @@ use crate::tether::{
     SolverTether,
 };
 use crate::touching::StillContacts;
-use crate::voxel_body::SolverVoxelBody;
+use crate::voxel_body::{KindForms, SolverVoxelBody};
 use crate::water::{
     shape_volume, submerged_under, DynamicsFluid, DynamicsWaterPlane, DynamicsWaterReadout,
     DynamicsWave, DynamicsWaves, LocalWater, Submerged, Substep, WaterSurface,
@@ -263,6 +263,7 @@ pub struct DynamicsSolver {
     /// `voxels` instead.
     pub(crate) shapes: BTreeMap<DynamicsBodyId, DynamicsShape>,
     pub(crate) voxels: BTreeMap<DynamicsBodyId, SolverVoxelBody>,
+    pub(crate) voxel_kinds: KindForms,
     /// How those move, for the solver's contacts between them.
     motions: Arc<RwLock<VoxelMotions>>,
     /// Those that are still in what they broke from.
@@ -321,6 +322,7 @@ impl DynamicsSolver {
             tether_readouts: Vec::new(),
             shapes: BTreeMap::new(),
             voxels: BTreeMap::new(),
+            voxel_kinds: KindForms::default(),
             motions,
             nested,
             water: Vec::new(),
