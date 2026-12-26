@@ -5,8 +5,10 @@
 
 use std::collections::BTreeMap;
 
+use core_space::Direction6;
 use engine_spatial::{GluedParts, VoxelBodyKind};
-use voxel_asset::cube_object::{self, CubeObject, ObjectBody, Stands};
+use svc_cube_faces::{state_direction, state_tile_point};
+use voxel_asset::cube_object::{self, CubeObject, ObjectBody, ObjectPicture, Side, Stands};
 
 use super::*;
 use crate::composition::borrowed_utf8;
@@ -79,6 +81,54 @@ impl Model {
         }
     }
 
+    /// How each of the looks with a picture shows it.
+    fn fits(&self, number: usize, picture: &ObjectPicture) -> Vec<NativeVoxelBodyModelPictureFit> {
+        let side = match picture.side {
+            Side::North => Direction6::NegZ,
+            Side::East => Direction6::PosX,
+            Side::South => Direction6::PosZ,
+            Side::West => Direction6::NegX,
+            Side::Top => Direction6::PosY,
+            Side::Under => Direction6::NegY,
+        };
+        let mut fits: Vec<NativeVoxelBodyModelPictureFit> = Vec::new();
+        for &number_of_look in &picture.looks {
+            let look = &self.object.looks[number_of_look as usize - 1];
+            let value = native_value(self.look(number_of_look));
+            // The corners of the box where the cells count their textures.
+            let [a, b] = [picture.from, picture.to]
+                .map(|corner| state_tile_point(side, corner.map(i64::from), look.state));
+            let [(low_u, wide), (low_v, high)] =
+                [0, 1].map(|axis| (a[axis].min(b[axis]), (a[axis] - b[axis]).abs()));
+            let fit = NativeVoxelBodyModelPictureFit {
+                picture: number as u32,
+                material_slot: value.material_slot,
+                variant: u32::from(look.state >> 2),
+                plain_variant: u32::from(look.plain),
+                face: match state_direction(side, look.state) {
+                    Direction6::PosX => NativeSpatialFace::PosX,
+                    Direction6::NegX => NativeSpatialFace::NegX,
+                    Direction6::PosY => NativeSpatialFace::PosY,
+                    Direction6::NegY => NativeSpatialFace::NegY,
+                    Direction6::PosZ => NativeSpatialFace::PosZ,
+                    Direction6::NegZ => NativeSpatialFace::NegZ,
+                },
+                texture_scale: NativeVec2 {
+                    x: 1.0 / wide,
+                    y: 1.0 / high,
+                },
+                texture_offset: NativeVec2 {
+                    x: -low_u / wide,
+                    y: -low_v / high,
+                },
+            };
+            if value.material_slot != 0 && !fits.contains(&fit) {
+                fits.push(fit);
+            }
+        }
+        fits
+    }
+
     fn body(&self, body: &ObjectBody, kind: VoxelBodyKind) -> Part {
         let [x, y, z] = body.size;
         let dims = ChunkDims::new(x, y, z).expect("a packed body has cells");
@@ -145,6 +195,8 @@ struct Rows {
     parts: Vec<NativeVoxelBodyModelPart>,
     lamps: Vec<NativeVoxelBodyModelLamp>,
     lamp_cells: Vec<NativeVoxelBodyModelLampCell>,
+    pictures: Vec<NativeVoxelBodyModelPicture>,
+    picture_fits: Vec<NativeVoxelBodyModelPictureFit>,
 }
 
 impl RuntimeVoxelBodiesBridge {
@@ -257,6 +309,15 @@ impl RuntimeVoxelBodiesBridge {
             parts: parts.collect(),
             lamps: lamps.collect(),
             lamp_cells,
+            pictures: (object.pictures.iter())
+                .map(|picture| NativeVoxelBodyModelPicture {
+                    name: text(&picture.name),
+                    shows: text(&picture.shows),
+                })
+                .collect(),
+            picture_fits: (object.pictures.iter().enumerate())
+                .flat_map(|(number, picture)| model.fits(number, picture))
+                .collect(),
         };
         let result = NativeVoxelBodyModelResult {
             id: text(&object.id),
@@ -274,6 +335,10 @@ impl RuntimeVoxelBodiesBridge {
             lamps_len: rows.lamps.len(),
             lamp_cells: rows.lamp_cells.as_ptr(),
             lamp_cells_len: rows.lamp_cells.len(),
+            pictures: rows.pictures.as_ptr(),
+            pictures_len: rows.pictures.len(),
+            picture_fits: rows.picture_fits.as_ptr(),
+            picture_fits_len: rows.picture_fits.len(),
         };
         self.result.hold(rows);
         Ok(result)
@@ -450,4 +515,79 @@ pub(super) unsafe extern "C" fn restore(
         error,
         |bridge: &mut RuntimeVoxelBodiesBridge| bridge.restore(&*request),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use voxel_asset::cube_object::pack;
+
+    use super::*;
+
+    /// The corner that a picture has at its upper left, and the one at its lower
+    /// right, by how whoever looks at the side sees them.
+    #[test]
+    fn a_picture_lies_the_right_way_round_on_every_side() {
+        let (west, east, down, up, north, south) = (-2, 3, 0, 4, -1, 2);
+        for (side, turn, first, last) in [
+            ("south", 0, [west, up, south], [east, down, south]),
+            ("north", 0, [east, up, north], [west, down, north]),
+            ("east", 0, [east, up, south], [east, down, north]),
+            ("west", 0, [west, up, north], [west, down, south]),
+            ("top", 0, [west, up, north], [east, up, south]),
+            ("under", 0, [east, down, north], [west, down, south]),
+            // By the clock for whoever looks at it: its upper edge goes to the right.
+            ("top", 1, [east, up, north], [west, up, south]),
+            ("under", 1, [west, down, north], [east, down, south]),
+            ("top", 2, [east, up, south], [west, up, north]),
+        ] {
+            // The cubes themselves may be turned too.
+            for own in 0..4 {
+                let turned = if turn > 0 {
+                    format!(r#", "turn": {turn}"#)
+                } else {
+                    String::new()
+                };
+                let text = format!(
+                    r#"{{ "type": "voxel_model", "id": "box", "size": [5, 3, 4],
+                        "legend": {{ "w": {{ "surface": "pine", "turn": {own} }} }},
+                        "layers": [{{ "times": 4, "rows": ["wwwww", "wwwww", "wwwww"] }}],
+                        "pictures": {{ "a": {{ "side": "{side}", "marks": ["w"]{turned} }} }} }}"#
+                );
+                let packed = pack(&text).expect("a file").remove(0);
+                let mut models = Models::default();
+                let opened = models.open(packed.object.expect("it packs"));
+                let model = &models.models[&opened];
+                let fits = model.fits(0, &model.object.pictures[0]);
+                let [fit] = fits[..] else {
+                    panic!("one way to show it: {fits:?}");
+                };
+                let state =
+                    model.object.looks[model.object.pictures[0].looks[0] as usize - 1].state;
+                assert_eq!(
+                    (fit.material_slot, fit.variant, fit.plain_variant),
+                    (1, u32::from(state >> 2), 0)
+                );
+                let facing = match side {
+                    "south" => Direction6::PosZ,
+                    "north" => Direction6::NegZ,
+                    "east" => Direction6::PosX,
+                    "west" => Direction6::NegX,
+                    "top" => Direction6::PosY,
+                    _ => Direction6::NegY,
+                };
+                let shown = |corner: [i64; 3]| {
+                    let [u, v] = state_tile_point(facing, corner, state);
+                    [
+                        u * fit.texture_scale.x + fit.texture_offset.x,
+                        v * fit.texture_scale.y + fit.texture_offset.y,
+                    ]
+                };
+                for (corner, place) in [(first, [0.0, 0.0]), (last, [1.0, 1.0])] {
+                    let shown = shown(corner);
+                    let near = (0..2).all(|axis| (shown[axis] - place[axis] as f32).abs() < 1e-5);
+                    assert!(near, "{side}, turned {turn}, of cubes turned {own}: {corner:?} shows {shown:?}, not {place:?}");
+                }
+            }
+        }
+    }
 }

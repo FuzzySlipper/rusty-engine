@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Deserialize;
 
-use super::{CellLook, CubeObject, ObjectBody, ObjectHinge, ObjectLamp, Stands};
+use super::{
+    CellLook, CubeObject, ObjectBody, ObjectHinge, ObjectLamp, ObjectPicture, Side, Stands,
+};
 
 /// The most cells along a side.
 const LONGEST: u32 = 256;
@@ -41,6 +43,8 @@ struct Model {
     parts: BTreeMap<String, Part>,
     #[serde(default)]
     lamps: BTreeMap<String, Lamp>,
+    #[serde(default)]
+    pictures: BTreeMap<String, Picture>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -135,6 +139,57 @@ struct Lamp {
     marks: Vec<String>,
     #[serde(default)]
     spent: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct Picture {
+    side: Side,
+    marks: Vec<String>,
+    shows: Option<String>,
+    turn: Option<u16>,
+}
+
+impl Side {
+    /// The axis across it, and whether it is at that axis's far end.
+    fn across(self) -> (usize, bool) {
+        match self {
+            Side::East => (0, true),
+            Side::West => (0, false),
+            Side::Top => (1, true),
+            Side::Under => (1, false),
+            Side::South => (2, true),
+            Side::North => (2, false),
+        }
+    }
+
+    /// The quarter turns of a cell on whose top or underside a picture's own top
+    /// is to the north, and then that many turns further by the clock, for
+    /// whoever looks at it. A cell's upright sides keep a picture upright
+    /// however it is turned.
+    fn turned(self, further: u16) -> Option<u16> {
+        match self {
+            Side::Top => Some((3 + 3 * further) & 3),
+            Side::Under => Some((1 + further) & 3),
+            _ => None,
+        }
+    }
+}
+
+/// The model's cells once those with a picture have looks of their own.
+struct Pictured {
+    cells: Vec<u32>,
+    /// Past those of the marks.
+    looks: Vec<CellLook>,
+    /// The mark's look that each of them was.
+    of: Vec<u32>,
+    pictures: Vec<ObjectPicture>,
+}
+
+/// The pictures on one cell.
+#[derive(Default, Clone, PartialEq, Eq, Hash)]
+struct Carried {
+    pictures: Vec<usize>,
+    turn: Option<u16>,
 }
 
 /// What became of a model.
@@ -479,7 +534,7 @@ impl<'a> Packing<'a> {
         let bodies = self.bodies(told);
         let (glues, glued) = self.glues(told);
         let mut surfaces: Vec<String> = Vec::new();
-        let looks = (self.marks.iter())
+        let mut looks: Vec<CellLook> = (self.marks.iter())
             .map(|(_, mark)| {
                 let known = surfaces.iter().position(|known| *known == mark.surface);
                 let surface = known.unwrap_or_else(|| {
@@ -492,15 +547,18 @@ impl<'a> Packing<'a> {
                     state: mark.variant << 2 | mark.turn,
                     part: glued.get(part).copied().unwrap_or(0),
                     held: mark.held,
+                    plain: 0,
                 }
             })
             .collect();
+        let pictured = self.pictured(&looks, told);
+        looks.extend(pictured.looks.iter().cloned());
         self.check_hold(&bodies, told);
         let hinges: Vec<_> = (bodies.iter())
             .map(|(part, _)| self.hinge(part, &bodies, told))
             .collect();
         let lamps = (self.model.lamps.iter())
-            .filter_map(|(name, lamp)| self.lamp(name, lamp, &bodies, told))
+            .filter_map(|(name, lamp)| self.lamp(name, lamp, &bodies, &pictured, told))
             .collect();
         Some(CubeObject {
             id: self.model.id.clone(),
@@ -510,10 +568,155 @@ impl<'a> Packing<'a> {
             looks,
             glues,
             bodies: (bodies.iter().zip(hinges))
-                .map(|((part, cells), hinge)| self.cropped(part, cells, hinge))
+                .map(|((part, cells), hinge)| self.cropped(part, cells, &pictured.cells, hinge))
                 .collect(),
             lamps,
+            pictures: pictured.pictures,
         })
+    }
+
+    /// Gives the cells with a picture looks of their own, so that a game can
+    /// draw one side of them with it and leaves the rest of the material alone.
+    fn pictured(&self, looks: &[CellLook], told: &mut Told) -> Pictured {
+        let mut pictures = Vec::new();
+        let mut carried: BTreeMap<usize, Carried> = BTreeMap::new();
+        for (name, picture) in &self.model.pictures {
+            let mut marks = Vec::new();
+            for mark in &picture.marks {
+                match self.look_of(mark) {
+                    Some(look) => marks.push(look),
+                    None => told.error(format!(
+                        "the picture `{name}` names the mark `{mark}`, which the legend lacks"
+                    )),
+                }
+            }
+            let turn = match (picture.side.turned(picture.turn.unwrap_or(0)), picture.turn) {
+                (None, Some(1..)) => {
+                    told.error(format!(
+                        "the picture `{name}` is turned: only one on the top or under is, turn the image"
+                    ));
+                    None
+                }
+                (_, Some(turn)) if turn > MOST_TURNS => {
+                    told.error(format!(
+                        "the picture `{name}` has turn {turn}: at most {MOST_TURNS}"
+                    ));
+                    None
+                }
+                (turn, _) => turn,
+            };
+            let cells = self.outermost(picture.side, &marks);
+            if cells.is_empty() {
+                told.error(format!("no cube has the picture `{name}`: see its `marks`"));
+                continue;
+            }
+            if cells.iter().all(|&at| self.is_covered(at, picture.side)) {
+                told.warn(format!(
+                    "other cubes lie before all of the picture `{name}`: only what is seen through shows it"
+                ));
+            }
+            let (mut from, mut to) = ([i32::MAX; 3], [i32::MIN; 3]);
+            for &at in &cells {
+                let place = self.place(at);
+                for axis in 0..3 {
+                    let place = place[axis] as i32 + self.corner[axis];
+                    from[axis] = from[axis].min(place);
+                    to[axis] = to[axis].max(place + 1);
+                }
+                let on = carried.entry(at).or_default();
+                let same = |&other: &usize| {
+                    let other: &ObjectPicture = &pictures[other];
+                    other.side == picture.side
+                };
+                if let Some(&other) = on.pictures.iter().find(|other| same(other)) {
+                    let other: &ObjectPicture = &pictures[other];
+                    told.error(format!(
+                        "the pictures `{}` and `{name}` are both on the cube at {:?}",
+                        other.name,
+                        self.said(at)
+                    ));
+                }
+                if on.turn.is_some() && turn.is_some() && on.turn != turn {
+                    told.error(format!(
+                        "the pictures over and under the cube at {:?} go different ways: give `{name}` another `turn`",
+                        self.said(at)
+                    ));
+                }
+                on.turn = on.turn.or(turn);
+                on.pictures.push(pictures.len());
+            }
+            pictures.push(ObjectPicture {
+                name: name.clone(),
+                shows: picture.shows.clone().unwrap_or_else(|| name.clone()),
+                side: picture.side,
+                from,
+                to,
+                looks: Vec::new(),
+            });
+        }
+        let mut drawn = Pictured {
+            cells: self.cells.clone(),
+            looks: Vec::new(),
+            of: Vec::new(),
+            pictures,
+        };
+        let mut known: HashMap<(u32, Carried), u32> = HashMap::new();
+        // Cells of one material that differ only in what holds them share theirs.
+        let mut variants: HashMap<(u16, u16, Carried), u16> = HashMap::new();
+        let last = looks.iter().map(|look| look.state >> 2).max().unwrap_or(0);
+        for (at, on) in carried {
+            let mark = self.cells[at];
+            let look = *known.entry((mark, on.clone())).or_insert_with(|| {
+                let was = &looks[mark as usize - 1];
+                let turn = on.turn.unwrap_or(was.state & MOST_TURNS);
+                let next = last + 1 + variants.len() as u16;
+                let variant = *(variants)
+                    .entry((was.surface, was.state, on.clone()))
+                    .or_insert(next);
+                drawn.looks.push(CellLook {
+                    state: variant << 2 | turn,
+                    plain: was.state >> 2,
+                    ..was.clone()
+                });
+                drawn.of.push(mark);
+                let look = (looks.len() + drawn.looks.len()) as u32;
+                for &picture in &on.pictures {
+                    drawn.pictures[picture].looks.push(look);
+                }
+                look
+            });
+            drawn.cells[at] = look;
+        }
+        if usize::from(last) + variants.len() > usize::from(MOST_VARIANT) {
+            told.error(format!(
+                "its marks go up to variant {last}, which leaves too few for its pictures"
+            ));
+        }
+        drawn
+    }
+
+    /// The first cell with one of some looks on each line of sight from a side.
+    fn outermost(&self, side: Side, looks: &[u32]) -> Vec<usize> {
+        let (axis, far) = side.across();
+        let mut first: BTreeMap<[u32; 3], (u32, usize)> = BTreeMap::new();
+        for (at, _) in (self.cells.iter().enumerate()).filter(|(_, look)| looks.contains(look)) {
+            let mut line = self.place(at);
+            let depth = std::mem::take(&mut line[axis]);
+            let known = first.entry(line).or_insert((depth, at));
+            if (depth > known.0) == far && depth != known.0 {
+                *known = (depth, at);
+            }
+        }
+        first.into_values().map(|(_, at)| at).collect()
+    }
+
+    /// Whether another cell lies against that side of it.
+    fn is_covered(&self, at: usize, side: Side) -> bool {
+        let (axis, far) = side.across();
+        let mut place = self.place(at).map(i64::from);
+        place[axis] += if far { 1 } else { -1 };
+        (0..i64::from(self.size[axis])).contains(&place[axis])
+            && self.cells[self.index(place.map(|at| at as u32))] > 0
     }
 
     /// The strength of each glued part with a weaker glue, and its number.
@@ -663,6 +866,7 @@ impl<'a> Packing<'a> {
         name: &str,
         lamp: &Lamp,
         bodies: &[(String, Vec<usize>)],
+        pictured: &Pictured,
         told: &mut Told,
     ) -> Option<ObjectLamp> {
         let mut look = |mark: &String| {
@@ -674,8 +878,8 @@ impl<'a> Packing<'a> {
             }
             look
         };
-        let looks: Vec<u32> = lamp.marks.iter().filter_map(&mut look).collect();
-        let spent: Vec<[u32; 2]> = (lamp.spent.iter())
+        let mut looks: Vec<u32> = lamp.marks.iter().filter_map(&mut look).collect();
+        let mut spent: Vec<[u32; 2]> = (lamp.spent.iter())
             .filter_map(|(from, to)| Some([look(from)?, look(to)?]))
             .collect();
         let shines = |at: &&usize| looks.contains(&self.cells[**at]);
@@ -719,6 +923,15 @@ impl<'a> Packing<'a> {
         if aim.is_some_and(|aim| aim.iter().any(|part| !part.is_finite())) {
             told.error(format!("the lamp `{name}` has no way in its `aim`"));
         }
+        // What shines with a picture on it is as much of the lamp.
+        for (&mark, look) in pictured.of.iter().zip(self.marks.len() as u32 + 1..) {
+            if looks.contains(&mark) {
+                looks.push(look);
+            }
+            if let Some(&[_, to]) = spent.iter().find(|[from, _]| *from == mark) {
+                spent.push([look, to]);
+            }
+        }
         Some(ObjectLamp {
             name: name.to_owned(),
             body: body as u32,
@@ -734,7 +947,13 @@ impl<'a> Packing<'a> {
     }
 
     /// A body's own grid, no larger than its cells need.
-    fn cropped(&self, part: &str, cells: &[usize], hinge: Option<ObjectHinge>) -> ObjectBody {
+    fn cropped(
+        &self,
+        part: &str,
+        cells: &[usize],
+        drawn: &[u32],
+        hinge: Option<ObjectHinge>,
+    ) -> ObjectBody {
         let (mut low, mut high) = ([u32::MAX; 3], [0; 3]);
         for at in cells.iter().map(|&at| self.place(at)) {
             for axis in 0..3 {
@@ -748,7 +967,7 @@ impl<'a> Packing<'a> {
             for y in low[1]..high[1] {
                 for x in low[0]..high[0] {
                     let at = self.index([x, y, z]);
-                    let look = if own.contains(&at) { self.cells[at] } else { 0 };
+                    let look = if own.contains(&at) { drawn[at] } else { 0 };
                     match runs.last_mut() {
                         Some([count, last]) if *last == look => *count += 1,
                         _ => runs.push([1, look]),
@@ -888,6 +1107,124 @@ mod tests {
             .collect();
         assert_eq!(parts, ["", "books", "books", "books"]);
         assert_eq!(object.stands, Stands::Wall);
+    }
+
+    fn crate_with(pictures: &str) -> PackedModel {
+        one(&format!(
+            r##"{{ "type": "voxel_model", "id": "crate", "size": [3, 3, 2],
+                "legend": {{ "w": {{ "surface": "pine", "turn": 1, "variant": 4 }}, "h": {{ "surface": "pine", "turn": 1, "variant": 4, "held": true }},
+                    "l": "glow", "d": "dull" }},
+                "layers": [{{ "rows": ["www", "whw", "wlw"] }}, {{ "rows": ["www", "wwd", "wl."] }}],
+                "lamps": {{ "eye": {{ "marks": ["l"], "spent": {{ "l": "d" }} }} }},
+                "pictures": {{ {pictures} }} }}"##
+        ))
+    }
+
+    #[test]
+    fn a_picture_is_on_the_first_of_its_cubes_and_leaves_their_material_alone() {
+        let packed = crate_with(
+            r#""front": { "side": "south", "marks": ["w", "h"], "shows": "fair" }, "lid": { "side": "top", "marks": ["w"] },
+                "screen": { "side": "south", "marks": ["l"] }"#,
+        );
+        assert_eq!((packed.errors, packed.warnings), (vec![], vec![]));
+        let object = packed.object.expect("no error");
+        let file = serde_json::to_vec(&object).expect("a file");
+        assert_eq!(read(&file).expect("its object"), object);
+        let [front, lid, screen] = &object.pictures[..] else {
+            panic!("{:?}", object.pictures);
+        };
+        assert_eq!(
+            (front.name.as_str(), front.shows.as_str()),
+            ("front", "fair")
+        );
+        assert_eq!((lid.shows.as_str(), lid.side), ("lid", Side::Top));
+        // Beside the lamp above there is a gap, and it lies on the cube at the back.
+        assert_eq!((front.from, front.to), ([-1, 0, -1], [2, 2, 2]));
+        assert_eq!((lid.from, lid.to), ([-1, 0, -1], [2, 2, 2]));
+
+        let body = &object.bodies[0];
+        let cells: Vec<u32> = body.cells().collect();
+        let at = |x: usize, y: usize, z: usize| cells[x + 3 * (y + 2 * z)];
+        let look = |look: u32| &object.looks[look as usize - 1];
+        // The corner at the front carries both, and stands as the lid's picture has it.
+        assert!(front.looks.contains(&at(0, 1, 2)) && lid.looks.contains(&at(0, 1, 2)));
+        assert_eq!(look(at(0, 1, 2)).state & 3, 3);
+        // One with the front's only keeps its turn.
+        assert!(front.looks.contains(&at(0, 0, 2)) && !lid.looks.contains(&at(0, 0, 2)));
+        assert_eq!(look(at(0, 0, 2)).state & 3, 1);
+        // Within, it is as it was drawn.
+        assert_eq!(
+            (look(at(1, 0, 0)).state, look(at(1, 0, 0)).plain),
+            (4 << 2 | 1, 0)
+        );
+        for &picture in object.pictures.iter().flat_map(|picture| &picture.looks) {
+            let look = look(picture);
+            let plain = object.looks[..4]
+                .iter()
+                .any(|mark| mark.state >> 2 == look.state >> 2);
+            assert!(!plain, "a variant that no mark has: {look:?}");
+            let was = if object.surfaces[look.surface as usize] == "pine" {
+                4
+            } else {
+                0
+            };
+            assert_eq!(look.plain, was);
+        }
+        assert!(object.looks.iter().any(|look| look.held));
+
+        // The screen shines, and goes dark.
+        let lamp = &object.lamps[0];
+        assert!(screen.looks.iter().all(|look| lamp.looks.contains(look)));
+        let dark = |look: u32| {
+            lamp.spent
+                .iter()
+                .find(|[from, _]| *from == look)
+                .map(|&[_, to]| to)
+        };
+        assert!(screen.looks.iter().all(|&screen| object.surfaces
+            [look(dark(screen).expect("it goes out")).surface as usize]
+            == "dull"));
+    }
+
+    #[test]
+    fn what_is_wrong_with_a_picture_is_said() {
+        for (pictures, says) in [
+            (
+                r#""a": { "side": "south", "marks": ["x"] }"#,
+                "the legend lacks",
+            ),
+            (
+                r#""a": { "side": "south", "marks": [] }"#,
+                "no cube has the picture `a`",
+            ),
+            (
+                r#""a": { "side": "south", "marks": ["w"], "turn": 1 }"#,
+                "turn the image",
+            ),
+            (
+                r#""a": { "side": "top", "marks": ["w"], "turn": 4 }"#,
+                "at most 3",
+            ),
+            (
+                r#""a": { "side": "south", "marks": ["w"] }, "b": { "side": "south", "marks": ["w", "h"] }"#,
+                "`a` and `b` are both on the cube",
+            ),
+            (
+                r#""a": { "side": "top", "marks": ["l"] }, "b": { "side": "under", "marks": ["l"], "turn": 2 }, "c": { "side": "west", "marks": ["l"] }"#,
+                "",
+            ),
+        ] {
+            let errors = crate_with(pictures).errors.join("; ");
+            assert!(
+                errors.contains(says) && errors.is_empty() == says.is_empty(),
+                "{pictures}: {errors}"
+            );
+        }
+        let hidden = crate_with(r#""a": { "side": "north", "marks": ["h"] }"#);
+        assert!(
+            hidden.errors.is_empty() && hidden.warnings[0].contains("before all of the picture"),
+            "{hidden:?}"
+        );
     }
 
     #[test]

@@ -9,12 +9,12 @@ internal static class Furnishing
 {
     private const uint Stone = 1, Wood = 2, Glass = 3, Soot = 4;
     private const float Cell = 0.05f, FineCell = 0.025f, StepSeconds = 1f / 60;
-    private const string Table = "table.cubeobject", Chest = "chest.cubeobject", Lamp = "lamp.cubeobject", Crate = "crate.cubeobject";
+    private const string Table = "table.cubeobject", Chest = "chest.cubeobject", Lamp = "lamp.cubeobject", Crate = "crate.cubeobject", Sign = "sign.cubeobject";
     private const float Glued = 0.3f;
 
     public static void Run()
     {
-        Dictionary<string, ReadOnlyMemory<byte>> files = new() { [Table] = TableFile(), [Chest] = ChestFile(), [Lamp] = LampFile(), [Crate] = CrateFile() };
+        Dictionary<string, ReadOnlyMemory<byte>> files = new() { [Table] = TableFile(), [Chest] = ChestFile(), [Lamp] = LampFile(), [Crate] = CrateFile(), [Sign] = SignFile() };
         using EngineTestHost host = EngineTestHost.Create(new() { Content = files });
         host.Call(Stand);
         host.Call(Strike);
@@ -23,6 +23,7 @@ internal static class Furnishing
         host.Call(Push);
         host.Call(Obstruct);
         host.Call(Keep);
+        host.Call(Picture);
     }
 
     /// <summary>Twenty tables lie asleep where they were put. One loses a leg and tips under the crate on that corner, and one falls and loses its legs whole.</summary>
@@ -248,6 +249,62 @@ internal static class Furnishing
                 && (pair.First.Cells ?? []).SequenceEqual(pair.Second.Cells ?? [])));
     }
 
+    /// <summary>Signs show their pictures, each choice of them with a look of its own, on what breaks off and in a save too.</summary>
+    private static void Picture(IEngineContext engine)
+    {
+        using Room room = new(engine);
+        using Material pine = engine.Graphics.CreateMaterial(Paint(0.6f)), planed = engine.Graphics.CreateMaterial(Paint(0.8f));
+        VoxelBodyPresentationCreateRequest look = new VoxelBodyPresentationCreateRequest(new VoxelSceneMaterialBinding[] { new(Wood, pine) }) with
+        {
+            FaceMaterials = new VoxelSceneFaceMaterialBinding[] { new(3, Wood, SpatialFace.PosY, planed) },
+        };
+        using VoxelBodyPresentation drawn = engine.VoxelBodies.CreatePresentation(look);
+        room.Kept.Drawn = drawn;
+        uint Plain() => engine.VoxelBodies.ReadPresentation(drawn).BodyCount;
+        List<string> asked = [];
+        MaterialRequest Show(string name)
+        {
+            asked.Add(name);
+            return Paint(0.1f);
+        }
+
+        CubeObjectKind sign = room.Things.Open(Sign, room.Slots);
+        Check.That(sign.Pictures is [{ Name: "board", Shows: "inn" }], "a place for a picture, and the one it was made with");
+        VoxelBodyModelPictureFit fit = engine.VoxelBodies.ReadModel(sign.Model).PictureFits.Span[0];
+        Check.That(fit is { MaterialSlot: Wood, Variant: 4, PlainVariant: 3, Face: SpatialFace.PosZ }, $"on the south of cubes of its own: {fit}");
+        Check.That(fit.TextureScale == new Vector2(1 / 16f, 1 / 8f) && fit.TextureOffset == new Vector2(0.5f, 1), $"once over all of it: {fit}");
+
+        CubeObject first = room.Things.Place(sign, new(-3, 0, 0), Quaternion.Identity);
+        Check.That(Plain() == 1 && asked.Count == 0, "without pictures it is drawn as all else");
+        room.Things.SetPictures(look, Show);
+        CubeObject second = room.Things.Place(sign, new(0, 0, 0), Quaternion.Identity);
+        CubeObject smith = room.Things.Place(sign, new(3, 0, 0), Quaternion.Identity, pictures: new Dictionary<string, string> { ["board"] = "smith" });
+        room.Things.Place(room.Things.Open(Crate, room.Slots), new(0, 0, 4), Quaternion.Identity);
+        Check.That(asked.SequenceEqual(["inn", "smith"]) && Plain() == 1, $"two signs are drawn as one, and one as another: {string.Join(' ', asked)}");
+        room.Things.SetPicture(second, "board", "smith");
+        room.Things.SetPicture(first, "board", "smith");
+        Check.That(asked.Count == 2, "one that is there is not made again");
+        room.Things.SetPicture(first, "board", null);
+        Check.That(asked.SequenceEqual(["inn", "smith", "inn"]), "and one is gone with the last that shows it");
+
+        // Shot in two: a strip through the middle.
+        VoxelBody board = smith.Bodies.Single().Body;
+        VoxelBodyCell size = engine.VoxelBodies.Read(board).Size;
+        room.Kept.Take(engine.VoxelBodies.Edit(new(board, Enumerable.Range(0, (int)size.Y).Select(y => new VoxelBodyCellEdit(new(size.X / 2, (uint)y, 0), 0, 0)).ToArray())));
+        Check.That(smith.Bodies.Count() == 2 && Plain() == 1, "both halves go on showing their own part");
+        room.Things.SetPictures(look, Show);
+        Check.That(asked.Count == 5, "a new look asks for each that shows");
+
+        CubeObjectSave[] saved = JsonSerializer.Deserialize<CubeObjectSave[]>(JsonSerializer.Serialize(room.Things.Save(), Json), Json)!;
+        Check.That(saved[0].Pictures is null && saved[2].Pictures!["board"] == "smith", "a save has the names of what was chosen");
+        foreach (CubeObject placed in room.Things.All.ToArray()) room.Things.Remove(placed);
+        asked.Clear();
+        room.Things.Load(saved);
+        Check.That(asked.SequenceEqual(["inn", "smith"]) && room.Things.All[2].Bodies.Count() == 2 && Plain() == 1, $"and they show it again: {string.Join(' ', asked)}");
+    }
+
+    private static MaterialRequest Paint(float grey) => new(new Color(grey, grey, grey, 1), default, 0.9f, new Color(1, 1, 1, 1), Vector3.Zero, 0, false);
+
     private static readonly JsonSerializerOptions Json = new() { IncludeFields = true };
 
     /// <summary>A top on four legs, each glued on.</summary>
@@ -271,6 +328,11 @@ internal static class Furnishing
 
     private static byte[] CrateFile() => File("crate", Cell, "floor", [Look(0, 0)], [], "",
         Body("", new(12, 12, 12), new(-6, 0, -6), (x, y, z) => x is 0 or 11 || y is 0 or 11 || z is 0 or 11 ? 1 : 0));
+
+    /// <summary>A board with a picture on its south, of wood that has a variant.</summary>
+    private static byte[] SignFile() => File("sign", Cell, "floor", ["""{"surface":0,"state":16,"plain":3}"""], [],
+        ""","pictures":[{"name":"board","shows":"inn","side":"south","from":[-8,0,0],"to":[8,8,1],"looks":[1]}]""",
+        Body("", new(16, 8, 1), new(-8, 0, 0), (_, _, _) => 1));
 
     private static string Look(int surface, int part) => $$"""{"surface":{{surface}},"part":{{part}}}""";
 
