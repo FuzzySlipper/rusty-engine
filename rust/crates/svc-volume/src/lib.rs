@@ -31,8 +31,8 @@ mod cells;
 mod surface_break;
 
 pub use body::{
-    CellMask, VoxelBody, VoxelBodyId, VoxelBodyMotion, VoxelBodyPose, VoxelBodyRevisions,
-    VoxelBodyState, VoxelPalette,
+    CellMask, VoxelBody, VoxelBodyId, VoxelBodyKind, VoxelBodyMotion, VoxelBodyPose,
+    VoxelBodyRevisions, VoxelBodyState, VoxelPalette,
 };
 pub use body_cut::{VoxelBodyBatch, VoxelBrush, VoxelBrushShape, VoxelPieces, VoxelScorch};
 pub use body_edit::{

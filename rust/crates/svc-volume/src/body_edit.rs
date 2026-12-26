@@ -10,6 +10,7 @@
 //! reads the bodies alone.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use core_space::{ChunkDims, LocalVoxelCoord, LocalVoxelRegion, VoxelCoord, WorldPos};
 use core_voxel::VoxelValue;
@@ -410,14 +411,14 @@ fn take(
     vacated: &mut Vec<VacatedCell>,
 ) -> usize {
     let start = vacated.len();
-    vacated.extend(cells.iter().filter_map(|&cell| {
-        body.vacate(cell).map(|value| VacatedCell {
+    body.vacate(cells, |cell, value| {
+        vacated.push(VacatedCell {
             cell,
             before: value,
             value,
             to,
-        })
-    }));
+        });
+    });
     start
 }
 
@@ -475,7 +476,7 @@ fn piece(
             origin.y + i64::from(offset.y),
             origin.z + i64::from(offset.z),
         ));
-    child.palette = parent.palette().clone();
+    Arc::make_mut(&mut child.known).palette = parent.palette().clone();
     if let Some(broken) = broken {
         let from = offset.to_array();
         let to = [from[0] + x, from[1] + y, from[2] + z];

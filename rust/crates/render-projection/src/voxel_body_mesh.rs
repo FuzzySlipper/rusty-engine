@@ -6,13 +6,17 @@
 //! cell away or [`BROKEN_SURFACE_REACH`] for a surface
 //! ([`VoxelBodyEdit::tiles_reading`]), and a block without a face left loses
 //! its mesh.
+//!
+//! Bodies of a kind ([`VoxelBody::kind`]) in one look are drawn with one mesh,
+//! made for the first of them, until an edit makes one a body of its own.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use core_space::{LocalVoxelCoord, LocalVoxelRegion, VoxelCoord};
 use engine_spatial::{
-    make_relief, VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, BROKEN_SURFACE_REACH,
+    make_relief, VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, VoxelBodyKind,
+    BROKEN_SURFACE_REACH,
 };
 use render_model::{
     Geometry, Material, MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
@@ -46,6 +50,11 @@ const EMPTY_ASSET: &str = "mesh/voxel-body-region";
 /// meshes, and few of them are cut again.
 pub const VOXEL_BODY_REGION_EDGE: u32 = 16;
 
+/// The same for the mesh the bodies of a kind share. With relief its half cubes
+/// are as many as a mesh of cubes is long.
+const KIND_REGION_EDGE: u32 = CUBE_REGION_MAX_EDGE;
+const KIND_RELIEF_EDGE: u32 = svc_cube_faces::MAX_EDGE / 2;
+
 /// What meshing bodies' blocks did.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VoxelBodyMeshReadout {
@@ -63,6 +72,8 @@ pub struct VoxelBodyMeshReadout {
 /// past them for a cell without one.
 #[derive(Debug)]
 struct BoundLook {
+    /// Of all the looks there were.
+    number: u64,
     look: Arc<VoxelBodyLook>,
     materials: Vec<String>,
 }
@@ -71,14 +82,18 @@ struct BoundLook {
 pub(crate) type Periods = BTreeMap<u16, f64>;
 
 impl BoundLook {
-    fn new(look: Arc<VoxelBodyLook>) -> Self {
+    fn new(number: u64, look: Arc<VoxelBodyLook>) -> Self {
         let named: BTreeSet<_> = look
             .materials
             .values()
             .chain(look.face_materials.values())
             .collect();
         let materials = named.into_iter().cloned().collect();
-        Self { look, materials }
+        Self {
+            number,
+            look,
+            materials,
+        }
     }
 
     fn periods<'m>(
@@ -102,18 +117,27 @@ impl BoundLook {
         at.ok().map(|at| at as u16)
     }
 
-    fn region_node(&self) -> StaticMeshInstanceDescriptor {
+    fn material_slots(&self) -> Vec<MeshMaterialSlot> {
+        (0..)
+            .zip(&self.materials)
+            .map(|(slot, material)| MeshMaterialSlot {
+                slot,
+                material: material.clone(),
+            })
+            .collect()
+    }
+
+    /// A block drawn as `asset`, or with a mesh of its own to come.
+    fn region_node(&self, asset: Option<String>) -> StaticMeshInstanceDescriptor {
+        let material_overrides = match asset {
+            Some(_) => Vec::new(),
+            None => self.material_slots(),
+        };
         StaticMeshInstanceDescriptor {
-            asset: EMPTY_ASSET.to_owned(),
+            asset: asset.unwrap_or_else(|| EMPTY_ASSET.to_owned()),
             transform: Transform::IDENTITY,
             visible: true,
-            material_overrides: (0..)
-                .zip(&self.materials)
-                .map(|(slot, material)| MeshMaterialSlot {
-                    slot,
-                    material: material.clone(),
-                })
-                .collect(),
+            material_overrides,
             metadata: self.look.metadata.clone(),
             layer: self.look.layer,
             shadow_casting: self.look.shadow_casting,
@@ -130,6 +154,38 @@ enum BodyMeshKey {
 /// A body's meshes with relief or without: it has both for as long as the one
 /// is made to take the other's place.
 pub(crate) type Drawing = (VoxelBodyId, bool);
+
+/// What the bodies that share a mesh have in common: their kind, the number of
+/// their look, and whether it shows relief.
+type Shared = (VoxelBodyKind, u64, bool);
+
+/// The mesh of a kind, for as long as a body is drawn with it.
+#[derive(Debug, Clone, Default)]
+struct KindMesh {
+    users: u32,
+    /// The blocks that show a face, once they are meshed.
+    blocks: Option<Vec<[u32; 3]>>,
+    /// It is made out of sight, for the first of them.
+    building: bool,
+    /// They were meshed with other tile repeats than their materials now have.
+    stale: bool,
+}
+
+/// How far the mesh is that a body of a kind would share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SharedMesh {
+    /// It shares none, or is the first.
+    None,
+    /// It is being made out of sight for another body.
+    Building,
+    /// This frame has it, for no more.
+    There,
+}
+
+fn kind_asset(name: &str, (kind, look, relief): Shared, [x, y, z]: [u32; 3]) -> String {
+    let detail = if relief { "relief" } else { "plain" };
+    format!("mesh/{name}-kind/{}/{look}/{detail}/{x}-{y}-{z}", kind.0)
+}
 
 /// Blocks of a body, each with its mesh if it shows a face.
 pub(crate) type Blocks = Vec<([u32; 3], Result<Option<VoxelMesh>, MeshError>)>;
@@ -186,6 +242,8 @@ enum Stale {
 struct DrawnBody {
     root: RenderHandle,
     look: Arc<BoundLook>,
+    /// The mesh it is drawn with, while that is its kind's.
+    shared: Option<Shared>,
     /// The edge of its blocks, in cells.
     edge: u32,
     /// How far a block reads a changed cell from.
@@ -203,12 +261,16 @@ struct DrawnBody {
 /// changed, so a block that several edits reached is meshed once.
 #[derive(Debug, Clone)]
 pub(crate) struct Meshes {
+    /// Heads the ids of the kinds' meshes.
+    name: String,
     region_edge: u32,
     options: SurfaceMeshOptions,
     registry: StableHandleRegistry<BodyMeshKey>,
     bodies: BTreeMap<Drawing, DrawnBody>,
     /// Bodies that look alike share one look.
     looks: Vec<(Arc<BoundLook>, Periods)>,
+    last_look: u64,
+    kinds: BTreeMap<Shared, KindMesh>,
     /// The bodies with blocks to mesh.
     changed: BTreeSet<Drawing>,
     empty_defined: bool,
@@ -216,13 +278,16 @@ pub(crate) struct Meshes {
 
 impl Meshes {
     /// As [`crate::VoxelBodyDrawings::new`].
-    pub fn new(region_edge: u32, options: SurfaceMeshOptions) -> Self {
+    pub fn new(name: impl Into<String>, region_edge: u32, options: SurfaceMeshOptions) -> Self {
         Self {
+            name: name.into(),
             region_edge,
             options,
             registry: StableHandleRegistry::new(RenderHandleNamespace::VOXEL_BODY_MESH),
             bodies: BTreeMap::new(),
             looks: Vec::new(),
+            last_look: 0,
+            kinds: BTreeMap::new(),
             changed: BTreeSet::new(),
             empty_defined: false,
         }
@@ -238,6 +303,22 @@ impl Meshes {
         self.bodies.get(&id).map_or(0, |drawn| drawn.regions.len())
     }
 
+    /// The mesh `body` would share in `look`, with relief or without.
+    pub fn shared_mesh(
+        &self,
+        body: &VoxelBody,
+        look: &Arc<VoxelBodyLook>,
+        relief: bool,
+    ) -> SharedMesh {
+        let known = self.looks.iter().find(|(bound, _)| bound.look == *look);
+        let shared = known.and_then(|(bound, _)| shared_by(body, bound, relief));
+        let mesh = shared.and_then(|shared| self.kinds.get(&shared));
+        mesh.map_or(SharedMesh::None, |mesh| match mesh.building {
+            true => SharedMesh::Building,
+            false => SharedMesh::There,
+        })
+    }
+
     /// Show `body`: the next [`Self::draw`] gives it its meshes. One `building`
     /// has them from [`Self::build`] and stays out of sight.
     pub fn show(
@@ -250,7 +331,8 @@ impl Meshes {
     ) -> RenderDiff {
         let known = self.looks.iter().find(|(bound, _)| bound.look == *look);
         let bound = known.map(|(bound, _)| bound.clone()).unwrap_or_else(|| {
-            let bound = Arc::new(BoundLook::new(look.clone()));
+            self.last_look += 1;
+            let bound = Arc::new(BoundLook::new(self.last_look, look.clone()));
             self.looks.push((bound.clone(), Periods::new()));
             bound
         });
@@ -270,12 +352,23 @@ impl Meshes {
             },
         };
         self.changed.insert(id);
+        let shared = shared_by(body, &bound, id.1);
+        if let Some(shared) = shared {
+            let kind = self.kinds.entry(shared).or_default();
+            kind.building = building && (kind.building || kind.users == 0);
+            kind.users += 1;
+        }
         self.bodies.insert(
             id,
             DrawnBody {
                 root,
                 look: bound,
-                edge: self.edge_of(body, id.1),
+                shared,
+                edge: match shared {
+                    Some((.., true)) => KIND_RELIEF_EDGE,
+                    Some((.., false)) => KIND_REGION_EDGE,
+                    None => self.edge_of(body, id.1),
+                },
                 reach: match (body.has_surface(), id.1) {
                     (true, _) => BROKEN_SURFACE_REACH,
                     (false, true) => RELIEF_REACH as u32,
@@ -302,12 +395,26 @@ impl Meshes {
         }
     }
 
-    /// Follow `edit` of a shown body.
-    pub fn edit(&mut self, edit: &VoxelBodyEdit) {
+    /// Follow `edit` of a shown body, which left it as `body`.
+    pub fn edit(&mut self, edit: &VoxelBodyEdit, body: &VoxelBody, ops: &mut Vec<RenderDiff>) {
         for id in [(edit.body, false), (edit.body, true)] {
+            let edge = self.edge_of(body, id.1);
             let Some(drawn) = self.bodies.get_mut(&id) else {
                 continue;
             };
+            if drawn.shared.is_some() && body.kind().is_none() {
+                // From here on its blocks have meshes of their own.
+                let shared = drawn.shared.take();
+                (drawn.edge, drawn.stale) = (edge, Stale::All);
+                drawn.given.clear();
+                for region in std::mem::take(&mut drawn.regions) {
+                    let handle = self.registry.remove(&BodyMeshKey::Region(id, region));
+                    ops.extend(handle.map(|handle| RenderDiff::Destroy { handle }));
+                }
+                self.leave(shared, ops);
+                self.changed.insert(id);
+                continue;
+            }
             if let Stale::Regions(regions) = &mut drawn.stale {
                 regions.extend(edit.tiles_reading(drawn.edge, drawn.reach));
             }
@@ -316,15 +423,36 @@ impl Meshes {
     }
 
     /// Take a body out of the scene.
-    pub fn release(&mut self, id: Drawing) -> Option<RenderDiff> {
-        let drawn = self.bodies.remove(&id)?;
+    pub fn release(&mut self, id: Drawing) -> Vec<RenderDiff> {
+        let Some(drawn) = self.bodies.remove(&id) else {
+            return Vec::new();
+        };
         self.changed.remove(&id);
         for region in drawn.regions {
             self.registry.remove(&BodyMeshKey::Region(id, region));
         }
         self.registry.remove(&BodyMeshKey::Root(id));
-        // Its meshes go with it.
-        Some(RenderDiff::Destroy { handle: drawn.root })
+        // Its meshes go with it, and those of its kind with the last.
+        let mut ops = vec![RenderDiff::Destroy { handle: drawn.root }];
+        self.leave(drawn.shared, &mut ops);
+        ops
+    }
+
+    /// One body less is drawn with a kind's mesh.
+    fn leave(&mut self, shared: Option<Shared>, ops: &mut Vec<RenderDiff>) {
+        let Some(shared) = shared else {
+            return;
+        };
+        let mesh = self.kinds.get_mut(&shared).expect("a mesh it shares");
+        mesh.users -= 1;
+        if mesh.users > 0 {
+            return;
+        }
+        let blocks = self.kinds.remove(&shared).and_then(|mesh| mesh.blocks);
+        for block in blocks.into_iter().flatten() {
+            let asset = kind_asset(&self.name, shared, block);
+            ops.push(RenderDiff::ReleaseStaticMesh { asset });
+        }
     }
 
     /// Mesh the blocks that changed since the last call, from `bodies` as they
@@ -440,6 +568,9 @@ impl Meshes {
                 continue;
             }
             *periods = now;
+            for ((_, look, _), mesh) in &mut self.kinds {
+                mesh.stale |= *look == bound.number;
+            }
             for (id, drawn) in &mut self.bodies {
                 if Arc::ptr_eq(&drawn.look, bound) {
                     drawn.stale = Stale::All;
@@ -459,6 +590,10 @@ impl Meshes {
         readout: &mut VoxelBodyMeshReadout,
         more: &mut dyn FnMut() -> bool,
     ) -> Result<bool, MeshError> {
+        if self.bodies[&id].shared.is_some() {
+            self.draw_kind(id, body, operations, readout)?;
+            return Ok(true);
+        }
         let mesher = self.mesher_of(&self.bodies[&id], id, body);
         let drawn = self.bodies.get_mut(&id).expect("a shown body");
         let bound = &drawn.look;
@@ -505,7 +640,7 @@ impl Meshes {
                 operations.push(RenderDiff::CreateStaticMeshInstance {
                     handle,
                     parent: Some(drawn.root),
-                    instance: bound.region_node(),
+                    instance: bound.region_node(None),
                 });
             }
             let payload = region_payload(mesh, body, bound, periods, &mut readout.unbound_slots);
@@ -517,6 +652,70 @@ impl Meshes {
         drawn.stale = Stale::Regions(regions.collect());
         Ok(whole)
     }
+
+    /// Draw a body with the mesh of its kind, which the first of them makes.
+    fn draw_kind(
+        &mut self,
+        id: Drawing,
+        body: &VoxelBody,
+        operations: &mut Vec<RenderDiff>,
+        readout: &mut VoxelBodyMeshReadout,
+    ) -> Result<(), MeshError> {
+        let mesher = self.mesher_of(&self.bodies[&id], id, body);
+        let drawn = self.bodies.get_mut(&id).expect("a shown body");
+        let bound = &drawn.look;
+        let shared = drawn.shared.expect("a body of a kind");
+        let kind = self.kinds.get_mut(&shared).expect("a mesh it shares");
+        if kind.blocks.is_none() || std::mem::take(&mut kind.stale) {
+            let look = self.looks.iter().find(|(look, _)| Arc::ptr_eq(look, bound));
+            let (_, periods) = look.expect("a drawn body's look is kept");
+            let mut blocks = Vec::new();
+            for block in all_blocks(body.dims().to_array(), drawn.edge) {
+                let mesh = match drawn.given.remove(&block) {
+                    Some(mesh) => mesh,
+                    None => mesher.block(block)?,
+                };
+                readout.meshed_regions += 1;
+                let Some(mesh) = mesh else {
+                    continue;
+                };
+                let payload =
+                    region_payload(mesh, body, bound, periods, &mut readout.unbound_slots);
+                readout.published_meshes += 1;
+                readout.triangles += u64::from(payload.layout.index_count / 3);
+                operations.push(RenderDiff::DefineStaticMesh {
+                    asset: StaticMeshAsset {
+                        asset: kind_asset(&self.name, shared, block),
+                        payload,
+                        material_slots: bound.material_slots(),
+                        ..empty_mesh()
+                    },
+                });
+                blocks.push(block);
+            }
+            kind.blocks = Some(blocks);
+            (kind.building, kind.stale) = (false, false);
+        }
+        drawn.stale = Stale::Regions(BTreeSet::new());
+        for &block in kind.blocks.iter().flatten() {
+            if !drawn.regions.insert(block) {
+                continue;
+            }
+            let asset = kind_asset(&self.name, shared, block);
+            operations.push(RenderDiff::CreateStaticMeshInstance {
+                handle: self.registry.allocate(BodyMeshKey::Region(id, block)),
+                parent: Some(drawn.root),
+                instance: bound.region_node(Some(asset)),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The mesh `body` shares with the others of its kind in a look.
+fn shared_by(body: &VoxelBody, look: &BoundLook, relief: bool) -> Option<Shared> {
+    let kind = body.kind().filter(|_| !body.has_surface())?;
+    Some((kind, look.number, relief))
 }
 
 fn empty_mesh() -> StaticMeshAsset {

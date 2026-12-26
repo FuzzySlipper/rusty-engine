@@ -25,6 +25,8 @@
 //!
 //! A body with a surface collides as that ([`crate::voxel_surface`]).
 
+use std::sync::Arc;
+
 use core_space::{LocalVoxelCoord, WorldPos};
 use core_voxel::VoxelValue;
 use parry3d_f64::math::IVector;
@@ -35,7 +37,7 @@ use rapier3d_f64::prelude::{
     RigidBodyHandle, RigidBodyType, SharedShape, Vector,
 };
 use svc_volume::{
-    VacatedCell, VacatedTo, VoxelBody, VoxelBodyEdit, VoxelBodyMotion, VoxelBodyPose,
+    VacatedCell, VacatedTo, VoxelBody, VoxelBodyEdit, VoxelBodyKind, VoxelBodyMotion, VoxelBodyPose,
 };
 
 use crate::cell_mass::{CellMass, DynamicsVoxelWeight};
@@ -348,6 +350,56 @@ pub(crate) fn key(cell: LocalVoxelCoord) -> IVector {
     IVector::new(i64::from(cell.x), i64::from(cell.y), i64::from(cell.z))
 }
 
+/// What a set of cells collides as and weighs.
+#[derive(Clone)]
+struct Form {
+    /// Shared by the bodies of a kind; the first edit of one copies it.
+    shape: SharedShape,
+    mass: CellMass,
+}
+
+impl Form {
+    fn of(
+        cell_size: f64,
+        mut mass: CellMass,
+        cells: impl Iterator<Item = (LocalVoxelCoord, VoxelValue)>,
+    ) -> Self {
+        let keys: Vec<IVector> = cells
+            .map(|(cell, value)| {
+                mass.add(cell, value);
+                key(cell)
+            })
+            .collect();
+        let shape = SharedShape::voxels(Vector::splat(cell_size), &keys);
+        Self { shape, mass }
+    }
+}
+
+/// The forms of the kinds that have a body in the world, by the weights their
+/// materials have.
+#[derive(Default)]
+pub(crate) struct KindForms(Vec<(VoxelBodyKind, Vec<DynamicsVoxelWeight>, Form)>);
+
+impl KindForms {
+    fn form(
+        &mut self,
+        kind: VoxelBodyKind,
+        weights: &[DynamicsVoxelWeight],
+        make: impl FnOnce() -> Form,
+    ) -> Form {
+        let known = (self.0.iter()).find(|(of, with, _)| *of == kind && with == weights);
+        if let Some((.., form)) = known {
+            return form.clone();
+        }
+        // Those only this list still has are of no use to a body.
+        self.0
+            .retain(|(.., form)| Arc::strong_count(&form.shape.0) > 1);
+        let form = make();
+        self.0.push((kind, weights.to_vec(), form.clone()));
+        form
+    }
+}
+
 /// A body moving as one: where its velocity is measured, and its velocity.
 #[derive(Clone, Copy)]
 pub(crate) struct Moving {
@@ -445,14 +497,15 @@ impl DynamicsSolver {
         if body.solid().count() == 0 || !(cell_size.is_finite() && cell_size > 0.0) {
             return Err(DynamicsError::InvalidBody { body: input.id });
         }
-        self.insert_voxels(
-            input,
-            &settings,
-            cell_size,
-            body.state().motion(),
-            CellMass::new(weights),
-            body.solid().iter().map(|cell| (cell, body.value(cell))),
-        );
+        let form = || {
+            let cells = body.solid().iter().map(|cell| (cell, body.value(cell)));
+            Form::of(cell_size, CellMass::new(weights), cells)
+        };
+        let form = match body.kind() {
+            Some(kind) => self.voxel_kinds.form(kind, weights, form),
+            None => form(),
+        };
+        self.insert_voxels(input, &settings, cell_size, body.state().motion(), form);
         Ok(perceived)
     }
 
@@ -462,15 +515,8 @@ impl DynamicsSolver {
         settings: &DynamicsBodyInput,
         cell_size: f64,
         motion: VoxelBodyMotion,
-        mut mass: CellMass,
-        cells: impl Iterator<Item = (LocalVoxelCoord, VoxelValue)>,
+        Form { shape, mass }: Form,
     ) {
-        let keys: Vec<IVector> = cells
-            .map(|(cell, value)| {
-                mass.add(cell, value);
-                key(cell)
-            })
-            .collect();
         let mut voxels = SolverVoxelBody {
             input,
             cell_size,
@@ -488,8 +534,7 @@ impl DynamicsSolver {
             builder = builder.linvel(Vector::ZERO).angvel(Vector::ZERO);
         }
         let collider = contact_material(
-            ColliderBuilder::new(SharedShape::voxels(Vector::splat(cell_size), &keys))
-                .mass_properties(voxels.mass_properties()),
+            ColliderBuilder::new(shape).mass_properties(voxels.mass_properties()),
             settings,
         );
         let (handle, _) = self.world.insert(builder, collider);
@@ -734,11 +779,10 @@ impl DynamicsSolver {
         };
 
         for ((piece, child), &id) in pieces.into_iter().zip(&edit.children).zip(children) {
-            let mut mass = nothing.clone();
-            (piece.iter()).for_each(|&(cell, value)| mass.add(cell, value));
+            let form = Form::of(cell_size, nothing.clone(), piece.into_iter());
             let offset = child.offset.to_array().map(|at| f64::from(at) * cell_size);
             let at = Pose::from_parts(pose.transform_point(vector(offset)), pose.rotation);
-            let centre = mass.properties(input.density, cell_size).local_com;
+            let centre = form.mass.properties(input.density, cell_size).local_com;
             let input = DynamicsVoxelBodyInput {
                 id,
                 linear_velocity: before.at(at.transform_point(centre)).to_array(),
@@ -750,14 +794,7 @@ impl DynamicsSolver {
                 translation: WorldPos::new(at.translation.x, at.translation.y, at.translation.z),
                 rotation: at.rotation.to_array(),
             });
-            self.insert_voxels(
-                input,
-                &settings,
-                cell_size,
-                child.state.motion(),
-                nothing.clone(),
-                piece.into_iter(),
-            );
+            self.insert_voxels(input, &settings, cell_size, child.state.motion(), form);
         }
         Ok(ropes)
     }
