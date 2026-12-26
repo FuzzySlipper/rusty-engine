@@ -808,6 +808,17 @@ fn sky_and_intensity_changed_together(clouds: bool) {
     }
     let view = over_the_floor();
     harness.apply(sky("texture/bright", 0.5));
+    // While the first capture is still being built, too, a new intensity shows
+    // in the next frame, and one with another sky waits.
+    let shown = |harness: &mut Harness| rgb(&harness.render(&view).1, FLOOR)[1];
+    let first = shown(&mut harness);
+    harness.apply(vec![sky_light(1.0)]);
+    let doubled = shown(&mut harness);
+    assert!(doubled > first + 30, "{first} to {doubled}");
+    harness.apply(sky("texture/dark", 0.5));
+    let waiting = shown(&mut harness);
+    assert!((waiting - doubled).abs() <= 3, "{doubled} to {waiting}");
+    harness.apply(sky("texture/bright", 0.5));
     let bright = rgb(&settle(&mut harness, &view), FLOOR)[1];
     let mut before = bright;
     for (id, intensity) in [("texture/dark", 1.0), ("texture/bright", 0.5)] {

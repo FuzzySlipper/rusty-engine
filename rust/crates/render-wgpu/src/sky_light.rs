@@ -206,6 +206,9 @@ struct Copy {
     background: Option<SkySource>,
     /// The scene (the renderer's `scene_generation`) whose sky it shows.
     scene: u64,
+    /// The scene it was last drawn for as the best there was: the one it was
+    /// built in, or a later one that no view captures.
+    stands_for: u64,
     /// The intensity it is drawn at.
     intensity: f32,
 }
@@ -255,6 +258,7 @@ impl Copy {
             source: None,
             background: None,
             scene: 0,
+            stands_for: 0,
             intensity: 0.0,
         }
     }
@@ -590,12 +594,20 @@ impl SkyLight {
     /// The shader's copy goes by the scene's `intensity` while it is the light
     /// of the sky as it is, and keeps the one of its own sky until then. That
     /// of the background alone is not, where clouds are drawn over it
-    /// (`clouded`). Where no view is drawn (`viewed`) nothing captures the sky
-    /// as it is, so there is no light to wait for.
+    /// (`clouded`), but it stands for them until their capture is built if
+    /// they have not changed since. Where no view is drawn (`viewed`) nothing
+    /// captures the sky as it is, so there is no light to wait for.
     pub fn follow_intensity(&mut self, intensity: f32, clouded: bool, viewed: bool) {
         let shown = &mut self.copies[self.front];
-        let current = shown.scene >= self.looked && (shown.captured() || !clouded);
-        if current || !(viewed || self.building.is_some()) {
+        if !(viewed || self.building.is_some()) {
+            shown.stands_for = shown.stands_for.max(self.looked);
+        }
+        let of = if shown.captured() || !clouded {
+            shown.scene.max(shown.stands_for)
+        } else {
+            shown.stands_for
+        };
+        if of >= self.looked {
             shown.intensity = intensity;
         }
     }
@@ -748,6 +760,7 @@ impl SkyLight {
             self.copies[back].source = Some(source);
             self.copies[back].background = Some(of.background);
             self.copies[back].scene = of.scene;
+            self.copies[back].stands_for = of.scene;
             self.copies[back].intensity = of.intensity;
             self.front = back;
             self.building = None;
