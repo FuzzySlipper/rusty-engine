@@ -1171,13 +1171,13 @@ impl RuntimeAudioBridge {
                 "an audio arrival query's range must be positive and finite",
             ));
         }
-        let scene = self.collision()?.scene(request.session)?;
+        let walls = self.collision()?.walls(request.session)?;
         let air = self.collision()?.air(request.session)?;
         let vector = |value: NativeVec3| [value.x as f64, value.y as f64, value.z as f64];
         let points: Vec<[f64; 3]> = points.iter().map(|point| vector(*point)).collect();
         air.focus(vector(request.source));
         let outcome = crate::acoustics::query(
-            &scene,
+            walls.read(),
             &air.latest(),
             vector(request.source),
             request.range,

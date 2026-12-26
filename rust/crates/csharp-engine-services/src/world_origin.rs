@@ -161,6 +161,9 @@ impl RuntimeSpatialBridge {
             );
             (scene, receipt)
         };
+        let (before, after) = (receipt.origin_before.cell(), receipt.origin_after.cell());
+        let by = [0, 1, 2].map(|axis| before[axis].saturating_sub(after[axis]) as f64);
+        self.collision_source().move_sound_solids(handle, by);
         self.publish_scene(handle, scene);
         self.prepared_world_origins.remove(&request.prepared.value);
         Ok(NativeWorldOriginCommitReceipt {

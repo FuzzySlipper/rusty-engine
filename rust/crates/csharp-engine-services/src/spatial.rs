@@ -12,6 +12,7 @@ mod crawler;
 mod crowd_ground;
 mod heightfield_collider;
 mod inspection;
+mod light;
 mod navigation_areas;
 mod navigation_ends;
 mod navigation_grids;
@@ -29,6 +30,7 @@ mod vegetation_collider;
 pub(crate) use collision_scene::SpatialCollisionSource;
 pub(crate) use content_artifacts::VoxelAssetSpatialPublishFacts;
 pub(crate) use crowd_ground::{CellCosts, CrowdCells, GroundMark};
+pub(crate) use light::{lights, luminance, unit_normal};
 pub(crate) use queries::native_array;
 
 use crate::composition::{
@@ -45,9 +47,10 @@ use engine_spatial::{
     CharacterControllerConfig, CharacterControllerError, CharacterControllerReceipt,
     CharacterControllerService, CharacterEdgeOutcome, CharacterGround, CharacterJumpOutcome,
     CharacterJumpPlan, CharacterObstacle, CharacterStance, MaterialVoxel, ShapeContact, SolidBox,
-    StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset, StaticMeshColliderInstance,
-    StaticMeshFootprints, StaticMeshInstanceId, StaticMeshResidencyPlan, StaticMeshTransform,
-    SurfaceMeshOptions, SurfaceMode, Surroundings, TriggerVolumeSystem, VoxelCollisionScene,
+    SoundSolids, StaticMeshAssetId, StaticMeshBaked, StaticMeshColliderAsset,
+    StaticMeshColliderInstance, StaticMeshFootprints, StaticMeshInstanceId,
+    StaticMeshResidencyPlan, StaticMeshTransform, SurfaceMeshOptions, SurfaceMode, Surroundings,
+    TriggerVolumeSystem, TurnedBox, VoxelCollisionScene,
 };
 use runtime_diagnostics::{
     RuntimeDiagnosticDisposition, RuntimeDiagnosticEvent, RuntimeDiagnosticSeverity,
@@ -616,6 +619,11 @@ unsafe extern "C" fn destroy_spatial_session(
                 .remove(&handle.value);
             bridge
                 .collision_source
+                .sound_solids
+                .borrow_mut()
+                .remove(&handle.value);
+            bridge
+                .collision_source
                 .origins
                 .borrow_mut()
                 .remove(&handle.value);
@@ -709,6 +717,8 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeSpatialApi {
         query_triggers_at_points,
         overlap_contacts: contacts::overlap_contacts,
         sweep_contacts: contacts::sweep_contacts,
+        sample_light: light::sample_light,
+        set_sound_solids: collision_scene::set_sound_solids,
         read_collision_geometry: collision_geometry::read_collision_geometry,
     }
 }

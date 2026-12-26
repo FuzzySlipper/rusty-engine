@@ -15,6 +15,8 @@ pub(crate) struct SpatialCollisionSource {
     /// The air graphs kept for sessions a service asked one of, told of
     /// each scene their session publishes.
     pub(super) airs: Rc<RefCell<BTreeMap<u64, crate::air::AirKeeper>>>,
+    /// The boxes products made solid for sound, of the sessions that have any.
+    pub(super) sound_solids: Rc<RefCell<BTreeMap<u64, Arc<SoundSolids>>>>,
 }
 
 pub(super) struct SpatialCollisionSceneState {
@@ -29,6 +31,7 @@ impl SpatialCollisionSource {
             next_cursor_identity: Rc::new(RefCell::new(1)),
             origins: Rc::new(RefCell::new(BTreeMap::new())),
             airs: Rc::new(RefCell::new(BTreeMap::new())),
+            sound_solids: Rc::new(RefCell::new(BTreeMap::new())),
         }
     }
 
@@ -42,10 +45,34 @@ impl SpatialCollisionSource {
             return Ok(keeper.reader());
         }
         let scene = self.scene(handle)?;
-        let keeper = crate::air::AirKeeper::new(&scene);
+        let keeper = crate::air::AirKeeper::new(&scene, &self.sound_solids(handle));
         let reader = keeper.reader();
         self.airs.borrow_mut().insert(handle.value, keeper);
         Ok(reader)
+    }
+
+    fn sound_solids(&self, handle: NativeSpatialSessionHandle) -> Arc<SoundSolids> {
+        let solids = self.sound_solids.borrow();
+        solids.get(&handle.value).cloned().unwrap_or_default()
+    }
+
+    /// What sound meets in a session.
+    pub(crate) fn walls(
+        &self,
+        handle: NativeSpatialSessionHandle,
+    ) -> Result<crate::acoustics::Walls, CsharpEngineServicesError> {
+        Ok(crate::acoustics::Walls {
+            scene: self.scene(handle)?,
+            solids: self.sound_solids(handle),
+        })
+    }
+
+    /// Moves a session's boxes with the world's origin; the air graph learns
+    /// of it with the scene that moved.
+    pub(crate) fn move_sound_solids(&self, handle: NativeSpatialSessionHandle, by: [f64; 3]) {
+        if let Some(solids) = self.sound_solids.borrow_mut().get_mut(&handle.value) {
+            *solids = Arc::new(solids.moved(by));
+        }
     }
 
     /// The session's world origin, while it lives.
@@ -150,7 +177,7 @@ impl SpatialCollisionSource {
         scene: Arc<VoxelCollisionScene>,
     ) {
         if let Some(keeper) = self.airs.borrow_mut().get_mut(&handle.value) {
-            keeper.scene_changed(&scene);
+            keeper.changed(&scene, &self.sound_solids(handle));
         }
         let mut next_identity = self.next_cursor_identity.borrow_mut();
         let cursor_identity = *next_identity;
@@ -166,6 +193,29 @@ impl SpatialCollisionSource {
 }
 
 impl RuntimeSpatialBridge {
+    fn set_sound_solids(
+        &mut self,
+        request: &NativeSoundSolidsRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let solids = unsafe { borrowed_slice(request.solids, request.solids_len, "sound solids") }?;
+        let removed = unsafe {
+            borrowed_slice(request.removed, request.removed_len, "removed sound solids")
+        }?;
+        let source = &self.collision_source;
+        let walls = source.walls(request.session)?;
+        let set = solids.iter().map(|solid| (solid.id, turned_box(solid)));
+        let Some(solids) = walls.solids.changed(set, removed) else {
+            return Ok(());
+        };
+        let solids = Arc::new(solids);
+        if let Some(keeper) = source.airs.borrow_mut().get_mut(&request.session.value) {
+            keeper.changed(&walls.scene, &solids);
+        }
+        let mut known = source.sound_solids.borrow_mut();
+        known.insert(request.session.value, solids);
+        Ok(())
+    }
+
     pub(crate) fn collision_source(&self) -> SpatialCollisionSource {
         self.collision_source.clone()
     }
@@ -246,4 +296,26 @@ impl RuntimeSpatialBridge {
             source.restore(handle, Arc::clone(&session.scene), published);
         }
     }
+}
+
+/// A product's box as the readings of a scene take it.
+pub(super) fn turned_box(solid: &NativeSpatialBox) -> TurnedBox {
+    TurnedBox::new(
+        native_array(solid.min),
+        native_array(solid.max),
+        f64::from(solid.turn),
+    )
+}
+
+pub(super) unsafe extern "C" fn set_sound_solids(
+    context: *mut c_void,
+    request: *const NativeSoundSolidsRequest,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.set_sound_solids(&*request),
+    )
 }

@@ -82,7 +82,7 @@ impl EngineServiceSet {
     }
 
     /// The spatial session the product named as the acoustic space: its
-    /// scene, its air graph and its reverb level; `None` while none is
+    /// walls, its air graph and its reverb level; `None` while none is
     /// named, or once that session is gone.
     pub fn audio_acoustic_space(&self) -> Option<crate::acoustics::AcousticWorld> {
         let space = self.audio.acoustic_space()?;
@@ -91,7 +91,7 @@ impl EngineServiceSet {
         };
         let source = self.spatial.collision_source();
         Some(crate::acoustics::AcousticWorld {
-            scene: source.scene(handle).ok()?,
+            walls: source.walls(handle).ok()?,
             air: source.air(handle).ok()?,
             reverb_level: space.reverb_level,
         })

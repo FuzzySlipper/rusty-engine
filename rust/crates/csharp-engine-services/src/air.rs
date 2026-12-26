@@ -1,6 +1,6 @@
 //! Keeps a spatial session's air graph ([`AirGraph`]) on a worker thread:
 //! chunks are built round the points its readers focus on, rebuilt where
-//! the session's collision changes, and dropped as the focus moves away.
+//! what is solid for sound changes, and dropped as the focus moves away.
 //! Readers take the latest graph published; nothing waits for a build.
 
 use std::collections::BTreeSet;
@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use engine_spatial::{
     air_chunk_distance, air_chunks_within, AirChunk, AirChunkKey, AirGraph, AirSceneChange,
-    AirSceneWatch, VoxelCollisionScene,
+    AirSceneWatch, SoundSolids, SoundWalls, VoxelCollisionScene,
 };
 
 /// Chunks within this many metres of a focus point are built...
@@ -31,12 +31,12 @@ const FOCUS_SETTLE_METRES: f64 = 4.0;
 pub struct AirKeeperStats {
     /// Chunks built where none was.
     pub builds: u64,
-    /// Chunks built again after a collision change.
+    /// Chunks built again after a change of what is solid.
     pub rebuilds: u64,
     pub build_seconds_total: f64,
     pub build_seconds_max: f64,
     pub rebuild_seconds_total: f64,
-    /// From the latest collision change reaching built chunks to the graph
+    /// From the latest such change reaching built chunks to the graph
     /// with all of them rebuilt.
     pub last_change_seconds: Option<f64>,
     pub dropped: u64,
@@ -66,6 +66,7 @@ struct Shared {
 #[derive(Default)]
 struct Inbox {
     scene: Weak<VoxelCollisionScene>,
+    solids: Arc<SoundSolids>,
     /// A scene arrived since the worker last looked.
     fresh: bool,
     changes: Vec<(AirSceneChange, Instant)>,
@@ -86,9 +87,10 @@ struct Focus {
 }
 
 impl AirKeeper {
-    /// A keeper for a session whose scene is `scene`. Nothing is built until
+    /// A keeper for a session whose scene is `scene`, with `solids` solid for
+    /// sound beside it. Nothing is built until
     /// a reader focuses somewhere; without a worker thread, nothing is.
-    pub fn new(scene: &Arc<VoxelCollisionScene>) -> Self {
+    pub fn new(scene: &Arc<VoxelCollisionScene>, solids: &Arc<SoundSolids>) -> Self {
         let shared = Arc::new(Shared {
             inbox: Mutex::new(Inbox::default()),
             wake: Condvar::new(),
@@ -106,15 +108,16 @@ impl AirKeeper {
             watch: AirSceneWatch::default(),
             thread,
         };
-        keeper.scene_changed(scene);
+        keeper.changed(scene, solids);
         keeper
     }
 
-    /// The session published `scene`.
-    pub fn scene_changed(&mut self, scene: &Arc<VoxelCollisionScene>) {
-        let change = self.watch.observe(scene);
+    /// The session published `scene`, or its product `solids`.
+    pub fn changed(&mut self, scene: &Arc<VoxelCollisionScene>, solids: &Arc<SoundSolids>) {
+        let change = self.watch.observe(SoundWalls { scene, solids });
         let mut inbox = lock(&self.shared.inbox);
         inbox.scene = Arc::downgrade(scene);
+        inbox.solids = Arc::clone(solids);
         inbox.fresh = true;
         if change != AirSceneChange::None {
             inbox.changes.push((change, Instant::now()));
@@ -238,7 +241,7 @@ fn work(shared: &Shared) {
 #[derive(Default)]
 struct Work {
     graph: Arc<AirGraph>,
-    /// Built chunks a collision change reached, with when it came.
+    /// Built chunks a change reached, with when it came.
     dirty: Vec<(AirChunkKey, Instant)>,
 }
 
@@ -246,7 +249,7 @@ impl Work {
     /// Takes what the inbox holds and builds one chunk; whether there was
     /// one to build.
     fn step(&mut self, shared: &Shared) -> bool {
-        let (scene, changes, focus) = {
+        let (scene, solids, changes, focus) = {
             let mut inbox = lock(&shared.inbox);
             if inbox.stop {
                 return false;
@@ -255,6 +258,7 @@ impl Work {
             inbox.focus_moved = false;
             (
                 inbox.scene.clone(),
+                Arc::clone(&inbox.solids),
                 std::mem::take(&mut inbox.changes),
                 inbox
                     .focus
@@ -340,7 +344,13 @@ impl Work {
             return false;
         };
         let started = Instant::now();
-        let chunk = AirChunk::build(&scene, key);
+        let chunk = AirChunk::build(
+            SoundWalls {
+                scene: &scene,
+                solids: &solids,
+            },
+            key,
+        );
         drop(scene);
         let seconds = started.elapsed().as_secs_f64();
         let mut next = self.graph.with_chunk(key, Arc::new(chunk));

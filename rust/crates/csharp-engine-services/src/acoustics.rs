@@ -5,22 +5,40 @@
 //! off with distance and loses level and treble to the solid it crosses.
 //! Through open air (a route over the session's air graph round the
 //! solid), it falls off with the path's length, unfiltered. The listener's
-//! space adds reverb by how enclosed it is. Entity boxes take no part.
+//! space adds reverb by how enclosed it is. Solid are the session's collision
+//! and the boxes its product made solid for sound; entity boxes take no part.
 
 use std::sync::Arc;
 
-use engine_spatial::{AirGraph, AirRoute, Enclosure, VoxelCollisionScene, ENCLOSURE_METRES};
+use engine_spatial::{AirGraph, AirRoute, Enclosure, SoundSolids, SoundWalls, ENCLOSURE_METRES};
 use render_presentation::AudioRolloff;
 pub use render_presentation::OPEN_CUTOFF_HZ;
 
 /// The collision a sound travels through.
 pub use engine_spatial::VoxelCollisionScene as Scene;
 
-/// The acoustic space playback hears through: a session's collision, its
-/// air graph, and how much reverb its spaces add.
+/// What sound meets in a session as it stands: its collision, and the boxes its
+/// product made solid for sound.
+#[derive(Clone)]
+pub struct Walls {
+    pub scene: Arc<Scene>,
+    pub solids: Arc<SoundSolids>,
+}
+
+impl Walls {
+    pub fn read(&self) -> SoundWalls<'_> {
+        SoundWalls {
+            scene: &self.scene,
+            solids: &self.solids,
+        }
+    }
+}
+
+/// The acoustic space playback hears through: what sound meets in a session,
+/// its air graph, and how much reverb its spaces add.
 #[derive(Clone)]
 pub struct AcousticWorld {
-    pub scene: Arc<Scene>,
+    pub walls: Walls,
     pub air: crate::air::AirReader,
     pub reverb_level: f32,
 }
@@ -148,9 +166,9 @@ fn round_corners(detour: f64) -> (f32, Option<f32>) {
 /// is the whole measurement; through solid, two side rays
 /// [`SIDE_RAY_METRES`] either side join it and the three are averaged, so
 /// a sound at a wall's edge is muffled by part rather than all at once.
-pub fn direct(scene: &VoxelCollisionScene, source: [f64; 3], point: [f64; 3]) -> Direct {
+pub fn direct(walls: SoundWalls<'_>, source: [f64; 3], point: [f64; 3]) -> Direct {
     let distance = length(sub(point, source));
-    let centre = scene.solid_metres(source, point);
+    let centre = walls.solid_metres(source, point);
     if centre <= 0.0 {
         return Direct {
             distance,
@@ -164,8 +182,8 @@ pub fn direct(scene: &VoxelCollisionScene, source: [f64; 3], point: [f64; 3]) ->
     let mut log_cutoffs = 0.0;
     for solid in [
         centre,
-        scene.solid_metres(add(source, side), add(point, side)),
-        scene.solid_metres(sub(source, side), sub(point, side)),
+        walls.solid_metres(add(source, side), add(point, side)),
+        walls.solid_metres(sub(source, side), sub(point, side)),
     ] {
         let (gain, cutoff) = transmission(solid);
         gains += gain;
@@ -268,7 +286,7 @@ pub struct QueryOutcome {
 /// it arrives from at each. A route over `air` runs only when a point within
 /// range is occluded. `bang` as for [`arrival`].
 pub fn query(
-    scene: &VoxelCollisionScene,
+    walls: SoundWalls<'_>,
     air: &AirGraph,
     source: [f64; 3],
     range: f32,
@@ -288,7 +306,7 @@ pub fn query(
                     rays: 0,
                 }
             } else {
-                direct(scene, source, *point)
+                direct(walls, source, *point)
             }
         })
         .collect();
@@ -301,7 +319,7 @@ pub fn query(
         .collect();
     let targets: Vec<[f64; 3]> = occluded.iter().map(|index| points[*index]).collect();
     let routes =
-        (!targets.is_empty()).then(|| air.route(scene, source, &targets, f64::from(range)));
+        (!targets.is_empty()).then(|| air.route(walls, source, &targets, f64::from(range)));
     let mut around = vec![None; points.len()];
     if let Some(routes) = &routes {
         for (index, route) in occluded.iter().zip(&routes.routes) {
@@ -366,7 +384,7 @@ pub struct ListenerAcoustics {
     worker: Option<RouteWorker>,
     /// Routes were asked of the worker and have not come back.
     routing: bool,
-    space: Option<(SceneKey, [i64; 3], Enclosure)>,
+    space: Option<(WallsKey, [i64; 3], Enclosure)>,
 }
 
 /// A sound by its air cell and the bits of its range.
@@ -378,11 +396,11 @@ struct Routes {
     around: std::collections::HashMap<RouteSound, Option<AroundPath>>,
 }
 
-/// What a set of listener routes was found from: the scene and graph, and
+/// What a set of listener routes was found from: the walls and graph, and
 /// the air cells of the listener and of each occluded sound.
 #[derive(Debug, Clone, PartialEq)]
 struct RouteKey {
-    scene: SceneKey,
+    walls: WallsKey,
     air: u64,
     listener: [i64; 3],
     sounds: Vec<RouteSound>,
@@ -390,7 +408,7 @@ struct RouteKey {
 
 struct RouteJob {
     key: RouteKey,
-    scene: Arc<VoxelCollisionScene>,
+    walls: Walls,
     air: Arc<AirGraph>,
     listener: [f64; 3],
     targets: Vec<[f64; 3]>,
@@ -406,7 +424,7 @@ impl RouteJob {
             .fold(0.0, f64::max);
         let routes = self
             .air
-            .route(&self.scene, self.listener, &self.targets, range);
+            .route(self.walls.read(), self.listener, &self.targets, range);
         Routes {
             around: self
                 .key
@@ -464,16 +482,17 @@ impl Drop for RouteWorker {
     }
 }
 
-/// One scene's collision as it stands: replaced scenes and edits differ.
+/// What sound meets as it stands: replaced scenes, edits and other boxes differ.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct SceneKey(usize, u64, u64);
+struct WallsKey(usize, u64, u64, u64);
 
-impl SceneKey {
-    fn of(scene: &Arc<VoxelCollisionScene>) -> Self {
+impl WallsKey {
+    fn of(walls: &Walls) -> Self {
         Self(
-            Arc::as_ptr(scene) as usize,
-            scene.projection_version(),
-            scene.static_mesh_collision_revision(),
+            Arc::as_ptr(&walls.scene) as usize,
+            walls.scene.projection_version(),
+            walls.scene.static_mesh_collision_revision(),
+            walls.solids.revision(),
         )
     }
 }
@@ -516,20 +535,15 @@ impl ListenerAcoustics {
 
 impl ListenerAcoustics {
     /// The listener's space reverb (send, feedback), sampled again when the
-    /// listener changes cell or the scene changes.
-    pub fn space(
-        &mut self,
-        scene: &Arc<VoxelCollisionScene>,
-        listener: [f32; 3],
-        level: f32,
-    ) -> (f32, f64) {
-        let key = SceneKey::of(scene);
+    /// listener changes cell or what is solid changes.
+    pub fn space(&mut self, walls: &Walls, listener: [f32; 3], level: f32) -> (f32, f64) {
+        let key = WallsKey::of(walls);
         let at = widen(listener);
         let cell = air_cell(at);
         let enclosure = match self.space {
             Some((held, held_cell, enclosure)) if held == key && held_cell == cell => enclosure,
             _ => {
-                let enclosure = scene.enclosure(at);
+                let enclosure = walls.read().enclosure(at);
                 self.space = Some((key, cell, enclosure));
                 enclosure
             }
@@ -541,7 +555,7 @@ impl ListenerAcoustics {
     /// solid by the latest routes found over `air`.
     pub fn hear(
         &mut self,
-        scene: &Arc<VoxelCollisionScene>,
+        walls: &Walls,
         air: &Arc<AirGraph>,
         listener: [f32; 3],
         sounds: &[Sounding],
@@ -549,7 +563,7 @@ impl ListenerAcoustics {
         let at = widen(listener);
         let directs: Vec<Direct> = sounds
             .iter()
-            .map(|sound| direct(scene, widen(sound.position), at))
+            .map(|sound| direct(walls.read(), widen(sound.position), at))
             .collect();
         let occluded: Vec<usize> = directs
             .iter()
@@ -570,7 +584,7 @@ impl ListenerAcoustics {
                 })
                 .collect();
             let key = RouteKey {
-                scene: SceneKey::of(scene),
+                walls: WallsKey::of(walls),
                 air: air.revision(),
                 listener: air_cell(at),
                 sounds: sound_keys.clone(),
@@ -579,7 +593,7 @@ impl ListenerAcoustics {
             if !current && !self.routing {
                 self.start_routes(RouteJob {
                     key,
-                    scene: Arc::clone(scene),
+                    walls: walls.clone(),
                     air: Arc::clone(air),
                     listener: at,
                     targets: occluded

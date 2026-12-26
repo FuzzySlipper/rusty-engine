@@ -594,11 +594,11 @@ impl RuntimeBlastBridge {
         let session = self.blast(request.blast)?.session;
         let joules = request.charge.joules as f32;
         let from = metres(request.charge.position);
-        let (scene, air) = (self.spatial.scene(session)?, self.spatial.air(session)?);
+        let (walls, air) = (self.spatial.walls(session)?, self.spatial.air(session)?);
         air.focus(from);
         let points: Vec<_> = points.iter().map(|point| metres(*point)).collect();
         let heard = acoustics::query(
-            &scene,
+            walls.read(),
             &air.latest(),
             from,
             bang_reach(joules),

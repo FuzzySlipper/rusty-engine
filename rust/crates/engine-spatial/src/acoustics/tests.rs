@@ -28,13 +28,16 @@ fn bending_passage() -> VoxelCollisionScene {
 #[test]
 fn solid_metres_measures_the_rock_a_line_crosses() {
     let wall = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[4, 0, 0], [5, 0, 0]]).unwrap();
-    let crossed = wall.solid_metres([0.5, 0.5, 0.5], [9.5, 0.5, 0.5]);
+    let crossed = SoundWalls::of(&wall).solid_metres([0.5, 0.5, 0.5], [9.5, 0.5, 0.5]);
     assert!((crossed - 2.0).abs() < 1e-9, "{crossed}");
-    assert!(!wall.segment_clear([0.5, 0.5, 0.5], [9.5, 0.5, 0.5]));
-    assert!(wall.segment_clear([0.5, 1.5, 0.5], [9.5, 1.5, 0.5]));
-    assert_eq!(wall.solid_metres([0.5, 1.5, 0.5], [9.5, 1.5, 0.5]), 0.0);
+    assert!(!SoundWalls::of(&wall).segment_clear([0.5, 0.5, 0.5], [9.5, 0.5, 0.5]));
+    assert!(SoundWalls::of(&wall).segment_clear([0.5, 1.5, 0.5], [9.5, 1.5, 0.5]));
+    assert_eq!(
+        SoundWalls::of(&wall).solid_metres([0.5, 1.5, 0.5], [9.5, 1.5, 0.5]),
+        0.0
+    );
     // Backwards it is the same rock.
-    let back = wall.solid_metres([9.5, 0.5, 0.5], [0.5, 0.5, 0.5]);
+    let back = SoundWalls::of(&wall).solid_metres([9.5, 0.5, 0.5], [0.5, 0.5, 0.5]);
     assert!((back - 2.0).abs() < 1e-9, "{back}");
 }
 
@@ -117,20 +120,20 @@ fn solid_metres_measures_static_mesh_walls_either_way() {
     let one = mesh_boxes(&[wall]);
     // The air beyond the wall's far face is air, whichever way the line runs.
     for (from, to) in [(near, far), (far, near)] {
-        let crossed = one.solid_metres(from, to);
+        let crossed = SoundWalls::of(&one).solid_metres(from, to);
         assert!(
             (crossed - 1.0).abs() < 1e-6,
             "{from:?} to {to:?}: {crossed}"
         );
     }
-    assert!(!one.segment_clear(near, far));
-    assert!(one.segment_clear([0.5, 3.0, 0.0], [9.5, 3.0, 0.0]));
+    assert!(!SoundWalls::of(&one).segment_clear(near, far));
+    assert!(SoundWalls::of(&one).segment_clear([0.5, 3.0, 0.0], [9.5, 3.0, 0.0]));
     // Ending inside the wall counts the rock up to the end.
-    let into = one.solid_metres(near, [4.5, 0.0, 0.0]);
+    let into = SoundWalls::of(&one).solid_metres(near, [4.5, 0.0, 0.0]);
     assert!((into - 0.5).abs() < 1e-6, "{into}");
     let two = mesh_boxes(&[wall, [[7.0, -2.0, -2.0], [8.0, 2.0, 2.0]]]);
     for (from, to) in [(near, far), (far, near)] {
-        let crossed = two.solid_metres(from, to);
+        let crossed = SoundWalls::of(&two).solid_metres(from, to);
         assert!(
             (crossed - 2.0).abs() < 1e-6,
             "{from:?} to {to:?}: {crossed}"
@@ -148,14 +151,14 @@ fn overlapping_meshes_count_as_one_solid() {
         [[5.0, -2.0, -2.0], [7.0, 2.0, 2.0]],
     ]);
     for (from, to) in [(near, far), (far, near)] {
-        let crossed = overlapping.solid_metres(from, to);
+        let crossed = SoundWalls::of(&overlapping).solid_metres(from, to);
         assert!(
             (crossed - 3.0).abs() < 1e-6,
             "{from:?} to {to:?}: {crossed}"
         );
     }
     // Starting inside the overlap.
-    let out = overlapping.solid_metres([5.5, 0.0, 0.0], far);
+    let out = SoundWalls::of(&overlapping).solid_metres([5.5, 0.0, 0.0], far);
     assert!((out - 1.5).abs() < 1e-6, "{out}");
 }
 
@@ -165,8 +168,8 @@ fn overlapping_meshes_count_as_one_solid() {
 fn assert_depth_along_x(scene: &VoxelCollisionScene, y: f64, z: f64, depth: f64, grazing: bool) {
     let near = [0.5, y, z];
     let far = [9.5, y, z];
-    let there = scene.solid_metres(near, far);
-    let back = scene.solid_metres(far, near);
+    let there = SoundWalls::of(scene).solid_metres(near, far);
+    let back = SoundWalls::of(scene).solid_metres(far, near);
     assert!(
         (there - back).abs() < 1e-6,
         "({y}, {z}): {there} there, {back} back"
@@ -305,7 +308,7 @@ fn random_lines_measure_the_exact_union_of_overlapping_boxes() {
                 [x, y, if seam { y } else { next() * 8.0 - 4.0 }]
             };
             let (from, to) = (point(), point());
-            let measured = scene.solid_metres(from, to);
+            let measured = SoundWalls::of(&scene).solid_metres(from, to);
             let expected = exact(from, to);
             assert!(
                 (measured - expected).abs() < 1e-6,
@@ -324,7 +327,7 @@ fn a_segment_starting_in_a_mesh_counts_the_rock_it_starts_in() {
         ([0.5, 0.0, 0.0], [4.5, 0.0, 0.0], 0.5),
         ([4.2, 0.0, 0.0], [4.8, 0.0, 0.0], 0.6),
     ] {
-        let crossed = one.solid_metres(from, to);
+        let crossed = SoundWalls::of(&one).solid_metres(from, to);
         assert!(
             (crossed - expected).abs() < 1e-6,
             "{from:?} to {to:?}: {crossed}"
@@ -337,21 +340,46 @@ fn a_voxel_and_a_mesh_in_one_place_count_once() {
     let mut scene = mesh_boxes(&[[[4.0, 0.0, 0.0], [5.0, 1.0, 1.0]]]);
     let voxel = VoxelCollisionScene::from_solid_voxels(1.0, 8, [[4, 0, 0]]).unwrap();
     scene.voxel_world = voxel.voxel_world.clone();
-    let crossed = scene.solid_metres([0.5, 0.5, 0.5], [9.5, 0.5, 0.5]);
+    let crossed = SoundWalls::of(&scene).solid_metres([0.5, 0.5, 0.5], [9.5, 0.5, 0.5]);
     assert!((crossed - 1.0).abs() < 1e-6, "{crossed}");
 }
 
 #[test]
 fn enclosure_tells_a_closed_passage_from_open_ground() {
     let scene = bending_passage();
-    let inside = scene.enclosure([3.0, 2.0, 3.0]);
+    let inside = SoundWalls::of(&scene).enclosure([3.0, 2.0, 3.0]);
     assert_eq!(inside.closed, 1.0, "{inside:?}");
     assert!(inside.mean_free_metres < 8.0, "{inside:?}");
     let ground: Vec<[i64; 3]> = (-30..30)
         .flat_map(|x| (-30..30).map(move |z| [x, -1, z]))
         .collect();
     let open = VoxelCollisionScene::from_solid_voxels(1.0, 8, ground).unwrap();
-    let outside = open.enclosure([0.5, 1.5, 0.5]);
+    let outside = SoundWalls::of(&open).enclosure([0.5, 1.5, 0.5]);
     assert_eq!(outside.closed, 0.0, "{outside:?}");
     assert_eq!(outside.mean_free_metres, ENCLOSURE_METRES);
+}
+
+#[test]
+fn a_box_beside_the_scene_is_solid_for_sound() {
+    let open = rock(|_, _, _| true);
+    let leaf = TurnedBox::new([4.0, 0.0, -1.0], [4.5, 3.0, 1.0], 0.0);
+    let solids = SoundSolids::NONE.changed([(1, leaf)], &[]).unwrap();
+    let walls = SoundWalls {
+        scene: &open,
+        solids: &solids,
+    };
+    let (from, to) = ([0.0, 1.0, 0.0], [9.0, 1.0, 0.0]);
+    assert!((walls.solid_metres(from, to) - 0.5).abs() < 1e-9);
+    assert!(!walls.segment_clear(from, to));
+    assert!(walls.segment_clear(from, [3.9, 1.0, 0.0]));
+    assert!(walls.segment_clear([0.0, 3.5, 0.0], [9.0, 3.5, 0.0]));
+    assert!(walls.enclosure(from).closed > SoundWalls::of(&open).enclosure(from).closed);
+    // Where it stands in rock it adds nothing.
+    let rock = rock(|_, _, _| false);
+    let both = SoundWalls {
+        scene: &rock,
+        solids: &solids,
+    };
+    let (from, to) = ([1.0, 1.0, 0.5], [9.0, 1.0, 0.5]);
+    assert!((both.solid_metres(from, to) - 8.0).abs() < 1e-9);
 }

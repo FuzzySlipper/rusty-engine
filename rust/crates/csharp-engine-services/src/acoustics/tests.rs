@@ -7,6 +7,13 @@ use engine_spatial::{
     VoxelEdit, VoxelEditService,
 };
 
+fn bare(scene: &Arc<Scene>) -> Walls {
+    Walls {
+        scene: Arc::clone(scene),
+        solids: Arc::default(),
+    }
+}
+
 #[test]
 fn solid_muffles_without_silencing_a_metre_of_it() {
     assert_eq!(transmission(0.0), (1.0, None));
@@ -28,9 +35,9 @@ fn a_query_hears_through_a_wall_and_round_its_end() {
         [9.5, 1.5, 13.5], // behind, past its end: round it
         [60.0, 1.5, 2.5], // out of range
     ];
-    let air = AirGraph::around(&scene, &[source], 32.0);
+    let air = AirGraph::around(SoundWalls::of(&scene), &[source], 32.0);
     let outcome = query(
-        &scene,
+        SoundWalls::of(&scene),
         &air,
         source,
         24.0,
@@ -71,7 +78,15 @@ fn a_query_hears_through_a_wall_and_round_its_end() {
     // does, and dulls it.
     let heard = |bang| {
         let rolloff = AudioRolloff::LinearDecibels;
-        let outcome = query(&scene, &air, source, 800.0, rolloff, bang, &points);
+        let outcome = query(
+            SoundWalls::of(&scene),
+            &air,
+            source,
+            800.0,
+            rolloff,
+            bang,
+            &points,
+        );
         outcome.arrivals[2].0
     };
     let (shout, bang) = (heard(false), heard(true));
@@ -222,7 +237,7 @@ fn occluded_points(scene: &Scene, from: [f64; 3], count: usize) -> Vec<[f64; 3]>
                 let distance = length(sub(point, from));
                 if cave_air(point)
                     && (8.0..40.0).contains(&distance)
-                    && scene.solid_metres(from, point) > 0.0
+                    && SoundWalls::of(scene).solid_metres(from, point) > 0.0
                 {
                     points.push(point);
                 }
@@ -282,7 +297,7 @@ fn heard_on_tape(
         let mut slot = Some(tape);
         let held = runtime_replay::hold(&mut slot);
         runtime_replay::begin_call("update", call);
-        listening.hear(&scene, &Arc::default(), [0.5, 1.5, 0.5], sounds);
+        listening.hear(&bare(&scene), &Arc::default(), [0.5, 1.5, 0.5], sounds);
         runtime_replay::end_call();
         drop(held);
         tape = slot.expect("given back");
@@ -330,7 +345,7 @@ fn swing_door(
             .unwrap();
     }
     let started = Instant::now();
-    keeper.scene_changed(scene);
+    keeper.changed(scene, &Arc::default());
     assert!(reader.wait_idle(std::time::Duration::from_secs(30)));
     (
         started.elapsed().as_secs_f64(),
@@ -343,7 +358,7 @@ fn a_door_opening_lets_the_next_query_round_it_after_its_chunks_rebuild() {
     // The cave with the first tunnel shut by a door; a noise in the first
     // chamber heard from the second.
     let mut scene = Arc::new(Scene::from_solid_voxels(1.0, 8, cave_rock()).unwrap());
-    let mut keeper = crate::air::AirKeeper::new(&scene);
+    let mut keeper = crate::air::AirKeeper::new(&scene, &Arc::default());
     let reader = keeper.reader();
     swing_door(&mut scene, &mut keeper, true);
     // Points in the two chambers with rock between them, so the sound
@@ -360,7 +375,9 @@ fn a_door_opening_lets_the_next_query_round_it_after_its_chunks_rebuild() {
     let (noise, ear) = within(0)
         .filter(|point| cave_air(*point))
         .flat_map(|noise| within(1).map(move |ear| (noise, ear)))
-        .find(|(noise, ear)| cave_air(*ear) && scene.solid_metres(*noise, *ear) > 2.0)
+        .find(|(noise, ear)| {
+            cave_air(*ear) && SoundWalls::of(&scene).solid_metres(*noise, *ear) > 2.0
+        })
         .expect("rock between the chambers");
     reader.focus(noise);
     reader.focus(ear);
@@ -368,7 +385,7 @@ fn a_door_opening_lets_the_next_query_round_it_after_its_chunks_rebuild() {
     let built = reader.stats().builds;
     let hear = |scene: &Scene| {
         query(
-            scene,
+            SoundWalls::of(scene),
             &reader.latest(),
             noise,
             64.0,
@@ -429,7 +446,7 @@ fn cave_costs() {
             .collect();
 
         // The graph built round the listener by the session's keeper.
-        let mut keeper = crate::air::AirKeeper::new(&scene);
+        let mut keeper = crate::air::AirKeeper::new(&scene, &Arc::default());
         let reader = keeper.reader();
         let started = Instant::now();
         reader.focus(listener);
@@ -447,7 +464,7 @@ fn cave_costs() {
         let mut times: [Vec<f64>; 3] = Default::default();
         for key in air.chunk_keys() {
             let started = Instant::now();
-            let chunk = engine_spatial::AirChunk::build(&scene, key);
+            let chunk = engine_spatial::AirChunk::build(SoundWalls::of(&scene), key);
             let ms = started.elapsed().as_secs_f64() * 1e3;
             times[if chunk.is_open() {
                 0
@@ -465,19 +482,19 @@ fn cave_costs() {
         // worker's routing, as a moving listener has it route each refresh.
         let ear = listener.map(|value| value as f32);
         let mut listening = ListenerAcoustics::default();
-        listening.hear(&scene, &air, ear, &sounds);
+        listening.hear(&bare(&scene), &air, ear, &sounds);
         while listening.routing() {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         let mut heard = Vec::new();
         let started = Instant::now();
         for _ in 0..ROUNDS {
-            heard = listening.hear(&scene, &air, ear, &sounds);
+            heard = listening.hear(&bare(&scene), &air, ear, &sounds);
         }
         let refresh_us = started.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
         let started = Instant::now();
         for _ in 0..ROUNDS {
-            air.route(&scene, listener, &points, f64::from(RANGE));
+            air.route(SoundWalls::of(&scene), listener, &points, f64::from(RANGE));
         }
         let routed_us = started.elapsed().as_secs_f64() * 1e6 / f64::from(ROUNDS);
         let around = heard
@@ -494,7 +511,7 @@ fn cave_costs() {
         let time_query = |points: &[[f64; 3]]| {
             let started = Instant::now();
             let mut outcome = query(
-                &scene,
+                SoundWalls::of(&scene),
                 &air,
                 listener,
                 RANGE,
@@ -504,7 +521,7 @@ fn cave_costs() {
             );
             for _ in 1..ROUNDS {
                 outcome = query(
-                    &scene,
+                    SoundWalls::of(&scene),
                     &air,
                     listener,
                     RANGE,
@@ -542,7 +559,7 @@ fn cave_costs() {
             .collect();
         VoxelEditService::apply(Arc::make_mut(&mut scene), &block).unwrap();
         let started = Instant::now();
-        keeper.scene_changed(&scene);
+        keeper.changed(&scene, &Arc::default());
         assert!(reader.wait_idle(std::time::Duration::from_secs(30)));
         let edit_s = started.elapsed().as_secs_f64();
         let edit_rebuilt = reader.stats().rebuilds - before;

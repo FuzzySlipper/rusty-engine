@@ -163,6 +163,26 @@ public static class NavigationAreaConvenience
         spatial.SetNavigationAreas(new NavigationAreasRequest(session, default, ids, gridId));
 }
 
+public readonly partial record struct SpatialLightPoint
+{
+    /// <summary>A place where light counts from every side.</summary>
+    public SpatialLightPoint(Vector3 position)
+        : this(position, default)
+    {
+    }
+}
+
+public static class SoundSolidConvenience
+{
+    /// <summary>Makes a box solid for sound, or changes it, by its number.</summary>
+    public static void SetSoundSolid(this ISpatialService spatial, SpatialSession session, SpatialBox solid) =>
+        spatial.SetSoundSolids(new SoundSolidsRequest(session, new[] { solid }, default));
+
+    /// <summary>Takes boxes away from what is solid for sound by their numbers.</summary>
+    public static void RemoveSoundSolids(this ISpatialService spatial, SpatialSession session, ReadOnlyMemory<ulong> ids) =>
+        spatial.SetSoundSolids(new SoundSolidsRequest(session, default, ids));
+}
+
 public readonly partial record struct NavigationVolumetricTraversalReplaceRequest
 {
     /// <summary>A request of the grid published last.</summary>

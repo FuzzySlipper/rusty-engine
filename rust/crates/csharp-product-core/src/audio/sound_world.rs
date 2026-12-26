@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use csharp_engine_services::acoustics::{query, AcousticWorld, ArrivalPath, Scene};
+use csharp_engine_services::acoustics::{query, AcousticWorld, ArrivalPath, Scene, Walls};
 use csharp_engine_services::air::AirKeeper;
 use render_audio::{
     AcousticKey, AudioRealizer, NoEntityPositions, OfflineBackend, OfflineBackendSettings,
@@ -142,9 +142,12 @@ fn measure(case: &Case) -> Measured {
     );
     let mut acoustics = Acoustics::new();
     // The session's air graph, as its spatial service keeps it.
-    let keeper = AirKeeper::new(&case.scene);
+    let keeper = AirKeeper::new(&case.scene, &Arc::default());
     let space = Some(AcousticWorld {
-        scene: Arc::clone(&case.scene),
+        walls: Walls {
+            scene: Arc::clone(&case.scene),
+            solids: Arc::default(),
+        },
         air: keeper.reader(),
         reverb_level: case.reverb_level,
     });
@@ -174,7 +177,7 @@ fn measure(case: &Case) -> Measured {
     acoustics.refreshed = None;
     acoustics.follow(
         &mut realizer,
-        space,
+        space.clone(),
         Some(case.listener),
         &NoEntityPositions,
     );
@@ -182,7 +185,7 @@ fn measure(case: &Case) -> Measured {
     let applied = realizer.acoustics(key).expect("acoustics applied");
     let widen = |value: [f32; 3]| value.map(f64::from);
     let answered = query(
-        &case.scene,
+        space.as_ref().unwrap().walls.read(),
         &keeper.reader().latest(),
         widen(case.emitter),
         case.range,
@@ -443,7 +446,7 @@ fn walk_heard(scene: &Arc<Scene>, built: bool) -> Vec<(f32, bool)> {
         &clips,
         &NoEntityPositions,
     );
-    let keeper = AirKeeper::new(scene);
+    let keeper = AirKeeper::new(scene, &Arc::default());
     let air = keeper.reader();
     if !built {
         // Its worker stops before anything is asked of it: focusing builds
@@ -451,7 +454,10 @@ fn walk_heard(scene: &Arc<Scene>, built: bool) -> Vec<(f32, bool)> {
         drop(keeper);
     }
     let space = Some(AcousticWorld {
-        scene: Arc::clone(scene),
+        walls: Walls {
+            scene: Arc::clone(scene),
+            solids: Arc::default(),
+        },
         air: air.clone(),
         reverb_level: case.reverb_level,
     });
@@ -565,9 +571,12 @@ fn a_shot_in_the_call_that_enters_a_space_starts_behind_its_wall() {
             })
             .unwrap();
         realizer.set_listener_pose(listener, [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]);
-        let keeper = AirKeeper::new(&case.scene);
+        let keeper = AirKeeper::new(&case.scene, &Arc::default());
         let space = Some(AcousticWorld {
-            scene: Arc::clone(&case.scene),
+            walls: Walls {
+                scene: Arc::clone(&case.scene),
+                solids: Arc::default(),
+            },
             air: keeper.reader(),
             reverb_level: 0.0,
         });

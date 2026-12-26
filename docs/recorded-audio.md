@@ -166,7 +166,7 @@ product chooses a source's range and any rule that scales it.
 `Audio.SetAcousticSpace(session, reverbLevel)` names the spatial session the
 listener and every spatial source are in; its collision (voxels and static
 meshes, built work and heightfield tiles included; entity boxes take no part)
-then acts on every `World3d` and `EntityAttached` source whose descriptor's
+and its [sound solids](#doors) then act on every `World3d` and `EntityAttached` source whose descriptor's
 `Acoustics` is `World`, the default. `Dry` plays a source as before. A product
 that moves the player into another session (a dungeon) names that one;
 `ClearAcousticSpace`, or that session's disposal, plays everything dry again.
@@ -251,6 +251,33 @@ Limits and cost:
   about 27 ms, and 1.5 ms for an open one. A door rebuilds 2 chunks and
   shows in 13–23 ms; a 2 m voxel edit rebuilds 8–12 chunks and shows in
   about 85 ms.
+
+### Doors
+
+A shut door that is in the session's collision muffles sound and closes the way round by
+it. One that is not, because the product closes it to walkers as
+[a solid area](csharp-lifecycle.md#doors) and keeps it out of collision, is made solid for
+sound alone:
+
+```csharp
+engine.Spatial.SetSoundSolid(session, new(Door, low, high, turn));   // shut
+engine.Spatial.RemoveSoundSolids(session, new[] { Door });           // open
+```
+
+The box is turned about the vertical through its middle, as the area is.
+`SetSoundSolids` sets and removes many at once. Playback, `QueryArrival`, what is heard
+of [a blast](blast.md#what-is-heard) and the listener's reverb all take such a box as solid,
+by the thickness it has: a leaf of 5 cm costs a sound 6.5 dB straight through it. Bodies,
+rays, light and navigation do not meet it. Boxes stay until they are removed or the
+session goes, and move along with the world's origin.
+
+Setting or removing one takes under 0.1 ms on the update, and one set again where it is
+costs nothing. The straight line knows of it at once. The air graph builds the chunks the
+box stood in or stands in again on its worker, one or two for a door, and until then a
+sound goes round as before. On a 16-thread machine that takes about 12 ms in the cave above,
+and about 0.19 s for a door between two rooms that stand in the open, with 200 other
+boxes in the session or none: a chunk with much open ground beside its walls takes longer.
+The same goes for a door in the collision.
 
 Kira realizes the filtering, sends and reverb for both outputs: the device,
 and the stream the viewing page plays, so both hear the same mix.

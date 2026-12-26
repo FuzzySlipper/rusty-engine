@@ -121,7 +121,7 @@ impl Acoustics {
             self.refreshed = Some(now);
             let (send, feedback) = self
                 .listener
-                .space(&world.scene, listener, world.reverb_level);
+                .space(&world.walls, listener, world.reverb_level);
             player.set_space_reverb(Some(SpaceReverb { send, feedback }));
         } else {
             sources.retain(|source| source.fresh);
@@ -160,7 +160,7 @@ impl Acoustics {
             .collect();
         let heard = self
             .listener
-            .hear(&world.scene, &world.air.latest(), listener, &sounds);
+            .hear(&world.walls, &world.air.latest(), listener, &sounds);
         for (source, heard) in audible.iter().zip(heard) {
             player.set_acoustics(
                 source.key,

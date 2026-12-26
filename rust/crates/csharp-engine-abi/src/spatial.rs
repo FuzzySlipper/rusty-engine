@@ -972,6 +972,80 @@ pub struct NativeNavigationAreasRequest {
     pub grid_id: u64,
 }
 
+/// A box in the session's frame, turned about the vertical through its middle:
+/// the leaf of a door.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeSpatialBox {
+    /// The product's own number.
+    pub id: u64,
+    pub min: NativeVec3,
+    pub max: NativeVec3,
+    /// Radians from +z towards +x, as a rotation about +y is; 0 lies along the
+    /// axes.
+    pub turn: f32,
+}
+
+/// Makes boxes solid for sound, each new or in the place of the one with its
+/// number, and takes others away. What is heard goes round them or is muffled
+/// by them, however thin they are; nothing else meets them. They stay until
+/// they are taken away or the session goes, and go along when the world's
+/// origin moves.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeSoundSolidsRequest {
+    pub session: NativeSpatialSessionHandle,
+    pub solids: *const NativeSpatialBox,
+    pub solids_len: usize,
+    pub removed: *const u64,
+    pub removed_len: usize,
+}
+
+/// Where light falls, in the session's frame.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeSpatialLightPoint {
+    pub position: NativeVec3,
+    /// The way the surface there faces; zero counts light from every side.
+    pub normal: NativeVec3,
+}
+
+/// Samples the direct light on points in the session's frame, in which
+/// unparented Graphics lights lie as well. A light that asks for shadows is kept
+/// off by the session's collision and by `blockers`.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeSpatialLightRequest {
+    pub session: NativeSpatialSessionHandle,
+    pub points: *const NativeSpatialLightPoint,
+    pub points_len: usize,
+    pub lights: *const NativeLightDescriptor,
+    pub lights_len: usize,
+    /// Boxes for this call alone, such as doors that are shut.
+    pub blockers: *const NativeSpatialBox,
+    pub blockers_len: usize,
+    /// Metres towards a directional light in which something may block it.
+    pub directional_distance: f32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeSpatialLightSample {
+    pub irradiance: NativeVec3,
+    pub luminance: f32,
+    pub contributing_lights: u32,
+    pub occluded_lights: u32,
+}
+
+/// One sample for each point, in their order, in Spatial bridge storage until
+/// the next call on the same context.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeSpatialLightResult {
+    pub samples: *const NativeSpatialLightSample,
+    pub samples_len: usize,
+}
+
 /// One purpose-neutral traversal rule for volumetric navigation. Volumetric
 /// occupancy is admitted dynamically by the query, and since that search
 /// uses no distance estimate a cost may be zero.

@@ -1500,7 +1500,9 @@ one: `StartBlocked` or `GoalBlocked`. In a crowd, who stands there walks out to 
 nearest open cell, and who is sent there stops at it.
 
 Areas belong to a grid's id, so a door only some agents may pass is one on the grid of the
-others. They stop no body and no ray: that is for the door's own collider.
+others. They stop no body and no ray: that is for the door's own collider. Without one,
+the same box keeps out [light that is sampled](lighting.md#many-points-at-once-past-shut-doors)
+and [sound](recorded-audio.md#doors).
 
 The leaf can be static collision of the session instead, with the grid published again:
 

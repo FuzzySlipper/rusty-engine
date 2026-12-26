@@ -622,6 +622,17 @@ pub type NativeSpatialOverlapContacts = unsafe extern "C" fn(
     *mut NativeSpatialContactResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeSpatialSampleLight = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeSpatialLightRequest,
+    *mut NativeSpatialLightResult,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeSetSoundSolids = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeSoundSolidsRequest,
+    *mut NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeSpatialSweepContacts = unsafe extern "C" fn(
     *mut c_void,
     *const NativeSpatialContactQueryRequest,
@@ -1922,6 +1933,8 @@ pub struct NativeSpatialApi {
     pub overlap_capsule: NativeSpatialOverlapCapsule,
     pub overlap_contacts: NativeSpatialOverlapContacts,
     pub sweep_contacts: NativeSpatialSweepContacts,
+    pub sample_light: NativeSpatialSampleLight,
+    pub set_sound_solids: NativeSetSoundSolids,
     pub read_collision_geometry: NativeSpatialReadCollisionGeometry,
     pub pick_voxel: NativeSpatialPickVoxel,
     pub register_trigger: NativeSpatialRegisterTrigger,

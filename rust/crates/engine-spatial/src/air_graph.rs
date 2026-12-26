@@ -1,10 +1,11 @@
 //! A coarse, shared graph of a collision scene's open air.
 //!
 //! Space is cut into chunks of [`AIR_CHUNK_METRES`], each read once per
-//! collision change as a lattice of [`AIR_CELL_METRES`] cells. A cell is
-//! open when its centre is in no collidable solid, and two neighbouring
-//! cells join when no solid lies on the segment between their centres, so
-//! a door thinner than a cell still parts them. A chunk keeps its **pockets**
+//! change of what is solid as a lattice of [`AIR_CELL_METRES`] cells. A cell is
+//! open when its centre is in no collidable solid and no box solid for
+//! sound ([`SoundSolids`]), and two neighbouring cells join when no solid lies on
+//! the segment between their centres, so a door thinner than a cell still
+//! parts them. A chunk keeps its **pockets**
 //! (the air its joined cells connect) and its **ports**: where a pocket
 //! meets one of the chunk's faces, tiled [`AIR_PORT_METRES`] square. A port
 //! joins the ports of the neighbouring chunk whose cells its own cells join
@@ -23,7 +24,7 @@ use std::sync::{Arc, LazyLock};
 use core_space::{VoxelCoord, WorldOrigin};
 use svc_collision::StaticMeshFootprints;
 
-use crate::VoxelCollisionScene;
+use crate::{SoundSolids, SoundWalls, TurnedBox};
 
 /// The side of one air cell, in metres.
 pub const AIR_CELL_METRES: f64 = 0.5;
@@ -252,10 +253,14 @@ static OPEN_PORTS: LazyLock<Vec<Port>> = LazyLock::new(|| {
 });
 
 impl AirChunk {
-    /// Reads the chunk at `key` from `scene`'s collidable voxels and static
-    /// meshes.
-    pub fn build(scene: &VoxelCollisionScene, key: AirChunkKey) -> Self {
+    /// Reads the chunk at `key` from the collidable voxels, static meshes and
+    /// boxes of `walls`.
+    pub fn build(walls: SoundWalls<'_>, key: AirChunkKey) -> Self {
         let min = chunk_min(key);
+        // A whole town's doors are not asked of every line.
+        let solids: Vec<TurnedBox> = (walls.solids.iter().copied())
+            .filter(|solid| reaches(&solid.bounds(), key))
+            .collect();
         // Cells some scanline through their centre finds in solid.
         let mut solid_cells = vec![0_u64; WORDS].into_boxed_slice();
         let mut links = [(); 3].map(|_| vec![0_u64; WORDS].into_boxed_slice());
@@ -276,7 +281,9 @@ impl AirChunk {
                     from[first] = min[first] + (u as f64 + 0.5) * AIR_CELL_METRES;
                     from[second] = min[second] + (v as f64 + 0.5) * AIR_CELL_METRES;
                     spans.clear();
-                    scene.solid_spans(from, direction, length, &mut spans);
+                    walls
+                        .scene
+                        .solid_spans(&solids, from, direction, length, &mut spans);
                     any_solid |= !spans.is_empty();
                     let (solid, blocked) = scanline(&spans);
                     for cell in 0..N {
@@ -958,16 +965,16 @@ pub struct AirGraph {
 }
 
 impl AirGraph {
-    /// Builds every chunk within `radius` of each of `points` from `scene`,
+    /// Builds every chunk within `radius` of each of `points` from `walls`,
     /// here and now.
-    pub fn around(scene: &VoxelCollisionScene, points: &[[f64; 3]], radius: f64) -> Self {
+    pub fn around(walls: SoundWalls<'_>, points: &[[f64; 3]], radius: f64) -> Self {
         let mut graph = Self::default();
         let keys: BTreeSet<AirChunkKey> = points
             .iter()
             .flat_map(|point| chunks_within(*point, radius))
             .collect();
         for key in keys {
-            graph = graph.with_chunk(key, Arc::new(AirChunk::build(scene, key)));
+            graph = graph.with_chunk(key, Arc::new(AirChunk::build(walls, key)));
         }
         graph
     }
@@ -1128,11 +1135,11 @@ impl AirGraph {
     }
 
     /// The shortest paths through air from `from` to each of `targets`, out
-    /// to `max_metres`. Rays into `scene` place the two ends in their
+    /// to `max_metres`. Rays into `walls` place the two ends in their
     /// cells; between them the route runs over the graph.
     pub fn route(
         &self,
-        scene: &VoxelCollisionScene,
+        walls: SoundWalls<'_>,
         from: [f64; 3],
         targets: &[[f64; 3]],
         max_metres: f64,
@@ -1143,7 +1150,7 @@ impl AirGraph {
             cells_marched: 0,
             incomplete: false,
         };
-        let start = match self.anchor(scene, from) {
+        let start = match self.anchor(walls, from) {
             Ok(anchor) => self.end(anchor),
             Err(failure) => {
                 result.routes = vec![Err(failure); targets.len()];
@@ -1153,7 +1160,7 @@ impl AirGraph {
         };
         let mut ends: Vec<Result<End, AirRouteFailure>> = targets
             .iter()
-            .map(|target| self.anchor(scene, *target).map(|anchor| self.end(anchor)))
+            .map(|target| self.anchor(walls, *target).map(|anchor| self.end(anchor)))
             .collect();
         let mut start = start;
         // A target in the start's own pocket may be reached within it.
@@ -1312,11 +1319,7 @@ impl AirGraph {
 
     /// Places `point` in the open cell beside it nearest it with a clear
     /// line to its centre.
-    fn anchor(
-        &self,
-        scene: &VoxelCollisionScene,
-        point: [f64; 3],
-    ) -> Result<Anchor, AirRouteFailure> {
+    fn anchor(&self, walls: SoundWalls<'_>, point: [f64; 3]) -> Result<Anchor, AirRouteFailure> {
         let (home, _) = locate(point);
         if !self.chunks.contains_key(&home) {
             return Err(AirRouteFailure::NotBuilt);
@@ -1346,7 +1349,7 @@ impl AirGraph {
         candidates
             .into_iter()
             .take(ANCHOR_TRIES)
-            .find(|candidate| scene.segment_clear(point, candidate.3))
+            .find(|candidate| walls.segment_clear(point, candidate.3))
             .map(|(metres, chunk, cell, _)| Anchor {
                 point,
                 chunk,
@@ -1578,6 +1581,7 @@ struct Seen {
     noncollidable: BTreeSet<u16>,
     origin: WorldOrigin,
     grid: core_space::VoxelGridSpec,
+    solids: SoundSolids,
 }
 
 /// What changed in a scene since a watch last saw it.
@@ -1585,7 +1589,7 @@ struct Seen {
 pub enum AirSceneChange {
     /// Nothing that moves air.
     None,
-    /// Collision within these boxes.
+    /// What changed lies within these boxes.
     Regions(Vec<([f64; 3], [f64; 3])>),
     /// Anything may have; `moved` when the scene's frame moved, so built
     /// chunks no longer stand where they were.
@@ -1599,20 +1603,15 @@ impl AirSceneChange {
         match self {
             Self::None => false,
             Self::Everything { .. } => true,
-            Self::Regions(regions) => {
-                let min = chunk_min(key).map(|value| value - AIR_CELL_METRES);
-                let max = chunk_min(key).map(|value| value + AIR_CHUNK_METRES + AIR_CELL_METRES);
-                regions.iter().any(|(low, high)| {
-                    (0..3).all(|axis| low[axis] <= max[axis] && high[axis] >= min[axis])
-                })
-            }
+            Self::Regions(regions) => regions.iter().any(|region| reaches(region, key)),
         }
     }
 }
 
 impl AirSceneWatch {
-    /// What changed since the last scene seen, which `scene` now replaces.
-    pub fn observe(&mut self, scene: &VoxelCollisionScene) -> AirSceneChange {
+    /// What changed since the walls last seen, which `walls` now replace.
+    pub fn observe(&mut self, walls: SoundWalls<'_>) -> AirSceneChange {
+        let scene = walls.scene;
         let grid = scene.voxel_world().grid();
         let origin = scene.world_origin();
         let static_revision = scene.static_mesh_collision_revision();
@@ -1622,6 +1621,7 @@ impl AirSceneWatch {
                 static_revision,
                 footprints: scene.static_mesh_projection().footprints(),
                 noncollidable: scene.noncollidable_materials().clone(),
+                solids: walls.solids.clone(),
                 origin,
                 grid,
             });
@@ -1633,6 +1633,7 @@ impl AirSceneWatch {
                 static_revision,
                 footprints: scene.static_mesh_projection().footprints(),
                 noncollidable: scene.noncollidable_materials().clone(),
+                solids: walls.solids.clone(),
                 origin,
                 grid,
             };
@@ -1675,6 +1676,10 @@ impl AirSceneWatch {
             }
             seen.footprints = now;
         }
+        if seen.solids.revision() != walls.solids.revision() {
+            regions.extend(walls.solids.differs(&seen.solids));
+            seen.solids = walls.solids.clone();
+        }
         if everything {
             AirSceneChange::Everything { moved: false }
         } else if regions.is_empty() {
@@ -1716,6 +1721,14 @@ pub fn chunk_distance(key: AirChunkKey, point: [f64; 3]) -> f64 {
         squared += outside * outside;
     }
     squared.sqrt()
+}
+
+/// Whether a box reaches into the chunk at `key`, or into the segments to the
+/// cells just beyond it.
+fn reaches((low, high): &([f64; 3], [f64; 3]), key: AirChunkKey) -> bool {
+    let min = chunk_min(key).map(|value| value - AIR_CELL_METRES);
+    let max = chunk_min(key).map(|value| value + AIR_CHUNK_METRES + AIR_CELL_METRES);
+    (0..3).all(|axis| low[axis] <= max[axis] && high[axis] >= min[axis])
 }
 
 fn chunk_min(key: AirChunkKey) -> [f64; 3] {

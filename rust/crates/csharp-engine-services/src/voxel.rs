@@ -1615,7 +1615,7 @@ unsafe extern "C" fn sample_direct_lighting(
         |bridge: &mut RuntimeSpatialBridge| {
             let request = &*request;
             let offset = [request.offset.x, request.offset.y, request.offset.z];
-            let mut normal = [request.normal.x, request.normal.y, request.normal.z].map(f64::from);
+            let normal = [request.normal.x, request.normal.y, request.normal.z].map(f64::from);
             if !offset.iter().all(|v| v.is_finite())
                 || !normal.iter().all(|v| v.is_finite())
                 || !request.directional_distance.is_finite()
@@ -1626,26 +1626,13 @@ unsafe extern "C" fn sample_direct_lighting(
                 "sample coordinates and directional horizon must be finite and horizon positive",
             ));
             }
-            let length = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
-            if length > 0.0 {
-                normal = normal.map(|v| v / length);
-            }
+            let normal = crate::spatial::unit_normal(normal);
             let input = borrowed_slice(
                 request.lights,
                 request.lights_len,
                 "voxel light descriptors",
             )?;
-            let mut perceived = None;
-            let lights = input
-                .iter()
-                .copied()
-                .map(|light| {
-                    crate::appearance::native_light_descriptor(light).map(|(light, seen)| {
-                        perceived = perceived.take().or(seen);
-                        light
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
+            let (lights, perceived) = crate::spatial::lights(input)?;
             let session = bridge.session_mut(request.session)?;
             let scene = &session.scene;
             let address = address(request.address);
@@ -1663,7 +1650,7 @@ unsafe extern "C" fn sample_direct_lighting(
             let [r, g, b] = sample.irradiance;
             let value = NativeVoxelLightSample {
                 irradiance: NativeVec3 { x: r, y: g, z: b },
-                luminance: 0.2126 * r + 0.7152 * g + 0.0722 * b,
+                luminance: crate::spatial::luminance(sample.irradiance),
                 contributing_lights: sample.contributing_lights,
                 occluded_lights: sample.occluded_lights,
                 source_revision: scene.source_revision().raw(),

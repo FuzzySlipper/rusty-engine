@@ -4,6 +4,7 @@ mod collision_residency;
 mod content_artifacts;
 mod content_residency;
 mod deferred_navigation;
+mod doors;
 mod heightfield_collider;
 mod navigation_boxes;
 mod navigation_grids;

@@ -3,14 +3,15 @@
 //! graph's ([`crate::AirGraph`]).
 //!
 //! These are geometric readings of the scene's collidable voxels and static
-//! meshes; the audio model that turns them into level, filtering and reverb
+//! meshes, and of the boxes a product made solid for sound; the audio model
+//! that turns them into level, filtering and reverb
 //! lives with the audio service. Entity boxes take no part.
 
 use core_space::{ChunkCoord, VoxelCoord, WorldPos, WorldVec};
 use svc_collision::Ray;
 use svc_volume::VoxelChunk;
 
-use crate::VoxelCollisionScene;
+use crate::{SoundSolids, TurnedBox, VoxelCollisionScene};
 
 /// How far an enclosure ray looks.
 pub const ENCLOSURE_METRES: f64 = 24.0;
@@ -26,50 +27,50 @@ pub struct Enclosure {
     pub mean_free_metres: f64,
 }
 
-impl VoxelCollisionScene {
-    /// Metres of collidable solid between `from` and `to`: collidable voxels
-    /// and static-mesh interiors, where they overlap counted once.
+/// What a sound meets: a scene's collision, and the boxes a product
+/// made solid for sound beside it.
+#[derive(Clone, Copy)]
+pub struct SoundWalls<'a> {
+    pub scene: &'a VoxelCollisionScene,
+    pub solids: &'a SoundSolids,
+}
+
+impl<'a> SoundWalls<'a> {
+    /// A scene with no boxes beside it.
+    pub fn of(scene: &'a VoxelCollisionScene) -> Self {
+        Self {
+            scene,
+            solids: SoundSolids::NONE,
+        }
+    }
+
+    /// Metres of solid between `from` and `to`: collidable voxels,
+    /// static-mesh interiors and boxes, where they overlap counted once.
     pub fn solid_metres(&self, from: [f64; 3], to: [f64; 3]) -> f64 {
         let Some((direction, length)) = unit(sub(to, from)) else {
             return 0.0;
         };
         let mut spans = Vec::new();
-        self.voxel_spans(from, direction, length, false, &mut spans);
-        self.mesh_spans(from, direction, length, &mut spans);
+        self.scene
+            .voxel_spans(from, direction, length, false, &mut spans);
+        self.scene.mesh_spans(from, direction, length, &mut spans);
+        let solids = self.solids.iter();
+        spans.extend(solids.filter_map(|solid| solid.span(from, direction, length)));
         union_length(&mut spans)
     }
 
-    /// The stretches of collidable solid along a unit `direction` from
-    /// `from` for `length` metres, as distances from `from`, nearest first
-    /// and overlaps joined, added to `spans`.
-    pub(crate) fn solid_spans(
-        &self,
-        from: [f64; 3],
-        direction: [f64; 3],
-        length: f64,
-        spans: &mut Vec<(f64, f64)>,
-    ) {
-        let mut raw = Vec::new();
-        self.voxel_spans(from, direction, length, false, &mut raw);
-        self.mesh_spans(from, direction, length, &mut raw);
-        raw.sort_by(|left, right| left.0.total_cmp(&right.0));
-        for (start, end) in raw {
-            match spans.last_mut() {
-                Some(open) if start <= open.1 => open.1 = open.1.max(end),
-                _ => spans.push((start, end)),
-            }
-        }
-    }
-
-    /// Whether the segment from `from` to `to` meets nothing collidable.
+    /// Whether the segment from `from` to `to` meets nothing solid.
     pub fn segment_clear(&self, from: [f64; 3], to: [f64; 3]) -> bool {
         let Some((direction, length)) = unit(sub(to, from)) else {
             return true;
         };
         let mut spans = Vec::new();
-        self.voxel_spans(from, direction, length, true, &mut spans);
+        self.scene
+            .voxel_spans(from, direction, length, true, &mut spans);
         spans.is_empty()
+            && (self.solids.iter()).all(|solid| solid.span(from, direction, length).is_none())
             && self
+                .scene
                 .static_mesh_projection()
                 .raycast(ray(from, direction), length)
                 .is_none()
@@ -91,10 +92,15 @@ impl VoxelCollisionScene {
         let mut hits = 0_u32;
         let mut free = 0.0;
         for direction in &directions {
-            match self.raycast_world(at, *direction, ENCLOSURE_METRES) {
-                Some(hit) => {
+            let scene = self.scene.raycast_world(at, *direction, ENCLOSURE_METRES);
+            let solids = (self.solids.iter())
+                .filter_map(|solid| solid.span(at, *direction, ENCLOSURE_METRES))
+                .map(|(enters, _)| enters);
+            let met = solids.chain(scene.as_ref().map(hit_distance));
+            match met.min_by(f64::total_cmp) {
+                Some(distance) => {
                     hits += 1;
-                    free += hit_distance(&hit);
+                    free += distance;
                 }
                 None => free += ENCLOSURE_METRES,
             }
@@ -103,6 +109,32 @@ impl VoxelCollisionScene {
         Enclosure {
             closed: f64::from(hits) / rays,
             mean_free_metres: free / rays,
+        }
+    }
+}
+
+impl VoxelCollisionScene {
+    /// The stretches of solid along a unit `direction` from `from` for
+    /// `length` metres, in the collision and in `solids`, as distances from
+    /// `from`, nearest first and overlaps joined, added to `spans`.
+    pub(crate) fn solid_spans(
+        &self,
+        solids: &[TurnedBox],
+        from: [f64; 3],
+        direction: [f64; 3],
+        length: f64,
+        spans: &mut Vec<(f64, f64)>,
+    ) {
+        let mut raw = Vec::new();
+        self.voxel_spans(from, direction, length, false, &mut raw);
+        self.mesh_spans(from, direction, length, &mut raw);
+        raw.extend((solids.iter()).filter_map(|solid| solid.span(from, direction, length)));
+        raw.sort_by(|left, right| left.0.total_cmp(&right.0));
+        for (start, end) in raw {
+            match spans.last_mut() {
+                Some(open) if start <= open.1 => open.1 = open.1.max(end),
+                _ => spans.push((start, end)),
+            }
         }
     }
 

@@ -931,6 +931,31 @@ product-readable light at addresses. It does not store or propagate a
 Minecraft-style sky/block-light lattice, or supply indirect light around corners.
 The visual path is the renderer's ordinary lights and shadows.
 
+### Many points at once, past shut doors
+
+`Spatial.SampleLight(SpatialLightRequest)` asks the same of many points in one call,
+in any spatial session, with voxels or without:
+
+```csharp
+SpatialLightPoint[] points = [new(guard.Position), new(floorSpot, Vector3.UnitY)];
+SpatialBox[] shut = [new(Door, low, high, turn)];
+ReadOnlyMemory<SpatialLightSample> lit =
+    engine.Spatial.SampleLight(new(session, points, lights, shut, DirectionalDistance: 60));
+```
+
+Points lie in the session's frame, as unparented lights do. One without a normal counts
+light from every side. The answer has one sample for each point, in their order, with
+what the voxel call gives there: irradiance, luminance, and how many lights reached it or
+were blocked. What counts as light and what blocks it is the same as well, except for
+`Blockers`: boxes for this call alone, each turned about the vertical through its middle,
+that shadowed lights do not shine through. Give it the leaves of shut doors that are not
+in the session's collision. Pass none where they are. A point or a `DirectionalDistance`
+that is not finite reads as dark, with a warning.
+
+500 points with 8 lights took 0.9 ms in two rooms of voxel rock on a 16-thread machine
+(release), 1.8 ms with 20 leaves within reach of every light, and 1.0 ms with 200 out of
+their reach: a light with a range asks only the boxes within it.
+
 ### Persistence and cost
 
 Persist the source light descriptors alongside the product's own voxel data in

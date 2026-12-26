@@ -1,5 +1,7 @@
 use super::*;
-use crate::{StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance};
+use crate::{
+    StaticMeshAssetId, StaticMeshColliderAsset, StaticMeshColliderInstance, VoxelCollisionScene,
+};
 use svc_collision::StaticMeshInstanceId;
 
 /// Rock filling 0..20 × 0..6 × 0..20 but where `open`.
@@ -95,9 +97,9 @@ fn a_route_follows_a_bending_passage_across_chunks() {
     let scene = bending_passage();
     let start = [3.0, 2.0, 3.0];
     let end = [15.0, 2.0, 17.5];
-    assert!(!scene.segment_clear(start, end));
-    let graph = AirGraph::around(&scene, &[start, end], 24.0);
-    let routes = graph.route(&scene, start, &[end], 60.0);
+    assert!(!SoundWalls::of(&scene).segment_clear(start, end));
+    let graph = AirGraph::around(SoundWalls::of(&scene), &[start, end], 24.0);
+    let routes = graph.route(SoundWalls::of(&scene), start, &[end], 60.0);
     let route = found(&routes, 0);
     // Round the inside corner at (14, 4) the path is about 25 m, against
     // 19 m straight through the rock.
@@ -109,7 +111,7 @@ fn a_route_follows_a_bending_passage_across_chunks() {
     assert!(arrives[2] < end[2] - 1.5, "{arrives:?}");
     assert!(!routes.incomplete);
     // Either way round it is as long.
-    let back = graph.route(&scene, end, &[start], 60.0);
+    let back = graph.route(SoundWalls::of(&scene), end, &[start], 60.0);
     assert!(
         (found(&back, 0).metres - route.metres).abs() < 1e-4,
         "{back:?}"
@@ -124,14 +126,18 @@ fn a_sealed_room_is_unreachable_and_an_unbuilt_one_is_not_known() {
                 || ((14..16).contains(&x) && (8..16).contains(&z)))
     });
     let (start, end) = ([3.0, 2.0, 3.0], [15.0, 2.0, 15.0]);
-    let graph = AirGraph::around(&scene, &[start, end], 24.0);
-    let routes = graph.route(&scene, start, &[end], 60.0);
+    let graph = AirGraph::around(SoundWalls::of(&scene), &[start, end], 24.0);
+    let routes = graph.route(SoundWalls::of(&scene), start, &[end], 60.0);
     assert_eq!(routes.routes[0], Err(AirRouteFailure::Unreachable));
-    let only_start =
-        AirGraph::default().with_chunk([0, 0, 0], Arc::new(AirChunk::build(&scene, [0, 0, 0])));
+    let only_start = AirGraph::default().with_chunk(
+        [0, 0, 0],
+        Arc::new(AirChunk::build(SoundWalls::of(&scene), [0, 0, 0])),
+    );
     let far = [15.0, 2.0, 40.0];
     assert_eq!(
-        only_start.route(&scene, start, &[far], 60.0).routes[0],
+        only_start
+            .route(SoundWalls::of(&scene), start, &[far], 60.0)
+            .routes[0],
         Err(AirRouteFailure::NotBuilt)
     );
 }
@@ -139,7 +145,7 @@ fn a_sealed_room_is_unreachable_and_an_unbuilt_one_is_not_known() {
 #[test]
 fn a_pocket_holds_its_air_and_opens_into_the_next_chunk() {
     let scene = bending_passage();
-    let graph = AirGraph::around(&scene, &[[8.0, 2.0, 8.0]], 20.0);
+    let graph = AirGraph::around(SoundWalls::of(&scene), &[[8.0, 2.0, 8.0]], 20.0);
     let id = graph.pocket_at([3.0, 2.0, 3.0]).expect("in the passage");
     assert_eq!(id.chunk, [0, 0, 0]);
     let pocket = graph.pocket(id).unwrap();
@@ -154,7 +160,7 @@ fn a_pocket_holds_its_air_and_opens_into_the_next_chunk() {
     assert_eq!(openings[0].leads_to[0].chunk, [0, 0, 1]);
     assert!(graph.pocket_at([0.5, 0.5, 0.5]).is_none(), "rock");
     // A chunk with nothing in it is one pocket of open air.
-    let open = AirGraph::around(&scene, &[[100.0, 100.0, 100.0]], 1.0);
+    let open = AirGraph::around(SoundWalls::of(&scene), &[[100.0, 100.0, 100.0]], 1.0);
     let sky = open.pocket_at([100.0, 100.0, 100.0]).unwrap();
     assert!(open.chunk(sky.chunk).unwrap().is_open());
     assert!((open.pocket(sky).unwrap().volume_m3 - 4096.0).abs() < 1e-9);
@@ -170,20 +176,22 @@ fn a_thin_door_closes_a_doorway_and_opening_it_rebuilds_only_its_chunks() {
     let (source, target) = ([5.0, 2.0, 3.0], [15.0, 2.0, 3.0]);
     let mut watch = AirSceneWatch::default();
     assert_eq!(
-        watch.observe(&scene),
+        watch.observe(SoundWalls::of(&scene)),
         AirSceneChange::Everything { moved: true }
     );
-    let mut graph = AirGraph::around(&scene, &[source, target], 24.0);
+    let mut graph = AirGraph::around(SoundWalls::of(&scene), &[source, target], 24.0);
     let built = graph.chunk_count();
     assert_eq!(
-        graph.route(&scene, source, &[target], 60.0).routes[0],
+        graph
+            .route(SoundWalls::of(&scene), source, &[target], 60.0)
+            .routes[0],
         Err(AirRouteFailure::Unreachable),
         "a door thinner than a cell parts the rooms"
     );
 
     // The door goes.
     place(&mut scene, Vec::new());
-    let change = watch.observe(&scene);
+    let change = watch.observe(SoundWalls::of(&scene));
     assert!(matches!(change, AirSceneChange::Regions(_)), "{change:?}");
     let touched: Vec<AirChunkKey> = graph
         .chunk_keys()
@@ -194,13 +202,62 @@ fn a_thin_door_closes_a_doorway_and_opening_it_rebuilds_only_its_chunks() {
         "{touched:?} of {built}"
     );
     for key in touched {
-        graph = graph.with_chunk(key, Arc::new(AirChunk::build(&scene, key)));
+        graph = graph.with_chunk(key, Arc::new(AirChunk::build(SoundWalls::of(&scene), key)));
     }
-    let routes = graph.route(&scene, source, &[target], 60.0);
+    let routes = graph.route(SoundWalls::of(&scene), source, &[target], 60.0);
     let route = found(&routes, 0);
     // Out to the doorway at (10, 16) and back: about 27 m.
     assert!((26.0..31.0).contains(&route.metres), "{route:?}");
     assert!(route.near_start()[2] > source[2] + 1.5, "{route:?}");
+}
+
+#[test]
+fn a_door_beside_the_scene_closes_what_one_in_it_would() {
+    let leaf = TurnedBox::new([9.95, 1.0, 15.0], [10.05, 4.0, 17.0], 0.0);
+    let shut = SoundSolids::NONE.changed([(4, leaf)], &[]).unwrap();
+    let beside = two_rooms(true, true);
+    let mut within = two_rooms(true, true);
+    place(
+        &mut within,
+        vec![box_mesh(1, &[[[9.95, 1.0, 15.0], [10.05, 4.0, 17.0]]])],
+    );
+    let walls = |solids| SoundWalls {
+        scene: &beside,
+        solids,
+    };
+    let (source, target) = ([5.0, 2.0, 3.0], [15.0, 2.0, 3.0]);
+    let closed = AirGraph::around(walls(&shut), &[source, target], 24.0);
+    let meshed = AirGraph::around(SoundWalls::of(&within), &[source, target], 24.0);
+    for key in closed.chunk_keys() {
+        for cell in 0..AIR_CHUNK_CELLS.pow(3) {
+            let at = [0, 1, 2].map(|axis| {
+                let along = cell / AIR_CHUNK_CELLS.pow(axis) % AIR_CHUNK_CELLS;
+                chunk_min(key)[axis as usize] + (along as f64 + 0.5) * AIR_CELL_METRES
+            });
+            assert_eq!(closed.pocket_at(at), meshed.pocket_at(at), "{at:?}");
+        }
+    }
+    let route = |graph: &AirGraph, solids| {
+        let routes = graph.route(walls(solids), source, &[target], 60.0);
+        routes.routes[0].clone()
+    };
+    assert_eq!(route(&closed, &shut), Err(AirRouteFailure::Unreachable));
+
+    // Opened, only the chunks it stood in are built again.
+    let mut watch = AirSceneWatch::default();
+    watch.observe(walls(&shut));
+    assert_eq!(watch.observe(walls(&shut)), AirSceneChange::None);
+    let open = shut.changed([], &[4]).unwrap();
+    let change = watch.observe(walls(&open));
+    let touched: Vec<AirChunkKey> = (closed.chunk_keys())
+        .filter(|key| change.reaches(*key))
+        .collect();
+    assert!((1..=2).contains(&touched.len()), "{touched:?}");
+    let mut graph = closed;
+    for key in touched {
+        graph = graph.with_chunk(key, Arc::new(AirChunk::build(walls(&open), key)));
+    }
+    assert!((26.0..31.0).contains(&route(&graph, &open).unwrap().metres));
 }
 
 #[test]
@@ -219,8 +276,8 @@ fn a_crack_wider_than_a_cell_stays_open() {
         )],
     );
     let (source, target) = ([5.0, 2.0, 3.0], [15.0, 2.0, 3.0]);
-    let graph = AirGraph::around(&scene, &[source, target], 24.0);
-    let routes = graph.route(&scene, source, &[target], 60.0);
+    let graph = AirGraph::around(SoundWalls::of(&scene), &[source, target], 24.0);
+    let routes = graph.route(SoundWalls::of(&scene), source, &[target], 60.0);
     let route = found(&routes, 0);
     assert!((13.0..18.0).contains(&route.metres), "{route:?}");
 }
@@ -229,13 +286,13 @@ fn a_crack_wider_than_a_cell_stays_open() {
 fn a_watch_names_where_collision_changed() {
     let mut scene = two_rooms(true, true);
     let mut watch = AirSceneWatch::default();
-    watch.observe(&scene);
-    assert_eq!(watch.observe(&scene), AirSceneChange::None);
+    watch.observe(SoundWalls::of(&scene));
+    assert_eq!(watch.observe(SoundWalls::of(&scene)), AirSceneChange::None);
     place(
         &mut scene,
         vec![box_mesh(7, &[[[3.0, 1.0, 3.0], [4.0, 2.0, 4.0]]])],
     );
-    let change = watch.observe(&scene);
+    let change = watch.observe(SoundWalls::of(&scene));
     assert_eq!(
         change,
         AirSceneChange::Regions(vec![([3.0, 1.0, 3.0], [4.0, 2.0, 4.0])])
@@ -248,7 +305,7 @@ fn a_watch_names_where_collision_changed() {
 fn a_watch_names_the_chunks_a_voxel_edit_reaches() {
     let mut scene = two_rooms(true, true);
     let mut watch = AirSceneWatch::default();
-    watch.observe(&scene);
+    watch.observe(SoundWalls::of(&scene));
     crate::VoxelEditService::apply(
         &mut scene,
         &[crate::VoxelEdit::Set {
@@ -257,7 +314,7 @@ fn a_watch_names_the_chunks_a_voxel_edit_reaches() {
         }],
     )
     .unwrap();
-    let change = watch.observe(&scene);
+    let change = watch.observe(SoundWalls::of(&scene));
     assert!(matches!(change, AirSceneChange::Regions(_)), "{change:?}");
     assert!(change.reaches([0, 0, 0]));
     assert!(!change.reaches([2, 0, 0]) && !change.reaches([0, 0, 2]));

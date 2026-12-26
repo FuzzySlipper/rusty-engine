@@ -27,7 +27,9 @@ mod density_batch;
 mod entity_motion;
 mod relief;
 mod relief_work;
-pub use acoustics::{Enclosure, ENCLOSURE_METRES};
+pub use acoustics::{Enclosure, SoundWalls, ENCLOSURE_METRES};
+mod sound_solids;
+pub use sound_solids::{SoundSolids, TurnedBox};
 mod air_graph;
 pub use air_graph::{
     chunk_distance as air_chunk_distance, chunks_within as air_chunks_within, AirChunk,
