@@ -208,6 +208,8 @@ broken has the cubes left of each piece, as runs. It comes back lying as it lay,
 glue, its doors and the lamps that still burned. What was on the move goes on at the speed
 and spin it had, and what hung by a part of its hooks hangs by those.
 
+Save after `VoxelUpkeep.Follow`, which breaks what the last step knocked.
+
 ## What it costs
 
 A thing that sleeps costs a step nothing that can be measured: a thousand tables add
