@@ -123,6 +123,7 @@ cef::wrap_render_handler! {
             let frame = WgpuTextureImporter::copy_d3d11_callback_frame_to_owned(
                 frame,
                 &self.handler.callback_copier,
+                is_popup,
             );
             let slot = if is_popup {
                 &self.handler.popup_slot

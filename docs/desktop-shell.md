@@ -328,8 +328,8 @@ renderer it draws with).
   - On Linux the buffers are linear GBM buffers on the render node of the
     GPU the window uses, imported once each as DMA-BUFs.
   - On Windows Servo draws with ANGLE (GLES over D3D11) on the window's GPU,
-    matched by LUID, into D3D11 textures with NT handles; each finished frame
-    is imported again, which acquires it from the external queue.
+    matched by LUID, into D3D11 textures with NT handles, imported once each;
+    a finished frame is acquired from the external queue again.
   - On Windows Servo's script thread, constellation and WebRender threads
     run above normal priority, so the page keeps its frames while a
     product's worker threads fill every core. This is Servo's own thread
@@ -488,17 +488,21 @@ Installers, updaters and code signing are chosen when a product asks for one.
   crew-services (`environment: "windows-desktop"`), and its access, agent and
   build setup are in crew-services `docs/playtest-windows.md`.
   - **Vulkan first.** The device draws with Vulkan whenever Vulkan makes one
-    the window can use. Each UI repaint, a D3D11 texture (Chromium's, copied
-    on the GPU Vulkan draws with, matched by its LUID, or Servo's ANGLE
-    buffer), is imported with `VK_KHR_external_memory_win32` and taken from
-    the external queue family, on the render thread.
+    the window can use. A UI repaint is a D3D11 texture: a copy of
+    Chromium's, made on the GPU Vulkan draws with, matched by its LUID, or
+    Servo's ANGLE buffer. Either is one of a few that are written again and
+    again. Each is imported once, with `VK_KHR_external_memory_win32`, and
+    taken from the external queue family at each repaint, on the render
+    thread. After the first repaints at a size, none makes or frees shared
+    memory: on one RTX 5090 that held the GPU for up to 0.8 s.
   - **DX12 fallback.** The order is Vulkan on a GPU, then DX12 on a GPU,
     then a software adapter. Vulkan has no GPU device to give where it has no
     driver or loader (a VM, a remote session, a machine with no GPU), only a
     software adapter, or one without that extension. Then a GPU's DX12 draws,
     and where there is none, a software adapter: a stream output keeps
     Vulkan's (lavapipe), and a window, which refuses a software Vulkan, takes
-    WARP, Windows' software adapter. D3D12 opens the same D3D11 textures.
+    WARP, Windows' software adapter. D3D12 opens the same D3D11 textures, at
+    each repaint.
     Nothing selects the backend: it is the order they are tried in. Only
     when DX12 makes no device either does the host stop, its error naming
     both reasons. DX12 compiles the shaders with DXC: the desktop pack ships

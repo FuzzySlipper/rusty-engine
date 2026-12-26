@@ -244,6 +244,8 @@ pub(super) fn import_vulkan(
         },
         format: frame_format,
         generation: frame_generation,
+        lease: None,
+        copied_in: std::time::Duration::ZERO,
     })
 }
 

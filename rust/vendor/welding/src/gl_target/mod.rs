@@ -16,8 +16,8 @@
 //! - **Windows:** D3D11 textures with NT shared handles on ANGLE's device,
 //!   the adapter of the host's Vulkan device, bound as GLES textures. Each
 //!   export is a new handle in a [`NativeFrame::Dx12SharedTexture`]; the
-//!   host imports the front buffer again whenever it changes, which acquires
-//!   it from the external queue.
+//!   host takes the front buffer back whenever it changes
+//!   (`WgpuTextureImporter::acquire_again`), from the external queue.
 //!
 //! The renderer draws into the back buffer ([`GlSharedTarget::bind_back`]) and
 //! hands it to the GPU ([`GlSharedTarget::flush`]); once GL has finished it,

@@ -147,6 +147,21 @@ pub struct Dx12SharedTexture {
     size: PhysicalSize<u32>,
     format: wgpu::TextureFormat,
     generation: u64,
+    /// The copier's texture this frame is in, which later frames use again.
+    #[cfg(windows)]
+    pub(crate) shared: Option<SharedCopy>,
+}
+
+/// One of the callback copier's textures, holding a frame.
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+pub(crate) struct SharedCopy {
+    /// Names the texture for as long as the copier lives.
+    pub(crate) id: u64,
+    /// The copier writes the texture again once only it holds this.
+    pub(crate) lease: std::sync::Arc<()>,
+    /// How long the copy took in Chromium's callback.
+    pub(crate) copied_in: std::time::Duration,
 }
 
 /// Pixel format metadata that does not require a host to name welding's wgpu
@@ -195,6 +210,7 @@ impl Dx12SharedTexture {
             size,
             format,
             generation,
+            shared: None,
         })
     }
 
@@ -537,12 +553,18 @@ impl HostWgpuContext {
 
 // ── Import result ─────────────────────────────────────────────────────────────
 
+#[derive(Clone)]
 pub struct ImportedTexture {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub size: wgpu::Extent3d,
     pub format: wgpu::TextureFormat,
     pub generation: u64,
+    /// Where the producer writes the texture again: it does once nothing
+    /// holds this, so a host keeps it until the GPU has read the frame.
+    pub lease: Option<std::sync::Arc<()>>,
+    /// How long the producer's callback took to copy the frame here.
+    pub copied_in: std::time::Duration,
 }
 
 // ── Importer ─────────────────────────────────────────────────────────────────
@@ -624,6 +646,25 @@ impl WgpuTextureImporter {
             NativeFrame::DmaBufImage(f) => Self::import_vulkan(f, ctx),
             #[cfg(feature = "cpu-paint-fallback")]
             NativeFrame::CpuBitmap(f) => Self::upload_cpu(f, ctx),
+        }
+    }
+
+    /// Take back a texture imported before, which its producer has since
+    /// written again and finished, with no new memory. On Windows that is an
+    /// acquire from the external queue; `false` on a D3D12 device, where the
+    /// host imports the frame anew.
+    pub fn acquire_again(
+        texture: &ImportedTexture,
+        ctx: &HostWgpuContext,
+    ) -> Result<bool, ImportError> {
+        #[cfg(windows)]
+        {
+            return Self::acquire_again_d3d11(texture, ctx);
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (texture, ctx);
+            Ok(true)
         }
     }
 
@@ -715,6 +756,8 @@ impl WgpuTextureImporter {
             size,
             format: frame.format,
             generation: frame.generation,
+            lease: None,
+            copied_in: std::time::Duration::ZERO,
         })
     }
 }

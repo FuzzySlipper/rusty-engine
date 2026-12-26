@@ -59,6 +59,19 @@ the copy before the import, so it waits for the event query's data to read
 TRUE. The windows crate's `GetData` returns `Ok` for S_FALSE (not ready) as
 well; 0.15.0 returned on the first poll (`d3d11_event_reached`).
 
+Engine #12866: on an RTX 5090 each repaint held the GPU for up to 0.8 s,
+with Chromium in the copy as well as in the import. 0.15.0 makes a shared
+texture for every copy, opens CEF's again and imports each copy.
+
+- `src/native_frame/d3d11.rs`: the copier keeps CEF's pooled textures open
+  (known by `CompareObjectHandles`, as each paint brings a new handle) and
+  copies into textures of its own that it writes again once a frame's
+  `lease` is dropped. `import_known` imports each once.
+- `src/native_frame/mod.rs`: `WgpuTextureImporter::acquire_again` takes a
+  texture written again from the external queue, without a new import;
+  `ImportedTexture` carries the `lease` and how long the copy took.
+- `src/windows_cef/`: the producer keeps the page's and the popup's imports.
+
 Engine #9947 builds the desktop window's device with DLSS's Vulkan device
 extensions beside the DMA-BUF ones. 0.15.0's `build_dmabuf_capable_device`
 fixes its device-creation callback.

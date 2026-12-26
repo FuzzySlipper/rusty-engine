@@ -117,6 +117,9 @@ pub struct WindowsCefProducer {
     close_requested: Arc<AtomicBool>,
     #[cfg(feature = "cef-runtime")]
     visible: Arc<AtomicBool>,
+    /// The host's imports of the copier's textures: the page's, the popup's.
+    #[cfg(feature = "cef-runtime")]
+    imported: [Vec<(u64, ImportedTexture)>; 2],
     frame_slot: FrameSlot,
     #[cfg(feature = "cef-runtime")]
     popup_slot: FrameSlot,
@@ -297,6 +300,7 @@ impl WindowsCefProducer {
                 closed,
                 close_requested,
                 visible,
+                imported: Default::default(),
                 frame_slot,
                 popup_slot,
                 popup,
@@ -474,13 +478,18 @@ impl CefSurfaceProducer for WindowsCefProducer {
         &mut self,
         ctx: &HostWgpuContext,
     ) -> Result<Option<ImportedTexture>, WeldError> {
-        self.frame_slot
-            .lock()
-            .unwrap()
-            .take()
-            .map(|frame| WgpuTextureImporter::import(NativeFrame::Dx12SharedTexture(frame?), ctx))
-            .transpose()
-            .map_err(Into::into)
+        let frame = self.frame_slot.lock().unwrap().take();
+        #[cfg(feature = "cef-runtime")]
+        {
+            return frame
+                .map(|frame| WgpuTextureImporter::import_known(frame?, &mut self.imported[0], ctx))
+                .transpose()
+                .map_err(Into::into);
+        }
+        #[cfg(not(feature = "cef-runtime"))]
+        {
+            Ok(None)
+        }
     }
 
     fn acquire_popup(
@@ -497,8 +506,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
             let Some(frame) = self.popup_slot.lock().unwrap().take() else {
                 return Ok(None);
             };
-            let texture =
-                WgpuTextureImporter::import(NativeFrame::Dx12SharedTexture(frame?), ctx)?;
+            let texture = WgpuTextureImporter::import_known(frame?, &mut self.imported[1], ctx)?;
             return Ok(Some(crate::surface::PopupSurface { texture, rect }));
         }
         #[cfg(not(feature = "cef-runtime"))]

@@ -94,6 +94,8 @@ pub(super) fn import_metal(
         },
         format: frame.format,
         generation: frame.generation,
+        lease: None,
+        copied_in: std::time::Duration::ZERO,
     })
 }
 

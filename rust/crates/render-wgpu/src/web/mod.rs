@@ -320,6 +320,9 @@ enum Producer {
 #[cfg(feature = "servo-overlay")]
 const PAGE_WAIT: Duration = Duration::from_millis(2);
 
+/// A repaint this slow is worth a line in the log.
+const SLOW_REPAINT: Duration = Duration::from_millis(100);
+
 /// One page drawn into a texture of the window's size.
 pub struct WebOverlay {
     producer: Producer,
@@ -348,6 +351,7 @@ pub struct WebOverlay {
     pipelines: Vec<((wgpu::TextureFormat, bool), wgpu::RenderPipeline)>,
     stats: WebOverlayStats,
     last_error: Option<String>,
+    slow: Option<String>,
 }
 
 impl WebOverlay {
@@ -447,6 +451,7 @@ impl WebOverlay {
             pipelines: Vec::new(),
             stats: WebOverlayStats::default(),
             last_error: None,
+            slow: None,
         })
     }
 
@@ -721,7 +726,14 @@ impl WebOverlay {
                 self.stats.imports += 1;
                 self.stats.last_import_ms = started.elapsed().as_secs_f64() * 1e3;
                 self.last_error = None;
-                self.pages = vec![self.layer(frame, [0, 0], false)];
+                self.note_slow(&[
+                    ("Chromium's copy", frame.copied_in),
+                    ("import", started.elapsed()),
+                ]);
+                let page = self.layer(frame, [0, 0], false);
+                for old in std::mem::replace(&mut self.pages, vec![page]) {
+                    self.give_back(old);
+                }
                 self.drawn_by = vec![None];
                 self.shown = Some(0);
             }
@@ -732,7 +744,12 @@ impl WebOverlay {
             }
         }
         match popup {
-            Ok(Some(popup)) => self.popup = Some(self.place_popup(popup.texture, popup.rect)),
+            Ok(Some(popup)) => {
+                let popup = self.place_popup(popup.texture, popup.rect);
+                if let Some(old) = self.popup.replace(popup) {
+                    self.give_back(old.layer);
+                }
+            }
             Ok(None) => {}
             Err(error) => {
                 self.stats.import_errors += 1;
@@ -743,7 +760,11 @@ impl WebOverlay {
         // A moved popup, or a resized view, keeps the last paint at the new
         // place until the next one arrives.
         match requested {
-            None => self.popup = None,
+            None => {
+                if let Some(old) = self.popup.take() {
+                    self.give_back(old.layer);
+                }
+            }
             Some(requested) => {
                 if let Some(popup) = self.popup.take() {
                     let placed =
@@ -775,6 +796,8 @@ impl WebOverlay {
         let started = Instant::now();
         let target = page.target();
         let mut turned = target.finished(Duration::ZERO);
+        let mut painted = started;
+        let mut waited = started;
         if page.frame_ready() && !target.drawing() {
             // New buffers, after a resize, were never drawn.
             let drawn = (target.generation() == self.imported_generation)
@@ -791,7 +814,9 @@ impl WebOverlay {
             });
             if free {
                 page.paint();
+                painted = Instant::now();
                 turned |= target.finished(PAGE_WAIT);
+                waited = Instant::now();
             }
         }
         // After a resize the old page stays until the new buffers hold one.
@@ -820,26 +845,31 @@ impl WebOverlay {
             self.pages = pages;
             self.drawn_by = vec![None; welding::GL_TARGET_BUFFERS];
             self.last_error = None;
-        } else if cfg!(windows) && turned {
-            // A D3D11 texture import acquires it from the external queue, so
-            // each finished frame is imported again (about 0.15 ms).
-            if let Some(front) = target.front() {
-                let imported = target
-                    .export(front)
+        } else if let (true, Some(front)) = (turned, target.front()) {
+            // The front buffer was written again: take it back.
+            let host = &self.host;
+            let taken =
+                welding::WgpuTextureImporter::acquire_again(&self.pages[front].texture, host)
                     .map_err(|e| e.to_string())
-                    .and_then(|frame| {
-                        welding::WgpuTextureImporter::import(frame, &self.host)
+                    .and_then(|again| {
+                        if again {
+                            return Ok(None);
+                        }
+                        let frame = target.export(front).map_err(|e| e.to_string())?;
+                        welding::WgpuTextureImporter::import(frame, host)
+                            .map(Some)
                             .map_err(|e| e.to_string())
                     });
-                match imported {
-                    Ok(texture) => self.pages[front] = self.layer(texture, [0, 0], true),
-                    Err(error) => {
-                        self.stats.import_errors += 1;
-                        self.last_error = Some(error);
-                    }
+            match taken {
+                Ok(None) => {}
+                Ok(Some(texture)) => self.pages[front] = self.layer(texture, [0, 0], true),
+                Err(error) => {
+                    self.stats.import_errors += 1;
+                    self.last_error = Some(error);
                 }
             }
         }
+        let took_back = waited.elapsed();
         self.repaint_cost += started.elapsed();
         if turned {
             self.stats.imports += 1;
@@ -847,6 +877,38 @@ impl WebOverlay {
             self.repaint_cost = Duration::ZERO;
         }
         self.shown = target.front().or(self.shown);
+        self.note_slow(&[
+            ("painting", painted - started),
+            ("waiting for GL", waited - painted),
+            ("taking it back", took_back),
+        ]);
+    }
+
+    /// The producer writes `layer`'s texture again once the GPU has done the
+    /// frames that draw it.
+    #[cfg(feature = "web-overlay")]
+    fn give_back(&self, layer: Layer) {
+        if let Some(lease) = layer.texture.lease {
+            self.queue.on_submitted_work_done(move || drop(lease));
+        }
+    }
+
+    /// Keep the steps of a repaint that held the window's thread up.
+    fn note_slow(&mut self, steps: &[(&str, Duration)]) {
+        let total: Duration = steps.iter().map(|(_, took)| *took).sum();
+        if total >= SLOW_REPAINT {
+            let steps: Vec<String> = steps
+                .iter()
+                .map(|(step, took)| format!("{step} {} ms", took.as_millis()))
+                .collect();
+            self.slow = Some(format!("{} ms: {}", total.as_millis(), steps.join(", ")));
+        }
+    }
+
+    /// The last repaint that took a tenth of a second or more, by its steps,
+    /// told once.
+    pub fn take_slow_repaint(&mut self) -> Option<String> {
+        self.slow.take()
     }
 
     #[cfg_attr(not(feature = "web-overlay"), allow(dead_code))]
@@ -1156,8 +1218,14 @@ mod tests {
         const WIDTH: u32 = 128;
         const HEIGHT: u32 = 64;
         // A red block at the top-left; the rest of the page is transparent.
+        // The block turns red at its last repaint, after each buffer was
+        // drawn into, taken and drawn into again.
+        const REPAINTS: u64 = 12;
         const PAGE: &str = "data:text/html,<body style='margin:0'>\
-            <div style='width:64px;height:32px;background:rgb(255,0,0)'></div>";
+            <div id='block' style='width:64px;height:32px;background:rgb(0,0,9)'></div>\
+            <script>let left = 12; const timer = setInterval(() => { left -= 1;\
+            block.style.background = left ? `rgb(0,0,${left * 20})` : 'rgb(255,0,0)';\
+            if (!left) clearInterval(timer); }, 60);</script>";
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let runtime = WebRuntime::initialize(
             WebRuntimeConfig {
@@ -1199,6 +1267,7 @@ mod tests {
             });
             if matches {
                 assert_eq!(overlay.stats().import_errors, 0);
+                assert!(overlay.stats().imports > REPAINTS / 2);
                 if replaced {
                     return;
                 }

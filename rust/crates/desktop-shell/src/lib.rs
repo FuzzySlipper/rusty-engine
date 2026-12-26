@@ -666,7 +666,7 @@ impl Shell {
             present: presented - presenting,
         });
         #[cfg(feature = "ui-overlay")]
-        if let Some(ui) = &open.ui {
+        if let Some(ui) = &mut open.ui {
             let stats = ui.stats();
             if (stats.imports, stats.import_errors)
                 != (self.report.ui_imports, self.report.ui_import_errors)
@@ -687,6 +687,9 @@ impl Shell {
                 );
             }
             self.report.last_ui_error = error;
+            if let Some(steps) = ui.page().take_slow_repaint() {
+                eprintln!("desktop-shell: a repaint of the UI page took {steps}");
+            }
         }
     }
 

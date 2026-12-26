@@ -15,11 +15,51 @@ use super::*;
 
 /// Copies callback-scoped CEF D3D11 textures into weld-owned shared textures
 /// on the GPU the host's device draws with.
+///
+/// It copies into textures it keeps, and keeps CEF's pooled textures open:
+/// making, opening and freeing window-sized shared memory at each repaint
+/// held up the whole GPU for most of a second on some systems.
 pub struct D3d11CallbackFrameCopier {
     device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
     device1: windows::Win32::Graphics::Direct3D11::ID3D11Device1,
     context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    /// The page's textures, and the popup's.
+    kept: [std::sync::Mutex<Kept>; 2],
+    next_id: std::sync::atomic::AtomicU64,
 }
+
+/// The textures one of CEF's elements is copied from and into.
+#[derive(Default)]
+struct Kept {
+    /// CEF's textures, open on the copier's device, with a handle to know
+    /// each by.
+    sources: Vec<(
+        std::os::windows::io::OwnedHandle,
+        windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    )>,
+    targets: Vec<Target>,
+}
+
+/// A texture of the copier's, free while only it holds the lease.
+struct Target {
+    texture: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    /// Its NT handle, made once; each frame owns a duplicate.
+    handle: std::os::windows::io::OwnedHandle,
+    size: PhysicalSize<u32>,
+    format: wgpu::TextureFormat,
+    id: u64,
+    lease: std::sync::Arc<()>,
+}
+
+impl Target {
+    fn free(&self) -> bool {
+        std::sync::Arc::strong_count(&self.lease) == 1
+    }
+}
+
+/// More of CEF's textures than its pool holds of one size: the oldest are
+/// of a page since resized.
+const MOST_SOURCES: usize = 8;
 
 impl D3d11CallbackFrameCopier {
     pub fn new(ctx: &HostWgpuContext) -> Result<Self, ImportError> {
@@ -34,28 +74,103 @@ impl D3d11CallbackFrameCopier {
             device,
             device1,
             context,
+            kept: Default::default(),
+            next_id: Default::default(),
         })
     }
 
+    /// Copy `frame`, a paint of the popup or of the page, into a texture
+    /// nothing reads any more.
     fn copy_to_owned_shared_frame(
         &self,
         frame: Dx12SharedTexture,
-    ) -> Result<
-        (
-            Dx12SharedTexture,
+        popup: bool,
+    ) -> Result<Dx12SharedTexture, ImportError> {
+        let started = std::time::Instant::now();
+        let size = frame.size;
+        let format = frame.format;
+        let generation = frame.generation;
+        let mut kept = self.kept[usize::from(popup)].lock().unwrap();
+        let Kept { sources, targets } = &mut *kept;
+        let source = self.open_source(sources, frame.into_owned_handle()?)?;
+        let target = match targets
+            .iter()
+            .position(|target| target.size == size && target.format == format && target.free())
+        {
+            Some(index) => &targets[index],
+            None => {
+                // Those of another size are of a page since resized.
+                targets.retain(|target| {
+                    (target.size == size && target.format == format) || !target.free()
+                });
+                targets.push(self.make_target(&source, size, format)?);
+                &targets[targets.len() - 1]
+            }
+        };
+        unsafe {
+            self.context.CopyResource(&target.texture, &source);
+        }
+        self.flush_and_wait_for_gpu()?;
+        let handle = target
+            .handle
+            .try_clone()
+            .map_err(|err| ImportError::Hal(format!("DuplicateHandle failed: {err}")))?;
+        let mut copy = Dx12SharedTexture::from_owned_handle(handle, size, format, generation)?;
+        copy.shared = Some(SharedCopy {
+            id: target.id,
+            lease: target.lease.clone(),
+            copied_in: started.elapsed(),
+        });
+        Ok(copy)
+    }
+
+    /// CEF's texture behind `handle`, opened once. CEF hands a new handle to
+    /// one of its few pooled textures at each paint.
+    fn open_source(
+        &self,
+        sources: &mut Vec<(
+            std::os::windows::io::OwnedHandle,
             windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
-        ),
-        ImportError,
-    > {
-        use std::os::windows::io::{AsRawHandle, FromRawHandle};
+        )>,
+        handle: std::os::windows::io::OwnedHandle,
+    ) -> Result<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D, ImportError> {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::{CompareObjectHandles, HANDLE};
+
+        let raw = HANDLE(handle.as_raw_handle());
+        if let Some((_, open)) = sources.iter().find(|(known, _)| unsafe {
+            CompareObjectHandles(HANDLE(known.as_raw_handle()), raw).as_bool()
+        }) {
+            return Ok(open.clone());
+        }
+        let source = unsafe {
+            self.device1
+                .OpenSharedResource1::<windows::Win32::Graphics::Direct3D11::ID3D11Texture2D>(raw)
+        }
+        .map_err(|err| ImportError::D3d11OpenShared(err.to_string()))?;
+        if sources.len() == MOST_SOURCES {
+            sources.remove(0);
+        }
+        sources.push((handle, source.clone()));
+        Ok(source)
+    }
+
+    /// A shared texture like `source`.
+    fn make_target(
+        &self,
+        source: &windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+        size: PhysicalSize<u32>,
+        format: wgpu::TextureFormat,
+    ) -> Result<Target, ImportError> {
+        use std::os::windows::io::FromRawHandle;
         use windows::{
             Win32::{
-                Foundation::{GENERIC_ALL, HANDLE},
+                Foundation::GENERIC_ALL,
                 Graphics::{
                     Direct3D11::{
                         D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE,
                         D3D11_RESOURCE_MISC_SHARED, D3D11_RESOURCE_MISC_SHARED_NTHANDLE,
-                        D3D11_USAGE_DEFAULT, ID3D11Texture2D,
+                        D3D11_USAGE_DEFAULT,
                     },
                     Dxgi::IDXGIResource1,
                 },
@@ -63,50 +178,40 @@ impl D3d11CallbackFrameCopier {
             core::{Interface, PCWSTR},
         };
 
-        let size = frame.size;
-        let format = frame.format;
-        let generation = frame.generation;
-        let source_handle = frame.into_owned_handle()?;
-        let source = unsafe {
-            self.device1
-                .OpenSharedResource1::<ID3D11Texture2D>(HANDLE(source_handle.as_raw_handle()))
-        }
-        .map_err(|err| ImportError::D3d11OpenShared(err.to_string()))?;
         let mut desc = Default::default();
         unsafe { source.GetDesc(&mut desc) };
         desc.Usage = D3D11_USAGE_DEFAULT;
         desc.BindFlags = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
         desc.CPUAccessFlags = 0;
         // No keyed mutex: the copy has finished on the GPU
-        // (`flush_and_wait_for_gpu`) before the handle leaves this callback,
-        // and nothing writes the texture after it.
+        // (`flush_and_wait_for_gpu`) before the handle leaves the callback,
+        // and nothing writes the texture while the frame's lease is held.
         desc.MiscFlags =
             (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32;
 
-        let mut target = None;
-        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut target)) }
+        let mut texture = None;
+        unsafe { self.device.CreateTexture2D(&desc, None, Some(&mut texture)) }
             .map_err(|err| ImportError::Hal(format!("D3D11 CreateTexture2D failed: {err}")))?;
-        let target =
-            target.ok_or_else(|| ImportError::Hal("D3D11 CreateTexture2D returned null".into()))?;
-        unsafe {
-            self.context.CopyResource(&target, &source);
-        }
-        self.flush_and_wait_for_gpu()?;
-
-        let dxgi_resource = target
-            .cast::<IDXGIResource1>()
-            .map_err(|err| ImportError::Hal(format!("IDXGIResource1 cast failed: {err}")))?;
-        let target_handle = unsafe {
-            dxgi_resource
+        let texture =
+            texture.ok_or_else(|| ImportError::Hal("D3D11 CreateTexture2D returned null".into()))?;
+        let handle = unsafe {
+            texture
+                .cast::<IDXGIResource1>()
+                .map_err(|err| ImportError::Hal(format!("IDXGIResource1 cast failed: {err}")))?
                 .CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR::null())
                 .map_err(|err| ImportError::Hal(format!("DXGI CreateSharedHandle failed: {err}")))?
         };
-        let target_handle =
-            unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(target_handle.0) };
-        Ok((
-            Dx12SharedTexture::from_owned_handle(target_handle, size, format, generation)?,
-            target,
-        ))
+        Ok(Target {
+            texture,
+            // SAFETY: the handle is new and owned by nothing else.
+            handle: unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) },
+            size,
+            format,
+            id: self
+                .next_id
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            lease: Default::default(),
+        })
     }
 
     fn flush_and_wait_for_gpu(&self) -> Result<(), ImportError> {
@@ -166,9 +271,71 @@ impl WgpuTextureImporter {
     pub fn copy_d3d11_callback_frame_to_owned(
         frame: Dx12SharedTexture,
         copier: &D3d11CallbackFrameCopier,
+        popup: bool,
     ) -> Result<Dx12SharedTexture, ImportError> {
-        let (copied_frame, _d3d11_target) = copier.copy_to_owned_shared_frame(frame)?;
-        Ok(copied_frame)
+        copier.copy_to_owned_shared_frame(frame, popup)
+    }
+
+    pub(super) fn acquire_again_d3d11(
+        texture: &ImportedTexture,
+        ctx: &HostWgpuContext,
+    ) -> Result<bool, ImportError> {
+        if ctx.backend != InteropBackend::Vulkan {
+            return Ok(false);
+        }
+        let mismatch = || ImportError::BackendMismatch {
+            frame: NativeFrameKind::Dx12SharedTexture,
+            wgpu: ctx.backend,
+        };
+        let (image, queue_family, vk_device) = unsafe {
+            let image = texture
+                .texture
+                .as_hal::<wgpu::wgc::api::Vulkan>()
+                .ok_or_else(mismatch)?
+                .raw_handle();
+            let hal_device = ctx
+                .device
+                .as_hal::<wgpu::wgc::api::Vulkan>()
+                .ok_or_else(mismatch)?;
+            (
+                image,
+                hal_device.queue_family_index(),
+                hal_device.raw_device().clone(),
+            )
+        };
+        acquire_from_external_queue(ctx, &vk_device, queue_family, image)?;
+        let kept = texture.texture.clone();
+        ctx.queue.on_submitted_work_done(move || drop(kept));
+        Ok(true)
+    }
+
+    /// Import `frame`, or take back the texture an earlier one was in, from
+    /// `known`: the imports of one element of the page, by the copier's names.
+    pub(crate) fn import_known(
+        frame: Dx12SharedTexture,
+        known: &mut Vec<(u64, ImportedTexture)>,
+        ctx: &HostWgpuContext,
+    ) -> Result<ImportedTexture, ImportError> {
+        let Some(shared) = frame.shared.clone() else {
+            return Self::import(NativeFrame::Dx12SharedTexture(frame), ctx);
+        };
+        let generation = frame.generation();
+        let index = known.iter().position(|(id, _)| *id == shared.id);
+        let mut texture = match index {
+            Some(index) if Self::acquire_again(&known[index].1, ctx)? => known[index].1.clone(),
+            _ => {
+                let texture = Self::import(NativeFrame::Dx12SharedTexture(frame), ctx)?;
+                known.retain(|(id, old)| {
+                    *id != shared.id && old.size == texture.size && old.format == texture.format
+                });
+                known.push((shared.id, texture.clone()));
+                texture
+            }
+        };
+        texture.generation = generation;
+        texture.lease = Some(shared.lease);
+        texture.copied_in = shared.copied_in;
+        Ok(texture)
     }
 }
 
@@ -370,6 +537,8 @@ pub(super) fn import_d3d11(
         size,
         format,
         generation,
+        lease: None,
+        copied_in: std::time::Duration::ZERO,
     })
 }
 
@@ -508,5 +677,7 @@ fn import_d3d12(
         size,
         format,
         generation,
+        lease: None,
+        copied_in: std::time::Duration::ZERO,
     })
 }
