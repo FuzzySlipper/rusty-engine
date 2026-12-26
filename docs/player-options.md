@@ -152,7 +152,8 @@ html[data-rusty-contrast="stronger"] .bag { color: #fff; background: #000; borde
 - **Text size** is `--rusty-text-scale` on the root, 1 to 2, over the interface
   size. Set it once on a screen, have the text inside in `em`, and let a box that
   holds text grow or wrap. Both sizes stop where the window has no more room for
-  a screen of 40 by 24 rem, the interface before its text.
+  a screen of 40 by 24 rem, the interface before its text; what the player chose
+  is kept, and is back with the room.
 - **Stronger contrast** is `data-rusty-contrast="stronger"` on the root, and not
   there without it. The menu then has colours of its own in place of the game's.
 

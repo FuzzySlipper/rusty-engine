@@ -31,15 +31,31 @@ const LEAST_WIDTH_REM = 40;
 const LEAST_HEIGHT_REM = 24;
 const REM_PX = 16;
 
-/** The largest interface size in percent at which a screen still fits the window. */
-export function largestInterfaceSize(width: number, height: number): number {
-  return Math.floor(100 * Math.min(width / (LEAST_WIDTH_REM * REM_PX), height / (LEAST_HEIGHT_REM * REM_PX)));
+type RangeOption = Extract<PlayerOption, { kind: 'range' }>;
+
+/** The size in percent at which a screen of the interface just fits the window. */
+function room(): number {
+  return 100 * Math.min(window.innerWidth / (LEAST_WIDTH_REM * REM_PX), window.innerHeight / (LEAST_HEIGHT_REM * REM_PX));
 }
 
-/** The largest text size in percent at which a screen still fits the window, over the interface size `size`. */
-export function largestTextSize(width: number, height: number, size: number): number {
-  const room = largestInterfaceSize(width, height);
-  return Math.max(100, Math.floor(100 * room / Math.min(size, room)));
+/** `option` as far as the window has room for it: the last step that fits, and no value over that. */
+function within(option: RangeOption, most: number): RangeOption {
+  const steps = Math.floor((Math.min(option.max, most) - option.min) / option.step);
+  const max = option.min + Math.max(0, steps) * option.step;
+  return { ...option, max, value: Math.min(Number(option.value), max) };
+}
+
+/**
+ * The interface size and the text size as far as the window has room for
+ * them, the interface before its text; what the player chose stays kept.
+ * Every other option comes back as it is.
+ */
+export function fitted(option: PlayerOption, options: readonly PlayerOption[]): PlayerOption {
+  if (option.kind !== 'range') return option;
+  if (option.id === INTERFACE_SIZE) return within(option, room());
+  if (option.id !== TEXT_SIZE) return option;
+  const size = options.find(({ id }) => id === INTERFACE_SIZE);
+  return within(option, 100 * room() / (size ? Number(fitted(size, options).value) : 100));
 }
 
 /** What the text of the page is scaled by now, over the interface size. */
@@ -64,21 +80,22 @@ export function readPlayerOptions(
   const waiting = new Map<string, { change: OptionsChange; answer: Promise<Catalogue> }>();
 
   const value = (name: string): OptionValue | undefined => catalogue?.options.find((option) => option.id === name)?.value;
-  const fitText = (): void => {
-    const { style, dataset } = document.documentElement;
-    const [text, size] = [value(TEXT_SIZE), value(INTERFACE_SIZE)];
-    if (typeof text === 'number') {
-      const room = largestTextSize(window.innerWidth, window.innerHeight, typeof size === 'number' ? size : 100);
-      style.setProperty(TEXT_SCALE_PROPERTY, String(Math.min(text, room) / 100));
-    } else style.removeProperty(TEXT_SCALE_PROPERTY);
-    if (value(STRONGER_CONTRAST) === true) dataset['rustyContrast'] = 'stronger';
-    else delete dataset['rustyContrast'];
+  /** A size of the interface or its text, as far as there is room. */
+  const size = (name: string): number | null => {
+    const option = catalogue?.options.find(({ id }) => id === name);
+    return catalogue && option?.kind === 'range' ? Number(fitted(option, catalogue.options).value) : null;
   };
   const fit = (): void => {
-    fitText();
-    const size = value(INTERFACE_SIZE);
-    if (typeof size !== 'number' || !context.ui.active()) return;
-    const scale = Math.max(0.25, Math.min(size, largestInterfaceSize(window.innerWidth, window.innerHeight)) / 100);
+    const { style, dataset } = document.documentElement;
+    const text = size(TEXT_SIZE);
+    if (text !== null) style.setProperty(TEXT_SCALE_PROPERTY, String(text / 100));
+    else style.removeProperty(TEXT_SCALE_PROPERTY);
+    if (value(STRONGER_CONTRAST) === true) dataset['rustyContrast'] = 'stronger';
+    else delete dataset['rustyContrast'];
+    const chosen = size(INTERFACE_SIZE);
+    if (chosen === null || !context.ui.active()) return;
+    // Less than the least choice where not even that fits.
+    const scale = Math.max(0.25, Math.min(chosen, Math.floor(room())) / 100);
     if (context.ui.scale() !== scale) context.ui.setScale(scale);
   };
   /** With the choices that still wait their turn, which are newer than the answer to the one before. */

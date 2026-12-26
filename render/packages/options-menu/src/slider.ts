@@ -25,6 +25,8 @@ export class Slider {
   private range: SliderRange = { min: 0, max: 1, step: 1, unit: '' };
   private value = 0;
   private held = false;
+  /** Whether the hand has changed the value since it took hold. */
+  private moved = false;
   private field: HTMLInputElement | null = null;
   private steps = { count: 0, at: 0, direction: '' };
 
@@ -40,6 +42,7 @@ export class Slider {
       event.preventDefault();
       this.node.focus({ preventScroll: true });
       this.held = true;
+      this.moved = false;
       this.node.setPointerCapture(event.pointerId);
       this.follow(event);
     });
@@ -50,7 +53,7 @@ export class Slider {
       this.node.addEventListener(end, () => {
         if (!this.held) return;
         this.held = false;
-        this.choose(this.value, true);
+        if (this.moved) this.choose(this.value, true);
       });
     }
     this.node.addEventListener(DIRECTION_EVENT, (event) => {
@@ -100,6 +103,7 @@ export class Slider {
     const next = value >= max ? max : Math.min(max, Math.max(min, Number(stepped.toFixed(6))));
     if (next === this.value) return;
     this.draw(next);
+    this.moved = true;
     this.choose(next, done);
   }
 

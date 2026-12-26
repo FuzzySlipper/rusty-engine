@@ -453,11 +453,46 @@ test('the text has the size the player chose, in the menu and for the game, and 
   await fits(page, 1920, 1080);
   // The interface comes first, and the text has what room it leaves.
   await press(page, 'interfaceSize', 'End');
-  await page.waitForFunction(`scale() === 1.6 && document.documentElement.style.getPropertyValue('--rusty-text-scale') === '1.75'`);
-  assert.equal(await page.locator('[data-rusty-key="option-textSize"]').getAttribute('aria-valuemax'), '170');
+  await page.waitForFunction(`scale() === 1.6 && document.documentElement.style.getPropertyValue('--rusty-text-scale') === '1.7'`);
+  const text = page.locator('[data-rusty-key="option-textSize"]');
+  assert.deepEqual([await text.getAttribute('aria-valuenow'), await text.getAttribute('aria-valuemax')], ['170', '170']);
   await fits(page, 1920, 1080);
   await page.evaluate(`menu.open('controls')`);
   await fits(page, 1920, 1080);
+}, { width: 1920, height: 1080 }));
+
+test('a size without its room is kept, and is there again with the room', () => onPage(async (page) => {
+  await open(page, 'video');
+  const scaled = (to: string): Promise<unknown> => page.waitForFunction(`document.documentElement.style.getPropertyValue('--rusty-text-scale') === '${to}'`);
+  const text = page.locator('[data-rusty-key="option-textSize"]');
+  await press(page, 'textSize', 'End');
+  await scaled('2');
+  await press(page, 'interfaceSize', 'End');
+  await scaled('1.7');
+  // Neither a key nor a click at the end chooses the less that fits.
+  await sent(page);
+  await press(page, 'textSize', 'ArrowRight');
+  await press(page, 'textSize', 'End');
+  await text.scrollIntoViewIfNeeded();
+  const box = (await text.boundingBox())!;
+  await page.mouse.click(box.x + box.width - 1, box.y + box.height / 2);
+  assert.deepEqual(await sent(page), []);
+  await press(page, 'interfaceSize', 'Home');
+  await scaled('2');
+  assert.equal(await text.getAttribute('aria-valuenow'), '200');
+  // A window made smaller and larger again moves the slider's end with it.
+  await page.setViewportSize({ width: 800, height: 450 });
+  await scaled('1.6');
+  assert.deepEqual([await text.getAttribute('aria-valuenow'), await text.getAttribute('aria-valuemax')], ['160', '160']);
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await scaled('2');
+  assert.deepEqual([await text.getAttribute('aria-valuenow'), await text.getAttribute('aria-valuemax')], ['200', '200']);
+  assert.deepEqual(await sent(page), [{ choose: { id: 'interfaceSize', value: 70 } }]);
+  // Less is a choice again, from what is shown.
+  await page.setViewportSize({ width: 800, height: 450 });
+  await scaled('1.6');
+  await press(page, 'textSize', 'ArrowLeft');
+  await scaled('1.5');
 }, { width: 1920, height: 1080 }));
 
 test('stronger contrast has the menu in colours of its own and tells the page, until it is off again', () => onPage(async (page) => {

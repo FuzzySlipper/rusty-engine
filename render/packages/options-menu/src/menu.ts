@@ -7,7 +7,7 @@ import {
   type Catalogue, type ControlClash, type OptionsChange, type OptionsTransport, type PlayerAction, type PlayerOption, type ResetClash,
 } from './catalogue.js';
 import { button, element } from './dom.js';
-import { largestInterfaceSize, largestTextSize, readPlayerOptions, textScale, type PageOptions } from './page-options.js';
+import { fitted, readPlayerOptions, textScale, type PageOptions } from './page-options.js';
 import { about, buildRow, EMPTY_EVENT, type RowMenu, type RowView } from './rows.js';
 import { installStyle } from './style.js';
 
@@ -320,16 +320,6 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
     }));
   };
 
-  /** The interface and its text stop where the window has no more room. */
-  const fitted = (option: PlayerOption): PlayerOption => {
-    if (option.kind !== 'range' || (option.id !== 'interfaceSize' && option.id !== 'textSize')) return option;
-    const size = page.value('interfaceSize');
-    const room = option.id === 'interfaceSize'
-      ? largestInterfaceSize(window.innerWidth, window.innerHeight)
-      : largestTextSize(window.innerWidth, window.innerHeight, typeof size === 'number' ? size : 100);
-    const steps = Math.floor((Math.min(option.max, room) - option.min) / option.step);
-    return { ...option, max: option.min + Math.max(0, steps) * option.step };
-  };
   const keyOf = (row: MenuRow): string => {
     const shape = row.kind === 'option' ? row.option.kind : '';
     return `${row.kind}:${row.id}:${shape}`;
@@ -403,7 +393,7 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
           view = buildRow(row, menu);
           rows.set(key, view);
         }
-        view.update(row.kind === 'option' ? { ...row, option: fitted(row.option) } : row);
+        view.update(row.kind === 'option' ? { ...row, option: fitted(row.option, page.catalogue()?.options ?? []) } : row);
         put(box, view.line, index + 1);
       });
     }
@@ -504,6 +494,12 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
   };
   const measure = new ResizeObserver(narrow);
   measure.observe(root);
+  // The page has fitted its sizes to the window by then, and the sliders end elsewhere.
+  const resized = (): void => {
+    const catalogue = page.catalogue();
+    if (catalogue && stopListening === null) draw(catalogue);
+  };
+  window.addEventListener('resize', resized);
   const unsubscribe = page.subscribe((catalogue) => {
     narrow();
     if (stopListening === null) draw(catalogue);
@@ -526,6 +522,7 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
       own?.leave?.();
       unsubscribe();
       measure.disconnect();
+      window.removeEventListener('resize', resized);
       unregister();
       root.remove();
       if (!options.navigation) navigation.dispose();

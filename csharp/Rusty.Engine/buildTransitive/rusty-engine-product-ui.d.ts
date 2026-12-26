@@ -3399,7 +3399,7 @@ declare module "@rusty-engine/options-menu/internal/options-menu/src/arrange" {
 }
 declare module "@rusty-engine/options-menu/internal/options-menu/src/page-options" {
     import type { RustyApplicationUiContext } from "@rusty-engine/options-menu/internal/application-host/src/product-ui";
-    import { type Catalogue, type OptionsChange, type OptionsTransport, type OptionValue } from "@rusty-engine/options-menu/internal/options-menu/src/catalogue";
+    import { type Catalogue, type OptionsChange, type OptionsTransport, type OptionValue, type PlayerOption } from "@rusty-engine/options-menu/internal/options-menu/src/catalogue";
     /** The player's options as the page knows them: for the menu, and for a game's own prompts. */
     export interface PageOptions {
         /** As last read, or null before the first answer. */
@@ -3418,10 +3418,12 @@ declare module "@rusty-engine/options-menu/internal/options-menu/src/page-option
         subscribe(listener: (catalogue: Catalogue) => void): () => void;
         dispose(): void;
     }
-    /** The largest interface size in percent at which a screen still fits the window. */
-    export function largestInterfaceSize(width: number, height: number): number;
-    /** The largest text size in percent at which a screen still fits the window, over the interface size `size`. */
-    export function largestTextSize(width: number, height: number, size: number): number;
+    /**
+     * The interface size and the text size as far as the window has room for
+     * them, the interface before its text; what the player chose stays kept.
+     * Every other option comes back as it is.
+     */
+    export function fitted(option: PlayerOption, options: readonly PlayerOption[]): PlayerOption;
     /** What the text of the page is scaled by now, over the interface size. */
     export function textScale(): number;
     /**
@@ -3449,6 +3451,8 @@ declare module "@rusty-engine/options-menu/internal/options-menu/src/slider" {
         private range;
         private value;
         private held;
+        /** Whether the hand has changed the value since it took hold. */
+        private moved;
         private field;
         private steps;
         /** `choose` gets each value on the way, with `done` false while the hand is still on it. */
