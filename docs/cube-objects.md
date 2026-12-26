@@ -232,12 +232,16 @@ are lit, at 1080p, in milliseconds:
 | while the loft falls | 5.5 | 5.1 |
 | a step of physics: the house alone | 0.01 | 0.05 |
 | with all things in it, asleep | 0.03 | 0.08 |
-| with 260 to 320 bodies awake | 1.8 | 2.7 |
-| with 450 to 600 pieces in one heap | up to 3 | up to 11 |
+| with 255 to 275 bodies awake | 1.5 | 2.7 |
+| as the loft lands, with 400 to 550 pieces awake | up to 3 | up to 9 |
+| over the 24 seconds until its heap lies still | 1.1 | 1.9 |
 
 The RTX 3080 held 60 frames a second at half of its clock, so it can do the frame faster.
-What costs is a heap that has not come to rest: let few things of many parts, such as full
-bookcases, fall at once where the processor is slow.
+What costs is the fall: for the first seconds all pieces of a heap move and touch new ones,
+and the time goes into finding where, on all threads. After that
+[each piece sleeps by itself](csharp-lifecycle.md#body-sleep), and a step costs by the few that
+still stir. So let few things of many parts, such as full bookcases, fall at once where the
+processor is slow.
 
 Fifty paintings with one picture are one draw, and each different picture adds four. The
 card's time does not show it: 2.2 ms on the Radeon 8060S with fifty pictures, with one, and
