@@ -38,6 +38,7 @@ use product_host_contracts::ProductHostOperationOwner;
 use product_host_contracts::{ProductHostPresentation, ProductHostPresentationReport};
 
 const SOCKET_TIMEOUT: Duration = Duration::from_millis(750);
+const LISTENER_WAKE_RETRY: Duration = Duration::from_millis(10);
 const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(1);
 const ACCEPT_RETRY_INITIAL_BACKOFF: Duration = Duration::from_millis(5);
 const ACCEPT_RETRY_MAX_BACKOFF: Duration = Duration::from_millis(200);
@@ -275,8 +276,7 @@ impl ProductHost {
                 shutdown.store(true, Ordering::SeqCst);
                 scheduler_wake.notify();
                 output_wake.notify();
-                let _ = TcpStream::connect_timeout(&address, SOCKET_TIMEOUT);
-                let _ = listener_thread.join();
+                let _ = join_listener(listener_thread, address);
                 if let Ok(mut handlers) = handler_threads.lock() {
                     for handler in std::mem::take(&mut *handlers) {
                         let _ = handler.join();
@@ -393,7 +393,7 @@ impl RunningProductHost {
     }
 
     fn stop(&mut self) -> Result<(), ProductHostError> {
-        let was_shutdown = self.shutdown.swap(true, Ordering::SeqCst);
+        self.shutdown.store(true, Ordering::SeqCst);
         // Stop the host-owned realtime loop first. It may be in a product
         // callback, so joining it before connection handlers/runtime drop
         // preserves one clear teardown order and prevents post-shutdown work.
@@ -404,13 +404,8 @@ impl RunningProductHost {
                 ProductHostError::new("PRODUCT_HOST_THREAD_JOIN", "scheduler thread panicked")
             })?;
         }
-        // Wake a nonblocking accept loop promptly. The connection is accepted
-        // and observes the same shutdown flag before it parses a request.
-        if !was_shutdown || self.listener_thread.is_some() {
-            let _ = TcpStream::connect_timeout(&self.address, SOCKET_TIMEOUT);
-        }
         if let Some(thread) = self.listener_thread.take() {
-            thread.join().map_err(|_| {
+            join_listener(thread, self.address).map_err(|_| {
                 ProductHostError::new("PRODUCT_HOST_THREAD_JOIN", "listener thread panicked")
             })?;
         }
@@ -1136,6 +1131,21 @@ fn publish_scheduled_receipt<R: ProductHostRuntime>(
             [("cause", error.code().to_owned())],
         );
     }
+}
+
+/// Ends the listener's thread once the shutdown flag is set. The thread waits
+/// in `accept`, and a connection wakes it to see the flag. A machine with no
+/// outgoing port left refuses the connection, so it is asked for until one is
+/// free.
+fn join_listener(thread: JoinHandle<()>, mut address: SocketAddr) -> thread::Result<()> {
+    // Windows does not connect to the address that stands for all of them.
+    if address.ip().is_unspecified() {
+        address.set_ip(Ipv4Addr::LOCALHOST.into());
+    }
+    while !thread.is_finished() && TcpStream::connect_timeout(&address, SOCKET_TIMEOUT).is_err() {
+        thread::sleep(LISTENER_WAKE_RETRY);
+    }
+    thread.join()
 }
 
 fn accept_loop<R: ProductHostRuntime>(
