@@ -760,6 +760,8 @@ pub(crate) struct ProbeVolume {
     schedule: Schedule,
     /// Its first bake began.
     open: bool,
+    /// When it was asked for.
+    asked: Instant,
     /// Bricks far off that did not just change wait until then.
     rest: Option<Instant>,
     /// The batch being baked, the columns it surveys and the rest after it.
@@ -824,6 +826,7 @@ impl ProbeVolume {
             number: 0,
             schedule: Schedule::default(),
             open: false,
+            asked: Instant::now(),
             rest: None,
             job: None,
             surveying: Vec::new(),
@@ -1001,6 +1004,7 @@ impl ProbeVolume {
                 self.schedule.dirty = None;
                 self.schedule.changed = None;
                 self.schedule.touch(now);
+                self.asked = now;
                 self.forget_changes();
                 self.number = self.number.wrapping_add(1);
                 self.volume = Some(Volume::new(descriptor));
@@ -1321,6 +1325,18 @@ impl ProbeVolume {
             volume.recall(&std::mem::take(&mut self.surveying));
         }
         self.bake_whole();
+    }
+
+    /// What the first bake reads changed. While none of its light is there it
+    /// starts over: a level comes in several calls, and without the roof of
+    /// the last its rooms would be lit as open ones until they bake again.
+    /// One that keeps changing has the light of a first look by `MAX_WAIT`.
+    pub fn begin_again(&mut self, gpu: &Gpu, now: Instant) {
+        let dark = !self.volume.as_ref().is_some_and(Volume::is_lit);
+        if self.open && dark && now.duration_since(self.asked) < MAX_WAIT {
+            self.recall(gpu);
+            self.open = false;
+        }
     }
 
     /// What was to be mended bakes in whole bricks.
@@ -1770,6 +1786,62 @@ mod tests {
         let volume = probes.volume.as_mut().expect("the volume");
         let work = volume.take_work(1, None).expect("bricks to bake");
         assert_eq!(work.bake.len(), 8);
+    }
+
+    /// A room's roof comes in the call after its first frame, while its first
+    /// bake is under way: that one is over, and the next has the roof.
+    #[test]
+    fn the_first_bake_starts_over_with_what_comes_before_its_light() {
+        use render_host_contracts::{
+            RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
+        };
+        use render_model::{Geometry, RenderDiff, RenderFrameDiff, RenderHandle, RenderNode};
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, crate::RendererOptions::default());
+        let create = |renderer: &mut Renderer, handle| {
+            let ops = vec![RenderDiff::Create {
+                handle: RenderHandle::new(handle),
+                parent: None,
+                node: RenderNode::new(Geometry::Cube),
+            }];
+            let issues = renderer.apply(&RenderFrameDiff { ops }, &crate::NoResources);
+            assert!(issues.is_empty());
+        };
+        create(&mut renderer, 1);
+        // Large enough to still bake when the next frame draws.
+        renderer.set_indirect_light(Some(IndirectLightDescriptor {
+            center: [0.0; 3],
+            extent: [24.0, 12.0, 24.0],
+            spacing: 0.5,
+            bounces: 4,
+            ambient: IndirectAmbient::Sky,
+            origin: [0; 3],
+        }));
+        let camera = RendererCompositionCamera {
+            id: "camera".to_owned(),
+            pose: RendererCameraPose {
+                position: [0.0, 0.0, 3.0],
+                pitch_degrees: 0.0,
+                yaw_degrees: 0.0,
+            },
+            basis: None,
+            projection: RendererCameraProjection::Perspective {
+                fov_y_degrees: 60.0,
+                near: 0.1,
+                far: 100.0,
+            },
+            motion: None,
+            viewmodel_fov_y_degrees: 0.0,
+        };
+        let target = crate::OffscreenTarget::new(&gpu, 64, 36, renderer.samples());
+        renderer.render_offscreen(&camera, &target);
+        let read = |renderer: &Renderer| renderer.probes.sources.iter().flatten().count();
+        assert!(renderer.probes.open && renderer.probes.job.is_some());
+        assert_eq!(read(&renderer), 1);
+        create(&mut renderer, 2);
+        renderer.render_offscreen(&camera, &target);
+        assert!(renderer.probes.open && renderer.probes.job.is_some());
+        assert_eq!(read(&renderer), 2);
     }
 
     #[test]

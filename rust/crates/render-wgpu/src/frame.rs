@@ -919,6 +919,7 @@ impl Renderer {
             changed |= self.take_in_rested(now, self.still);
             changed |= self.mark_part_changes();
             if changed {
+                self.probes.begin_again(&self.gpu, now);
                 self.probes.touch(now);
             }
             self.settle_sky(now, crate::probes::DRIFT_OVER);
