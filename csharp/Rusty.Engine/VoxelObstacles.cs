@@ -25,6 +25,9 @@ internal sealed class VoxelObstacles(IEngineContext engine, SpatialSession sessi
         else if (!present) Leave(body);
     }
 
+    /// <summary>Takes all of them out of the walking map.</summary>
+    public void Clear() => Lay([]);
+
     public void Follow(ReadOnlySpan<ulong> grids, float stepsOver, IReadOnlyDictionary<VoxelBodyReference, LooseVoxelBody> kept)
     {
         if (!grids.SequenceEqual(_grids)) Lay(grids);
