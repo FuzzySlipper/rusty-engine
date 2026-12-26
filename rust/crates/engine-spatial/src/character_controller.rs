@@ -2251,13 +2251,33 @@ impl CharacterControllerService {
         } else {
             controlled.y
         };
-        if !free_mode
+        let snaps = !free_mode
             && floor_probe_vertical_speed <= 0.0
             && floor_probe_vertical_speed.abs() <= config.surface.floor_snap_speed_limit
             && ground.is_none()
-            && config.surface.floor_snap_distance > 0.0
-            && cast_count < config.solver.maximum_queries_per_step
-        {
+            && config.surface.floor_snap_distance > 0.0;
+        // What a body that comes down out of the air has met and walks at.
+        let edge = contacts.iter().rev().find(|contact| {
+            contact.kind == CharacterContactKind::SteepSlope
+                && wish_velocity.dot(contact.normal) < 0.0
+        });
+        if let Some(edge) = edge.filter(|_| {
+            let queries = cast_count.saturating_add(EDGE_CASTS);
+            snaps && !was_grounded && queries <= config.solver.maximum_queries_per_step
+        }) {
+            let (support, casts) =
+                held_by_edge(surfaces, capsule(center), edge, config, &mut query_stats)?;
+            cast_count += casts;
+            if support.is_some() {
+                controlled.y = if tether.fact.attached { -given.y } else { 0.0 };
+                ground = support;
+                floor_probe = Some(CharacterFloorProbeFact {
+                    rejected_hit: Some(*edge),
+                    accepted_support: support,
+                });
+            }
+        }
+        if snaps && ground.is_none() && cast_count < config.solver.maximum_queries_per_step {
             cast_count = cast_count.saturating_add(1);
             let broad_hit = cast_world(
                 surfaces,
@@ -2625,6 +2645,9 @@ where
     let mut blocks = Vec::new();
     let mut casts = 0u16;
     let mut planes = Vec::new();
+    // The faces themselves where `planes` has a steep one upright: a move that
+    // is not led up a steep face must not lead into it either.
+    let mut faces = Vec::new();
     let mut step_attempted = false;
     let mut query_offset = WorldVec::ZERO;
     let mut touched = Faces::default();
@@ -2764,9 +2787,19 @@ where
         {
             planes.push(solve_normal);
         }
+        if faces.len() < usize::from(config.solver.maximum_slide_planes)
+            && !faces.iter().any(|face: &Vec3| face.dot(normal) > 0.999)
+        {
+            faces.push(normal);
+        }
         let remainder = remaining * (1.0 - toi);
-        remaining = clip_against_planes(remainder, &planes);
+        remaining = clip_against_planes(clip_against_planes(remainder, &planes), &faces);
         velocity = clip_against_planes(velocity, &planes);
+        // Down one steep face it keeps its fall, which `steep_slide_speed`
+        // rules. Wedged between several it has stopped.
+        if velocity.y < 0.0 && clip_against_planes(velocity, &faces).y > -1.0e-4 {
+            velocity.y = 0.0;
+        }
         moving = clip_against_planes(moving, &planes);
         if hit.start_solid {
             query_offset = query_offset + leave(hit.normal);
@@ -2835,7 +2868,7 @@ fn lowered(
                 break;
             }
             casts += 1;
-            if is_tread_edge(surfaces, &hit, normal, config, stats)? {
+            if is_tread_edge(surfaces, hit.point, normal, config, stats)? {
                 break;
             }
         }
@@ -2845,11 +2878,48 @@ fn lowered(
     Ok((center, casts))
 }
 
+/// The most casts `held_by_edge` takes.
+const EDGE_CASTS: u16 = 2;
+
+/// The floor under a body that met `edge`, if that is the edge of a tread and the
+/// floor is within the snap: it stands there, held by the edge, and goes up next.
+/// Lowered to the floor it would slip past the edge and be too low for the step.
+/// And how many casts that took.
+fn held_by_edge(
+    surfaces: Surfaces<'_>,
+    capsule: CharacterCapsule,
+    edge: &CharacterContactFact,
+    config: &CharacterControllerConfig,
+    stats: &mut CharacterCollisionQueryStats,
+) -> Result<(Option<CharacterGroundFact>, u16), CharacterControllerError> {
+    if !is_tread_edge(surfaces, vec3_f64(edge.point), edge.normal, config, stats)? {
+        return Ok((None, 1));
+    }
+    let floor = cast_world(
+        surfaces,
+        bounded_support_probe(capsule, config),
+        WorldVec::new(0.0, -f64::from(config.surface.floor_snap_distance), 0.0),
+        f64::from(config.shape.contact_skin),
+        stats,
+    )?;
+    let Some(floor) = floor else {
+        return Ok((None, EDGE_CASTS));
+    };
+    let normal = vec3_from_world(floor.normal)?;
+    let support = CharacterGroundFact {
+        source: floor.source,
+        point: vec3_from_pos(floor.point)?,
+        normal,
+        snapped_distance: 0.0,
+    };
+    Ok((standable(normal, config).then_some(support), EDGE_CASTS))
+}
+
 /// Whether there is ground to stand on just past what a body hit, no higher than
 /// that: the edge of a tread rather than a face that goes on up.
 fn is_tread_edge(
     surfaces: Surfaces<'_>,
-    hit: &CharacterCapsuleCastHit,
+    point: WorldPos,
     normal: Vec3,
     config: &CharacterControllerConfig,
     stats: &mut CharacterCollisionQueryStats,
@@ -2861,7 +2931,7 @@ fn is_tread_edge(
         -2.0 * radius,
     );
     let probe = CharacterCapsule {
-        center: hit.point + past + WorldVec::new(0.0, 5.0 * radius, 0.0),
+        center: point + past + WorldVec::new(0.0, 5.0 * radius, 0.0),
         half_height: 0.0,
         radius,
     };

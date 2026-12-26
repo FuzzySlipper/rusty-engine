@@ -2690,6 +2690,128 @@ fn depth_in(scene: &VoxelCollisionScene, config: &CharacterControllerConfig, at:
     overlap.map_or(0.0, |overlap| overlap.penetration_depth)
 }
 
+/// Down a face too steep to stand on a body slides at `steep_slide_speed`, along
+/// the face and never in it, whether or not it walks at it.
+#[test]
+fn a_body_slides_down_a_steep_face_and_not_into_it() {
+    let config = CharacterControllerConfig::default();
+    for (slope, ahead) in [55.0f64, 65.0, 75.0, 85.0]
+        .into_iter()
+        .flat_map(|slope| [0.0, 1.0].map(move |ahead| (slope, ahead)))
+    {
+        let named = format!("{slope} degrees, {ahead} ahead");
+        let grade = slope.to_radians().tan();
+        let scene = groove_scene([(-9.0, 0.0), (0.0, 0.0), (12.0 / grade, 12.0)], None);
+        let start = Vec3::new((9.0 / grade) as f32, 11.0, 0.0);
+        let mut walker = Walker::at(start);
+        let mut service = CharacterControllerService::default();
+        let mut slid = Vec3::ZERO;
+        for sequence in 1..=45 {
+            let step = command(sequence, Vec2::new(ahead, 0.0));
+            let before = walker.position;
+            let receipt = walker.step(&mut service, &scene, &config, step).unwrap();
+            let deep = depth_in(&scene, &config, walker.position);
+            assert!(deep < 0.002, "{named}, step {sequence}: {deep} deep");
+            assert!(
+                !receipt.blocks.contains(&CharacterBlockKind::SolverBudget),
+                "{named}, step {sequence}"
+            );
+            slid = (walker.position - before) * 60.0;
+        }
+        let speed = slid.length() / config.surface.steep_slide_speed;
+        assert!((0.8..1.05).contains(&speed), "{named}: {slid:?}");
+    }
+}
+
+/// A jump that comes down against the edge of a ledge a little higher than a step
+/// ends on the ledge while the edge is still within a step of the body.
+#[test]
+fn a_jump_that_meets_the_edge_of_a_ledge_gets_up() {
+    let mut config = CharacterControllerConfig::default();
+    // Of 240 jumps. Bodies that slip past the edge lose about ten of these.
+    for (radius, least) in [(0.25f32, 205), (0.35, 216), (0.45, 225)] {
+        config.shape.radius = radius;
+        let mut up = 0;
+        for height in [0.45, 0.5, 0.55, 0.6] {
+            let scene = stair_scene(height, 9.0, 1);
+            for start in 0..60 {
+                let mut walker = Walker::at(Vec3::new(-0.5 - start as f32 * 0.053, 0.92, 1.7));
+                let mut service = CharacterControllerService::default();
+                for sequence in 1..=75 {
+                    let mut step = command(sequence, Vec2::new(0.88, 0.48));
+                    step.jump_pressed = sequence == 3;
+                    step.jump_held = (3..20).contains(&sequence);
+                    walker.step(&mut service, &scene, &config, step).unwrap();
+                    let deep = depth_in(&scene, &config, walker.position);
+                    assert!(
+                        deep < 0.002,
+                        "{radius} wide, {height} from {start}: {deep} deep"
+                    );
+                }
+                up += u32::from(f64::from(walker.position.y) > height + 0.85);
+            }
+        }
+        assert!(up >= least, "{radius} wide: {up} of 240");
+    }
+}
+
+/// Between two faces too steep to stand on a body comes to rest, in neither, and
+/// falls no more: it finds the floor within its snap below, and walks away.
+#[test]
+fn a_body_wedged_between_steep_faces_has_stopped_falling() {
+    let mut config = CharacterControllerConfig::default();
+    for (left, right) in [55.0f64, 65.0, 80.0]
+        .into_iter()
+        .flat_map(|left| [60.0f64, 75.0, 85.0].map(move |right| (left, right)))
+    {
+        let side = |slope: f64| (3.0 / slope.to_radians().tan(), 3.0);
+        let line = [(-side(left).0, 3.0), (0.0, 0.0), side(right)];
+        let scene = groove_scene(line, None);
+        let mut walker = Walker::at(Vec3::new(0.0, 6.0, 0.0));
+        let mut service = CharacterControllerService::default();
+        for sequence in 1..=180 {
+            let along = if sequence > 120 { 1.0 } else { 0.0 };
+            let step = command(sequence, Vec2::new(0.0, along));
+            let receipt = walker.step(&mut service, &scene, &config, step).unwrap();
+            let named = format!("{left} and {right}, step {sequence}");
+            let deep = depth_in(&scene, &config, walker.position);
+            assert!(deep < 0.002, "{named}: {deep} deep");
+            if (100..=120).contains(&sequence) {
+                let falls = receipt.motion_after.controlled_velocity.y;
+                assert!(falls > -1.0, "{named}: {falls}");
+                assert!(receipt.displacement.length() < 0.001, "{named}");
+            }
+        }
+        let gone = walker.position.z.abs();
+        assert!(gone > 3.0, "{left} and {right}: {gone}");
+    }
+
+    // Over a hole narrower than it is, fallen fast.
+    config.shape.radius = 0.3;
+    let ground = (-20..20).flat_map(|x| (-20..20).map(move |z| [x, 0, z]));
+    let floor = ground.clone().map(|[x, y, z]| [x, y - 1, z]);
+    let ground = ground.filter(|&[x, _, z]| !((-1..1).contains(&x) && (-1..1).contains(&z)));
+    let scene = VoxelCollisionScene::from_solid_voxels(0.25, 16, ground.chain(floor)).unwrap();
+    let mut walker = Walker::at(Vec3::new(0.02, 6.0, 0.03));
+    let mut service = CharacterControllerService::default();
+    let mut step = |walker: &mut Walker, sequence, ahead| {
+        let step = command(sequence, Vec2::new(ahead, 0.0));
+        walker.step(&mut service, &scene, &config, step).unwrap()
+    };
+    let landed = (1..=90)
+        .map(|sequence| step(&mut walker, sequence, 0.0))
+        .last();
+    assert!(
+        landed.unwrap().motion_after.grounded,
+        "{:?}",
+        walker.position
+    );
+    for sequence in 91..=150 {
+        step(&mut walker, sequence, 1.0);
+    }
+    assert!(walker.position.x > 2.0, "{:?}", walker.position);
+}
+
 /// Pressed into a groove between a slope and another face, sharp or wide, and
 /// into the corner where a third closes it, a body comes to rest, in neither
 /// face, and walks out again.
