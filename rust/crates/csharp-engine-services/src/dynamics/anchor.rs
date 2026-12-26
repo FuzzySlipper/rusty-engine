@@ -89,7 +89,7 @@ impl RuntimeDynamicsBridge {
             request.world.value,
             request.step_seconds,
             request.steps,
-            &actions,
+            actions,
         )
     }
 

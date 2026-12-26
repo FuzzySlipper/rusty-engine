@@ -111,6 +111,11 @@ impl<T> Handles<T> {
         }
     }
 
+    /// Whether `handle` was given and named something that was destroyed.
+    fn gone(&self, handle: u64) -> bool {
+        matches!(self.lives(handle), Ok(false))
+    }
+
     fn get(&self, handle: u64) -> Result<&T, CsharpEngineServicesError> {
         self.live
             .get(&handle)
@@ -629,7 +634,7 @@ impl RuntimeDynamicsBridge {
             request.world.value,
             request.step_seconds,
             request.steps,
-            &actions,
+            actions,
         )
     }
 
@@ -669,7 +674,7 @@ impl RuntimeDynamicsBridge {
             request.world.value,
             request.step_seconds,
             request.steps,
-            &actions,
+            actions,
         )?;
         let world = self.worlds.get(request.world.value)?;
         self.body_facts.clear();
@@ -688,8 +693,8 @@ impl RuntimeDynamicsBridge {
         })
     }
 
-    /// The solver's step refuses a body its world does not hold, whether it
-    /// was released or belongs to another world.
+    /// The solver's step refuses a body that never was or that is another
+    /// world's.
     fn step_actions(actions: &[NativeDynamicsAction]) -> Vec<DynamicsAction> {
         actions
             .iter()
@@ -726,7 +731,7 @@ impl RuntimeDynamicsBridge {
         world_handle: u64,
         step_seconds: f32,
         steps: u32,
-        actions: &[DynamicsAction],
+        mut actions: Vec<DynamicsAction>,
     ) -> Result<NativeDynamicsStepReceipt, CsharpEngineServicesError> {
         self.sample_water_fields(world_handle)?;
         self.release_orphaned_parts_of(world_handle)?;
@@ -736,13 +741,19 @@ impl RuntimeDynamicsBridge {
         self.throw_by_blasts(world_handle)?;
         let mut waves = self.waves(world_handle)?;
         let newest = self.bodies.newest();
+        // What was to push a body may outlast it: a piece breaks after a
+        // character pushed it. The solver knows bones too, which have no handle.
+        let solver = &self.active_world(world_handle)?.solver;
+        actions.retain(|action| {
+            solver.body(action.body).is_some() || !self.bodies.gone(action.body.0)
+        });
         let world = self.active_world_mut(world_handle)?;
         let receipt = world
             .solver
             .step_on(
                 f64::from(step_seconds),
                 steps,
-                actions,
+                &actions,
                 waves.as_mut().map(|waves| waves as &mut dyn DynamicsWaves),
             )
             .map_err(solver_error("CSHARP_DYNAMICS_STEP"))?;
@@ -2969,8 +2980,80 @@ pub(crate) mod tests {
             .unwrap();
         let read = borrowed_copy(read.bodies, read.bodies_len);
         assert!((read[0].readout.linear_velocity.x - 4.0).abs() < 1e-5);
-        bridge.destroy_body(body).unwrap();
-        assert!(bridge.step_with_reactions(&request).is_err());
+    }
+
+    /// A voxel body that a character has just pushed may break before the
+    /// step the push is for (#12837).
+    #[test]
+    fn pushes_for_a_body_that_has_gone_count_for_nothing() {
+        let spatial = crate::spatial::RuntimeSpatialBridge::new();
+        let mut bridge = RuntimeDynamicsBridge::new(spatial.collision_source());
+        let world = |bridge: &mut RuntimeDynamicsBridge| {
+            let gravity = NativeVec3::default();
+            bridge
+                .create_world(NativeDynamicsWorldConfig { gravity })
+                .unwrap()
+        };
+        let (here, elsewhere) = (world(&mut bridge), world(&mut bridge));
+        let body = |bridge: &mut RuntimeDynamicsBridge, world| {
+            let body = body_config(NativeVec3::default());
+            bridge
+                .create_body(&NativeDynamicsCreateBodyRequest { world, body })
+                .unwrap()
+        };
+        let (gone, stays) = (body(&mut bridge, here), body(&mut bridge, here));
+        let stranger = body(&mut bridge, elsewhere);
+        let east = NativeVec3 {
+            x: 2.0,
+            y: 0.0,
+            z: 0.0,
+        };
+        let push = |bridge: &mut RuntimeDynamicsBridge, body| {
+            let anchor = bridge.observe_anchor(NativeDynamicsObserveAnchorRequest {
+                world: here,
+                body,
+                local_anchor: NativeVec3::default(),
+            });
+            NativeDynamicsAnchorReaction {
+                present: true,
+                anchor: anchor.unwrap(),
+                impulse: east,
+            }
+        };
+        let action = |body| NativeDynamicsAction {
+            body,
+            force: NativeVec3::default(),
+            torque: NativeVec3::default(),
+            impulse: east,
+            torque_impulse: NativeVec3::default(),
+            wake: true,
+        };
+        let pushes = [push(&mut bridge, gone), push(&mut bridge, stays)];
+        bridge.destroy_body(gone).unwrap();
+
+        let step = |bridge: &mut RuntimeDynamicsBridge, actions: &[NativeDynamicsAction]| {
+            bridge.step_with_reactions(&NativeDynamicsStepWithReactionsRequest {
+                world: here,
+                step_seconds: ONE_SIXTIETH_SECOND,
+                steps: 1,
+                actions: actions.as_ptr(),
+                actions_len: actions.len(),
+                reactions: pushes.as_ptr(),
+                reactions_len: pushes.len(),
+            })
+        };
+        step(&mut bridge, &[action(gone), action(stays)]).unwrap();
+        let read = bridge
+            .read(NativeDynamicsReadRequest { body: stays })
+            .unwrap();
+        // It weighs 2 kg.
+        assert!((read.linear_velocity.x - 2.0).abs() < 1e-5, "both its own");
+
+        let never = NativeDynamicsBodyHandle { value: 99 };
+        for body in [never, stranger] {
+            let refused = step(&mut bridge, &[action(body)]).unwrap_err();
+            assert!(refused.to_string().contains("unknown-dynamics-body"));
+        }
     }
 
     #[test]
@@ -3206,7 +3289,7 @@ pub(crate) mod tests {
         let query = NativeDynamicsTetherRequest { world, id: 7 };
         assert!(!bridge.read_tether(query).unwrap().simulated);
         bridge
-            .execute_step(world.value, ONE_SIXTIETH_SECOND, 1, &[])
+            .execute_step(world.value, ONE_SIXTIETH_SECOND, 1, Vec::new())
             .unwrap();
         let readout = bridge.read_tether(query).unwrap();
         assert!(readout.present && readout.simulated && readout.caught && !readout.invalidated);
@@ -3215,7 +3298,7 @@ pub(crate) mod tests {
         let invalid = bridge.read_tether(query).unwrap();
         assert!(!invalid.present && invalid.invalidated);
         bridge
-            .execute_step(world.value, ONE_SIXTIETH_SECOND, 1, &[])
+            .execute_step(world.value, ONE_SIXTIETH_SECOND, 1, Vec::new())
             .unwrap();
         bridge.remove_tether(query).unwrap();
         assert!(!bridge.read_tether(query).unwrap().invalidated);

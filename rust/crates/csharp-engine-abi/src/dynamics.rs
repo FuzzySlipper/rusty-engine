@@ -396,6 +396,8 @@ pub struct NativeDynamicsRebaseWorldOriginRequest {
     pub receipt: NativeWorldOriginCommitReceipt,
 }
 
+/// What a step gives a body. For one that was destroyed since, it counts for
+/// nothing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeDynamicsAction {
@@ -843,6 +845,8 @@ pub struct NativeDynamicsAnchorObservation {
     pub response_z: NativeVec3,
 }
 
+/// An impulse for a step to give a body where it was observed. If the body is
+/// destroyed before that step, it counts for nothing.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeDynamicsAnchorReaction {

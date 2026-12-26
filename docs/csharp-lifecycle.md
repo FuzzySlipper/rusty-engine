@@ -1974,7 +1974,10 @@ it (enough to stop them coming together, by its `AuthoredMass` and at most
 `MaximumDynamicImpulse`, and its weight where it stands); pass it to
 `Dynamics.StepWithReactions`, or as the `Reactions` of the next
 `Dynamics.StepAndRead`, for the body to feel that, or another impulse in
-its place, or leave it out. Step the world first and the character after it, so
+its place, or leave it out. A body may break or be destroyed between the
+character's step and that one: what was to push it then counts for nothing, a
+`DynamicsAction` as much as a reaction. A body that never was, or another world's,
+is still an error. Step the world first and the character after it, so
 it meets the bodies where they are drawn. A body reference is not part of a saved
 state: `CaptureCharacterContinuation` leaves the support body out, and the first
 step after a load finds it again. Crawler steps do not meet bodies.

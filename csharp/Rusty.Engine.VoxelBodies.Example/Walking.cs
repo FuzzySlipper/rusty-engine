@@ -74,6 +74,24 @@ internal static class Walking
         Check.That(person.Position.X > 0.1f, "it went along");
     }
 
+    /// <summary>What a character stands on breaks before the step in which it was to feel that: nothing is left to push.</summary>
+    public static void OnOneThatGoes(IEngineContext engine)
+    {
+        using SpatialSession ground = Falling.Ground(engine);
+        using DynamicsWorld world = World(engine, ground);
+        Transform at = new(new Vector3(-1, 0.005f, -1), Quaternion.Identity, Vector3.One);
+        Person person = new(engine, ground, new Vector3(0, 0.26f, 0));
+        DynamicsAnchorReaction push;
+        using (VoxelBody slab = Loose(engine, world, new(16, 2, 16), at, default))
+        {
+            engine.Dynamics.Step(new(world, StepSeconds, 1, default));
+            push = person.Step(Stay, CharacterDynamics.In(world)).BodyTouch.Reaction;
+            Check.That(push.Present && push.Impulse.Y < 0, "it presses on the slab");
+        }
+        DynamicsStepReceipt receipt = engine.Dynamics.StepWithReactions(new(world, StepSeconds, 1, default, new[] { push }));
+        Check.That(receipt.BodyCount == 0, "the world goes on without the slab");
+    }
+
     private static DynamicsWorld World(IEngineContext engine, SpatialSession ground)
     {
         DynamicsWorld world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));

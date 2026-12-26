@@ -9,6 +9,7 @@ host.Call(Falling.Run);
 host.Call(Floating.Run);
 host.Call(Walking.IntoOneThatFalls);
 host.Call(Walking.OnOneThatSlides);
+host.Call(Walking.OnOneThatGoes);
 host.Call(Felling.TakeAndReturn);
 host.Call(Felling.Run);
 host.Call(Felling.SettleOntoOthers);
