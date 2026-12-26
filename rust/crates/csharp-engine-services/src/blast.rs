@@ -36,8 +36,9 @@ use worker::{Changes, Charge, Snapshot, Worker};
 const MAX_BACKLOG_SECONDS: f64 = 1.0;
 /// Seconds that a place has stood as it is before it is handed over for a charge
 /// that may come. A fire that eats at it changes it every few updates, and to
-/// take it over each time would be work without end.
-const STANDS: f64 = 1.0;
+/// take it over each time would be work without end. One that goes off sooner,
+/// just after a door has opened, waits up to 25 ms while it is taken over.
+const STANDS: f64 = 0.25;
 /// Metres a second that a fire does not mind.
 const DRAUGHT: f32 = 5.0;
 /// Charges that go off at once within so many metres are one bang.

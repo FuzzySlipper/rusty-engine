@@ -251,6 +251,8 @@ tells it 0.1 s after the bang, and one made without `tells` after 0.17 s.
 the game longer updates: it is told after 0.2 s. Neither a smaller `tells` nor batches
 half as long bring that to 0.1 s. The narrowest gaps of a place set how short a step of
 the air is, so the same charge is told sooner in plain rooms than among crates and beams.
+A charge that goes off within a quarter of a second of a change to the place, such as a
+door that opened, is told up to 0.025 s later: the worker takes the change over first.
 
 The worker tells of every 1/120 s that it ran, so a machine too slow for a blast shows
 it slowly, not in jumps, while the game keeps its speed. Over a second of work it lets
