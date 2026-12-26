@@ -950,7 +950,9 @@ were blocked. What counts as light and what blocks it is the same as well, excep
 `Blockers`: boxes for this call alone, each turned about the vertical through its middle,
 that shadowed lights do not shine through. Give it the leaves of shut doors that are not
 in the session's collision. Pass none where they are. A point or a `DirectionalDistance`
-that is not finite reads as dark, with a warning.
+that is not finite reads as dark, with a warning. Code that asks every step hands in
+[memory of its own](csharp-product-style.md#asking-every-step-without-new-memory) for the
+answer.
 
 500 points with 8 lights took 0.9 ms in two rooms of voxel rock on a 16-thread machine
 (release), 1.8 ms with 20 leaves within reach of every light, and 1.0 ms with 200 out of

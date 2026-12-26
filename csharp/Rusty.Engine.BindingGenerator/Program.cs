@@ -516,6 +516,12 @@ internal static class Emit
                 if (IsDestroy(callback)) continue;
                 XmlDoc(output, "    ", CSharpNames(table.Fields.FirstOrDefault(field => field.Name == name)?.Doc, []), []);
                 output.AppendLine($"    {SafeReturn(model, callback)} {Pascal(name)}({SafeParameters(model, callback)});");
+                if (!TakesRoom(service, name)) continue;
+                string call = Pascal(name);
+                output.AppendLine($"    /// <summary><see cref=\"{call}({string.Join(", ", Parameters(model, callback).Select(parameter => SafeType(model, parameter.Native)))})\"/>, answered in the caller's own memory, so that asking");
+                output.AppendLine("    /// every step makes none. The answer is the first part of what is handed in, and stands until the caller uses that");
+                output.AppendLine("    /// memory again. A list longer than its room comes in new memory.</summary>");
+                output.AppendLine($"    {SafeReturn(model, callback)} {call}({SafeParameters(model, callback, room: true)}) => {call}({string.Join(", ", Parameters(model, callback).Select(parameter => parameter.Name))});");
             }
             output.AppendLine("}").AppendLine();
         }
@@ -733,6 +739,7 @@ internal static class Emit
             string arguments = string.Join(", ", value.Fields.Select(field => ResultMetadataFromNativeExpression(model, field, $"value.{RawIdentifier(field.Name)}")));
             output.AppendLine($"    private static {safe} CopyResultMetadata({value.Name} value) => new({arguments});");
         }
+        output.AppendLine("    private static Memory<T> RoomFor<T>(Memory<T> room, int count) => count <= room.Length ? room[..count] : new T[count];");
         HashSet<string> emittedResultElements = new(StringComparer.Ordinal);
         foreach (Struct copied in model.Structs.Values.Where(value => BindingModel.IsBorrowedResult(value.Name, model.Structs)).OrderBy(value => value.Name, StringComparer.Ordinal))
         {
@@ -747,18 +754,20 @@ internal static class Emit
                 string element = BindingModel.Bare(pointer.Type);
                 string safeElement = SafeType(model, element);
                 string copyMethod = pointers.Length == 1 ? "CopyResult" : $"CopyResult{Pascal(pointer.Name)}";
-                output.AppendLine($"    internal static ReadOnlyMemory<{safeElement}> {copyMethod}({copied.Name} value)").AppendLine("    {");
+                output.AppendLine($"    internal static ReadOnlyMemory<{safeElement}> {copyMethod}({copied.Name} value, Memory<{safeElement}> room = default)").AppendLine("    {");
                 output.AppendLine($"        if (value.{RawIdentifier($"{pointer.Name}_len")} == 0) return ReadOnlyMemory<{safeElement}>.Empty;");
                 output.AppendLine($"        if (value.{RawIdentifier(pointer.Name)} is null) throw new InvalidOperationException(\"Native result collection had count without elements.\");");
                 output.AppendLine($"        int count = checked((int)value.{RawIdentifier($"{pointer.Name}_len")});");
+                output.AppendLine($"        Memory<{safeElement}> answer = RoomFor(room, count);");
                 if (BindingModel.IsNumber(element))
                 {
-                    output.AppendLine($"        return new ReadOnlySpan<{safeElement}>(value.{RawIdentifier(pointer.Name)}, count).ToArray();").AppendLine("    }");
+                    output.AppendLine($"        new ReadOnlySpan<{safeElement}>(value.{RawIdentifier(pointer.Name)}, count).CopyTo(answer.Span);");
+                    output.AppendLine("        return answer;").AppendLine("    }");
                     continue;
                 }
-                output.AppendLine($"        {safeElement}[] copy = new {safeElement}[count];");
+                output.AppendLine($"        Span<{safeElement}> copy = answer.Span;");
                 output.AppendLine($"        for (int index = 0; index < count; index++) copy[index] = CopyResultElement(value.{RawIdentifier(pointer.Name)}[index]);");
-                output.AppendLine("        return copy;").AppendLine("    }");
+                output.AppendLine("        return answer;").AppendLine("    }");
                 if (emittedResultElements.Add(element))
                 {
                     string arguments = string.Join(", ", model.Structs[element].Fields.Select(field => ResultElementFromNativeExpression(model, field, $"value.{RawIdentifier(field.Name)}")));
@@ -767,9 +776,10 @@ internal static class Emit
             }
             if (UsesResultReceipt(model, copied))
             {
-                IEnumerable<string> collections = pointers.Select(pointer => $"{(pointers.Length == 1 ? "CopyResult" : $"CopyResult{Pascal(pointer.Name)}")}(value)");
+                IEnumerable<string> collections = pointers.Select(pointer => $"{(pointers.Length == 1 ? "CopyResult" : $"CopyResult{Pascal(pointer.Name)}")}(value, {RoomName(pointer)})");
+                IEnumerable<string> rooms = pointers.Select(pointer => $"Memory<{SafeType(model, BindingModel.Bare(pointer.Type))}> {RoomName(pointer)} = default");
                 IEnumerable<string> metadata = ResultMetadataFields(copied).Select(field => ResultMetadataFromNativeExpression(model, field, $"value.{RawIdentifier(field.Name)}"));
-                output.Append($"    internal static {ResultReceiptType(copied)} CopyResultReceipt({copied.Name} value) => new(")
+                output.Append($"    internal static {ResultReceiptType(copied)} CopyResultReceipt({copied.Name} value, {string.Join(", ", rooms)}) => new(")
                     .Append(string.Join(", ", collections.Concat(metadata)))
                     .AppendLine(");");
             }
@@ -890,14 +900,19 @@ internal static class Emit
         }
     }
 
-    private static string EmitServiceMethod(BindingModel model, Service service, string operation, Callback callback)
+    private static string EmitServiceMethod(BindingModel model, Service service, string operation, Callback callback) =>
+        TakesRoom(service, operation)
+            ? EmitServiceMethod(model, service, operation, callback, room: false) + EmitServiceMethod(model, service, operation, callback, room: true)
+            : EmitServiceMethod(model, service, operation, callback, room: false);
+
+    private static string EmitServiceMethod(BindingModel model, Service service, string operation, Callback callback, bool room)
     {
         string returnType = SafeReturn(model, callback);
         Parameter[] parameters = Parameters(model, callback);
         string result = ResultParameter(callback) ?? string.Empty;
         bool hasErrorReadout = BindingModel.HasOperationErrorReceipt(callback.Parameters.Skip(1).ToArray());
         StringBuilder output = new();
-        output.AppendLine($"    public {returnType} {Pascal(operation)}({SafeParameters(model, callback)})").AppendLine("    {");
+        output.AppendLine($"    public {returnType} {Pascal(operation)}({SafeParameters(model, callback, room)})").AppendLine("    {");
         EmitLaneCheck(output, service, operation, "        ");
         if (parameters.Any(parameter => parameter.Kind == ParameterKind.Stream || HasBorrowedFields(model, parameter.Native)))
             output.AppendLine("        using NativeRequestMemory memory = NativeRequestMemory.Enter();");
@@ -928,16 +943,17 @@ internal static class Emit
         }
         output.AppendLine($"        int status = _native.{RawIdentifier(operation)}.Pointer({string.Join(", ", arguments)});");
         EmitRequire(output, model, service, service, operation, hasErrorReadout, "        ");
-        if (result.Length > 0) EmitResult(output, model, service, returnType, result);
+        if (result.Length > 0) EmitResult(output, model, service, returnType, result, room);
         output.AppendLine("    }").AppendLine();
         return output.ToString();
     }
 
-    private static void EmitResult(StringBuilder output, BindingModel model, Service service, string returnType, string result)
+    private static void EmitResult(StringBuilder output, BindingModel model, Service service, string returnType, string result, bool room)
     {
         if (BindingModel.IsBorrowedResult(result, model.Structs))
         {
-            output.AppendLine($"        return NativeConversions.{(UsesResultReceipt(model, model.Structs[result]) ? "CopyResultReceipt" : "CopyResult")}(rawResult);");
+            string rooms = room ? string.Concat(ResultPointers(model.Structs[result]).Select(pointer => $", {RoomName(pointer)}")) : string.Empty;
+            output.AppendLine($"        return NativeConversions.{(UsesResultReceipt(model, model.Structs[result]) ? "CopyResultReceipt" : "CopyResult")}(rawResult{rooms});");
         }
         else if (model.Structs.TryGetValue(result, out Struct? value) && HasDisposableHandleField(model, value))
         {
@@ -1209,11 +1225,34 @@ internal static class Emit
         }
         return IsDisposableHandle(model, handle) ? OwnerType(handle) : SafeType(handle);
     }
+    // The calls a game asks every step. Each also takes the caller's memory for its lists, so that asking makes none.
+    private static readonly HashSet<string> AskedEveryStep = new(StringComparer.Ordinal)
+    {
+        "Animation.CastModelRays", "Animation.QueryModelSurface", "Animation.ReadJointPose", "Animation.SampleJointPose",
+        "Animation.SampleModelJointPose", "Audio.QueryArrival", "Blast.ReadBreaks", "Blast.Sample", "Crowd.ReadWalkers",
+        "Dynamics.ReadRagdoll", "Dynamics.ReadSoftBodyParticles", "Dynamics.ReadWorld", "Dynamics.StepAndRead",
+        "Fire.ReadBurning", "Fire.ReadChanges", "Fire.Sample", "GroundMarks.Press", "GroundMarks.Sample", "Impacts.Read",
+        "Kinematic.RunMotion", "Ocean.Sample", "PartsRigs.ReadEvents", "Perception.QueryVisibility", "PlaceWater.Sample",
+        "PowderSmoke.ReadAlong", "Smoke.Sample", "Spatial.EvaluateNavigationStep", "Spatial.OverlapContacts",
+        "Spatial.QueryTriggersAtPoints", "Spatial.ReadCharacterController", "Spatial.ReadTrigger", "Spatial.ReconcileTriggers",
+        "Spatial.SampleLight", "Spatial.SweepContacts", "Tween.ReadEvents", "Voxel.ReadDensities", "WaterField.Sample", "Weather.Ask",
+    };
+    private static bool TakesRoom(Service service, string operation) => AskedEveryStep.Contains($"{SafeServiceName(service.Name)}.{Pascal(operation)}");
+    // Room is named after the list it is for: `samples`, `contacts` and `bodyTouches`.
+    private static string RoomName(Field pointer)
+    {
+        string name = Pascal(pointer.Name);
+        return RawIdentifier(char.ToLowerInvariant(name[0]) + name[1..]);
+    }
+    private static IEnumerable<string> RoomParameters(BindingModel model, Callback callback) => ResultPointers(model.Structs[ResultParameter(callback)!])
+        .Select(pointer => $"Memory<{SafeType(model, BindingModel.Bare(pointer.Type))}> {RoomName(pointer)}");
+
     private enum ParameterKind { Value, Pointer, Stream }
     private sealed record Parameter(string Name, string Native, ParameterKind Kind);
 
-    private static string SafeParameters(BindingModel model, Callback callback) => string.Join(", ", Parameters(model, callback).Select(parameter =>
-        parameter.Kind == ParameterKind.Stream ? $"ReadOnlySpan<{SafeType(model, parameter.Native)}> {parameter.Name}" : $"{SafeType(model, parameter.Native)} {parameter.Name}"));
+    private static string SafeParameters(BindingModel model, Callback callback, bool room = false) => string.Join(", ", Parameters(model, callback).Select(parameter =>
+        parameter.Kind == ParameterKind.Stream ? $"ReadOnlySpan<{SafeType(model, parameter.Native)}> {parameter.Name}" : $"{SafeType(model, parameter.Native)} {parameter.Name}")
+        .Concat(room ? RoomParameters(model, callback) : []));
 
     private static Parameter[] Parameters(BindingModel model, Callback callback)
     {

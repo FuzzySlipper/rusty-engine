@@ -203,7 +203,9 @@ same model, how a sound made at `source` arrives at each point: its `Gain`
 bus), `LowPassHz`, `Path` (`Silent`, `Open`, `Occluded` or `Around`),
 `PathMetres` and `ArrivesFrom` (about three metres back along its path, or
 the source). The product owns what loud means: its range, any threshold, and
-what a listener does with what arrives.
+what a listener does with what arrives. Code that asks every step passes
+`arrivals:`, [memory of its own](csharp-product-style.md#asking-every-step-without-new-memory)
+for the answer.
 
 ### The air graph
 

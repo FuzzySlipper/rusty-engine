@@ -40,13 +40,16 @@ public static class AudioAcousticsConvenience
     /// collision: the level playback would play it at, its cutoff and the way
     /// it came. At most <see cref="MaxArrivalPoints"/> points. It answers from
     /// the air as built so far: a result that is not <c>Truncated</c> is what
-    /// the finished air gives too, and one that is may differ a moment later.
+    /// the finished air gives too, and one that is may differ a moment later. The
+    /// answer comes in <paramref name="arrivals"/> where that has room for every
+    /// point, and in new memory otherwise.
     /// </summary>
     public static AudioArrivalResult QueryArrival(this IAudioService audio, SpatialSession session, Vector3 source, float range,
-        ReadOnlyMemory<Vector3> points, AudioRolloff rolloff = AudioRolloff.LinearDecibels)
+        ReadOnlyMemory<Vector3> points, AudioRolloff rolloff = AudioRolloff.LinearDecibels,
+        Memory<AudioArrival> arrivals = default)
     {
         ArgumentNullException.ThrowIfNull(audio);
-        return audio.QueryArrival(new AudioArrivalRequest(session, source, range, rolloff, points));
+        return audio.QueryArrival(new AudioArrivalRequest(session, source, range, rolloff, points), arrivals);
     }
 }
 

@@ -261,6 +261,24 @@ other tuning decision in an arbitrary behavior expression.
 The goal is to make a value's owner and intent obvious without forcing every
 small literal into a global configuration system.
 
+## Asking every step without new memory
+
+A call that answers with a list makes a new array for it. Calls a game asks
+every step, such as `Spatial.SampleLight`, `Audio.QueryArrival`,
+`Fire.Sample` or `Dynamics.StepAndRead`, have a second form that takes memory
+of yours for each list they answer with:
+
+```csharp
+private readonly SpatialLightSample[] _lit = new SpatialLightSample[MostWatched];
+...
+ReadOnlyMemory<SpatialLightSample> lit = engine.Spatial.SampleLight(request, _lit);
+```
+
+The answer is the first part of that memory, as long as the list is, and
+stands until you use the memory again. A list longer than its room comes in
+new memory, so room that is too small costs an array and loses nothing. Use
+the plain form for what is asked now and then, or kept.
+
 ## Boundary reminder
 
 The product decides gameplay semantics and product policy. The Engine

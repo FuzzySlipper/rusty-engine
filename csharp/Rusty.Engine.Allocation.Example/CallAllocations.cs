@@ -1,4 +1,5 @@
 using System.Numerics;
+using Rusty.Engine.Testing;
 
 namespace Rusty.Engine.Allocation.Example;
 
@@ -66,7 +67,43 @@ internal static class CallAllocations
         long facts = Allocation.BytesPerCall(() => GC.KeepAlive(new DynamicsBodyFact[RowCount]));
         Allocation.Require("StepAndRead, no actions or bodies", () => engine.Dynamics.StepAndRead(quiet));
         Allocation.Require($"StepAndRead, {RowCount} actions and bodies", () => engine.Dynamics.StepAndRead(pushed), returned: facts);
+        DynamicsBodyFact[] room = new DynamicsBodyFact[RowCount];
+        Allocation.Require($"StepAndRead, {RowCount} bodies into the caller's room", () => engine.Dynamics.StepAndRead(pushed, room));
         foreach (DynamicsBody body in bodies) body.Dispose();
+    }
+
+    /// <summary>Answers in the caller's room: no new memory, the plain call's answer, and new memory only for a list that does not fit.</summary>
+    internal static void AnswerInRoom(IEngineContext engine)
+    {
+        using SpatialSession session = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
+        SpatialLightPoint[] points = [.. Enumerable.Range(1, RowCount).Select(id => new SpatialLightPoint(new Vector3(id, 0, 0)))];
+        LightDescriptor[] lights = [new(LightKind.Point, Vector3.One, 5, true, Vector3.Zero, -Vector3.UnitY, true, 20, 2, 0, 0, default, 0, 0, false, default)];
+        SpatialLightRequest lit = new(session, points, lights, default, 60);
+        SpatialLightSample[] samples = new SpatialLightSample[RowCount + 1];
+        ReadOnlyMemory<SpatialLightSample> plain = engine.Spatial.SampleLight(lit);
+        ReadOnlyMemory<SpatialLightSample> kept = engine.Spatial.SampleLight(lit, samples);
+        ReadOnlyMemory<SpatialLightSample> grown = engine.Spatial.SampleLight(lit, samples.AsMemory(0, RowCount - 1));
+        if (!kept.Span.SequenceEqual(plain.Span) || !kept.Span.Overlaps(samples) || !grown.Span.SequenceEqual(plain.Span) || grown.Span.Overlaps(samples))
+            throw new InvalidOperationException("SampleLight answered otherwise in the caller's room than in its own.");
+        Allocation.Require($"SampleLight, {RowCount} points into the caller's room", () => engine.Spatial.SampleLight(lit, samples));
+
+        Vector3[] hearers = [.. points.Select(point => point.Position)];
+        AudioArrival[] arrivals = new AudioArrival[RowCount];
+        if (!engine.Audio.QueryArrival(session, Vector3.Zero, 20, hearers, arrivals: arrivals).Arrivals.Span.Overlaps(arrivals))
+            throw new InvalidOperationException("QueryArrival left the caller's room empty.");
+        Allocation.Require($"QueryArrival, {RowCount} points into the caller's room", () => engine.Audio.QueryArrival(session, Vector3.Zero, 20, hearers, arrivals: arrivals));
+    }
+
+    private sealed class FixedLight : EngineFake, ISpatialService
+    {
+        public ReadOnlyMemory<SpatialLightSample> SampleLight(SpatialLightRequest request) => new SpatialLightSample[RowCount];
+    }
+
+    /// <summary>A service of the product's own that knows only the plain call answers the one with room by it.</summary>
+    internal static void AnswerFromOwnService()
+    {
+        ISpatialService own = new FixedLight();
+        if (own.SampleLight(default, new SpatialLightSample[1]).Length != RowCount) throw new InvalidOperationException("The product's own SampleLight was not asked.");
     }
 
     internal static void PublishOverlaySet(IEngineContext engine)
