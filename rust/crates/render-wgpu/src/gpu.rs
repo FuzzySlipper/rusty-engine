@@ -998,6 +998,10 @@ async fn request_device(
     adapter: &wgpu::Adapter,
     #[allow(unused_mut)] mut descriptor: wgpu::DeviceDescriptor<'_>,
 ) -> Result<(wgpu::Device, wgpu::Queue, (bool, bool)), GpuError> {
+    // NVIDIA's Vulkan driver for Windows leaves a thread that makes a device
+    // below normal priority. It is the one that opens the game, and beside
+    // programs that keep every processor busy it would get next to no turns.
+    let _keep = core_threads::KeepPriority::new();
     // The UI overlay imports the page's frames, D3D11 textures, with
     // `VK_KHR_external_memory_win32` (`Gpu::window_refusal`).
     #[cfg(all(feature = "ui-overlay", windows))]

@@ -128,6 +128,10 @@ fn main() -> Result<std::process::ExitCode, String> {
         }
         return supervisor::run(args);
     }
+    // Someone waits for the game: beside programs that keep every processor
+    // busy, its opening goes before them on Windows, as its updates do.
+    let opening = core_threads::KeepPriority::new();
+    core_threads::run_above_normal();
     let mut session = args.open_session()?;
     // The window's device must exist before the product loads, so its
     // renderer is built on it.
@@ -274,6 +278,7 @@ fn main() -> Result<std::process::ExitCode, String> {
     #[cfg(feature = "desktop")]
     let host_exit = outputs.host_exit();
     let host = ProductHost::start(session_runtime, config).map_err(|error| error.to_string())?;
+    drop(opening);
     if args.exercise {
         let mut stream = TcpStream::connect(host.address()).map_err(|error| error.to_string())?;
         let request = format!(

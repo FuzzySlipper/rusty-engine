@@ -58,6 +58,24 @@ pub fn run_above_normal() {
     priority::set(priority::ABOVE_NORMAL);
 }
 
+/// Puts the calling thread back at the priority it has now when it is dropped,
+/// for a call into a library that lowers whoever calls it.
+#[must_use]
+pub struct KeepPriority(i32);
+
+impl KeepPriority {
+    #[allow(clippy::new_without_default)]
+    pub fn new() -> Self {
+        Self(priority::get())
+    }
+}
+
+impl Drop for KeepPriority {
+    fn drop(&mut self) {
+        priority::set(self.0);
+    }
+}
+
 /// Threads that wait for work to help with.
 struct Helpers {
     waiting: Arc<Waiting>,
