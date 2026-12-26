@@ -45,6 +45,9 @@ pub struct GpuPassTiming {
     pub timed_frames: usize,
     /// Median GPU milliseconds of the pass over those frames; 0 with none.
     pub median_gpu_ms: f64,
+    /// The longest of those frames; 0 with none. A pass that is slow once in
+    /// a while shows here and not in the median.
+    pub longest_gpu_ms: f64,
     /// The timed pass whose span this pass ran inside in its last timed
     /// frame, so its time is part of that pass's; `None` for a pass between
     /// the others.
@@ -254,6 +257,7 @@ impl PassTimer {
             pass: self.pass,
             timed_frames: values.len(),
             median_gpu_ms: values.get(values.len() / 2).copied().unwrap_or(0.0),
+            longest_gpu_ms: values.last().copied().unwrap_or(0.0),
             within: self.within,
         }
     }
@@ -265,6 +269,7 @@ pub(crate) fn untimed(pass: &'static str) -> GpuPassTiming {
         pass,
         timed_frames: 0,
         median_gpu_ms: 0.0,
+        longest_gpu_ms: 0.0,
         within: None,
     }
 }
@@ -348,6 +353,7 @@ mod lagging {
         world.frames.returned(400);
         let readout = world.readout();
         assert_eq!((readout.timed_frames, readout.median_gpu_ms), (3, 2.0));
+        assert_eq!(readout.longest_gpu_ms, 3.0);
         // Not run since the window began: it reads as not run.
         world.resolved = Some(200);
         assert_eq!(world.readout().timed_frames, 0);

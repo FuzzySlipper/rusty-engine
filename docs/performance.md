@@ -109,7 +109,8 @@ batch at a time, and one whose draws may ignore their base vertex (OpenGL ES
 before 3.2) keeps each mesh in its own buffers.
 Where the adapter has timestamp queries, `gpu.passes` gives the median GPU
 milliseconds of each renderer pass that is timed, over the timed frames among
-the renderer's last 120 that ran it (`timedFrames`). A pass that ran in none
+the renderer's last 120 that ran it (`timedFrames`), and the longest of
+those (`longestGpuMs`), which names a pass that is slow now and then. A pass that ran in none
 of them reads `timedFrames` 0 and no time. A pass that runs inside another
 timed pass's span names that pass in `within`, so its time is already part
 of that pass's; the passes without `within` sum to the frame's timed GPU

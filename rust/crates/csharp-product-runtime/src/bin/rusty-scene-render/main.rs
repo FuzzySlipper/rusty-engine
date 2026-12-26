@@ -942,6 +942,7 @@ fn run(arguments: Vec<String>) -> Result<(), String> {
                     "pass": pass.pass,
                     "timedFrames": pass.timed_frames,
                     "medianGpuMs": pass.median_gpu_ms,
+                    "longestGpuMs": pass.longest_gpu_ms,
                 });
                 if let Some(within) = pass.within {
                     entry["within"] = json!(within);

@@ -618,6 +618,10 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         medianGpuMs: number;
         /**
+         * The longest of those frames in GPU milliseconds; 0 with none. A pass that is slow once in a while shows here and not in the median.
+         */
+        longestGpuMs: number;
+        /**
          * The timed pass whose span this pass runs inside, so its time is part of that pass's (as `world` holds `splats`); absent for a top-level pass. The passes without it sum to the frame's timed GPU time once.
          */
         within?: string;

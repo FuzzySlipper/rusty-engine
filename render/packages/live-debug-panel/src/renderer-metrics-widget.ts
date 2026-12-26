@@ -143,7 +143,7 @@ function renderSummary(root: HTMLElement, summary: ProductHostRendererStatus): v
   }
   const gpu = renderer.gpu;
   const occlusion = gpu.ambientOcclusion;
-  const passes = gpu.passes.map((pass) => `${pass.pass} ${milliseconds(pass.medianGpuMs)} over ${String(pass.timedFrames)} frames`);
+  const passes = gpu.passes.map((pass) => `${pass.pass} ${milliseconds(pass.medianGpuMs)} (longest ${milliseconds(pass.longestGpuMs)}) over ${String(pass.timedFrames)} frames`);
   const fields = gpu.distanceFields;
   lines.push(
     `Ambient occlusion: ${occlusion.path}${occlusion.computeRefused === undefined ? '' : ` (compute refused: ${occlusion.computeRefused})`}`,
