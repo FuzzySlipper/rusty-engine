@@ -3,8 +3,8 @@
 //! the renderer has, presets over it, and the player's choices, which apply
 //! over whatever the product asks for.
 //!
-//! A new renderer setting adds its catalogue entry here, so the video options
-//! panel and the feature gallery offer it with no product change. The entry
+//! A new renderer setting adds its catalogue entry here, so the options menu
+//! and the feature gallery offer it with no product change. The entry
 //! says how a menu shows it; its type, default and stored form are its
 //! declaration's (`settings.rs`).
 

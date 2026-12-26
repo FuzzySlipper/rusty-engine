@@ -357,7 +357,7 @@ open; the GPU lane [fits its scenes to it](verification.md#the-gpu-lane). The
 commit that adds it also adds:
 - its entry in `RENDERER_SETTING_OPTIONS`
   (`render-model/src/settings_options.rs`): how a menu shows it, its
-  `restart`, its measured `cost` and its `gallery` experiment, so the panel
+  `restart`, its measured `cost` and its `gallery` experiment, so the menu
   and the feature gallery offer it to every game on that pair;
 - its ABI field, mapped in `csharp-engine-services/src/renderer_settings.rs`,
   for `RendererSettings`;

@@ -1,7 +1,7 @@
 //! The player's video options (docs/renderer-settings.md, "Video options"):
 //! the renderer settings catalogue with the values in effect, for the
 //! options menu, and the player's choices, stored for the install
-//! under the persistence root. The host carries both between the panel and
+//! under the persistence root. The host carries both between the menu and
 //! its renderer, which applies the choices over every product request.
 
 use std::{
@@ -185,7 +185,7 @@ impl VideoOptions {
         }
     }
 
-    /// Takes the panel's change and stores it. The answer is every choice as
+    /// Takes the menu's change and stores it. The answer is every choice as
     /// it now stands, for the host to give its renderer.
     pub fn change(&self, change: &Value) -> Result<RendererSettingsOverrides, String> {
         let mut kept = self.kept();
@@ -252,7 +252,7 @@ impl VideoOptions {
 }
 
 /// Why the device does not draw option `id` as asked, or that it draws
-/// after a restart, in words for the panel: a ray-traced setting chosen on
+/// after a restart, in words for the menu: a ray-traced setting chosen on
 /// a GPU that traces rays, whose device was made without ray queries.
 fn refusal(
     readout: &RendererSettingsReadout,
