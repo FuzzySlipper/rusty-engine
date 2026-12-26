@@ -26,6 +26,10 @@ can fall back to DX12.
   calls taking turns (`DeviceShared::queue_calls`). `Device::lose` is for the test (`device_lost.rs`).
   A surface of a lost device can be dropped though wgpu holds an image of it:
   wgpu gives none back once the device is lost, and upstream panics there.
+- `src/vulkan/mod.rs` (`take_unexpected`): wgpu gives the device up at an
+  answer of Vulkan's that it does not expect, and says neither which it was nor
+  what was asked. Both are kept, and the loss names them (`gpu.rs`). The
+  mapping functions are `#[track_caller]` and called from closures for that.
 - `Cargo.toml`: without the examples and the dev-dependencies.
 
 Nothing else is changed. The changes are marked "Rusty Engine". The first goes

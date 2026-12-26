@@ -133,6 +133,9 @@ pub struct PresentedFrame {
     pub wait: Duration,
     /// Waiting for the swapchain image.
     pub acquire: Duration,
+    /// Of `acquire`: waiting for the GPU to finish the frame before the last
+    /// ([`render_wgpu::SurfaceFrame::waited_for_gpu`]).
+    pub gpu: Duration,
     /// From asking for the image to drawing in it, without the wait for it:
     /// the UI's own work, and taking over its picture.
     pub ui: Duration,
@@ -639,6 +642,7 @@ impl Shell {
             renderer.render_view_composition_to_frame(surface, &frame, now);
         });
         let presenting = Instant::now();
+        let waited_for_gpu = frame.waited_for_gpu;
         surface.present(&self.gpu, frame);
         let (presented, presented_at) = (Instant::now(), SystemTime::now());
         let wait = open.asked - open.presented;
@@ -655,6 +659,7 @@ impl Shell {
             presented_at,
             wait,
             acquire: acquired.waited,
+            gpu: waited_for_gpu,
             ui: (locking - open.asked).saturating_sub(acquired.waited),
             lock: drawing - locking,
             draw: presenting - drawing,

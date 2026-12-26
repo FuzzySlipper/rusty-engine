@@ -820,12 +820,15 @@ pub struct ProductHostUiRepaints {
 /// before until the next refresh is near (the window's UI works meanwhile),
 /// waiting for the swapchain image, the UI's own work before drawing,
 /// waiting for the scene, encoding and submitting the frame, and presenting
-/// it. They add up to the time since the frame before.
+/// it. They add up to the time since the frame before, but for
+/// `acquire_gpu`: the part of `acquire` that waited for the GPU to finish the
+/// frame before the last.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProductHostWindowStages {
     pub wait: f64,
     pub acquire: f64,
+    pub acquire_gpu: f64,
     pub ui: f64,
     pub lock: f64,
     pub draw: f64,

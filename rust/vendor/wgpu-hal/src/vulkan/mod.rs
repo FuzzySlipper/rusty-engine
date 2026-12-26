@@ -1284,7 +1284,7 @@ impl Fence {
                         // Don't need to clone as active should be from a read or
                         // write lock which means this is already synchronised.
                         .get_fence_status(**raw)
-                        .map_err(map_host_device_oom_and_lost_err)?
+                        .map_err(|error| map_host_device_oom_and_lost_err(error))?
                 {
                     last_completed = value;
                 }
@@ -1306,10 +1306,10 @@ impl Fence {
                 Ok(match *extension.unwrap() {
                     ExtensionFn::Extension(ref ext) => ext
                         .get_semaphore_counter_value(raw)
-                        .map_err(map_host_device_oom_and_lost_err)?,
+                        .map_err(|error| map_host_device_oom_and_lost_err(error))?,
                     ExtensionFn::Promoted => device
                         .get_semaphore_counter_value(raw)
-                        .map_err(map_host_device_oom_and_lost_err)?,
+                        .map_err(|error| map_host_device_oom_and_lost_err(error))?,
                 })
             },
             Self::FencePool(ref pool) => {
@@ -1365,7 +1365,7 @@ impl Fence {
 
                 if free.len() != base_free {
                     unsafe { device.reset_fences(&free[base_free..]) }
-                        .map_err(map_device_oom_err)?
+                        .map_err(|error| map_device_oom_err(error))?
                 }
                 *last_completed = latest;
             }
@@ -1470,7 +1470,7 @@ impl crate::Queue for Queue {
                             .device
                             .raw
                             .create_fence(&vk::FenceCreateInfo::default(), None)
-                            .map_err(map_host_device_oom_err)?;
+                            .map_err(|error| map_host_device_oom_err(error))?;
                         Arc::new(fence)
                     },
                 };
@@ -1592,6 +1592,7 @@ impl Queue {
 ///
 /// - VK_ERROR_OUT_OF_HOST_MEMORY
 /// - VK_ERROR_OUT_OF_DEVICE_MEMORY
+#[track_caller]
 fn map_host_device_oom_err(err: vk::Result) -> crate::DeviceError {
     match err {
         vk::Result::ERROR_OUT_OF_HOST_MEMORY | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => {
@@ -1606,6 +1607,7 @@ fn map_host_device_oom_err(err: vk::Result) -> crate::DeviceError {
 /// - VK_ERROR_OUT_OF_HOST_MEMORY
 /// - VK_ERROR_OUT_OF_DEVICE_MEMORY
 /// - VK_ERROR_DEVICE_LOST
+#[track_caller]
 fn map_host_device_oom_and_lost_err(err: vk::Result) -> crate::DeviceError {
     match err {
         vk::Result::ERROR_DEVICE_LOST => get_lost_err(),
@@ -1618,6 +1620,7 @@ fn map_host_device_oom_and_lost_err(err: vk::Result) -> crate::DeviceError {
 /// - VK_ERROR_OUT_OF_HOST_MEMORY
 /// - VK_ERROR_OUT_OF_DEVICE_MEMORY
 /// - VK_ERROR_FRAGMENTATION
+#[track_caller]
 fn map_host_device_oom_and_fragmentation_err(err: vk::Result) -> crate::DeviceError {
     match err {
         vk::Result::ERROR_FRAGMENTATION => get_oom_err(err),
@@ -1630,6 +1633,7 @@ fn map_host_device_oom_and_fragmentation_err(err: vk::Result) -> crate::DeviceEr
 /// - VK_ERROR_OUT_OF_HOST_MEMORY
 /// - VK_ERROR_OUT_OF_DEVICE_MEMORY
 /// - VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS_KHR
+#[track_caller]
 fn map_host_device_oom_and_ioca_err(err: vk::Result) -> crate::DeviceError {
     // We don't use VK_KHR_buffer_device_address
     // VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS_KHR
@@ -1639,6 +1643,7 @@ fn map_host_device_oom_and_ioca_err(err: vk::Result) -> crate::DeviceError {
 /// Maps
 ///
 /// - VK_ERROR_OUT_OF_HOST_MEMORY
+#[track_caller]
 fn map_host_oom_err(err: vk::Result) -> crate::DeviceError {
     match err {
         vk::Result::ERROR_OUT_OF_HOST_MEMORY => get_oom_err(err),
@@ -1649,6 +1654,7 @@ fn map_host_oom_err(err: vk::Result) -> crate::DeviceError {
 /// Maps
 ///
 /// - VK_ERROR_OUT_OF_DEVICE_MEMORY
+#[track_caller]
 fn map_device_oom_err(err: vk::Result) -> crate::DeviceError {
     match err {
         vk::Result::ERROR_OUT_OF_DEVICE_MEMORY => get_oom_err(err),
@@ -1660,6 +1666,7 @@ fn map_device_oom_err(err: vk::Result) -> crate::DeviceError {
 ///
 /// - VK_ERROR_OUT_OF_HOST_MEMORY
 /// - VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS_KHR
+#[track_caller]
 fn map_host_oom_and_ioca_err(err: vk::Result) -> crate::DeviceError {
     // We don't use VK_KHR_buffer_device_address
     // VK_ERROR_INVALID_OPAQUE_CAPTURE_ADDRESS_KHR
@@ -1672,6 +1679,7 @@ fn map_host_oom_and_ioca_err(err: vk::Result) -> crate::DeviceError {
 /// - VK_ERROR_OUT_OF_DEVICE_MEMORY
 /// - VK_PIPELINE_COMPILE_REQUIRED_EXT
 /// - VK_ERROR_INVALID_SHADER_NV
+#[track_caller]
 fn map_pipeline_err(err: vk::Result) -> crate::DeviceError {
     // We don't use VK_EXT_pipeline_creation_cache_control
     // VK_PIPELINE_COMPILE_REQUIRED_EXT
@@ -1680,11 +1688,25 @@ fn map_pipeline_err(err: vk::Result) -> crate::DeviceError {
     map_host_device_oom_err(err)
 }
 
+/// The last error a Vulkan call answered that nothing here expects of it, and
+/// where the call is. `DeviceError::Unexpected`, with which wgpu gives the
+/// device up, says neither (Rusty Engine).
+static UNEXPECTED: Mutex<Option<(vk::Result, &core::panic::Location<'static>)>> = Mutex::new(None);
+
+/// [`UNEXPECTED`] in words, once (Rusty Engine).
+pub fn take_unexpected() -> Option<alloc::string::String> {
+    let (error, at) = UNEXPECTED.lock().take()?;
+    Some(alloc::format!("{error:?} at {}:{}", at.file(), at.line()))
+}
+
 /// Returns [`crate::DeviceError::Unexpected`] or panics if the `internal_error_panic`
 /// feature flag is enabled.
-fn get_unexpected_err(_err: vk::Result) -> crate::DeviceError {
+#[track_caller]
+fn get_unexpected_err(err: vk::Result) -> crate::DeviceError {
     #[cfg(feature = "internal_error_panic")]
-    panic!("Unexpected Vulkan error: {_err:?}");
+    panic!("Unexpected Vulkan error: {err:?}");
+
+    *UNEXPECTED.lock() = Some((err, core::panic::Location::caller()));
 
     #[allow(unreachable_code)]
     crate::DeviceError::Unexpected

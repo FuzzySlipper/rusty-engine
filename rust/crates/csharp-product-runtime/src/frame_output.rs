@@ -147,6 +147,8 @@ pub struct WindowFrame {
     pub wait: Duration,
     /// Waiting for the swapchain image.
     pub acquire: Duration,
+    /// Of `acquire`: waiting for the GPU to finish the frame before the last.
+    pub gpu: Duration,
     /// The UI's own work before drawing.
     pub ui: Duration,
     /// Waiting for the scene.
@@ -266,6 +268,7 @@ impl WindowTiming {
             median_ms: ProductHostWindowStages {
                 wait: median(|frame| frame.wait),
                 acquire: median(|frame| frame.acquire),
+                acquire_gpu: median(|frame| frame.gpu),
                 ui: median(|frame| frame.ui),
                 lock: median(|frame| frame.lock),
                 draw: median(|frame| frame.draw),
@@ -280,6 +283,7 @@ impl WindowTiming {
                     stages_ms: ProductHostWindowStages {
                         wait: ms(frame.wait),
                         acquire: ms(frame.acquire),
+                        acquire_gpu: ms(frame.gpu),
                         ui: ms(frame.ui),
                         lock: ms(frame.lock),
                         draw: ms(frame.draw),
@@ -1407,6 +1411,7 @@ mod tests {
             presented_at: SystemTime::now(),
             wait: Duration::ZERO,
             acquire: Duration::ZERO,
+            gpu: Duration::ZERO,
             ui: Duration::ZERO,
             lock: Duration::ZERO,
             draw: Duration::ZERO,

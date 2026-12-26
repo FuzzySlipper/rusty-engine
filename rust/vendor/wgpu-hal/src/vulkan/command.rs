@@ -106,7 +106,7 @@ impl super::CommandEncoder {
                         layer_count: 1,
                     });
                 let raw = unsafe { self.device.raw.create_image_view(&vk_info, None) }
-                    .map_err(super::map_host_device_oom_and_ioca_err)?;
+                    .map_err(|error| super::map_host_device_oom_and_ioca_err(error))?;
 
                 let identity = self.device.texture_view_identity_factory.next();
 
@@ -128,7 +128,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
                 self.device
                     .raw
                     .allocate_command_buffers(&vk_info)
-                    .map_err(super::map_host_device_oom_err)?
+                    .map_err(|error| super::map_host_device_oom_err(error))?
             };
             self.free.extend(cmd_buf_vec);
         }
@@ -145,7 +145,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let vk_info = vk::CommandBufferBeginInfo::default()
             .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         unsafe { self.device.raw.begin_command_buffer(raw, &vk_info) }
-            .map_err(super::map_host_device_oom_err)?;
+            .map_err(|error| super::map_host_device_oom_err(error))?;
         self.active = raw;
 
         Ok(())
@@ -154,7 +154,8 @@ impl crate::CommandEncoder for super::CommandEncoder {
     unsafe fn end_encoding(&mut self) -> Result<super::CommandBuffer, crate::DeviceError> {
         let raw = self.active;
         self.active = vk::CommandBuffer::null();
-        unsafe { self.device.raw.end_command_buffer(raw) }.map_err(map_err)?;
+        unsafe { self.device.raw.end_command_buffer(raw) }.map_err(|error| map_err(error))?;
+        #[track_caller]
         fn map_err(err: vk::Result) -> crate::DeviceError {
             // We don't use VK_KHR_video_encode_queue
             // VK_ERROR_INVALID_VIDEO_STD_PARAMETERS_KHR

@@ -266,6 +266,7 @@ impl DesktopScene for WindowScene {
             presented_at: frame.presented_at,
             wait: frame.wait,
             acquire: frame.acquire,
+            gpu: frame.gpu,
             ui: frame.ui,
             lock: frame.lock,
             draw: frame.draw,

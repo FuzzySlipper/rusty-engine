@@ -255,7 +255,7 @@ impl Surface for NativeSurface {
         };
 
         let images = unsafe { functor.get_swapchain_images(raw) }
-            .map_err(crate::vulkan::map_host_device_oom_err)?;
+            .map_err(|error| crate::vulkan::map_host_device_oom_err(error))?;
 
         // This fence is only used to throttle acquisition on Windows. It is very important to
         // avoid bad frame pacing when the Vulkan driver is using a DXGI swapchain. See
@@ -267,7 +267,7 @@ impl Surface for NativeSurface {
                     .shared
                     .raw
                     .create_fence(&vk::FenceCreateInfo::default(), None)
-                    .map_err(crate::vulkan::map_host_device_oom_err)?
+                    .map_err(|error| crate::vulkan::map_host_device_oom_err(error))?
             };
             Some(raw)
         } else {

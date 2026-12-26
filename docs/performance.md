@@ -66,7 +66,8 @@ presentation time (Unix milliseconds), the step it showed, the
 what its stages took, which says where a single long frame spent its time.
 They add up to the time since the frame before. `wait` runs from that one to
 asking for this one's image: the window waits there until the next refresh is
-near, and its UI works. `acquire` waits for the image, `ui` is the UI's own
+near, and its UI works. `acquire` waits for the image, `acquireGpu` of it for
+the GPU to finish the frame before the last, `ui` is the UI's own
 work after that and taking over its picture, `lock` waits for the scene,
 `draw` encodes and submits, and `present` hands the frame over. While the world
 runs, `presentationSeconds` should advance every frame, even across frames

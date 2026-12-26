@@ -38,6 +38,9 @@ pub struct SurfaceFrame {
     /// The same image as a non-sRGB view, for overlays blended in gamma
     /// space.
     gamma_view: wgpu::TextureView,
+    /// How long of the acquire was waiting for the GPU to finish the frame
+    /// before the last, and freeing what it had used.
+    pub waited_for_gpu: std::time::Duration,
 }
 
 /// Why a frame was not presented. The caller renders again next tick.
@@ -227,6 +230,7 @@ impl WindowSurface {
     /// queue. One is enough to keep the GPU busy while the next is drawn
     /// (#12329).
     pub fn acquire(&mut self, gpu: &Gpu) -> Result<SurfaceFrame, PresentSkip> {
+        let started = crate::Instant::now();
         if let Some(submission) = self.presented[0].take() {
             // A lost device ends the wait; the acquire below reports it.
             let _ = gpu.device.poll(wgpu::PollType::Wait {
@@ -234,6 +238,7 @@ impl WindowSurface {
                 timeout: None,
             });
         }
+        let waited_for_gpu = started.elapsed();
         if let Some((samples, vsync)) = self.wanted.take() {
             self.config.present_mode = if vsync {
                 wgpu::PresentMode::AutoVsync
@@ -266,6 +271,7 @@ impl WindowSurface {
             texture,
             view,
             gamma_view,
+            waited_for_gpu,
         })
     }
 

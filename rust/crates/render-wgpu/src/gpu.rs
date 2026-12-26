@@ -574,7 +574,16 @@ impl Gpu {
         let lost = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&lost);
         device.set_device_lost_callback(move |reason, message| {
-            let cause = format!("{reason:?}: {message}");
+            #[allow(unused_mut)]
+            let mut cause = format!("{reason:?}: {message}");
+            // wgpu gives the device up at any answer it does not expect, and
+            // does not say which one it was.
+            #[cfg(any(windows, target_os = "linux"))]
+            if message.contains("Unexpected") {
+                if let Some(answer) = wgpu::hal::vulkan::take_unexpected() {
+                    cause.push_str(&format!("; Vulkan answered {answer}"));
+                }
+            }
             report(&format!("render-wgpu: the wgpu device was lost ({cause})"));
             *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(cause);
         });

@@ -2899,7 +2899,7 @@ impl super::Adapter {
         let empty_descriptor_set_layout = unsafe {
             raw_device
                 .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default(), None)
-                .map_err(super::map_host_device_oom_err)?
+                .map_err(|error| super::map_host_device_oom_err(error))?
         };
 
         let shared = Arc::new(super::DeviceShared {
@@ -3040,9 +3040,10 @@ impl super::Adapter {
                 self.instance
                     .raw
                     .create_device(self.raw, &info, None)
-                    .map_err(map_err)?
+                    .map_err(|error| map_err(error))?
             }
         };
+        #[track_caller]
         fn map_err(err: vk::Result) -> crate::DeviceError {
             match err {
                 vk::Result::ERROR_TOO_MANY_OBJECTS => crate::DeviceError::OutOfMemory,

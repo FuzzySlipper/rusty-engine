@@ -339,7 +339,7 @@ fn create_descriptor_pool(
         .pool_sizes(&pool_sizes);
 
     let raw = unsafe { device.create_descriptor_pool(&vk_info, None) }
-        .map_err(super::map_host_device_oom_and_fragmentation_err)?;
+        .map_err(|error| super::map_host_device_oom_and_fragmentation_err(error))?;
 
     Ok(Pool {
         raw,
