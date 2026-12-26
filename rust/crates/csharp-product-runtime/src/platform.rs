@@ -2,7 +2,7 @@
 //! Windows: how the runtime inherits the supervisor's listener, how a runtime
 //! is kept from terminal Ctrl+C and killed, how the supervisor waits for a
 //! connection while no runtime serves, and, on Windows, the private copy a
-//! runtime loads its assemblies from.
+//! runtime loads its assemblies from and that a game opens before others.
 
 use std::path::{Path, PathBuf};
 
@@ -54,6 +54,17 @@ mod unix {
         }
     }
 
+    /// A process may not put itself before others here.
+    pub(crate) struct BeforeOthers;
+
+    impl BeforeOthers {
+        pub(crate) fn go() -> Self {
+            Self
+        }
+
+        pub(crate) fn done(self) {}
+    }
+
     pub(crate) fn runtime_ended(_pid: u32) {}
 
     pub(crate) fn wait_readable(listener: &TcpListener, timeout_ms: i32) -> bool {
@@ -97,7 +108,42 @@ mod windows {
     use windows_sys::Win32::{
         Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT},
         Networking::WinSock::{WSAPoll, WSAStartup, POLLRDNORM, SOCKET, WSADATA, WSAPOLLFD},
+        System::Threading::{
+            GetCurrentProcess, GetPriorityClass, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS,
+            NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
+        },
     };
+
+    /// While a game opens, its process goes before others at normal priority.
+    /// Raising its threads alone is not enough: NVIDIA's Vulkan driver lowers
+    /// the one that makes a device below normal and then works on, and beside
+    /// programs that keep every processor busy that took a quarter of a minute.
+    /// Processes that it starts are at normal priority.
+    pub(crate) struct BeforeOthers {
+        class: PROCESS_CREATION_FLAGS,
+    }
+
+    impl BeforeOthers {
+        /// A process that was started at another priority than normal keeps it.
+        pub(crate) fn go() -> Self {
+            // SAFETY: the current process's pseudo-handle is always valid and
+            // is not closed.
+            let class = unsafe { GetPriorityClass(GetCurrentProcess()) };
+            if class == NORMAL_PRIORITY_CLASS {
+                Self::set(ABOVE_NORMAL_PRIORITY_CLASS);
+            }
+            Self { class }
+        }
+
+        pub(crate) fn done(self) {
+            Self::set(self.class);
+        }
+
+        fn set(class: PROCESS_CREATION_FLAGS) {
+            // SAFETY: as above. A refusal leaves the process as it is.
+            unsafe { SetPriorityClass(GetCurrentProcess(), class) };
+        }
+    }
 
     /// The listener a runtime inherits: a socket handle.
     pub(crate) type RawListener = std::os::windows::io::RawSocket;
