@@ -460,11 +460,6 @@ impl Mixed {
         get(&self.open, cell)
     }
 
-    /// The cells joined to `cell`, each with its axis, and how many.
-    fn joined(&self, cell: usize) -> ([(usize, usize); 6], usize) {
-        joined(&self.links, cell)
-    }
-
     /// Labels each open cell with its pocket.
     fn label(&mut self) {
         let mut labels = vec![NO_LABEL; CELLS];
@@ -599,6 +594,7 @@ impl Mixed {
             members.push(index as u16);
         }
         let centre = |port: u16| usize::from(self.ports[usize::from(port)].centre);
+        let mut march = March::new(self);
         for pocket in &mut paths {
             let count = pocket.ports.len();
             pocket.centimetres = vec![UNREACHED; count * count];
@@ -609,18 +605,15 @@ impl Mixed {
                     .collect();
                 // One march from the lower port of each hidden pair, ended
                 // once it has reached them all.
-                let field = (!hidden.is_empty()).then(|| {
-                    let goals: Vec<usize> =
-                        hidden.iter().map(|to| centre(pocket.ports[*to])).collect();
-                    self.march(a, &goals)
-                });
+                if !hidden.is_empty() {
+                    march.run(a, hidden.iter().map(|to| centre(pocket.ports[*to])));
+                }
                 for to in from + 1..count {
                     let b = centre(pocket.ports[to]);
-                    let metres = match &field {
-                        Some(field) if hidden.contains(&to) => {
-                            field.metres(b).unwrap_or(f64::INFINITY)
-                        }
-                        _ => distance(cell_offset(a), cell_offset(b)),
+                    let metres = if hidden.contains(&to) {
+                        march.metres(b).unwrap_or(f64::INFINITY)
+                    } else {
+                        distance(cell_offset(a), cell_offset(b))
                     };
                     if metres.is_finite() {
                         let centimetres =
@@ -679,53 +672,6 @@ impl Mixed {
         }
         true
     }
-
-    /// Distances from `from` to each of `goals` through joined cells by fast
-    /// marching: solving the eikonal equation over the lattice, so a diagonal
-    /// measures close to its straight length rather than its steps.
-    fn march(&self, from: usize, goals: &[usize]) -> Field {
-        let mut wanted = vec![0_u64; WORDS];
-        for &goal in goals {
-            set(&mut wanted, goal);
-        }
-        let mut left: u32 = wanted.iter().map(|word| word.count_ones()).sum();
-        let mut field = Field {
-            slots: vec![0; CELLS],
-            cells: Vec::new(),
-        };
-        let mut front = BinaryHeap::new();
-        if self.open(from) {
-            field.at(from).metres = 0.0;
-            front.push(Front(0.0, from as u32));
-        }
-        while let Some(Front(metres, cell)) = front.pop() {
-            let cell = cell as usize;
-            let here = field.at(cell);
-            if here.settled || metres > here.metres {
-                continue;
-            }
-            here.settled = true;
-            if get(&wanted, cell) {
-                left -= 1;
-                if left == 0 {
-                    break;
-                }
-            }
-            let (neighbours, count) = self.joined(cell);
-            for &(neighbour, axis) in &neighbours[..count] {
-                let next = field.at(neighbour);
-                if next.settled {
-                    continue;
-                }
-                let value = next.beside.reached(metres, axis);
-                if value < next.metres {
-                    next.metres = value;
-                    front.push(Front(value, neighbour as u32));
-                }
-            }
-        }
-        field
-    }
 }
 
 /// The port of a face's cells in `mask`, bits `u * TILE + v` of a tile.
@@ -753,22 +699,6 @@ fn port_of(mask: u64, face: u8, tile: u8, pocket: u16, cell_at: impl Fn(usize) -
     }
 }
 
-/// How far a cell's nearer settled neighbour along each axis is.
-#[derive(Clone, Copy)]
-struct Beside([f32; 3]);
-
-impl Beside {
-    /// A neighbour along `axis` settled at `metres`: how far the cell is now
-    /// by the eikonal equation.
-    fn reached(&mut self, metres: f32, axis: usize) -> f32 {
-        self.0[axis] = self.0[axis].min(metres);
-        let [a, b, c] = self.0;
-        let (a, b) = (a.min(b), a.max(b));
-        let (b, c) = (b.min(c), b.max(c));
-        eikonal([a.min(b), a.max(b), c])
-    }
-}
-
 /// How far a cell is whose nearest neighbour along each axis is `axes` away,
 /// nearest first and infinite where none.
 fn eikonal(axes: [f32; 3]) -> f32 {
@@ -790,58 +720,121 @@ fn eikonal(axes: [f32; 3]) -> f32 {
     value
 }
 
-/// Distances through one chunk's cells from a march's start.
-struct Field {
-    /// Each cell's place in `cells`, plus one; 0 where the march never came.
-    slots: Vec<u16>,
+/// How much farther than the nearest cell on a march's front others are
+/// settled with it.
+const MARCH_METRES: f32 = 0.02;
+/// No cell on the front is as much as a cell farther than the nearest.
+const MARCH_BUCKETS: usize = (AIR_CELL_METRES as f32 / MARCH_METRES) as usize + 2;
+
+/// Distances through one chunk's joined cells from a start, by fast marching:
+/// solving the eikonal equation over the lattice, so a diagonal measures close
+/// to its straight length rather than its steps. One chunk's marches use the
+/// same memory in turn.
+struct March {
+    /// The cells each is joined to, a bit for each axis and side.
+    joins: Vec<u8>,
     cells: Vec<Marched>,
+    /// The front's cells by how far they are, in a ring.
+    front: [Vec<u16>; MARCH_BUCKETS],
 }
 
-/// A cell a march reached.
+/// A cell of a march: how far it is, and how far its nearer settled
+/// neighbour along each axis is.
+#[derive(Clone, Copy)]
 struct Marched {
+    beside: [f32; 3],
     metres: f32,
-    beside: Beside,
-    settled: bool,
 }
 
-impl Field {
-    fn at(&mut self, cell: usize) -> &mut Marched {
-        if self.slots[cell] == 0 {
-            self.cells.push(Marched {
-                metres: f32::INFINITY,
-                beside: Beside([f32::INFINITY; 3]),
-                settled: false,
-            });
-            self.slots[cell] = self.cells.len() as u16;
+impl March {
+    fn new(mixed: &Mixed) -> Self {
+        let mut joins = vec![0_u8; CELLS];
+        for (axis, links) in mixed.links.iter().enumerate() {
+            for (place, word) in links.iter().enumerate() {
+                let mut left = *word;
+                while left != 0 {
+                    let cell = place * 64 + left.trailing_zeros() as usize;
+                    left &= left - 1;
+                    joins[cell] |= 1 << (2 * axis + 1);
+                    joins[cell + STRIDE[axis]] |= 1 << (2 * axis);
+                }
+            }
         }
-        &mut self.cells[usize::from(self.slots[cell]) - 1]
+        Self {
+            joins,
+            cells: Vec::new(),
+            front: std::array::from_fn(|_| Vec::new()),
+        }
     }
 
-    /// How far `cell` is, if the march came as far as it.
+    /// Marches from `from` until each of `goals` is reached, or all there is.
+    fn run(&mut self, from: usize, goals: impl Iterator<Item = usize>) {
+        const FAR: Marched = Marched {
+            beside: [f32::INFINITY; 3],
+            metres: f32::INFINITY,
+        };
+        self.cells.clear();
+        self.cells.resize(CELLS, FAR);
+        self.front.iter_mut().for_each(Vec::clear);
+        let mut settled = [0_u64; WORDS];
+        let mut wanted = [0_u64; WORDS];
+        goals.for_each(|goal| set(&mut wanted, goal));
+        let mut left: u32 = wanted.iter().map(|word| word.count_ones()).sum();
+        self.cells[from].metres = 0.0;
+        self.front[0].push(from as u16);
+        let (mut bucket, mut empty) = (0, 0);
+        while empty < MARCH_BUCKETS {
+            let Some(cell) = self.front[bucket % MARCH_BUCKETS].pop() else {
+                bucket += 1;
+                empty += 1;
+                continue;
+            };
+            empty = 0;
+            let cell = usize::from(cell);
+            if get(&settled, cell) {
+                continue;
+            }
+            set(&mut settled, cell);
+            if get(&wanted, cell) {
+                left -= 1;
+                if left == 0 {
+                    return;
+                }
+            }
+            let metres = self.cells[cell].metres;
+            let mut joins = self.joins[cell];
+            while joins != 0 {
+                let way = joins.trailing_zeros() as usize;
+                joins &= joins - 1;
+                let axis = way / 2;
+                let neighbour = if way.is_multiple_of(2) {
+                    cell - STRIDE[axis]
+                } else {
+                    cell + STRIDE[axis]
+                };
+                let next = &mut self.cells[neighbour];
+                if get(&settled, neighbour) || metres >= next.beside[axis] {
+                    continue;
+                }
+                next.beside[axis] = metres;
+                let [a, b, c] = next.beside;
+                let (a, b) = (a.min(b), a.max(b));
+                let (b, c) = (b.min(c), b.max(c));
+                let value = eikonal([a.min(b), a.max(b), c]);
+                if value < next.metres {
+                    next.metres = value;
+                    // Never behind the bucket being emptied.
+                    let place = ((value / MARCH_METRES) as usize).max(bucket);
+                    self.front[place % MARCH_BUCKETS].push(neighbour as u16);
+                }
+            }
+        }
+    }
+
+    /// How far `cell` is, if the last march came as far as it.
     fn metres(&self, cell: usize) -> Option<f64> {
-        let held = &self.cells[usize::from(self.slots[cell]).checked_sub(1)?];
-        held.settled.then_some(f64::from(held.metres))
-    }
-}
-
-/// A cell on a march's front, nearest first from a max-heap.
-#[derive(PartialEq)]
-struct Front(f32, u32);
-
-impl Eq for Front {}
-
-impl PartialOrd for Front {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Front {
-    fn cmp(&self, other: &Self) -> Ordering {
-        other
-            .0
-            .total_cmp(&self.0)
-            .then_with(|| other.1.cmp(&self.1))
+        let metres = self.cells[cell].metres;
+        metres.is_finite().then_some(f64::from(metres))
     }
 }
 

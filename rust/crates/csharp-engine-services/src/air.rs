@@ -26,6 +26,9 @@ const FOCUS_POINTS: usize = 8;
 const FOCUS_MERGE_METRES: f64 = 16.0;
 /// A kept focus point moving less than this does not wake the worker.
 const FOCUS_SETTLE_METRES: f64 = 4.0;
+/// Chunks a change reached that are built again at once: a door at a corner
+/// stands in four.
+const REBUILDS_AT_ONCE: usize = 4;
 
 /// What the keeper's worker has done, for measurement.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -268,8 +271,8 @@ struct Work {
 }
 
 impl Work {
-    /// Takes what the inbox holds and builds one chunk; whether there was
-    /// one to build.
+    /// Takes what the inbox holds and builds one chunk, or a few again that a
+    /// change reached; whether there was one to build.
     fn step(&mut self, shared: &Shared) -> bool {
         let (scene, solids, changes, focus) = {
             let mut inbox = lock(&shared.inbox);
@@ -337,8 +340,10 @@ impl Work {
         self.dirty
             .sort_by(|left, right| away(left.0).total_cmp(&away(right.0)));
         let rebuilding = !self.dirty.is_empty();
-        let next = if rebuilding {
-            Some(self.dirty[0].0)
+        let next: Vec<AirChunkKey> = if rebuilding {
+            (self.dirty.iter().take(REBUILDS_AT_ONCE))
+                .map(|(key, _)| *key)
+                .collect()
         } else {
             let mixed = self.graph.mixed_chunk_count();
             let furthest_mixed = (mixed >= AIR_MIXED_CHUNKS).then(|| {
@@ -363,25 +368,40 @@ impl Work {
                 .filter(|(reach, _)| furthest_mixed.is_none_or(|furthest| *reach < furthest))
                 .min_by(|left, right| left.0.total_cmp(&right.0).then(left.1.cmp(&right.1)))
                 .map(|(_, key)| key)
+                .into_iter()
+                .collect()
         };
-        let Some(key) = next else {
+        let Some((first, others)) = next.split_first() else {
             return false;
         };
         let Some(scene) = scene.upgrade() else {
             // The scene is changing; its next publication brings it back.
             return false;
         };
-        let started = Instant::now();
-        let chunk = AirChunk::build(
-            SoundWalls {
+        let build = |key: AirChunkKey| {
+            let started = Instant::now();
+            let walls = SoundWalls {
                 scene: &scene,
                 solids: &solids,
-            },
-            key,
-        );
+            };
+            let chunk = Arc::new(AirChunk::build(walls, key));
+            (key, chunk, started.elapsed().as_secs_f64())
+        };
+        let built: Vec<_> = std::thread::scope(|threads| {
+            let others: Vec<_> = (others.iter())
+                .map(|key| threads.spawn(|| build(*key)))
+                .collect();
+            let first = build(*first);
+            (others.into_iter())
+                .map(|other| other.join().expect("a chunk is built"))
+                .chain([first])
+                .collect()
+        });
         drop(scene);
-        let seconds = started.elapsed().as_secs_f64();
-        let mut next = self.graph.with_chunk(key, Arc::new(chunk));
+        let mut next = AirGraph::clone(&self.graph);
+        for (key, chunk, _) in &built {
+            next = next.with_chunk(*key, Arc::clone(chunk));
+        }
         // Keep the nearest mixed chunks within the cap.
         let mixed = next.mixed_chunk_count();
         if mixed > AIR_MIXED_CHUNKS {
@@ -402,20 +422,23 @@ impl Work {
             lock(&shared.inbox).stats.dropped += gone.len() as u64;
             next = next.without(&gone);
         }
-        let changed_at = rebuilding.then(|| self.dirty.remove(0).1);
+        let changed_at = rebuilding.then(|| self.dirty[0].1);
+        (self.dirty).retain(|(key, _)| !built.iter().any(|(again, ..)| again == key));
         self.publish(shared, next);
         let mut inbox = lock(&shared.inbox);
-        if let Some(changed_at) = changed_at {
-            inbox.stats.rebuilds += 1;
-            inbox.stats.rebuild_seconds_total += seconds;
-            if self.dirty.is_empty() {
-                inbox.stats.last_change_seconds = Some(changed_at.elapsed().as_secs_f64());
+        for (_, _, seconds) in &built {
+            if rebuilding {
+                inbox.stats.rebuilds += 1;
+                inbox.stats.rebuild_seconds_total += seconds;
+            } else {
+                inbox.stats.builds += 1;
+                inbox.stats.build_seconds_total += seconds;
             }
-        } else {
-            inbox.stats.builds += 1;
-            inbox.stats.build_seconds_total += seconds;
+            inbox.stats.build_seconds_max = inbox.stats.build_seconds_max.max(*seconds);
         }
-        inbox.stats.build_seconds_max = inbox.stats.build_seconds_max.max(seconds);
+        if let Some(changed_at) = changed_at.filter(|_| self.dirty.is_empty()) {
+            inbox.stats.last_change_seconds = Some(changed_at.elapsed().as_secs_f64());
+        }
         true
     }
 

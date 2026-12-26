@@ -260,16 +260,16 @@ Limits and cost:
   routes only when a point in range is occluded; its readout reports
   `CellsSearched` (ports and rows of cells the route went through), `RaysCast` and
   `Truncated`. There is no per-update query limit.
-- In a 96 × 24 × 96 m cave, measured on a quiet Ryzen 7 3700X (release):
-  a query to one occluded point costs about 70 µs on the update and one to
-  eight about 0.2–0.3 ms (these are more than 16 m off); a refresh costs about 4 µs per occluded sound with
-  voxel rock and 13 µs with static-mesh rock, and the listener's routes
-  about 0.5 ms on their worker. The graph round the listener (428 chunks, 119
-  holding air and solid, about 60 KB each, 7 MB in all) builds in about a
-  second on its worker: 4–6 ms for a chunk holding air and solid, at most
-  about 27 ms, and 1.5 ms for an open one. A door rebuilds 2 chunks and
-  shows in 13–23 ms; a 2 m voxel edit rebuilds 8–12 chunks and shows in
-  about 85 ms.
+- In a 96 × 24 × 96 m cave (Core i7-12700K in use, release): a query to one
+  occluded point costs about 25 µs on the update and one to eight about
+  0.2 ms (these are more than 16 m off); a refresh costs about 2 µs per
+  occluded sound with voxel rock and 8 µs with static-mesh rock, and the
+  listener's routes about 0.3 ms on their worker. The graph round the listener
+  (428 chunks, 119 holding air and solid, about 60 KB each, 7 MB in all)
+  builds in about 0.6 s on its worker: 2–3 ms for a chunk holding air and
+  solid, at most about 9 ms, and 0.8 ms for an open one. A door rebuilds 2
+  chunks and shows in 3–7 ms; a 2 m voxel edit rebuilds 8–12 chunks and shows
+  in about 15 ms.
 - Among houses, with every point behind a wall (quiet Ryzen AI Max+ 395,
   release), a query costs:
 
@@ -306,10 +306,10 @@ session goes, and move along with the world's origin.
 
 Setting or removing one takes under 0.1 ms on the update, and one set again where it is
 costs nothing. The straight line knows of it at once. The air graph builds the chunks the
-box stood in or stands in again on its worker, one or two for a door, and until then a
-sound goes round as before. On a 16-thread machine that takes about 12 ms in the cave above,
-and about 0.19 s for a door between two rooms that stand in the open, with 200 other
-boxes in the session or none: a chunk with much open ground beside its walls takes longer.
+box stood in or stands in again on its worker, one or two for a door and up to four at once,
+and until then a sound goes round as before. That takes 3 to 7 ms in the cave above, and
+0.12 to 0.17 s in a street of two-storey houses on the same machine: a chunk with much open
+ground beside its walls takes longer.
 The same goes for a door in the collision.
 
 Kira realizes the filtering, sends and reverb for both outputs: the device,
