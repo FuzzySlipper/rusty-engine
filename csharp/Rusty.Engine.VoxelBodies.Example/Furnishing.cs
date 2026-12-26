@@ -140,6 +140,8 @@ internal static class Furnishing
         room.Step(60);
         Check.That(lamp.IsLit(0) && room.Things.Save().All(save => save.Bodies is null), "it hangs and shines");
         room.Kept.Edit(Enumerable.Range(0, 9).Select(at => new VoxelEdit(VoxelEditKind.Clear, new(at % 3 - 1, at / 3 + 1, -10), 0)));
+        room.Things.Follow();
+        Check.That(room.Things.Save()[0].Bodies is [{ Held: false, Cells: null }], "a save made before it has moved knows that nothing holds it");
         room.Step(20);
         Vector3 falls = engine.VoxelBodies.Read(lamp.Bodies.Single().Body).Transform.Translation;
         Check.That(falls.Y < 2 && lamp.IsLit(0), $"it falls with the wall, and shines: {falls}");
@@ -187,6 +189,17 @@ internal static class Furnishing
         room.Things.Remove(table);
         room.Step(2);
         Check.That(room.Path(Grid, new(-4, 0, lies.Z), new(4, 0, lies.Z)) == 9, "until it is gone");
+
+        // One that lay still in the world before the upkeep had it.
+        VoxelBody late = engine.VoxelBodies.Place(new(table.Kind.Model, 0, new(Vector3.Zero, Quaternion.Identity, Vector3.One), false));
+        DynamicsBody moving = room.Bind(late);
+        room.Step(5);
+        Check.That(room.Path(Grid, new(-4, 0, 0), new(4, 0, 0)) == 9, "what the upkeep has not is not its business");
+        room.Kept.Keep(late, moving);
+        room.Step(2);
+        Check.That(room.Path(Grid, new(-4, 0, 0), new(4, 0, 0)) > 9, "a table that is kept later is in the way too");
+        room.Kept.Dispose();
+        Check.That(room.Path(Grid, new(-4, 0, 0), new(4, 0, 0)) == 9, "and none is once the upkeep is gone");
     }
 
     /// <summary>All of it is saved while one falls, and is there again in another room.</summary>
@@ -307,6 +320,10 @@ internal static class Furnishing
         public uint Cells(LooseVoxelBody of) => _engine.VoxelBodies.Read(of.Body).State.SolidCount;
 
         public DynamicsReadout Read(CubeObject of) => _engine.Dynamics.Read(new DynamicsReadRequest(of.Bodies.First().Moving));
+
+        /// <summary>Puts a body into the world, asleep.</summary>
+        public DynamicsBody Bind(VoxelBody body) =>
+            _engine.VoxelBodies.Bind(new VoxelBodyBindRequest(body, _world, Kept.Rules.Body with { Sleeping = true }) with { Weights = Kept.Rules.Weights });
 
         public void Strike(Vector3 from, Vector3 impulse, float energy) =>
             Kept.Strike(_engine.Dynamics.CastRay(new(_world, from, Vector3.Normalize(impulse), 5)), impulse, energy);

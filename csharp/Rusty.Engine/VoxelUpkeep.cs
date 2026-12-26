@@ -371,6 +371,9 @@ public sealed class VoxelUpkeep : IDisposable
 
     public void Dispose()
     {
+        // The world and the walking map may outlive it.
+        _obstacles.Clear();
+        if (!_rules.Knocks.IsEmpty) _engine.VoxelBodies.ListenForBlows(new(_world, default));
         foreach (LooseVoxelBody loose in _loose.Values) loose.Body.Dispose();
         _loose.Clear();
     }
@@ -493,6 +496,8 @@ public sealed class VoxelUpkeep : IDisposable
     private LooseVoxelBody Add(VoxelBody body, DynamicsBody moving)
     {
         if (Drawn is not null) _engine.VoxelBodies.Show(new(Drawn, body));
+        // It may have come to rest before it was kept, which is told once.
+        _obstacles.Alter(body, present: true);
         return _loose[body] = new(body, moving);
     }
 

@@ -132,7 +132,7 @@ public sealed class CubeObjects : IDisposable
     private readonly Dictionary<(CubeObject, uint), ulong> _joints = [];
     private readonly HashSet<VoxelBodyReference> _held = [];
     private readonly List<VoxelBodySceneRegion> _changed = [];
-    private ulong _lastLight = FirstNumber;
+    private ulong _lastLight = FirstNumber, _lastJoint = FirstNumber;
 
     public CubeObjects(IEngineContext engine, SpatialSession session, DynamicsWorld world, VoxelUpkeep kept)
     {
@@ -187,6 +187,11 @@ public sealed class CubeObjects : IDisposable
             _kept.Release(piece.Body.Body)?.Body.Dispose();
         }
         foreach (CubeObject.Shining? lamp in placed.Lights) lamp?.Light.Dispose();
+        for (uint part = 0; part < placed.Kind.Parts.Count; part++)
+        {
+            _hinged.Remove((placed, part));
+            _joints.Remove((placed, part));
+        }
         _lamps.Remove(placed);
         _altered.Remove(placed);
         _all.Remove(placed);
@@ -354,7 +359,7 @@ public sealed class CubeObjects : IDisposable
 
     private ulong Joint(CubeObject placed, uint part)
     {
-        if (!_joints.TryGetValue((placed, part), out ulong joint)) _joints[(placed, part)] = joint = FirstNumber + (ulong)_joints.Count;
+        if (!_joints.TryGetValue((placed, part), out ulong joint)) _joints[(placed, part)] = joint = _lastJoint++;
         return joint;
     }
 
@@ -462,11 +467,13 @@ public sealed class CubeObjects : IDisposable
         {
             VoxelBodyReadout read = _engine.VoxelBodies.Read(piece.Body.Body);
             bool whole = piece.Whole && read.State.OccupancyRevision == piece.Occupancy && read.State.MaterialRevision == piece.Material;
+            // What lost its wall and was caught by a shelf is not held by one when it is put back.
+            bool held = read.State.SupportCount > 0, was = !placed.Loose && placed.Kind.Parts[(int)piece.Part].SupportCount > 0;
             Vector3 put = placed.Position + Vector3.Transform(placed.Kind.Parts[(int)piece.Part].Corner, placed.Turn);
-            stands = stands && whole && Vector3.Distance(put, read.Transform.Translation) < Stays
+            stands = stands && whole && held == was && Vector3.Distance(put, read.Transform.Translation) < Stays
                 && MathF.Abs(Quaternion.Dot(Quaternion.Normalize(placed.Turn), read.Transform.Rotation)) > 1 - Stays * Stays;
             bool asleep = _engine.Dynamics.Read(new DynamicsReadRequest(piece.Body.Moving)).Sleeping;
-            bodies.Add(new(piece.Part, read.Transform.Translation, read.Transform.Rotation, asleep, read.State.SupportCount > 0, read.Size, read.TextureOrigin,
+            bodies.Add(new(piece.Part, read.Transform.Translation, read.Transform.Rotation, asleep, held, read.Size, read.TextureOrigin,
                 whole ? null : Pack(_engine.VoxelBodies.ReadCells(piece.Body.Body))));
         }
         return new(placed.Kind.Name, placed.Id, placed.Position, placed.Turn, placed.Loose, stands ? null : [.. bodies], [.. placed.Shines]);
