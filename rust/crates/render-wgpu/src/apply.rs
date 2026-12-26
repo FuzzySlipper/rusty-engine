@@ -260,6 +260,16 @@ impl Renderer {
                 environment.apply(change);
                 self.tables.environment_dirty = true;
             }
+            // A layer without cover of its own is drawn while the land's
+            // weather is there.
+            EnvironmentOp::SetWeatherMap { .. } => {
+                let drawn = |environment: &SceneEnvironment| {
+                    crate::frame::drawn_clouds(environment).is_some()
+                };
+                let before = drawn(environment);
+                environment.apply(change);
+                self.tables.environment_dirty |= drawn(environment) != before;
+            }
             EnvironmentOp::SetMoon { slot, .. } => {
                 let texture = |environment: &SceneEnvironment| {
                     let moon = environment.moons.get(*slot as usize)?.as_ref()?;

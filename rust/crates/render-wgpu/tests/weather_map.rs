@@ -202,6 +202,42 @@ fn fog_lies_on_the_land_as_deep_as_the_map_says() {
     assert_eq!(wall(&seen(&mut harness, 10.0)), clear);
 }
 
+/// A cloud layer without cover of its own leaves it to the land's weather, and
+/// comes and goes with it, whichever was there first.
+#[test]
+fn clouds_wait_for_the_weather_and_go_with_it() {
+    let sky = |harness: &mut Harness| {
+        harness.at(10.0);
+        harness.render(&camera([0.0, 1.0, 70.0], 180.0, 30.0)).1
+    };
+    let mut harness = scene();
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetRendererSettings {
+            settings: RendererSettingsDescriptor {
+                volumetric_clouds: VolumetricCloudsQuality::High,
+                ..Default::default()
+            },
+        },
+    )]);
+    let bare = sky(&mut harness);
+    harness.apply(vec![RenderDiff::Environment(EnvironmentOp::SetClouds {
+        clouds: Some(CloudsDescriptor {
+            coverage: 0.0,
+            ..Default::default()
+        }),
+    })]);
+    assert_eq!(sky(&mut harness), bare, "no weather yet");
+    harness.apply(vec![set(map(raining(), 0.0))]);
+    let changed = (sky(&mut harness).iter().zip(&bare))
+        .filter(|(with, without)| with.abs_diff(**without) > 8)
+        .count();
+    assert!(changed > bare.len() / 4, "{changed} of {}", bare.len());
+    harness.apply(vec![RenderDiff::Environment(
+        EnvironmentOp::SetWeatherMap { map: None },
+    )]);
+    assert_eq!(sky(&mut harness), bare, "the weather is gone");
+}
+
 #[test]
 fn the_readout_says_what_the_map_costs() {
     let mut harness = scene();
