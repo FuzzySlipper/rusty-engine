@@ -15,6 +15,7 @@ public sealed class CubeObjectKind : IDisposable
         VoxelBodyModelResult read = engine.VoxelBodies.ReadModel(model);
         (Name, CellSize, Stands) = (read.Id, (float)read.CellSize, read.Stands);
         (Parts, Lamps, LampCells) = (read.Parts.ToArray(), read.Lamps.ToArray(), read.LampCells.ToArray());
+        (Pictures, Fits) = (read.Pictures.ToArray(), read.PictureFits.ToArray());
     }
 
     /// <summary>The model's own name, by which a save knows it.</summary>
@@ -31,9 +32,14 @@ public sealed class CubeObjectKind : IDisposable
 
     public IReadOnlyList<VoxelBodyModelLamp> Lamps { get; }
 
+    /// <summary>The places for a picture, such as a label or a screen, and the picture that its author gave each.</summary>
+    public IReadOnlyList<VoxelBodyModelPicture> Pictures { get; }
+
     public VoxelBodyModel Model { get; }
 
     internal VoxelBodyModelLampCell[] LampCells { get; }
+
+    internal VoxelBodyModelPictureFit[] Fits { get; }
 
     /// <summary>Closes the file. What was placed of it stays.</summary>
     public void Dispose() => Model.Dispose();
@@ -45,6 +51,8 @@ public sealed class CubeObject
     internal readonly Dictionary<VoxelBodyReference, Piece> Pieces = [];
     internal readonly Shining?[] Lights;
     internal readonly bool[] Shines;
+    internal readonly Dictionary<string, string> Chosen;
+    internal PictureLook? Look;
 
     /// <summary>A body of it: which part it was, and its revisions as it was placed.</summary>
     internal sealed record Piece(LooseVoxelBody Body, uint Part, ulong Material, ulong Occupancy, bool Whole);
@@ -57,8 +65,9 @@ public sealed class CubeObject
         public Piece On { get; set; } = on;
     }
 
-    internal CubeObject(CubeObjectKind kind, Vector3 position, Quaternion turn, bool loose, ulong id)
+    internal CubeObject(CubeObjectKind kind, Vector3 position, Quaternion turn, bool loose, ulong id, IReadOnlyDictionary<string, string>? pictures)
     {
+        Chosen = pictures is null ? [] : new(pictures);
         (Kind, Position, Turn, Loose, Id) = (kind, position, turn, loose, id);
         (Lights, Shines) = (new Shining?[kind.Lamps.Count], new bool[kind.Lamps.Count]);
         Array.Fill(Shines, true);
@@ -77,15 +86,31 @@ public sealed class CubeObject
     /// <summary>The bodies it is in: one for each part, and all that broke off. None once nothing is left.</summary>
     public IEnumerable<LooseVoxelBody> Bodies => Pieces.Values.Select(piece => piece.Body);
 
+    /// <summary>Its pictures that are not those of its model, by the names of their places.</summary>
+    public IReadOnlyDictionary<string, string> Pictures => Chosen;
+
     /// <summary>Whether a lamp of it, by its number in <see cref="CubeObjectKind.Lamps"/>, still shines.</summary>
     public bool IsLit(int lamp) => Shines[lamp];
+}
+
+/// <summary>What the objects of a kind that show the same pictures are drawn with, as long as there is one.</summary>
+internal sealed class PictureLook(CubeObjectKind kind, string[] shows, VoxelBodyPresentation presentation)
+{
+    public CubeObjectKind Kind => kind;
+    /// <summary>The picture of each of the kind's places.</summary>
+    public string[] Shows => shows;
+    public VoxelBodyPresentation Presentation => presentation;
+    public List<Material> Materials { get; set; } = [];
+    public int Objects { get; set; }
 }
 
 /// <summary>
 /// What a game keeps of a cube object. One that stands as it was put has no <paramref name="Bodies"/>; one that is gone has an
 /// empty array of them. All of it is plain data, for the product's own format.
 /// </summary>
-public sealed record CubeObjectSave(string Kind, ulong Id, Vector3 Position, Quaternion Turn, bool Loose, CubeBodySave[]? Bodies, bool[] Lit);
+/// <param name="Pictures">Those that are not its model's, by the names of their places; none if all are.</param>
+public sealed record CubeObjectSave(string Kind, ulong Id, Vector3 Position, Quaternion Turn, bool Loose, CubeBodySave[]? Bodies, bool[] Lit,
+    Dictionary<string, string>? Pictures = null);
 
 /// <summary>A body of a cube object: whole and only elsewhere, or with the <paramref name="Cells"/> that are left of it.</summary>
 /// <param name="Cells">Pairs of how many cells follow each other and what they are: the slot, and the state in the upper half. None for a whole part.</param>
@@ -132,6 +157,9 @@ public sealed class CubeObjects : IDisposable
     private readonly Dictionary<(CubeObject, uint), ulong> _joints = [];
     private readonly HashSet<VoxelBodyReference> _held = [];
     private readonly List<VoxelBodySceneRegion> _changed = [];
+    private readonly List<PictureLook> _looks = [];
+    private VoxelBodyPresentationCreateRequest _look;
+    private Func<string, MaterialRequest>? _pictures;
     private ulong _lastLight = FirstNumber, _lastJoint = FirstNumber;
 
     public CubeObjects(IEngineContext engine, SpatialSession session, DynamicsWorld world, VoxelUpkeep kept)
@@ -164,12 +192,47 @@ public sealed class CubeObjects : IDisposable
     }
 
     /// <summary>
+    /// Has the models with places for pictures show them, those there are too. <paramref name="look"/> is what all bodies are drawn
+    /// with, as <see cref="VoxelUpkeep.Drawn"/> was made with. <paramref name="pictures"/> gives the material of a picture by its
+    /// name: its texture, opened with <see cref="TextureWrap.Clamp"/>, how rough it is, and what of it glows. The Engine lays it
+    /// over its place. Call it again when the look or a picture is another.
+    /// </summary>
+    public void SetPictures(VoxelBodyPresentationCreateRequest look, Func<string, MaterialRequest> pictures)
+    {
+        (_look, _pictures) = (look, pictures);
+        foreach (PictureLook shown in _looks)
+        {
+            List<Material> before = shown.Materials;
+            shown.Materials = [];
+            _engine.VoxelBodies.UpdatePresentation(new(shown.Presentation, With(shown.Kind, shown.Shows, shown.Materials)));
+            foreach (Material material in before) material.Dispose();
+        }
+        foreach (CubeObject placed in _all)
+            if (placed.Look is null) Show(placed);
+    }
+
+    /// <summary>
+    /// Has one object show the picture <paramref name="name"/> at a <paramref name="place"/> of its model, or its model's own again
+    /// if there is no name. All with the same pictures are drawn as one kind; those with others share its cubes and shape with it, and
+    /// have a mesh of their own.
+    /// </summary>
+    public void SetPicture(CubeObject placed, string place, string? name)
+    {
+        bool changed = name is null ? placed.Chosen.Remove(place) : placed.Chosen.GetValueOrDefault(place) != name;
+        if (!changed) return;
+        if (name is not null) placed.Chosen[place] = name;
+        Show(placed);
+    }
+
+    /// <summary>
     /// Puts one there: its foot, or what it hangs by, at <paramref name="position"/>. It lies asleep until something touches it.
     /// With <paramref name="loose"/> it falls from there, and what is made to hang on a wall is held by none.
+    /// <paramref name="pictures"/> has the names of those that it shows in place of its model's, by the names of their places.
     /// </summary>
-    public CubeObject Place(CubeObjectKind kind, Vector3 position, Quaternion turn, bool loose = false, ulong id = 0)
+    public CubeObject Place(CubeObjectKind kind, Vector3 position, Quaternion turn, bool loose = false, ulong id = 0,
+        IReadOnlyDictionary<string, string>? pictures = null)
     {
-        CubeObject placed = new(kind, position, turn, loose, id);
+        CubeObject placed = new(kind, position, turn, loose, id, pictures);
         _all.Add(placed);
         Transform at = new(position, turn, Vector3.One);
         for (uint part = 0; part < kind.Parts.Count; part++)
@@ -187,6 +250,7 @@ public sealed class CubeObjects : IDisposable
             _kept.Release(piece.Body.Body)?.Body.Dispose();
         }
         foreach (CubeObject.Shining? lamp in placed.Lights) lamp?.Light.Dispose();
+        Leave(placed);
         for (uint part = 0; part < placed.Kind.Parts.Count; part++)
         {
             _hinged.Remove((placed, part));
@@ -237,10 +301,10 @@ public sealed class CubeObjects : IDisposable
             CubeObjectKind kind = _kinds[save.Kind];
             if (save.Bodies is null)
             {
-                Place(kind, save.Position, save.Turn, save.Loose, save.Id);
+                Place(kind, save.Position, save.Turn, save.Loose, save.Id, save.Pictures);
                 continue;
             }
-            CubeObject placed = new(kind, save.Position, save.Turn, save.Loose, save.Id);
+            CubeObject placed = new(kind, save.Position, save.Turn, save.Loose, save.Id, save.Pictures);
             _all.Add(placed);
             save.Lit.CopyTo(placed.Shines, 0);
             foreach (CubeBodySave body in save.Bodies)
@@ -292,10 +356,11 @@ public sealed class CubeObjects : IDisposable
         _held.Remove(body);
     }
 
-    /// <summary>Hangs its doors and lights its lamps once its bodies are there.</summary>
+    /// <summary>Hangs its doors, puts up its pictures and lights its lamps once its bodies are there.</summary>
     private void Finish(CubeObject placed)
     {
         Hang(placed);
+        Show(placed);
         for (int lamp = 0; lamp < placed.Lights.Length; lamp++)
         {
             if (!placed.Shines[lamp] || LampOf(placed, lamp) is not { } on) continue;
@@ -303,6 +368,60 @@ public sealed class CubeObjects : IDisposable
             placed.Lights[lamp] = new(_engine.Graphics.CreateLight(light), light, on);
             _lamps.Add(placed);
         }
+    }
+
+    /// <summary>Draws one with the pictures it has. What breaks off it goes on being drawn with them.</summary>
+    private void Show(CubeObject placed)
+    {
+        if (_pictures is null || placed.Kind.Fits.Length == 0) return;
+        string[] shows = [.. placed.Kind.Pictures.Select(place => placed.Chosen.GetValueOrDefault(place.Name, place.Shows))];
+        PictureLook? look = _looks.Find(look => look.Kind == placed.Kind && look.Shows.SequenceEqual(shows));
+        if (look is null)
+        {
+            List<Material> materials = [];
+            look = new(placed.Kind, shows, _engine.VoxelBodies.CreatePresentation(With(placed.Kind, shows, materials))) { Materials = materials };
+            _looks.Add(look);
+        }
+        look.Objects++;
+        foreach (VoxelBodyReference body in placed.Pieces.Keys) _engine.VoxelBodies.Show(new(look.Presentation, body));
+        Leave(placed);
+        placed.Look = look;
+    }
+
+    /// <summary>Takes one out of the look it had, which goes with the last one in it.</summary>
+    private void Leave(CubeObject placed)
+    {
+        if (placed.Look is not { } look) return;
+        placed.Look = null;
+        if (--look.Objects > 0) return;
+        _looks.Remove(look);
+        look.Presentation.Dispose();
+        foreach (Material material in look.Materials) material.Dispose();
+    }
+
+    /// <summary>The game's look with a material for each side of a cube that shows one of the pictures.</summary>
+    private VoxelBodyPresentationCreateRequest With(CubeObjectKind kind, string[] shows, List<Material> materials)
+    {
+        VoxelSceneFaceMaterialBinding[] own = _look.FaceMaterials.ToArray();
+        List<VoxelSceneFaceMaterialBinding> faces = [.. own];
+        Dictionary<(uint, Vector2, Vector2), Material> made = [];
+        foreach (VoxelBodyModelPictureFit fit in kind.Fits)
+        {
+            (uint, Vector2, Vector2) laid = (fit.Picture, fit.TextureScale, fit.TextureOffset);
+            if (!made.TryGetValue(laid, out Material? material))
+            {
+                MaterialRequest picture = _pictures!(shows[fit.Picture]) with { TextureScale = fit.TextureScale, TextureOffset = fit.TextureOffset };
+                materials.Add(made[laid] = material = _engine.Graphics.CreateMaterial(picture));
+            }
+            faces.Add(new(fit.Variant, fit.MaterialSlot, fit.Face, material));
+        }
+        // The other sides of those cubes are as the game has them.
+        foreach ((uint slot, uint plain, uint variant) in kind.Fits.Select(fit => (fit.MaterialSlot, fit.PlainVariant, fit.Variant)).Distinct())
+            foreach (VoxelSceneFaceMaterialBinding side in own)
+                if (plain > 0 && side.MaterialSlot == slot && side.Variant == plain
+                    && !Array.Exists(kind.Fits, fit => fit.MaterialSlot == slot && fit.Variant == variant && fit.Face == side.Face))
+                    faces.Add(side with { Variant = variant });
+        return _look with { FaceMaterials = faces.ToArray() };
     }
 
     private void Part(VoxelBodyReference from, LooseVoxelBody piece)
@@ -476,7 +595,8 @@ public sealed class CubeObjects : IDisposable
             bodies.Add(new(piece.Part, read.Transform.Translation, read.Transform.Rotation, asleep, held, read.Size, read.TextureOrigin,
                 whole ? null : Pack(_engine.VoxelBodies.ReadCells(piece.Body.Body))));
         }
-        return new(placed.Kind.Name, placed.Id, placed.Position, placed.Turn, placed.Loose, stands ? null : [.. bodies], [.. placed.Shines]);
+        return new(placed.Kind.Name, placed.Id, placed.Position, placed.Turn, placed.Loose, stands ? null : [.. bodies], [.. placed.Shines],
+            placed.Chosen.Count > 0 ? new(placed.Chosen) : null);
     }
 
     private static uint[] Pack(ReadOnlyMemory<VoxelBodyCellValue> cells)
