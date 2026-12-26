@@ -174,7 +174,6 @@ pub fn write_reference(
     let started = Instant::now();
     let (light, gaps) = driver
         .draw(|renderer, _| {
-            renderer.set_animation_time(time_seconds);
             let light = renderer.render_reference(request, time_seconds, |step| {
                 eprintln!(
                     "rusty-scene-render: reference {} of {} samples, error {:.3}% of the mean",
@@ -236,6 +235,7 @@ pub fn write_reference(
         "leftOut": {
             "sprites": gaps.sprites,
             "particles": gaps.particles,
+            "debris": gaps.debris,
             "splats": gaps.splats,
             "seaFromBelow": gaps.sea_from_below,
             "lightThroughLeafParts": gaps.leaf_parts,

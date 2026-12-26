@@ -208,6 +208,7 @@ pub struct ReferenceGaps {
     /// Not drawn at all, though the live picture has them.
     pub sprites: u32,
     pub particles: bool,
+    pub debris: bool,
     pub splats: bool,
     /// The camera may be in the sea, which rays meet from above alone.
     pub sea_from_below: bool,
@@ -1127,6 +1128,7 @@ impl Renderer {
         let environment = &self.tables.environment;
         gaps.sprites = self.tables.sprites.len() as u32;
         gaps.particles = !self.particles.is_empty();
+        gaps.debris = !self.debris.is_empty();
         gaps.splats = self.has_splats();
         gaps.sea_from_below = self.ocean.as_ref().is_some_and(|sea| sea.below());
         gaps.precipitation = environment.precipitation.is_some();

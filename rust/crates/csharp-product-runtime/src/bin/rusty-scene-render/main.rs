@@ -17,7 +17,10 @@
 //! frames, from the snapshot's first camera, for the cost of a moving view
 //! (culling, shadow cascades). `--advance S` moves presentation time on S
 //! seconds before each of them from the snapshot's, which it otherwise
-//! holds (clouds drift, wind sways), the same in every run. `--still N` keeps
+//! holds, the same in every run: clouds drift, wind sways, and particles and
+//! debris fly on. What a game moves stands where it stood, and debris meets
+//! only the solid ground the game had told the renderer of, about 0.25 s of
+//! its flight: past that it falls through what it comes to. `--still N` keeps
 //! all three back until N of the frames are drawn, so light that gathers over
 //! frames has settled before the view moves. `--ambient-occlusion` overrides the
 //! snapshot's path (at its strength, or 1 when it was off), so the two paths
@@ -65,6 +68,7 @@ use render_model::{
     AmbientOcclusionMode, IndirectLightDescriptor, RendererSettingsDescriptor,
     RendererSettingsOverrides,
 };
+use render_presentation::{SceneCall, SceneState};
 use render_wgpu::{
     encode_png, AmbientOcclusionPath, Gpu, OffscreenTarget, RendererOptions, SceneChange,
     SceneDriver,
@@ -86,7 +90,7 @@ const USAGE: &str = "usage: rusty-scene-render <snapshot> <out.png> [--width W] 
 const GALLERY_FRAMES: u32 = 20;
 
 fn main() {
-    if let Err(error) = run() {
+    if let Err(error) = run(std::env::args().skip(1).collect()) {
         eprintln!("rusty-scene-render: {error}");
         std::process::exit(1);
     }
@@ -421,8 +425,8 @@ fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Option<Arguments
     }))
 }
 
-fn run() -> Result<(), String> {
-    if std::env::args().skip(1).eq(["--settings"]) {
+fn run(arguments: Vec<String>) -> Result<(), String> {
+    if arguments == ["--settings"] {
         let settings = serde_json::to_string(&RendererSettingsDescriptor::DEFAULT);
         println!("{}", settings.map_err(|error| error.to_string())?);
         return Ok(());
@@ -458,7 +462,7 @@ fn run() -> Result<(), String> {
         ray_reach,
         gi_without_denoiser,
         light,
-    }) = parse(std::env::args().skip(1))?
+    }) = parse(arguments)?
     else {
         println!("{USAGE}");
         return Ok(());
@@ -642,8 +646,23 @@ fn run() -> Result<(), String> {
     // machine) draws the same moments; light that is measured or traced
     // stands still but for that.
     let held = (advance != 0.0 || light.measures() || light.reference.is_some())
-        .then(|| driver.draw(|_, _| ()).1.presentation_seconds);
+        .then_some(snapshot.scene.state.elapsed_seconds);
     let time_at = |frame: u32| held.map(|held| held + advance * steps_by(frame));
+    // Brings the scene to frame `frame`'s time as a game's update does, with
+    // a call that changes nothing else: effects move on by it.
+    let bring_to = |frame: u32| {
+        if let Some(elapsed_seconds) = time_at(frame) {
+            let call = SceneCall {
+                changes: Vec::new(),
+                entities: snapshot.scene.entities.clone(),
+                state: SceneState {
+                    elapsed_seconds,
+                    ..snapshot.scene.state
+                },
+            };
+            driver.apply(call, SharedSnapshot(snapshot.clone()));
+        }
+    };
     let mut references = Vec::new();
     if let Some(path) = &light.reference {
         let measured = match frames {
@@ -653,6 +672,7 @@ fn run() -> Result<(), String> {
         };
         for frame in measured {
             driver.set_observer(pose_at(frame));
+            bring_to(frame);
             references.push(light::write_reference(
                 &driver,
                 &light,
@@ -682,16 +702,10 @@ fn run() -> Result<(), String> {
             if rerender_shadows {
                 driver.draw(|renderer, _| renderer.rerender_shadows());
             }
+            bring_to(frame);
             let started = Instant::now();
             let (stats, _) = driver.draw(|renderer, now| {
-                let at = match time_at(frame) {
-                    Some(at) => {
-                        renderer.set_animation_time(at);
-                        at
-                    }
-                    None => now,
-                };
-                renderer.render_view_composition(&target, at)
+                renderer.render_view_composition(&target, time_at(frame).unwrap_or(now))
             });
             draw_costs.push(ms(started));
             target.read_rgba_into(&driver.gpu(), &mut pixels);
@@ -1061,6 +1075,21 @@ fn median(values: &mut [u32]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use csharp_product_runtime::scene_snapshot::{
+        write_scene_snapshot, SceneSnapshotHost, SceneSnapshotMetadata,
+    };
+    use render_host_contracts::{
+        RendererCameraProjection, RendererCompositionCamera, RendererCompositionView,
+        RendererViewComposition, RendererViewTarget, RendererViewport,
+    };
+    use render_model::{RenderDiff, RenderFrameDiff, RenderMaterialDescriptor};
+    use render_presentation::{
+        DebrisLook, DebrisPiece, DebrisPose, DebrisProjectionOp, DebrisThrow, ParticleAnchor,
+        ParticleColorKey, ParticleEmitterDescriptor, ParticleEmitterHandle, ParticleProjectionOp,
+        ParticleScalarKey, ParticleVisual, PresentationFrameDiff, PresentationOp,
+        PresentationOpMeta,
+    };
+
     use super::*;
 
     fn parsed(flags: &[&str]) -> Result<Option<Arguments>, String> {
@@ -1197,5 +1226,204 @@ mod tests {
             parsed(&[]).unwrap().unwrap().snapshot,
             PathBuf::from("scene.rscene")
         );
+    }
+
+    /// A snapshot of red sparks that come from entity 4 and a green cube that
+    /// is thrown to the right.
+    fn write_effects(path: &std::path::Path) {
+        let green = RenderMaterialDescriptor {
+            emission_color: [0.0, 1.0, 0.0],
+            emission_intensity: 1.0,
+            ..RenderMaterialDescriptor::plain("material/green")
+        };
+        let sparks = ParticleEmitterDescriptor {
+            anchor: ParticleAnchor::EntityAttached {
+                entity: 4,
+                offset: [0.0; 3],
+            },
+            visual: ParticleVisual::Cube,
+            size_mode: Default::default(),
+            blend: Default::default(),
+            softness_metres: 0.0,
+            lit: false,
+            rate_per_second: 200.0,
+            burst_count: 0,
+            lifetime_seconds: [5.0; 2],
+            velocity_min: [-1.0, -1.0, 0.0],
+            velocity_max: [0.0, 1.0, 0.0],
+            acceleration: [0.0; 3],
+            size_curve: vec![ParticleScalarKey {
+                age: 0.0,
+                value: 0.1,
+            }],
+            color_curve: vec![ParticleColorKey {
+                age: 0.0,
+                color: [1.0, 0.0, 0.0, 1.0],
+            }],
+            flipbook_frames_per_second: 0.0,
+            seed: 3,
+            max_particles: 200,
+            visible: true,
+            collision: None,
+            motion: Default::default(),
+            backdrop: false,
+        };
+        let cube = DebrisThrow {
+            throw: 1,
+            pose: DebrisPose {
+                position: [0.0, -0.25, -4.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+            },
+            cell_size: 0.5,
+            seed: 1,
+            spin: [0.0; 3],
+            tumble: 0.0,
+            gravity: [0.0; 3],
+            seconds: [9.0; 2],
+            looks: vec![DebrisLook {
+                materials: [0; 6].map(|_| "material/green".into()),
+                turns: 0,
+                tile_origin: [0.0; 3],
+                restitution: 0.3,
+                friction: 0.6,
+            }],
+            pieces: vec![DebrisPiece {
+                cell: [0; 3],
+                look: 0,
+                velocity: [3.0, 0.0, 0.0],
+                half: None,
+            }
+            .pack()],
+        };
+        let meta = PresentationOpMeta::new(0);
+        let effects = PresentationFrameDiff::from_ops(vec![
+            PresentationOp::Particle {
+                meta,
+                op: ParticleProjectionOp::Create {
+                    handle: ParticleEmitterHandle::new(1),
+                    descriptor: sparks,
+                },
+            },
+            PresentationOp::Debris {
+                meta,
+                op: DebrisProjectionOp::Throw(cube),
+            },
+        ]);
+        let camera = RendererCompositionCamera {
+            id: "eye".to_owned(),
+            pose: RendererCameraPose {
+                position: [0.0; 3],
+                pitch_degrees: 0.0,
+                yaw_degrees: 0.0,
+            },
+            basis: None,
+            projection: RendererCameraProjection::Perspective {
+                fov_y_degrees: 60.0,
+                near: 0.1,
+                far: 100.0,
+            },
+            motion: None,
+            viewmodel_fov_y_degrees: 0.0,
+        };
+        let view = RendererCompositionView {
+            id: "main".to_owned(),
+            camera_id: camera.id.clone(),
+            target: RendererViewTarget::Primary,
+            viewport: RendererViewport {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            },
+            order: 0,
+            viewport_anchor: None,
+        };
+        let materials = RenderFrameDiff {
+            ops: vec![RenderDiff::DefineMaterial { material: green }],
+        };
+        let call = SceneCall {
+            changes: vec![
+                SceneChange::Frame(materials),
+                SceneChange::Presentation(effects),
+                SceneChange::ViewComposition(RendererViewComposition {
+                    cameras: vec![camera],
+                    targets: Vec::new(),
+                    views: vec![view],
+                    presentations: Vec::new(),
+                }),
+            ],
+            entities: [(4, [-1.0, 0.0, -4.0])].into(),
+            state: SceneState {
+                elapsed_seconds: 2.5,
+                world_revision: 1,
+                step: 150,
+                held: true,
+                lead: None,
+                preparation_batch: 0,
+            },
+        };
+        let metadata = SceneSnapshotMetadata {
+            product: None,
+            host: SceneSnapshotHost {
+                version: String::new(),
+                abi_fingerprint: String::new(),
+            },
+            adapter: None,
+            written_at_unix_ms: 0,
+            options: RendererOptions {
+                default_world_lights: false,
+                ..RendererOptions::default()
+            }
+            .into(),
+            player_settings: Default::default(),
+        };
+        write_scene_snapshot(path, &metadata, call, [], &Default::default()).unwrap();
+    }
+
+    /// The pixels of a colour's own, and the middle of their columns.
+    fn seen(rgba: &[u8], width: usize, channel: usize) -> (usize, f64) {
+        let columns: Vec<usize> = (rgba.as_chunks::<4>().0.iter().enumerate())
+            .filter(|(_, pixel)| {
+                (0..3).all(|other| match other == channel {
+                    true => pixel[other] > 100,
+                    false => pixel[other] < pixel[channel] / 2,
+                })
+            })
+            .map(|(at, _)| at % width)
+            .collect();
+        let sum: usize = columns.iter().sum();
+        (columns.len(), sum as f64 / columns.len().max(1) as f64)
+    }
+
+    #[test]
+    fn time_that_moves_on_takes_particles_and_debris_along_alike_in_every_run() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = |name: &str| directory.path().join(name).to_string_lossy().into_owned();
+        write_effects(std::path::Path::new(&file("effects.rscene")));
+        let last_frame = |name: &str, flags: &[&str]| {
+            let (snapshot, first, last) = (file("effects.rscene"), file("first.png"), file(name));
+            let drawn = [&*snapshot, &first, "--width", "320", "--height", "180"];
+            let frames = ["--frames", "6", "--last-frame", &last];
+            let arguments = drawn.iter().chain(&frames).chain(flags);
+            run(arguments.map(|argument| (*argument).to_owned()).collect()).unwrap();
+            std::fs::read(last).unwrap()
+        };
+        let shown = |png: &[u8]| {
+            let (width, _, rgba) = render_wgpu::decode_png_rgba(png).unwrap();
+            [0, 1].map(|channel| seen(&rgba, width as usize, channel))
+        };
+        let [sparks, (cube, before)] = shown(&last_frame("still.png", &[]));
+        assert_eq!(sparks.0, 0, "none is born where no time passes");
+        assert!(cube > 100, "the cube is there: {cube}");
+        // 4 of the 6 frames move on, 0.2 s in all.
+        let advance = ["--advance", "0.05", "--still", "2"];
+        let moved = last_frame("moved.png", &advance);
+        let [(sparks, _), (cube, after)] = shown(&moved);
+        assert!(sparks > 100, "sparks come of the entity: {sparks}");
+        // 0.6 m at 4 m, where the view is 4.62 m high.
+        let by = after - before;
+        assert!((by - 0.6 / 4.62 * 180.0).abs() < 3.0, "{by} pixels");
+        assert!(cube > 100, "the cube is there yet: {cube}");
+        assert!(moved == last_frame("again.png", &advance), "another run");
     }
 }

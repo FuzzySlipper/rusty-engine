@@ -255,8 +255,11 @@ wgpu program. A still camera reuses work a moving one repeats (culled lists,
 a directional light's shadow cascades): add `--walk M` or `--turn D` to move
 the snapshot's camera M metres forward or D degrees right before each extra
 frame. The snapshot holds presentation time; `--advance S` moves it on S
-seconds before each extra frame, from the snapshot's, so clouds drift and
-wind sways (in the motion too) and every run draws the same moments. A still snapshot also renders its shadow layers only once:
+seconds before each extra frame, from the snapshot's, so clouds drift, wind
+sways and particles and [debris](voxel-bodies.md#what-goes-flies-off) fly on (in the motion
+too), and every run draws the same moments. What a game moves stands where it
+stood, and debris meets only the solid ground the game had told the renderer
+of, about 0.25 s of its flight: past that it falls through what it comes to. A still snapshot also renders its shadow layers only once:
 `--rerender-shadows` renders them all in every extra frame, so `shadows` and
 the frame times show the uncached cost. The report's `shadows` gives the
 layers, pages, atlas bytes, the layers and casters the last frame rendered,

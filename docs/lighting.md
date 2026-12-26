@@ -302,8 +302,8 @@ the screen. What a pixel reflects comes from the first of these that has it:
 - **The sea** is met as
   [global illumination meets it](#indirect-light-ray-traced-global-illumination),
   with the sun's glitter on it.
-- **What it misses:** blended parts, sprites, splats and particles are not in
-  the ray scene. The march's view and a ray's agree on a surface's colour, not
+- **What it misses:** blended parts, sprites, splats, particles and debris are
+  not in the ray scene. The march's view and a ray's agree on a surface's colour, not
   on its highlights.
 - **Fog** lies before what is reflected as it does in the view: a cliff in the
   water is as pale as the cliff, less what the water takes. That holds for the
@@ -794,9 +794,9 @@ live rays do, so what that lacks or simplifies is an error neither picture
 shows. The report counts it (`leftOut`, `afterTheFirstSurface`), and `absent`
 and `covered` mark the pixels whose own surface the ray scene lacks or hides:
 
-- Not in the reference at all: fog, particles, sprites, splats, precipitation,
-  the viewmodel, the backdrop, light coming through a leaf, and the sea for a
-  camera under it. From above it is there as
+- Not in the reference at all: fog, particles, debris, sprites, splats,
+  precipitation, the viewmodel, the backdrop, light coming through a leaf, and
+  the sea for a camera under it. From above it is there as
   [paths meet it](#indirect-light-ray-traced-global-illumination), from a map
   four times as fine.
 - Only seen directly: blended parts and water, and parts that cast no shadow.
