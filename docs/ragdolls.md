@@ -61,6 +61,10 @@ Setting an existing ID replaces that joint, and `RemoveJoint` releases it.
 new handle, removes them. Joints are Rapier
 impulse joints in the world's live solver. The bodies they hold are solved as
 finely as those on ropes ([rope physics](rope-physics.md#time-lengths-and-readouts)).
+The joints a ragdoll spawns with take twelve small steps instead of 32: its
+bones weigh much the same, and a heap of figures is one group to the solver.
+A rope or a joint of your own on a bone gives that bone, and what it touches,
+the full number.
 
 ## Describing a ragdoll
 

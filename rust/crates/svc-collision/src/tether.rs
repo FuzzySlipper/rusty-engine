@@ -13,6 +13,7 @@ const REACH_TOLERANCE: f64 = 0.001;
 
 /// How finely the bodies on ropes and limited joints are solved, with
 /// everything they touch: in `substeps` × `iterations` small steps a step.
+/// A ragdoll's own joints take fewer.
 /// The rest of the world takes its own few.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DynamicsRopeSolverConfig {

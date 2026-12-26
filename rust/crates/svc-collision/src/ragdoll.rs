@@ -23,6 +23,10 @@ use crate::DynamicsError;
 const MINIMUM_HALF_HEIGHT: f64 = 1.0e-3;
 /// Bones shorter than this have no direction.
 const MINIMUM_BONE_LENGTH: f64 = 1.0e-4;
+/// How many small steps a step a ragdoll is solved in, with what it touches.
+/// Its bones weigh much the same, so it holds together in fewer than a loaded
+/// rope needs. In 8, some heaps of ragdolls never came to rest (#12786).
+pub(crate) const SMALL_STEPS: usize = 12;
 
 /// A rigid world placement of a joint.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -279,6 +283,7 @@ impl DynamicsSolver {
                     Ok(joint) => perceived = perceived.or(joint),
                     Err(_) => break,
                 }
+                self.solve_as_ragdoll(link.joint);
                 joined.push(link.joint);
             }
         }
@@ -727,6 +732,7 @@ mod tests {
             "it swings {swings:?} m"
         );
     }
+
     /// Rapier turned a twist limit about the first bone's axis alone, though
     /// the twist it measures changes with the swing as well. A weight resting
     /// on the limit of a limb swung far out was pushed on for ever.
@@ -793,6 +799,30 @@ mod tests {
             speeds.iter().all(|speed| *speed < 0.02),
             "after 40 s the arms still go at {speeds:.3?} m/s"
         );
+    }
+
+    #[test]
+    fn a_ragdoll_is_solved_in_its_own_small_steps_until_it_holds_more() {
+        let (bones, links, rest) = figure();
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        let spawn = RagdollSpawn {
+            rest: rest.clone(),
+            current: rest,
+            previous: None,
+        };
+        solver
+            .insert_ragdoll(&bones, &links, material(), &spawn)
+            .unwrap();
+        solver.step(TICK, 1, &[]).unwrap();
+        let hips = bones[0].body;
+        assert_eq!(solver.small_steps_of(hips), SMALL_STEPS);
+        // The product replaces a link with a joint of its own.
+        let joint = solver.joint(links[0].joint).unwrap();
+        solver.set_joint(joint).unwrap();
+        solver.step(TICK, 1, &[]).unwrap();
+        let rope = crate::DynamicsRopeSolverConfig::default();
+        assert_eq!(solver.small_steps_of(hips), rope.substeps * rope.iterations);
+        assert_eq!(solver.small_steps_of(bones[6].body), SMALL_STEPS);
     }
 
     #[test]

@@ -951,6 +951,13 @@ impl DynamicsSolver {
             .is_some_and(|handle| self.world.bodies[*handle].is_kinematic())
     }
 
+    /// Solve joint `id` as finely as a ragdoll's links, until it is replaced.
+    pub(crate) fn solve_as_ragdoll(&mut self, id: u64) {
+        if let Some(joint) = self.joints.get_mut(&id) {
+            joint.of_ragdoll = true;
+        }
+    }
+
     pub fn remove_joint(&mut self, id: u64) -> bool {
         match self.joints.remove(&id) {
             Some(joint) => {
@@ -1615,35 +1622,45 @@ impl DynamicsSolver {
     }
 
     /// Have the bodies ropes and limited joints hold solved in
-    /// [`DynamicsRopeSolverConfig`]'s small steps, over a step of
-    /// `subdivisions`, and those they no longer hold in the world's.
+    /// [`DynamicsRopeSolverConfig`]'s small steps, ragdolls in their own
+    /// [`crate::ragdoll::SMALL_STEPS`], over a step of `subdivisions`, and
+    /// those they no longer hold in the world's.
     ///
     /// Rapier gives the extra steps to each group of bodies that joints and
-    /// contacts connect, so a rope costs nothing it does not touch (#12293).
-    /// Returns the small steps that makes, a step.
+    /// contacts connect, the most any of them asks for, so a rope costs
+    /// nothing it does not touch (#12293). Returns the small steps that makes
+    /// for a rope, a step.
     fn refine_held_bodies(&mut self, subdivisions: usize) -> usize {
-        let joints = self.joints.values().map(|joint| joint.definition);
-        let mut held = (joints.flat_map(|joint| [joint.first, joint.second]))
-            .map(|body| self.bodies[&body])
-            .chain(self.tethers.values().flat_map(SolverTether::bodies))
-            .collect::<Vec<_>>();
-        held.sort_unstable_by_key(|body| body.into_raw_parts());
-        held.dedup();
         let DynamicsRopeSolverConfig {
             substeps,
             iterations,
         } = self.rope_solver;
         let own = self.world.integration_parameters.num_solver_iterations;
-        let each = (substeps * iterations).div_ceil(subdivisions).max(own);
-        let extra = each - own;
+        let extra = |steps: usize| steps.div_ceil(subdivisions).max(own) - own;
+        let (rope, ragdoll) = (
+            extra(substeps * iterations),
+            extra(crate::ragdoll::SMALL_STEPS),
+        );
+        let joints = self.joints.values().flat_map(|joint| {
+            let extra = if joint.of_ragdoll { ragdoll } else { rope };
+            [joint.definition.first, joint.definition.second]
+                .map(|body| (self.bodies[&body], extra))
+        });
+        let ropes = self.tethers.values().flat_map(SolverTether::bodies);
+        let mut held = joints
+            .chain(ropes.map(|body| (body, rope)))
+            .collect::<Vec<_>>();
+        // Each body once, by the most it needs.
+        held.sort_unstable_by_key(|(body, extra)| (body.into_raw_parts(), usize::MAX - extra));
+        held.dedup_by_key(|(body, _)| *body);
         let released = std::mem::take(&mut self.held);
         let released = (released.iter())
             .filter(|body| {
                 let place = |other: &RigidBodyHandle| other.into_raw_parts();
-                (held.binary_search_by_key(&place(body), place)).is_err()
+                (held.binary_search_by_key(&place(body), |(held, _)| place(held))).is_err()
             })
             .map(|&body| (body, 0));
-        for (body, extra) in released.chain(held.iter().map(|&body| (body, extra))) {
+        for (body, extra) in released.chain(held.iter().copied()) {
             let bodies = &mut self.world.bodies;
             // Writing a body has Rapier look at it again.
             let differs = |body: &RigidBody| body.additional_solver_iterations() != extra;
@@ -1651,8 +1668,14 @@ impl DynamicsSolver {
                 bodies[body].set_additional_solver_iterations(extra);
             }
         }
-        self.held = held;
-        subdivisions * each
+        self.held = held.into_iter().map(|(body, _)| body).collect();
+        subdivisions * (own + rope)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn small_steps_of(&self, body: DynamicsBodyId) -> usize {
+        let extra = self.world.bodies[self.bodies[&body]].additional_solver_iterations();
+        self.world.integration_parameters.num_solver_iterations + extra
     }
 
     /// Have what the last step swept looked at in full in the next one.

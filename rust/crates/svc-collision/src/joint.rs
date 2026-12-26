@@ -137,6 +137,8 @@ pub(crate) struct SolverJoint {
     /// coupled cone axes take no motor, so the limits and the motor are
     /// apart.
     motor: Option<(DynamicsJointMotor, ImpulseJointHandle)>,
+    /// A ragdoll's link, solved in [`crate::ragdoll::SMALL_STEPS`].
+    pub(crate) of_ragdoll: bool,
 }
 
 impl SolverJoint {
@@ -221,6 +223,7 @@ impl SolverJoint {
             definition,
             handle,
             motor: None,
+            of_ragdoll: false,
         }
     }
 

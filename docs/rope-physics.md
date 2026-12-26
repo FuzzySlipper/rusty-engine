@@ -84,7 +84,7 @@ ordinary bodies in the world.
 The bodies on ropes and limited joints, and everything they touch in turn, are
 solved in 32 small steps a step: four substeps of eight iterations.
 `ConfigureRopes` changes the two; each must be at least one, and their product
-counts. The rest of the world takes its own four, so a rope costs nothing it
+counts. The joints of a ragdoll take [their own twelve](ragdolls.md#joints). The rest of the world takes its own four, so a rope costs nothing it
 does not touch, and gains nothing from fewer than four. In a world with cloth
 each of cloth's substeps solves the same number, so 32 over three of them are
 33. The step's `RopeSolverLinkSteps` counts the small steps taken. Collisions
