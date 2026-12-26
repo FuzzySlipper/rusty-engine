@@ -357,6 +357,9 @@ public sealed class VoxelUpkeep : IDisposable
     internal event Action<VoxelBodyReference, LooseVoxelBody>? Parted;
     internal event Action<VoxelBodyReference, bool>? Altered;
 
+    /// <summary>Told of the box in which the session's voxels changed.</summary>
+    internal event Action<VoxelBodySceneRegion>? Rebuilt;
+
     private void Listen()
     {
         ReadOnlySpan<KnockMatter> knocks = _rules.Knocks.Span;
@@ -564,6 +567,7 @@ public sealed class VoxelUpkeep : IDisposable
         if (done.Changed)
         {
             _engine.Dynamics.BindWorldCollision(new(_world, _session));
+            Rebuilt?.Invoke(done.Region);
             if (Scene is not null) _engine.VoxelScenePresentation.RefreshScene(Scene);
         }
         if (_came.Count > 0) done.Came = _came.ToArray();

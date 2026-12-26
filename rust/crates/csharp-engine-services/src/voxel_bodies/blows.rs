@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::impacts::touched_cell;
+use svc_impact::Touch;
 
 impl RuntimeVoxelBodiesBridge {
     fn listen_for_blows(
@@ -39,7 +40,10 @@ impl RuntimeVoxelBodiesBridge {
                 let Some(body) = self.bodies.get(id) else {
                     continue;
                 };
-                let Some((cell, material)) = touched_cell(body, pose, touch) else {
+                let Some((cell, material, at)) = touched_cell(body, pose, touch)
+                    .map(|(cell, material)| (cell, material, touch.point))
+                    .or_else(|| nearest_cell(body, pose, touch))
+                else {
                     continue;
                 };
                 let Some(&stand) = stands.get(&material) else {
@@ -49,7 +53,7 @@ impl RuntimeVoxelBodiesBridge {
                 if touch.speed <= stand * weakest {
                     continue;
                 }
-                let [x, y, z] = touch.point;
+                let [x, y, z] = at;
                 // The solver's normal goes either way: a body is pushed towards
                 // its middle.
                 let middle = body.occupied().map_or([0.0; 3], |occupied| {
@@ -85,6 +89,26 @@ impl RuntimeVoxelBodiesBridge {
         self.result.hold(told);
         Ok(result)
     }
+}
+
+/// The cell of a body nearest to a touch that is on none, and its middle: what
+/// stands on legs is touched between them, where the solver has the middle of
+/// all it stands on.
+fn nearest_cell(
+    body: &VoxelBody,
+    pose: VoxelBodyPose,
+    touch: &Touch,
+) -> Option<(LocalVoxelCoord, VoxelMaterialId, [f32; 3])> {
+    let [x, y, z] = touch.point.map(f64::from);
+    let to = pose.to_local(WorldPos::new(x, y, z));
+    let away = |cell: &LocalVoxelCoord| {
+        let middle = body.cell_center(*cell);
+        (0..3).map(|axis| (middle[axis] - to[axis]).powi(2)).sum()
+    };
+    let cell =
+        (body.solid().iter()).min_by(|one, other| f64::total_cmp(&away(one), &away(other)))?;
+    let NativeVec3 { x, y, z } = point(pose.to_world(body.cell_center(cell)));
+    Some((cell, body.value(cell).material()?, [x, y, z]))
 }
 
 pub(super) unsafe extern "C" fn listen_for_blows(

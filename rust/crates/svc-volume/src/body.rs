@@ -591,6 +591,14 @@ impl VoxelBody {
         &self.known.solid
     }
 
+    /// Has some support cells hold it no more.
+    pub(crate) fn let_go(&mut self, cells: &[LocalVoxelCoord]) {
+        let support = &mut Arc::make_mut(&mut self.known).support;
+        for &cell in cells {
+            support.remove(cell);
+        }
+    }
+
     /// The support cells that are still solid. A body without any is free.
     pub fn support(&self) -> &CellMask {
         &self.known.support
