@@ -2528,3 +2528,94 @@ fn a_body_steps_onto_the_foot_of_a_ramp_and_so_does_an_edge() {
     }
     assert!(stepped > 100, "{stepped}");
 }
+
+/// Steps of `rise` by `depth` from `x` = 0 up to a level top.
+fn stair_scene(rise: f64, depth: f64, steps: usize) -> VoxelCollisionScene {
+    let floor = (-4..12).flat_map(|x| (-2..2).map(move |z| [x, -1, z]));
+    let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, floor).unwrap();
+    let mut line = vec![(-3.0, 0.0), (0.0, 0.0)];
+    for step in 0..steps {
+        let top = (step + 1) as f64 * rise;
+        line.extend([(step as f64 * depth, top), ((step + 1) as f64 * depth, top)]);
+    }
+    line.push((10.0, steps as f64 * rise));
+    let positions: Vec<_> = (line.iter())
+        .flat_map(|&(x, y)| [[x, y, -2.0], [x, y, 2.0]])
+        .collect();
+    let triangles: Vec<_> = (0..line.len() as u32 - 1)
+        .map(|part| part * 2)
+        .flat_map(|a| [[a, a + 1, a + 3], [a, a + 3, a + 2]])
+        .collect();
+    scene
+        .replace_static_mesh_colliders(
+            [StaticMeshColliderAsset::new(StaticMeshAssetId(1), positions, triangles).unwrap()],
+            [StaticMeshColliderInstance {
+                id: StaticMeshInstanceId(1),
+                asset: StaticMeshAssetId(1),
+                transform: StaticMeshTransform::IDENTITY,
+            }],
+        )
+        .unwrap();
+    scene
+}
+
+/// A body gets up a stair whose steps are less deep than it is wide, wherever
+/// it starts, and edges lead up there.
+#[test]
+fn a_body_climbs_a_stair_less_deep_than_its_radius() {
+    const STEPS: usize = 8;
+    const CELL: f64 = 0.5;
+    let mut config = CharacterControllerConfig::default();
+    for (rise, depth) in [
+        (0.1, 0.1),
+        (0.15, 0.2),
+        (0.17, 0.28),
+        (0.2, 0.2),
+        (0.2, 0.3),
+        (0.3, 0.3),
+        (0.3, 0.4),
+    ] {
+        let scene = stair_scene(rise, depth, STEPS);
+        let far = STEPS as f64 * depth;
+        let top = STEPS as f64 * rise;
+        for (radius, speed, start) in [0.25, 0.3, 0.35].into_iter().flat_map(|radius| {
+            [1.5, 3.0].into_iter().flat_map(move |speed| {
+                (0..5).map(move |start| (radius, speed, -1.0 - f64::from(start) * 0.0137))
+            })
+        }) {
+            config.shape.radius = radius;
+            config.ground.forward_speed = speed;
+            let named = format!("{rise} by {depth}, {radius} wide at {speed} from {start}");
+            let half = config.shape.standing_height * 0.5 + config.shape.contact_skin;
+            let mut service = CharacterControllerService::default();
+            let mut walker = Walker::at(Vec3::new(start as f32, half, 0.0));
+            for sequence in 1..=300 {
+                let ahead = command(sequence, Vec2::new(1.0, 0.0));
+                walker.step(&mut service, &scene, &config, ahead).unwrap();
+                if f64::from(walker.position.x) > far + 0.5 {
+                    break;
+                }
+            }
+            let feet = f64::from(walker.position.y - half);
+            assert!((feet - top).abs() < 0.05, "{named}: {:?}", walker.position);
+        }
+        // Edges between places the body stands in, up to the step's height.
+        let stands = |x: f64| ((x / depth).floor() + 1.0).clamp(0.0, STEPS as f64) * rise;
+        for place in 0..((far + 1.0) / CELL) as usize {
+            let ends = [place, place + 1].map(|place| {
+                let x = place as f64 * CELL - 0.75;
+                WorldPos::new(x, stands(x), 0.0)
+            });
+            let says = character_edge_outcome(&scene, &config, ends[0], ends[1], 0.4).unwrap();
+            if ends[1].y - ends[0].y <= f64::from(config.surface.maximum_step_height)
+                && !matches!(
+                    says,
+                    CharacterEdgeOutcome::StartOverlap | CharacterEdgeOutcome::EndOverlap
+                )
+            {
+                let named = format!("{rise} by {depth} from {:?}", ends[0]);
+                assert_eq!(says, CharacterEdgeOutcome::Traversable, "{named}");
+            }
+        }
+    }
+}

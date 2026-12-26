@@ -2890,12 +2890,46 @@ fn try_step(
             ),
             ..support_probe
         };
-        let Some(tread) = cast_step(
+        let mut tread = cast_step(
             tread_probe,
             WorldVec::new(0.0, -f64::from(downward_distance), 0.0),
             0.0,
-        )?
-        else {
+        )?;
+        // A tilted tread touches the probe off its centre, by the offset its
+        // normal implies, but so does a rim, or the edge of a stair's next
+        // step. The tread must also lie under the probe's centre: a thin probe
+        // there meets its plane where the plane predicts. Where it does not,
+        // the tread is what the thin probe meets.
+        let nudge = f64::from(config.recovery.normal_nudge);
+        if tread.is_none_or(|tread| {
+            tread.start_solid
+                || (tread.point.x - tread_probe.center.x).abs() > nudge
+                || (tread.point.z - tread_probe.center.z).abs() > nudge
+        }) {
+            let centre = CharacterCapsule {
+                radius: radius * TREAD_CENTRE_PROBE_FRACTION,
+                ..tread_probe
+            };
+            let Some(under) = cast_step(
+                centre,
+                WorldVec::new(0.0, -f64::from(downward_distance) - radius, 0.0),
+                0.0,
+            )?
+            else {
+                return Ok((None, casts));
+            };
+            let predicted = tread.filter(|tread| !tread.start_solid).map(|tread| {
+                tread.point.y
+                    - (tread.normal.x * (under.point.x - tread.point.x)
+                        + tread.normal.z * (under.point.z - tread.point.z))
+                        / tread.normal.y
+            });
+            let apart = f64::from(config.shape.contact_skin) + centre.radius;
+            if predicted.is_none_or(|predicted| (under.point.y - predicted).abs() > apart) {
+                tread = Some(under);
+            }
+        }
+        let Some(tread) = tread.filter(|tread| !tread.start_solid) else {
             return Ok((None, casts));
         };
         // A landing on a steep face is the riser's side, not a tread: a
@@ -2910,40 +2944,9 @@ fn try_step(
             + landing.normal.z * (landing.point.z - tread.point.z))
             / landing.normal.y;
         on_ramp = !landed_on_riser && above > level && above <= face + level;
-        let tread_matches_landing = above >= -level && (landed_on_riser || above <= level);
-        let tread_normal = vec3_from_world(tread.normal)?;
-        if !standable(tread_normal, config) || !(tread_matches_landing || on_ramp) {
+        let level_with_it = above >= -level && (landed_on_riser || above <= level);
+        if !standable(vec3_from_world(tread.normal)?, config) || !(level_with_it || on_ramp) {
             return Ok((None, casts));
-        }
-        // A tilted tread touches the probe off its centre, by the offset its
-        // normal implies, but so does a rim. The tread must also lie under the
-        // probe's centre: a thin probe there meets its plane where the plane
-        // predicts, where a rim's leaves it to the floor below.
-        let nudge = f64::from(config.recovery.normal_nudge);
-        if (tread.point.x - tread_probe.center.x).abs() > nudge
-            || (tread.point.z - tread_probe.center.z).abs() > nudge
-        {
-            let centre = CharacterCapsule {
-                radius: radius * TREAD_CENTRE_PROBE_FRACTION,
-                ..tread_probe
-            };
-            let Some(under) = cast_step(
-                centre,
-                WorldVec::new(0.0, -f64::from(downward_distance) - radius, 0.0),
-                0.0,
-            )?
-            else {
-                return Ok((None, casts));
-            };
-            let predicted = tread.point.y
-                - (f64::from(tread_normal.x) * (under.point.x - tread.point.x)
-                    + f64::from(tread_normal.z) * (under.point.z - tread.point.z))
-                    / f64::from(tread_normal.y);
-            if (under.point.y - predicted).abs()
-                > f64::from(config.shape.contact_skin) + centre.radius
-            {
-                return Ok((None, casts));
-            }
         }
         tread
     };
