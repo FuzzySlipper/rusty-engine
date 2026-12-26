@@ -32,7 +32,7 @@ use parry3d_f64::query::{
 };
 use parry3d_f64::shape::{Compound, Shape};
 use rapier3d_f64::geometry::{ContactData, ContactManifoldData};
-use rapier3d_f64::prelude::{PhysicsWorld, RigidBodyHandle};
+use rapier3d_f64::prelude::{PhysicsWorld, RigidBody};
 
 use crate::ground::SmoothGround;
 use crate::nested::NestedBodies;
@@ -158,14 +158,15 @@ impl SceneBoxes {
 
 /// How each voxel body is to move in the step, by where its voxels are in
 /// memory: a shape is all the solver's contacts are asked of. Empty where no
-/// voxel body is fast enough for it to matter.
+/// voxel body is fast enough for it to matter. What is in neither list stands
+/// still: it sleeps, or is no body's.
 #[derive(Default)]
 pub(crate) struct VoxelMotions {
     /// How near Rapier solves a contact, however slow.
     near: Real,
     of: HashMap<usize, VoxelMotion>,
-    /// Shapes made of parts whose bodies may move and are none of the voxel
-    /// bodies.
+    /// Shapes made of parts or voxels whose bodies are awake and go another way
+    /// than theirs says.
     others: HashSet<usize>,
 }
 
@@ -185,25 +186,38 @@ pub(crate) fn address(shape: &dyn Shape) -> usize {
 }
 
 impl VoxelMotions {
-    /// Follow the voxel bodies at `handles` into the next step.
-    pub fn follow(
-        &mut self,
-        world: &PhysicsWorld,
-        handles: impl Iterator<Item = RigidBodyHandle> + Clone,
-    ) {
+    /// Follow the bodies that are awake into the next step. `is_voxels` says
+    /// which are voxel bodies.
+    pub fn follow(&mut self, world: &PhysicsWorld, is_voxels: impl Fn(&RigidBody) -> bool) {
         let dt = world.integration_parameters.dt;
         self.near = world.integration_parameters.prediction_distance();
         self.of.clear();
         self.others.clear();
-        let bodies = handles.map(|handle| &world.bodies[handle]);
         // Two of them as fast as this stay near, whichever way they move.
         let slow = 0.5 * self.near / dt;
-        let mut awake = bodies.clone().filter(|body| !body.is_sleeping());
-        if !awake.any(|body| body.linvel().length() > slow) {
+        // Hundreds more may sleep, and to go through those is what would cost.
+        let awake = || {
+            (world.islands.active_bodies())
+                .map(|handle| &world.bodies[handle])
+                .filter(|body| !body.is_sleeping())
+        };
+        if !awake().any(|body| body.linvel().length() > slow && is_voxels(body)) {
             return;
         }
-        for body in bodies.filter(|body| !body.is_kinematic()) {
-            let shape = world.colliders[body.colliders()[0]].shape();
+        for body in awake() {
+            let shapes = body.colliders().iter();
+            let mut shapes = shapes.map(|collider| world.colliders[*collider].shape());
+            if body.is_kinematic() || !is_voxels(body) {
+                let of_parts = |shape: &dyn Shape| {
+                    shape.as_composite_shape().is_some() || shape.as_voxels().is_some()
+                };
+                self.others
+                    .extend(shapes.filter(|shape| of_parts(*shape)).map(address));
+                continue;
+            }
+            let Some(shape) = shapes.next() else {
+                continue;
+            };
             let bounds = shape.compute_local_aabb();
             let center = body.mass_properties().local_mprops.local_com;
             let far = (bounds.maxs - center).max(center - bounds.mins).length();
@@ -216,41 +230,38 @@ impl VoxelMotions {
             };
             self.of.insert(address(shape), motion);
         }
-        for (_, body) in world.bodies.iter().filter(|(_, body)| !body.is_fixed()) {
-            let shapes = body.colliders().iter();
-            let shapes = shapes.map(|collider| world.colliders[*collider].shape());
-            for shape in shapes.filter(|shape| shape.as_composite_shape().is_some()) {
-                if !self.of.contains_key(&address(shape)) {
-                    self.others.insert(address(shape));
-                }
-            }
-        }
     }
 
-    /// How the second of two voxel bodies moves past the first in this step.
-    fn between(&self, g1: &dyn Shape, g2: &dyn Shape) -> Option<VoxelsMotion> {
-        let two = self.of.get(&address(g2))?;
-        Some(self.past(self.of.get(&address(g1))?, Some(two)))
+    /// How the second of two shapes, at `pos12` from the first, moves past it
+    /// in this step, if that is known and one of them is a voxel body that is
+    /// awake.
+    fn between(&self, pos12: &Pose, g1: &dyn Shape, g2: &dyn Shape) -> Option<VoxelsMotion> {
+        let known = |shape: &dyn Shape| !self.others.contains(&address(shape));
+        let [one, two] = [g1, g2].map(|shape| self.of.get(&address(shape)));
+        let pose = match (one, two) {
+            (Some(one), _) => one.pose,
+            (_, Some(two)) => two.pose * pos12.inverse(),
+            _ => return None,
+        };
+        (known(g1) && known(g2)).then(|| self.past(&pose, one, two))
     }
 
-    /// How a shape made of parts moves past a voxel body, if that is known: what
-    /// is no body's stands still. A soft one goes as it likes.
-    fn of_parts(&self, voxels: &dyn Shape, parts: &dyn Shape) -> Option<VoxelsMotion> {
-        let one = self.of.get(&address(voxels))?;
-        let known =
-            !self.others.contains(&address(parts)) && !parts.as_composite_shape()?.is_deformable();
-        known.then(|| self.past(one, self.of.get(&address(parts))))
-    }
-
-    /// How `two`, or what stands still, moves past `one`, in the frame of that.
-    fn past(&self, one: &VoxelMotion, two: Option<&VoxelMotion>) -> VoxelsMotion {
-        let at = one.pose.translation;
+    /// How `two` moves past `one`, whose frame is at `pose`, in that frame.
+    fn past(
+        &self,
+        pose: &Pose,
+        one: Option<&VoxelMotion>,
+        two: Option<&VoxelMotion>,
+    ) -> VoxelsMotion {
+        let at = pose.translation;
         let moved = |body: &VoxelMotion| body.linear + body.angular.cross(at - body.center);
-        let back = one.pose.rotation.inverse();
+        let turned = |body: &VoxelMotion| body.angular;
+        let still = Vector::ZERO;
+        let back = pose.rotation.inverse();
         VoxelsMotion {
-            linear: back * (two.map_or(Vector::ZERO, moved) - moved(one)),
-            angular: back * (two.map_or(Vector::ZERO, |two| two.angular) - one.angular),
-            swing: one.swing + two.map_or(0.0, |two| two.swing),
+            linear: back * (two.map_or(still, moved) - one.map_or(still, moved)),
+            angular: back * (two.map_or(still, turned) - one.map_or(still, turned)),
+            swing: [one, two].iter().flatten().map(|body| body.swing).sum(),
             near: self.near,
         }
     }
@@ -277,7 +288,7 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneContac
     ) -> Result<(), Unsupported> {
         if let (Some(voxels1), Some(voxels2)) = (g1.as_voxels(), g2.as_voxels()) {
             let motions = self.motions.read().expect("the voxel bodies' motions");
-            let motion = motions.between(g1, g2);
+            let motion = motions.between(pos12, g1, g2);
             contact_manifolds_voxels_voxels(
                 pos12,
                 voxels1,
@@ -297,13 +308,19 @@ impl PersistentQueryDispatcher<ContactManifoldData, ContactData> for SceneContac
         if let Some((voxels, parts, flipped)) = of_parts {
             let (body, scene) = if flipped { (g2, g1) } else { (g1, g2) };
             let motions = self.motions.read().expect("the voxel bodies' motions");
-            let motion = motions.of_parts(body, scene);
+            // Of voxels that stand still nothing is known, as of a soft surface,
+            // which goes as it likes.
+            let moves = motions.of.contains_key(&address(body)) && !parts.is_deformable();
+            let along = if flipped { pos12.inverse() } else { *pos12 };
+            let motion = moves
+                .then(|| motions.between(&along, body, scene))
+                .flatten();
             drop(motions);
             let ground = self.ground.read().expect("the smooth ground");
             let ground = ground.part(scene);
             contact_manifolds_voxels_composite_shape(
                 &DefaultQueryDispatcher,
-                &(if flipped { pos12.inverse() } else { *pos12 }),
+                &along,
                 voxels,
                 ground.as_ref().map_or(parts, |ground| ground),
                 prediction,

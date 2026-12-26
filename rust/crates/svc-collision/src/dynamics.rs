@@ -1526,7 +1526,9 @@ impl DynamicsSolver {
             self.motions
                 .write()
                 .expect("the voxel bodies' motions")
-                .follow(&self.world, self.voxels.keys().map(|id| self.bodies[id]));
+                .follow(&self.world, |body| {
+                    dynamic_id(body.user_data).is_some_and(|id| self.voxels.contains_key(&id))
+                });
             (self.nested.write().expect("the nested bodies"))
                 .follow(&self.world, self.voxels.keys().map(|id| self.bodies[id]));
             if soft {
