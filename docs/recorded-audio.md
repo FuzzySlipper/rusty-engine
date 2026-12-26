@@ -269,10 +269,12 @@ Limits and cost:
   shows in 13–23 ms; a 2 m voxel edit rebuilds 8–12 chunks and shows in
   about 85 ms.
 - A query to one point within 16 m, round a wall on open ground or through a
-  gateway, costs about 0.1–0.5 ms, and among houses up to about 3 ms where
-  the way is long and winding; one call spends at most about 1.5 ms on
-  searching for shorter ways, the shortest first, and leaves the rest as
-  the ports give them. 64 points among houses cost about 8 ms.
+  gateway, costs about 0.1–0.5 ms. To four points within 17 m among houses it
+  costs about 0.35 ms, in one of ten 0.9 ms or more and at most about 1.1 ms,
+  and to 64 there 4–5 ms (Core i7-12700K, in use). One call spends at most
+  about half a millisecond on searching for shorter ways, the shortest first,
+  and leaves the rest as the ports give them: ask for the same points together
+  where the answers must be the same.
 
 ### Doors
 

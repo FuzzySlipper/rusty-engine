@@ -20,6 +20,9 @@ const NO_BRICK: u32 = u32::MAX;
 /// Times a way is pulled tight at most, and what a pull must gain to go on.
 const PULLS: usize = 6;
 const PULL_GAIN_METRES: f64 = 0.05;
+/// How much more than the way so far the way ahead counts where any way will
+/// do: found sooner, a little longer, and pulled tight after.
+const HURRY: f32 = 1.5;
 
 /// A cell by its coordinates over all chunks.
 pub(super) type Global = [i64; 3];
@@ -49,6 +52,7 @@ struct Brick<'a> {
     low: Global,
     chunk: Option<&'a AirChunk>,
     metres: [f32; BRICK_CELLS],
+    near: [Beside; BRICK_CELLS],
     /// The direction (`axis * 2 + up`) back towards the start.
     back: [u8; BRICK_CELLS],
     settled: [u64; BRICK_CELLS / 64],
@@ -112,12 +116,14 @@ impl<'a> Near<'a> {
         // What joins what is kept from one search to the next.
         for brick in &mut self.bricks {
             brick.metres = [f32::INFINITY; BRICK_CELLS];
+            brick.near = [Beside::default(); BRICK_CELLS];
             brick.settled = [0; BRICK_CELLS / 64];
         }
         let goal = centre(to);
         let start = self.at(from);
         let end = self.at(to);
         let limit = limit as f32;
+        let hurry = if limit.is_finite() { 1.0 } else { HURRY };
         self.bricks[start.0 as usize].metres[usize::from(start.1)] = 0.0;
         let mut front = BinaryHeap::new();
         front.push(Ahead(distance(centre(from), goal) as f32, 0.0, start));
@@ -142,48 +148,29 @@ impl<'a> Near<'a> {
                 let Some(next) = self.step(at, direction) else {
                     continue;
                 };
-                let brick = &self.bricks[next.0 as usize];
+                let brick = &mut self.bricks[next.0 as usize];
                 let cell = usize::from(next.1);
                 if get(&brick.settled, cell) {
                     continue;
                 }
-                let held = brick.metres[cell];
-                let place = self.place(next);
-                let Some((value, back)) = self.solve(next) else {
-                    continue;
-                };
-                if value < held {
-                    let order = value + distance(centre(place), goal) as f32;
+                let (value, axis, up) = brick.near[cell].reached(
+                    metres,
+                    usize::from(direction / 2),
+                    direction % 2 == 0,
+                );
+                if value < brick.metres[cell] {
+                    let order = value + distance(centre(self.place(next)), goal) as f32;
                     if order < limit {
                         let brick = &mut self.bricks[next.0 as usize];
                         brick.metres[cell] = value;
-                        brick.back[cell] = back;
-                        front.push(Ahead(order, value, next));
+                        brick.back[cell] = axis as u8 * 2 + u8::from(up);
+                        front.push(Ahead(value + hurry * (order - value), value, next));
                     }
                 }
             }
         }
         self.settled += settled;
         None
-    }
-
-    /// The eikonal update of a cell from its settled, joined neighbours, and
-    /// the direction of the nearest of them.
-    fn solve(&mut self, at: At) -> Option<(f32, u8)> {
-        let mut axes = [(f32::INFINITY, NO_WAY); 3];
-        for direction in 0..6_u8 {
-            let Some((brick, cell)) = self.step(at, direction) else {
-                continue;
-            };
-            let brick = &self.bricks[brick as usize];
-            let metres = brick.metres[usize::from(cell)];
-            let axis = &mut axes[usize::from(direction / 2)];
-            if metres < axis.0 && get(&brick.settled, usize::from(cell)) {
-                *axis = (metres, direction);
-            }
-        }
-        axes.sort_by(|left, right| left.0.total_cmp(&right.0));
-        (axes[0].0.is_finite()).then(|| (eikonal(axes.map(|axis| axis.0)), axes[0].1))
     }
 
     /// The way through `points`, pulled tight; none if two of them in turn
@@ -311,6 +298,7 @@ impl<'a> Near<'a> {
                 low,
                 chunk: self.graph.chunks.get(&key).map(Arc::as_ref),
                 metres: [f32::INFINITY; BRICK_CELLS],
+                near: [Beside::default(); BRICK_CELLS],
                 back: [NO_WAY; BRICK_CELLS],
                 settled: [0; BRICK_CELLS / 64],
                 joins: [UNREAD; BRICK_CELLS],

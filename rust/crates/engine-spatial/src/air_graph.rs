@@ -58,10 +58,8 @@ const NEAR_GAIN_METRES: f64 = 0.5;
 /// And only between ends no farther apart than this: what a far way is out by
 /// is little of its length, and the search for it much.
 const NEAR_METRES: f64 = 16.0;
-/// An endpoint that sees no port of its pocket marches to this many.
-const MARCHED_PORTS: usize = 4;
-/// The cells one call spends on shorter ways, one or two milliseconds'.
-const NEAR_CELLS: u32 = 4096;
+/// The cells one call spends on shorter ways, half a millisecond's.
+const NEAR_CELLS: u32 = 2048;
 /// A traced cell path keeps every this many cells as a waypoint.
 const TRACE_STEP: usize = 4;
 const NO_LABEL: u16 = u16::MAX;
@@ -444,11 +442,11 @@ impl AirChunk {
         }
     }
 
-    /// Distances by fast marching from `seeds` through joined cells as far
-    /// as `enough` of `goals`; none in a chunk without cells.
-    fn march(&self, seeds: &[(usize, f64)], goals: &[usize], enough: usize) -> Option<Field> {
+    /// A march from `cell`, `metres` from where it is counted from, to the
+    /// nearest of `goals` on the chunk's faces; none in a chunk without cells.
+    fn march(&self, cell: usize, metres: f64, goals: &[usize]) -> Option<Field> {
         match &self.body {
-            Body::Mixed(mixed) => Some(mixed.march(seeds, goals, enough)),
+            Body::Mixed(mixed) => Some(mixed.march(cell, metres as f32, goals, March::Out)),
             Body::Open | Body::Solid => None,
         }
     }
@@ -627,12 +625,14 @@ impl Mixed {
                 let field = (!hidden.is_empty()).then(|| {
                     let goals: Vec<usize> =
                         hidden.iter().map(|to| centre(pocket.ports[*to])).collect();
-                    self.march(&[(a, 0.0)], &goals, goals.len())
+                    self.march(a, 0.0, &goals, March::Around)
                 });
                 for to in from + 1..count {
                     let b = centre(pocket.ports[to]);
                     let metres = match &field {
-                        Some(field) if hidden.contains(&to) => field.metres(b),
+                        Some(field) if hidden.contains(&to) => {
+                            field.metres(b).unwrap_or(f64::INFINITY)
+                        }
                         _ => distance(cell_offset(a), cell_offset(b)),
                     };
                     if metres.is_finite() {
@@ -693,71 +693,79 @@ impl Mixed {
         true
     }
 
-    /// Distances through joined cells from `seeds` (a cell and its start),
-    /// solving the eikonal equation over the lattice so a diagonal measures
-    /// close to its straight length rather than its steps. It ends once
-    /// `enough` of `goals` are settled.
-    fn march(&self, seeds: &[(usize, f64)], goals: &[usize], enough: usize) -> Field {
-        let mut left = goals.len().min(enough);
-        let mut field = Field {
-            metres: vec![f32::INFINITY; CELLS],
-            parent: vec![NO_CELL; CELLS],
-            marched: 0,
-            last: 0.0,
-        };
-        let mut settled = vec![false; CELLS];
-        let mut front = BinaryHeap::new();
-        for &(cell, metres) in seeds {
-            if self.open(cell) && (metres as f32) < field.metres[cell] {
-                field.metres[cell] = metres as f32;
-                front.push(Front(metres as f32, cell as u32));
-            }
+    /// Distances from `from`, itself `metres` on, through joined cells by
+    /// fast marching: solving the eikonal equation over the lattice, so a
+    /// diagonal measures close to its straight length rather than its steps.
+    fn march(&self, from: usize, metres: f32, goals: &[usize], march: March) -> Field {
+        let mut wanted = vec![0_u64; WORDS];
+        for &goal in goals {
+            set(&mut wanted, goal);
         }
-        while let Some(Front(metres, cell)) = front.pop() {
+        let mut left = match march {
+            March::Around => wanted.iter().map(|word| word.count_ones()).sum(),
+            March::Out => 1,
+        };
+        // No goal is nearer than the nearest face.
+        let ahead = |cell: usize| match march {
+            March::Around => 0.0,
+            March::Out => {
+                let faces = coordinates(cell).map(|at| at.min(N - 1 - at));
+                faces[0].min(faces[1]).min(faces[2]) as f32 * AIR_CELL_METRES as f32
+            }
+        };
+        let mut field = Field {
+            slots: vec![0; CELLS],
+            cells: Vec::new(),
+            marched: 0,
+        };
+        let mut front = BinaryHeap::new();
+        if self.open(from) {
+            field.at(from).metres = metres;
+            front.push(Front(metres + ahead(from), metres, from as u32));
+        }
+        while let Some(Front(_, metres, cell)) = front.pop() {
             let cell = cell as usize;
-            if settled[cell] || metres > field.metres[cell] {
+            let here = field.at(cell);
+            if here.settled || metres > here.metres {
                 continue;
             }
-            settled[cell] = true;
-            field.last = metres;
+            here.settled = true;
             field.marched += 1;
-            if left > 0 && goals.contains(&cell) {
-                left -= left.min(goals.iter().filter(|goal| **goal == cell).count());
+            if get(&wanted, cell) {
+                left -= 1;
                 if left == 0 {
                     break;
                 }
             }
             let (neighbours, count) = self.joined(cell);
-            for &(neighbour, _) in &neighbours[..count] {
-                if settled[neighbour] {
+            for &(neighbour, axis) in &neighbours[..count] {
+                let next = field.at(neighbour);
+                if next.settled {
                     continue;
                 }
-                if let Some((value, parent)) = self.solve(&field, &settled, neighbour) {
-                    if value < field.metres[neighbour] {
-                        field.metres[neighbour] = value;
-                        field.parent[neighbour] = parent as u16;
-                        front.push(Front(value, neighbour as u32));
-                    }
+                let (value, axis, up) = next.beside.reached(metres, axis, cell > neighbour);
+                if value < next.metres {
+                    next.metres = value;
+                    next.parent = if up {
+                        neighbour + STRIDE[axis]
+                    } else {
+                        neighbour - STRIDE[axis]
+                    } as u16;
+                    front.push(Front(value + ahead(neighbour), value, neighbour as u32));
                 }
             }
         }
         field
     }
+}
 
-    /// The eikonal update of `cell` from its settled, joined neighbours,
-    /// and the nearest of them.
-    fn solve(&self, field: &Field, settled: &[bool], cell: usize) -> Option<(f32, usize)> {
-        let mut axes = [(f32::INFINITY, usize::MAX); 3];
-        let (neighbours, count) = self.joined(cell);
-        for &(neighbour, axis) in &neighbours[..count] {
-            if settled[neighbour] && field.metres[neighbour] < axes[axis].0 {
-                axes[axis] = (field.metres[neighbour], neighbour);
-            }
-        }
-        axes.sort_by(|left, right| left.0.total_cmp(&right.0));
-        let (nearest, parent) = axes[0];
-        (nearest.is_finite()).then(|| (eikonal(axes.map(|axis| axis.0)), parent))
-    }
+/// How far a march goes.
+#[derive(Clone, Copy)]
+enum March {
+    /// To every goal.
+    Around,
+    /// To the nearest goal, all of them on the chunk's faces.
+    Out,
 }
 
 /// The port of a face's cells in `mask`, bits `u * TILE + v` of a tile.
@@ -785,6 +793,47 @@ fn port_of(mask: u64, face: u8, tile: u8, pocket: u16, cell_at: impl Fn(usize) -
     }
 }
 
+/// What a cell's settled neighbours give it: how far the nearer along each
+/// axis is, and whether that is the one above.
+#[derive(Clone, Copy)]
+struct Beside {
+    axes: [f32; 3],
+    up: [bool; 3],
+}
+
+impl Default for Beside {
+    fn default() -> Self {
+        Self {
+            axes: [f32::INFINITY; 3],
+            up: [false; 3],
+        }
+    }
+}
+
+impl Beside {
+    /// A neighbour along `axis` settled at `metres`: how far the cell is now
+    /// by the eikonal equation, and the axis and side of its nearest.
+    fn reached(&mut self, metres: f32, axis: usize, up: bool) -> (f32, usize, bool) {
+        if metres < self.axes[axis] {
+            self.axes[axis] = metres;
+            self.up[axis] = up;
+        }
+        let [mut first, mut second, mut third] = [0, 1, 2];
+        let axes = &self.axes;
+        if axes[second] < axes[first] {
+            std::mem::swap(&mut first, &mut second);
+        }
+        if axes[third] < axes[second] {
+            std::mem::swap(&mut second, &mut third);
+            if axes[second] < axes[first] {
+                std::mem::swap(&mut first, &mut second);
+            }
+        }
+        let sorted = [axes[first], axes[second], axes[third]];
+        (eikonal(sorted), first, self.up[first])
+    }
+}
+
 /// How far a cell is whose nearest neighbour along each axis is `axes` away,
 /// nearest first and infinite where none.
 fn eikonal(axes: [f32; 3]) -> f32 {
@@ -806,31 +855,50 @@ fn eikonal(axes: [f32; 3]) -> f32 {
     value
 }
 
-/// Distances through one chunk's cells from a march's seeds.
+/// Distances through one chunk's cells from a march's start.
 pub struct Field {
-    metres: Vec<f32>,
-    parent: Vec<u16>,
+    /// Each cell's place in `cells`, plus one; 0 where the march never came.
+    slots: Vec<u16>,
+    cells: Vec<Marched>,
     marched: u32,
-    /// How far it came.
-    last: f32,
+}
+
+/// A cell a march reached.
+struct Marched {
+    metres: f32,
+    beside: Beside,
+    /// The cell it is reached from.
+    parent: u16,
+    settled: bool,
 }
 
 impl Field {
-    fn metres(&self, cell: usize) -> f64 {
-        f64::from(self.metres[cell])
+    fn at(&mut self, cell: usize) -> &mut Marched {
+        if self.slots[cell] == 0 {
+            self.cells.push(Marched {
+                metres: f32::INFINITY,
+                beside: Beside::default(),
+                parent: NO_CELL,
+                settled: false,
+            });
+            self.slots[cell] = self.cells.len() as u16;
+        }
+        &mut self.cells[usize::from(self.slots[cell]) - 1]
     }
 
-    /// Whether the march came as far as `cell`.
-    fn settled(&self, cell: usize) -> bool {
-        self.metres[cell] <= self.last
+    /// How far `cell` is, if the march came as far as it.
+    fn metres(&self, cell: usize) -> Option<f64> {
+        let held = &self.cells[usize::from(self.slots[cell]).checked_sub(1)?];
+        held.settled.then_some(f64::from(held.metres))
     }
 
-    /// The cells from `cell` back to a seed, every [`TRACE_STEP`]th one.
+    /// The cells from `cell` back to the start, every [`TRACE_STEP`]th one.
     fn trace(&self, mut cell: usize) -> Vec<usize> {
+        let parent = |cell: usize| self.cells[usize::from(self.slots[cell]) - 1].parent;
         let mut cells = vec![cell];
         let mut steps = 0;
-        while self.parent[cell] != NO_CELL {
-            cell = usize::from(self.parent[cell]);
+        while parent(cell) != NO_CELL {
+            cell = usize::from(parent(cell));
             steps += 1;
             if steps % TRACE_STEP == 0 {
                 cells.push(cell);
@@ -845,7 +913,7 @@ impl Field {
 
 /// A cell on a march's front, nearest first from a max-heap.
 #[derive(PartialEq)]
-struct Front(f32, u32);
+struct Front(f32, f32, u32);
 
 impl Eq for Front {}
 
@@ -860,7 +928,7 @@ impl Ord for Front {
         other
             .0
             .total_cmp(&self.0)
-            .then_with(|| other.1.cmp(&self.1))
+            .then_with(|| other.2.cmp(&self.2))
     }
 }
 
@@ -947,11 +1015,33 @@ enum Via {
 /// A port of a built chunk, as the route search walks them.
 type Node = (AirChunkKey, u16);
 
-/// The ports a route search has reached.
-type Reached = HashMap<Node, Visit, std::hash::BuildHasherDefault<NodeHasher>>;
+/// The ports a route search has reached, by chunk, since it goes from each to
+/// all of its pocket's.
+#[derive(Default)]
+struct Reached {
+    places: HashMap<AirChunkKey, usize, std::hash::BuildHasherDefault<NodeHasher>>,
+    chunks: Vec<Vec<Visit>>,
+}
 
-/// A reached port: its distance so far, the straight distance on to the
-/// nearest target, the port it came from, and whether it is settled.
+impl Reached {
+    /// Where the chunk at `key`, of `ports` ports, has its visits.
+    fn place(&mut self, key: AirChunkKey, ports: usize) -> usize {
+        *self.places.entry(key).or_insert_with(|| {
+            self.chunks.push(vec![Visit::default(); ports]);
+            self.chunks.len() - 1
+        })
+    }
+
+    fn parent(&self, node: Node) -> Option<Node> {
+        let place = *self.places.get(&node.0)?;
+        self.chunks[place][usize::from(node.1)].parent
+    }
+}
+
+/// A port of a chunk a search came to: its distance so far, infinite until it
+/// is reached, the straight distance from there on to the nearest target, the
+/// port it came from, and whether it is settled.
+#[derive(Clone, Copy)]
 struct Visit {
     metres: f64,
     ahead: f64,
@@ -959,14 +1049,34 @@ struct Visit {
     settled: bool,
 }
 
-impl Visit {
-    fn new(ahead: f64) -> Self {
+impl Default for Visit {
+    fn default() -> Self {
         Self {
             metres: f64::INFINITY,
-            ahead,
+            ahead: 0.0,
             parent: None,
             settled: false,
         }
+    }
+}
+
+impl Visit {
+    /// A way here of `metres`: its order if it is the shortest so far.
+    fn reach(
+        &mut self,
+        metres: f64,
+        parent: Option<Node>,
+        ahead: impl FnOnce() -> f64,
+    ) -> Option<f64> {
+        if self.settled || metres >= self.metres {
+            return None;
+        }
+        if self.metres.is_infinite() {
+            self.ahead = ahead();
+        }
+        self.metres = metres;
+        self.parent = parent;
+        Some(metres + self.ahead)
     }
 }
 
@@ -1292,21 +1402,23 @@ impl AirGraph {
                 .fold(f64::INFINITY, f64::min)
         };
 
-        let mut reached: Reached = Reached::default();
+        let mut reached = Reached::default();
         let mut front = BinaryHeap::new();
         if !goals.is_empty() {
+            let place = reached.place(start.anchor.chunk, start.chunk.ports().len());
             for &(port, metres, _) in &start.ports {
                 let node = (start.anchor.chunk, port as u16);
-                let ahead = toward(self.port_point(node));
-                let held = reached.entry(node).or_insert(Visit::new(ahead));
-                if metres < held.metres {
-                    held.metres = metres;
-                    front.push(Step(metres + ahead, metres, node));
+                let ahead = || toward(self.port_point(node));
+                if let Some(order) = reached.chunks[place][port].reach(metres, None, ahead) {
+                    front.push(Step(order, metres, node));
                 }
             }
         }
         while let Some(Step(order, metres, node)) = front.pop() {
-            let visit = reached.get_mut(&node).expect("pushed nodes are reached");
+            let chunk = &self.chunks[&node.0];
+            let ports = chunk.ports();
+            let place = reached.place(node.0, ports.len());
+            let visit = &mut reached.chunks[place][usize::from(node.1)];
             if visit.settled || metres > visit.metres {
                 continue;
             }
@@ -1333,31 +1445,28 @@ impl AirGraph {
                     }
                 }
             }
-            let chunk = &self.chunks[&node.0];
-            let chunk_min = chunk_min(node.0);
-            let ports = chunk.ports();
-            let mut relax =
-                |next: Node, point: [f64; 3], metres: f64, front: &mut BinaryHeap<Step>| {
-                    let held = reached
-                        .entry(next)
-                        .or_insert_with(|| Visit::new(toward(point)));
-                    if !held.settled && metres < held.metres {
-                        held.metres = metres;
-                        held.parent = Some(node);
-                        front.push(Step(metres + held.ahead, metres, next));
-                    }
-                };
             if entered {
+                let visits = &mut reached.chunks[place];
+                let chunk_min = chunk_min(node.0);
                 chunk.paths(usize::from(node.1), |other, path| {
-                    let point = add(chunk_min, cell_offset(ports[other].centre.into()));
-                    relax((node.0, other as u16), point, metres + path, &mut front);
+                    let metres = metres + path;
+                    let ahead = || toward(add(chunk_min, cell_offset(ports[other].centre.into())));
+                    if let Some(order) = visits[other].reach(metres, Some(node), ahead) {
+                        front.push(Step(order, metres, (node.0, other as u16)));
+                    }
                 });
             }
             let port = ports[usize::from(node.1)];
             let beyond = self.beyond(node.0, port);
             result.incomplete |= !self.current(beyond);
             for (next, step) in self.across(node.0, usize::from(node.1)) {
-                relax(next, self.port_point(next), metres + step, &mut front);
+                let place = reached.place(next.0, self.chunks[&next.0].ports().len());
+                let metres = metres + step;
+                let ahead = || toward(self.port_point(next));
+                let visit = &mut reached.chunks[place][usize::from(next.1)];
+                if let Some(order) = visit.reach(metres, Some(node), ahead) {
+                    front.push(Step(order, metres, next));
+                }
             }
         }
 
@@ -1551,11 +1660,11 @@ impl AirGraph {
         let mut field = None;
         if first.is_empty() && !members.is_empty() {
             let goals: Vec<usize> = members.iter().map(|port| goal(*port)).collect();
-            field = chunk.march(&[(anchor.cell, anchor.metres)], &goals, MARCHED_PORTS);
+            field = chunk.march(anchor.cell, anchor.metres, &goals);
             if let Some(field) = &field {
                 for &port in &members {
-                    if field.settled(goal(port)) {
-                        ways[port] = (field.metres(goal(port)), Via::Marched);
+                    if let Some(metres) = field.metres(goal(port)) {
+                        ways[port] = (metres, Via::Marched);
                         first.push(port);
                     }
                 }
@@ -1646,7 +1755,7 @@ impl AirGraph {
             Some(last) => {
                 let mut chain = vec![last];
                 let mut at = last;
-                while let Some(previous) = reached.get(&at).and_then(|visit| visit.parent) {
+                while let Some(previous) = reached.parent(at) {
                     chain.push(previous);
                     at = previous;
                 }
