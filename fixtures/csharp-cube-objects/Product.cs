@@ -23,7 +23,7 @@ internal readonly record struct View(Vector3 Eye, Vector3 Target, float FieldOfV
 public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugCommandModule
 {
     private const string Stream = "objects", Contract = "objects.hud.v1", Store = "house", Slot = "house";
-    private const float WalkerFieldOfView = 70, Charge = 0.35f, PostCharge = 0.25f, CutCharge = 0.05f, TurnEase = 0.25f;
+    private const float WalkerFieldOfView = 70, Charge = 0.35f, PostCharge = 0.25f, CutCharge = 0.05f, TurnEase = 0.25f, MeadowDeep = 0.5f;
     private const double Near = 0.04, Far = 400;
     private const uint ShotEvery = 9, KickEvery = 30;
     private static readonly Vector3 Doorway = new(3.7f, 0.25f, 5.9f), Inward = new(5.4f, 1.2f, 3.2f), Middle = new(4.5f, 2.3f, 3.5f), Half = new(4.7f, 2.4f, 3.7f);
@@ -103,7 +103,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         viewed += steps * seconds;
         if (looksAt is { } there) aim = Turned(aim, Toward(there, walker.Eye), 1 - MathF.Exp(-steps * seconds / TurnEase));
         engine.CameraView.UpdateCamera(new(camera, Camera()));
-        engine.Graphics.PublishSnapshot([new AppearanceFact(1, false, 0, new(new(4.5f, -0.1f, 3.5f), Quaternion.Identity, new(300, 0.5f, 300)), ground, true, RenderLayer.Scene)]);
+        engine.Graphics.PublishSnapshot([new AppearanceFact(1, false, 0, new(new(0, Room.MeadowTop - MeadowDeep / 2, 0), Quaternion.Identity, new(2 * Room.Meadow, MeadowDeep, 2 * Room.Meadow)), ground, true, RenderLayer.Scene)]);
         PublishHud();
         return ProductUpdateResult.None;
     }
@@ -191,6 +191,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return Inspect();
     }
 
+    [DebugCommand("objects.clear", Description = "Takes all the furniture out, to compare what it costs.")]
+    public string Clear()
+    {
+        room.Clear();
+        return Inspect();
+    }
+
     [DebugCommand("objects.save", Description = "Saves the house and everything in it as they are.")]
     public string Save()
     {
@@ -214,6 +221,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         var now = room.Read();
         return string.Join('\n',
             $"{now.Things} things, {now.Untouched} whole, in {now.Bodies} bodies, {now.Awake} awake; {now.Lit} lamps lit",
+            $"awake: {room.Awake()}",
+            FormattableString.Invariant($"cost: {room.Cost().Follow:F3} ms to keep in step, {room.Cost().Step:F3} ms a step of the world"),
             FormattableString.Invariant($"fire: {now.Fire.Burning} burning, {now.Fire.Watts / 1e6:F2} MW, {now.Fire.Burnt} burnt, {now.Fire.StepMicroseconds} us a step"),
             $"blast: at rest {now.Blast.AtRest}",
             $"drawn: {now.Drawn.BodyCount} bodies, {now.Drawn.MeshedCount} as meshes, {now.Drawn.WaitingCount} waiting, {now.Drawn.ProjectionMicroseconds:F0} us");

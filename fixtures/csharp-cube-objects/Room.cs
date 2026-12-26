@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Numerics;
 using System.Text.Json.Serialization;
 using Rusty.Engine;
@@ -23,6 +24,8 @@ internal sealed partial class SavedJson : JsonSerializerContext;
 /// </summary>
 internal sealed class Room : IDisposable
 {
+    /// <summary>The ground outside, in metres: how high it lies, and how far it goes each way.</summary>
+    public const float MeadowTop = 0.15f, Meadow = 150;
     private const float Voxel = House.Voxel, Reach = 40;
     private const float ShotImpulse = 10, ShotEnergy = 350, KickImpulse = 70, KickEnergy = 90, KickReach = 1.7f, HandImpulse = 9;
     /// <summary>What a shot takes out of a wall, in voxels.</summary>
@@ -54,6 +57,9 @@ internal sealed class Room : IDisposable
     private readonly CubeObjects things;
     private readonly MatterTable matters = Palette.Matter();
     private readonly uint window = Palette.Slot("window"), oil = Palette.Slot("oil");
+    /// <summary>What the last updates took: keeping it all in step, and one step of the world.</summary>
+    private readonly (TimeSpan Follow, TimeSpan Step)[] costs = new (TimeSpan, TimeSpan)[240];
+    private int costAt;
     private readonly HashSet<uint> hard = [Palette.Slot("stone"), Palette.Slot("timber")];
 
     public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Saved? saved = null)
@@ -66,6 +72,11 @@ internal sealed class Room : IDisposable
         engine.Voxel.ConfigureVertexOcclusion(new(session, CornerShade));
         engine.Voxel.ConfigureMaterialOcclusion(new(session, new VoxelMaterialOcclusion[] { new(window, false) }));
         engine.Voxel.ApplyResidency(house.Admit(session));
+        // The meadow, for what flies out of the window.
+        Vector3[] corners = [new(-Meadow, MeadowTop, -Meadow), new(-Meadow, MeadowTop, Meadow), new(Meadow, MeadowTop, Meadow), new(Meadow, MeadowTop, -Meadow)];
+        Triangle[] faces = [new(0, 1, 2), new(0, 2, 3)];
+        engine.Spatial.ApplyCollisionResidency(new(session, new[] { new StaticMeshAsset(1, 0, (uint)corners.Length, 0, (uint)faces.Length) }, corners, faces,
+            new[] { new StaticMeshInstance(1, 1, new(Vector3.Zero, Quaternion.Identity, Vector3.One)) }, default, default));
         scene = engine.VoxelScenePresentation.ProjectScene(new(session, looks));
         drawn = engine.VoxelBodies.CreatePresentation(new VoxelBodyPresentationCreateRequest(looks) with { Drawing = VoxelBodyDrawing.Automatic, CornerOcclusion = CornerShade });
         world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));
@@ -116,10 +127,16 @@ internal sealed class Room : IDisposable
     /// <summary>One update: the steps of the world, and what the fire, the blasts and the knocks did.</summary>
     public void Update(uint steps, float seconds, ReadOnlyMemory<DynamicsAnchorReaction> pushes)
     {
+        long began = Stopwatch.GetTimestamp();
         VoxelUpkeepResult done = kept.Follow();
         house.Follow(done.Edits.Span);
         things.Follow();
-        if (steps > 0) engine.Dynamics.StepWithReactions(new(world, seconds, steps, default, pushes));
+        long followed = Stopwatch.GetTimestamp();
+        if (steps > 0)
+        {
+            engine.Dynamics.StepWithReactions(new(world, seconds, steps, default, pushes));
+            costs[costAt++ % costs.Length] = (Stopwatch.GetElapsedTime(began, followed), Stopwatch.GetElapsedTime(followed) / steps);
+        }
 
         bangs.Break(done.Broken.Span);
         bangs.Crack(done.Burnt.Span);
@@ -194,6 +211,23 @@ internal sealed class Room : IDisposable
     public Saved Save() => new(house.Save(), things.Save(), [.. kept.Bodies.Where(body => things.Find(body.Body) is null).Select(body => new Fallen(
         engine.VoxelBodies.Read(body.Body),
         Runs.Of(Array.ConvertAll(engine.VoxelBodies.ReadCells(body.Body).ToArray(), cell => cell.MaterialSlot | cell.State << 16))))]);
+
+    /// <summary>Milliseconds that keeping it all in step took, and a step of the world: the median of the last four seconds.</summary>
+    public (double Follow, double Step) Cost() => (Median(cost => cost.Follow), Median(cost => cost.Step));
+
+    private double Median(Func<(TimeSpan Follow, TimeSpan Step), TimeSpan> of) =>
+        costs.Take(Math.Min(costAt, costs.Length)).Select(of).Order().ElementAtOrDefault(Math.Min(costAt, costs.Length) / 2).TotalMilliseconds;
+
+    /// <summary>Takes all the furniture out.</summary>
+    public void Clear()
+    {
+        foreach (CubeObject thing in things.All.ToArray()) things.Remove(thing);
+    }
+
+    /// <summary>What does not lie still, by its kind.</summary>
+    public string Awake() => string.Join(", ", kept.Bodies
+        .Where(body => !engine.Dynamics.Read(new DynamicsReadRequest(body.Moving)).Sleeping)
+        .GroupBy(body => things.Find(body.Body)?.Kind.Name ?? "house").OrderByDescending(kind => kind.Count()).Select(kind => $"{kind.Count()} {kind.Key}"));
 
     /// <summary>What there is, what of it moves, burns and shines, and what the last step of each solver took.</summary>
     public (int Things, int Untouched, int Bodies, int Awake, int Lit, FireReadout Fire, BlastReadout Blast, VoxelBodyPresentationReadout Drawn) Read() => (
