@@ -19,12 +19,40 @@ pub(crate) struct PieceSearch {
     found: Vec<(usize, u64)>,
 }
 
-struct Piece {
-    /// Its part of `found`.
-    from: usize,
-    to: usize,
-    count: u32,
-    supported: bool,
+/// A piece a body is in.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Found {
+    pub count: u32,
+    pub supported: bool,
+}
+
+/// What becomes of a piece.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fate {
+    Stays,
+    Child,
+    Rubble,
+}
+
+/// What becomes of each of a body's pieces, which are in the order of their
+/// first cells: with `unsupported` nothing holds the body any more, and the
+/// first of the largest is kept.
+pub(crate) fn fates(pieces: &[Found], unsupported: bool, rubble_below: u32) -> Vec<Fate> {
+    let largest = pieces.iter().map(|piece| piece.count).max();
+    let mut largest = largest.filter(|_| unsupported);
+    let fate = |piece: &Found| {
+        if piece.supported {
+            Fate::Stays
+        } else if piece.count < rubble_below {
+            Fate::Rubble
+        } else if largest == Some(piece.count) {
+            largest = None;
+            Fate::Stays
+        } else {
+            Fate::Child
+        }
+    };
+    pieces.iter().map(fate).collect()
 }
 
 impl PieceSearch {
@@ -74,15 +102,14 @@ impl PieceSearch {
             *left = solid & !taken;
         }
         self.found.clear();
-        let mut pieces: Vec<Piece> = Vec::new();
+        let (mut pieces, mut ends) = (Vec::new(), Vec::new());
         for word in 0..solid.words().len() {
             while self.left[word] != 0 {
                 let from = self.found.len();
                 self.flood(solid, word);
                 let found = &self.found[from..];
-                pieces.push(Piece {
-                    from,
-                    to: self.found.len(),
+                ends.push(from..self.found.len());
+                pieces.push(Found {
                     count: found.iter().map(|(_, bits)| bits.count_ones()).sum(),
                     supported: found
                         .iter()
@@ -91,35 +118,23 @@ impl PieceSearch {
             }
         }
 
-        // Pieces come in the order of their first cells, and the first of the
-        // largest is kept.
-        let largest = pieces
-            .iter()
-            .map(|piece| piece.count)
-            .max()
-            .filter(|_| unsupported);
         let mut stay = 0;
-        let mut kept = false;
-        for piece in &pieces {
-            if piece.supported {
-                stay += 1;
-                continue;
-            }
-            let small = piece.count < rubble_below;
-            if !small && !kept && largest == Some(piece.count) {
-                kept = true;
-                stay += 1;
-                continue;
-            }
-            let cells = self.found[piece.from..piece.to]
-                .iter()
-                .flat_map(|&(word, bits)| solid.cells_of(word, bits))
-                .collect();
-            if small {
-                plan.rubble.push(cells);
-            } else {
-                plan.children.push(cells);
-            }
+        let fates = fates(&pieces, unsupported, rubble_below);
+        for (fate, found) in fates.into_iter().zip(ends) {
+            let into = match fate {
+                Fate::Stays => {
+                    stay += 1;
+                    continue;
+                }
+                Fate::Child => &mut plan.children,
+                Fate::Rubble => &mut plan.rubble,
+            };
+            let cells = self.found[found].iter();
+            into.push(
+                cells
+                    .flat_map(|&(word, bits)| solid.cells_of(word, bits))
+                    .collect(),
+            );
         }
         Some(stay)
     }

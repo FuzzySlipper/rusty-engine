@@ -527,6 +527,8 @@ impl RuntimeVoxelBodiesBridge {
                 brushes: &brushes,
                 resistances: &resistances,
                 scorches: &scorches,
+                shatters: &[],
+                jolts: &[],
                 pieces: if request.split {
                     VoxelPieces::Split {
                         rubble_below: request.rubble_below,
