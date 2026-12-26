@@ -304,8 +304,7 @@ internal static class Furnishing
         Transform hangs = engine.VoxelBodies.Read(loaded).Transform;
         Check.That(engine.VoxelBodies.Read(loaded).State.SupportCount == 16 && Vector3.Distance(hangs.Translation, new(-1.6f, 2.4f, -9)) < 1e-3f, $"and does after a load: {engine.VoxelBodies.Read(loaded).State.SupportCount} cells at {hangs.Translation}");
         other.Kept.Edit(east);
-        other.Things.Follow();
-        // Saved again before it has moved, it is not held either.
+        // Saved again in the same update, it is not held either.
         CubeObjectSave[] again = other.Things.Save();
         other.Step(20);
         Check.That(engine.VoxelBodies.Read(loaded) is { State.SupportCount: 0, Transform.Translation.Y: < 2.2f }, "until its wall is gone too");

@@ -295,8 +295,12 @@ public sealed class CubeObjects : IDisposable
             }
     }
 
-    /// <summary>What to keep of all that was placed and not removed, in that order.</summary>
-    public CubeObjectSave[] Save() => [.. _all.Select(Save)];
+    /// <summary>What to keep of all that was placed and not removed, in that order, once they have followed what happened to them.</summary>
+    public CubeObjectSave[] Save()
+    {
+        Follow();
+        return [.. _all.Select(Save)];
+    }
 
     /// <summary>Puts back what <see cref="Save()"/> gave. The kinds are open already.</summary>
     public void Load(IEnumerable<CubeObjectSave> saves)
