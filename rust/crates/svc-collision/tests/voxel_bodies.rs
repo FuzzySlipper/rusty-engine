@@ -12,7 +12,8 @@ use svc_collision::{
 };
 use svc_spatial::VoxelWorld;
 use svc_volume::{
-    VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, VoxelBodyPlan, VoxelBodyPose, VoxelChunk,
+    VoxelBodies, VoxelBody, VoxelBodyEdit, VoxelBodyId, VoxelBodyKind, VoxelBodyPlan,
+    VoxelBodyPose, VoxelChunk,
 };
 use voxel_bodies_fixture::controls::{StructuralControl, CONTROL_TICKS, DOOR, PILLAR};
 use voxel_bodies_fixture::VOXEL_SIZE;
@@ -1466,4 +1467,68 @@ fn a_crowd_falls_the_same_way_every_time() {
     for _ in 0..3 {
         assert!(fall() == first);
     }
+}
+
+/// A table of 3 cm cells: a top 24 by 2 by 16 on four legs 2 by 2, 22 high.
+fn table(pose: VoxelBodyPose) -> VoxelBody {
+    let dims = ChunkDims::new(24, 24, 16).unwrap();
+    let mut values = vec![VoxelValue::EMPTY; dims.volume() as usize];
+    for (index, value) in values.iter_mut().enumerate() {
+        let [x, y, z] = [index % 24, index / 24 % 24, index / (24 * 24)];
+        let leg = (x < 2 || x >= 22) && (z < 2 || z >= 14);
+        if y >= 22 || leg {
+            *value = WOOD;
+        }
+    }
+    let body = VoxelBody::new(dims, 0.03125, &values).unwrap();
+    body.with_pose(pose)
+}
+
+/// A solver with a floor whose top is at 0.
+fn floored() -> DynamicsSolver {
+    let mut solver = DynamicsSolver::new(GRAVITY);
+    let floor = DynamicsBodyId(1_000_000);
+    let mut slab = DynamicsVoxelBodyInput::new(floor, 1000.0);
+    slab.sleeping = true;
+    let body = block_of(0.5, [64, 1, 64], at(-16.0, -0.5, -16.0));
+    let held: Vec<_> = body.solid().iter().take(1).collect();
+    solver
+        .insert_voxel_body(slab, &body.with_support(held))
+        .unwrap();
+    solver
+}
+
+#[test]
+fn a_body_of_a_kind_weighs_and_falls_as_one_alone_and_a_cut_is_its_own() {
+    let mut solver = floored();
+    let mut alone = floored();
+    let kind = table(VoxelBodyPose::IDENTITY).of_kind(VoxelBodyKind(3));
+    let input = |id: u64| DynamicsVoxelBodyInput::new(DynamicsBodyId(id), 600.0);
+    let stands = |x: f64| at(x, 0.0, 0.0);
+    solver
+        .insert_voxel_body(input(9), &kind.clone().with_pose(stands(4.0)))
+        .unwrap();
+    let first = kind.clone().with_pose(stands(0.0));
+    let mut shared = Edited::insert(&mut solver, input(1), first);
+    let mut own = Edited::insert(&mut alone, input(1), table(stands(0.0)));
+    assert_eq!(solver.voxel_body_mass(BODY), alone.voxel_body_mass(BODY));
+    assert_eq!(
+        solver.voxel_body_mass(BODY),
+        solver.voxel_body_mass(DynamicsBodyId(9))
+    );
+    // Without two of its legs it tips over; the other goes on standing.
+    let legs = |[x, y, z]: [u32; 3]| y < 22 && z < 2 && (x < 2 || x >= 22);
+    shared.cut(&mut solver, legs);
+    own.cut(&mut alone, legs);
+    for _ in 0..90 {
+        solver.step(TICK, 1, &[]).unwrap();
+        alone.step(TICK, 1, &[]).unwrap();
+    }
+    let [here, there] = [&solver, &alone].map(|solver| solver.voxel_body_pose(BODY).unwrap());
+    assert!(here.rotation[0].abs() > 0.1, "it stands: {here:?}");
+    let apart = (here.translation - there.translation).length();
+    assert!(apart < 1e-3, "{here:?} and {there:?}");
+    let other = solver.voxel_body_pose(DynamicsBodyId(9)).unwrap();
+    assert!((other.translation - WorldPos::new(4.0, 0.0, 0.0)).length() < 5e-3);
+    assert!(other.rotation[3] > 0.999_99);
 }
