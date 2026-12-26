@@ -97,7 +97,10 @@ over a side of some cubes. The model has the place for it:
   part. Give it a mark of its own: one that is used elsewhere too makes the box larger.
 - It is upright on the four upright sides. On the top and under it, its upper edge is to
   the north, and `turn` turns it by that many quarters by the clock, for whoever looks at
-  that side.
+  that side. Where the same cubes have a picture on their top and one on their underside, as
+  a tray one cube thick has, their two turns add up to an even number. None on either will do.
+- It covers its side whole. Where the image is transparent, the colour that its file holds
+  there shows, which is often black.
 - `shows` is the picture's name to the game; without it, the name of the place. `image`
   is for the Voxel Lab only.
 
@@ -212,8 +215,8 @@ cells and shape. A thousand drawn are five draws. What is awake costs as other
 [voxel bodies](voxel-bodies.md#in-a-dynamics-world) do, and one that was changed has
 cells and a mesh of its own from then on.
 
-The demo's house has sixty-six things in it, which are 265 bodies, and twelve lamps that
-are lit. At 1080p, in milliseconds:
+The demo's house with sixty-six things in it, which are 265 bodies, and twelve lamps that
+are lit, at 1080p, in milliseconds:
 
 | | Radeon 8060S, Ryzen AI Max+ 395 | GeForce RTX 3080, Ryzen 7 3700X |
 | --- | --- | --- |
@@ -228,6 +231,13 @@ are lit. At 1080p, in milliseconds:
 The RTX 3080 held 60 frames a second at half of its clock, so it can do the frame faster.
 What costs is a heap that has not come to rest: let few things of many parts, such as full
 bookcases, fall at once where the processor is slow.
+
+Fifty paintings with one picture are one draw, and each different picture adds four. The
+card's time does not show it: 2.2 ms on the Radeon 8060S with fifty pictures, with one, and
+with none. What they take is memory. A picture of 576 × 384 pixels takes 4.3 MB of the card,
+1.7 for its texture and 2.7 in the maps that all voxel volumes share, where each side is
+rounded up to a power of two: one 512 wide takes half of that there. Giving a thing another
+picture takes 0.2 to 0.4 ms. A look lasts as long as something has it.
 
 Relief is made once for a kind and is shown on those near the viewer, as in a
 [scene](smooth-voxel-surfaces.md#relief-of-half-cubes).
