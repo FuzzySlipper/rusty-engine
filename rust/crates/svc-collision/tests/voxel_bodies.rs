@@ -1475,7 +1475,7 @@ fn table(pose: VoxelBodyPose) -> VoxelBody {
     let mut values = vec![VoxelValue::EMPTY; dims.volume() as usize];
     for (index, value) in values.iter_mut().enumerate() {
         let [x, y, z] = [index % 24, index / 24 % 24, index / (24 * 24)];
-        let leg = (x < 2 || x >= 22) && (z < 2 || z >= 14);
+        let leg = !(2..22).contains(&x) && !(2..14).contains(&z);
         if y >= 22 || leg {
             *value = WOOD;
         }
@@ -1517,7 +1517,7 @@ fn a_body_of_a_kind_weighs_and_falls_as_one_alone_and_a_cut_is_its_own() {
         solver.voxel_body_mass(DynamicsBodyId(9))
     );
     // Without two of its legs it tips over; the other goes on standing.
-    let legs = |[x, y, z]: [u32; 3]| y < 22 && z < 2 && (x < 2 || x >= 22);
+    let legs = |[x, y, z]: [u32; 3]| y < 22 && z < 2 && !(2..22).contains(&x);
     shared.cut(&mut solver, legs);
     own.cut(&mut alone, legs);
     for _ in 0..90 {
