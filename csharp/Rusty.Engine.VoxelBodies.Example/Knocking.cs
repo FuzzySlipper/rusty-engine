@@ -5,7 +5,7 @@ using Rusty.Engine.Testing;
 /// <summary>What falls hard enough breaks, by what it is made of, and what is only put down does not.</summary>
 internal static class Knocking
 {
-    private const uint Stone = 1, Clay = 2, Wood = 3;
+    private const uint Stone = 1, Clay = 2, Wood = 3, Iron = 4;
     private const float Cell = 0.03f, StepSeconds = 1f / 60;
     private static readonly VoxelBodyCell VaseSize = new(10, 14, 10), CrateSize = new(14, 14, 14);
 
@@ -13,7 +13,7 @@ internal static class Knocking
     {
         using Room room = new(engine);
         LooseVoxelBody stood = room.Put(Vase(new(0, 0, 0))), dropped = room.Put(Vase(new(2, 1.2f, 0))), spared = room.Put(Vase(new(4, 1.2f, 0)));
-        LooseVoxelBody low = room.Put(Crate(new(6, 1.2f, 0))), high = room.Put(Crate(new(-2, 4, 0)));
+        LooseVoxelBody low = room.Put(Crate(new(6, 1.2f, 0))), high = room.Put(Crate(new(-2, 4, 0))), footed = room.Put(Vase(new(10, 1.2f, 0), Iron));
         room.Kept.Spare(spared.Body);
         uint vase = room.Cells(stood), crate = room.Cells(low);
         room.Step(90);
@@ -30,6 +30,7 @@ internal static class Knocking
         uint left = room.Cells(high);
         Check.That(left < crate && left > crate / 2, $"and loses some of itself from a roof: {left} of {crate}");
         Check.That(room.Knocked > 0, "the knocks are told");
+        Check.That(room.Off(footed).Length > 3, $"an iron foot passes on what it lands with: {room.Off(footed).Length}");
         int bodies = room.Kept.Bodies.Count;
         room.Step(60);
         Check.That(room.Kept.Bodies.Count == bodies, "what lies there breaks no more");
@@ -51,7 +52,7 @@ internal static class Knocking
         Check.That(room.Cells(last) == vase && room.Off(last).Length == 0, "nothing breaks where nothing is said to");
     }
 
-    private static VoxelBodyCreateRequest Vase(Vector3 at)
+    private static VoxelBodyCreateRequest Vase(Vector3 at, uint foot = Clay)
     {
         List<uint> cells = [];
         for (int z = 0; z < VaseSize.Z; z++)
@@ -59,7 +60,7 @@ internal static class Knocking
                 for (int x = 0; x < VaseSize.X; x++)
                 {
                     float wide = MathF.Sqrt((x - 4.5f) * (x - 4.5f) + (z - 4.5f) * (z - 4.5f));
-                    cells.Add(wide < 5 && (y < 2 || wide > 3) ? Clay : 0);
+                    cells.Add(wide < 5 && (y < 2 || wide > 3) ? (y < 2 ? foot : Clay) : 0);
                 }
         return new(VaseSize, Cell, at, cells.ToArray());
     }
@@ -91,11 +92,11 @@ internal static class Knocking
             _session = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
             List<VoxelEdit> floor = [];
             for (int z = -8; z < 8; z++)
-                for (int x = -8; x < 12; x++) floor.Add(new(VoxelEditKind.Set, new(x, -1, z), Stone));
+                for (int x = -8; x < 14; x++) floor.Add(new(VoxelEditKind.Set, new(x, -1, z), Stone));
             engine.Voxel.ApplyEdits(new(_session, floor.ToArray()));
             _world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));
             engine.Dynamics.BindWorldCollision(new(_world, _session));
-            MatterTable matters = new() { [Stone] = Matters.Stone, [Clay] = Matters.Pottery, [Wood] = Matters.Boards(Wood) };
+            MatterTable matters = new() { [Stone] = Matters.Stone, [Clay] = Matters.Pottery, [Wood] = Matters.Boards(Wood), [Iron] = Matters.Iron };
             Kept = new(engine, _session, _world) { Rules = new() { Weights = matters.Weights, Knocks = matters.Knocks } };
         }
 

@@ -33,6 +33,9 @@ impl RuntimeVoxelBodiesBridge {
             }
             _ => Default::default(),
         };
+        // What has no stand of its own, as an iron band, passes a blow on to what
+        // breaks beside it, so it is told from the least of them.
+        let least = stands.values().copied().fold(f32::INFINITY, f32::min);
         for touch in &touches {
             for side in [touch.first.body, touch.second.body] {
                 let Some((id, pose)) = dynamics.voxel_body(world.value, side) else {
@@ -47,11 +50,9 @@ impl RuntimeVoxelBodiesBridge {
                 else {
                     continue;
                 };
-                let Some(&stand) = stands.get(&material) else {
-                    continue;
-                };
+                let stand = stands.get(&material).copied();
                 let weakest = body.parts().map_or(1.0, |parts| parts.weakest().min(1.0));
-                if touch.speed <= stand * weakest {
+                if touch.speed <= stand.unwrap_or(least) * weakest {
                     continue;
                 }
                 let [x, y, z] = at;
@@ -78,7 +79,7 @@ impl RuntimeVoxelBodiesBridge {
                         z: along * way,
                     },
                     speed: touch.speed,
-                    stands: stand,
+                    stands: stand.unwrap_or(0.0),
                     energy: touch.energy,
                 });
             }
