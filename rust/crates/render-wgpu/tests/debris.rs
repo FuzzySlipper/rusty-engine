@@ -164,6 +164,7 @@ fn picture(harness: &mut Harness, debris: bool) -> Vec<u8> {
         told(
             harness,
             vec![DebrisProjectionOp::Throw(DebrisThrow {
+                throw: 1,
                 pose: POSE,
                 cell_size: CELL,
                 seed: 1,
@@ -284,6 +285,7 @@ fn ground() -> DebrisProjectionOp {
 /// Cubes a tenth of a metre wide that fly toward the wall.
 fn toward_the_wall(count: i16) -> DebrisProjectionOp {
     DebrisProjectionOp::Throw(DebrisThrow {
+        throw: count as u64,
         pose: DebrisPose {
             position: [-0.8, 0.4, -0.8],
             rotation: [0.0, 0.0, 0.0, 1.0],
@@ -351,24 +353,29 @@ fn cubes_come_to_rest_on_voxels_out_of_view() {
     assert_eq!(harness.renderer.debris_count(), 0);
 }
 
-/// Some of those that lie there shrink away before their time, others each
-/// time, and what has only just flown off stays.
+/// Those of a throw that are told to shrink away before their time, and the
+/// others stay: in another renderer too.
 #[test]
-fn older_ones_make_way() {
-    let mut harness = stage(1);
-    let hurry = || DebrisProjectionOp::Hurry {
-        older_than: 0.25,
-        share: 0.5,
-    };
-    told(&mut harness, vec![ground(), toward_the_wall(200)]);
-    later(&mut harness, 30);
-    told(&mut harness, vec![hurry(), toward_the_wall(100)]);
-    assert_eq!(later(&mut harness, 5).len(), 300);
-    let left = later(&mut harness, 40).len();
-    assert!((180..=220).contains(&left), "{left}");
-    told(&mut harness, vec![hurry()]);
-    let left = later(&mut harness, 45).len();
-    assert!((80..=120).contains(&left), "{left}");
+fn those_told_to_go_early() {
+    let mut first = stage(1);
+    let hurry = |throw, pieces| DebrisProjectionOp::Hurry { throw, pieces };
+    told(&mut first, vec![ground(), toward_the_wall(200)]);
+    later(&mut first, 30);
+    let even = (0..100).map(|piece| piece * 2).collect();
+    told(&mut first, vec![hurry(200, even), toward_the_wall(100)]);
+    assert_eq!(later(&mut first, 5).len(), 300);
+    let before = later(&mut first, 40);
+    assert_eq!(before.len(), 200);
+    let living = first.renderer.read_living_particles();
+    let mut second = stage(1);
+    second
+        .renderer
+        .adopt_living_particles(living, &second.resources);
+    // Some of them have gone already.
+    for harness in [&mut first, &mut second] {
+        told(harness, vec![hurry(200, (0..100).collect())]);
+        assert_eq!(later(harness, 45).len(), 150);
+    }
 }
 
 #[test]

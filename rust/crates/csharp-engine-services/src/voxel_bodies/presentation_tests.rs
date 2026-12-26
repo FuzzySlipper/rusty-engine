@@ -1,7 +1,7 @@
 use std::ptr::{null, null_mut};
 
 use render_model::VoxelVolume;
-use render_presentation::{DebrisGround, DebrisProjectionOp};
+use render_presentation::{DebrisGround, DebrisProjectionOp, DebrisThrow};
 use runtime_diagnostics::RuntimeDiagnosticsSink;
 use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
 use runtime_ui::RuntimeUiRuntimeBinding;
@@ -1285,6 +1285,16 @@ impl Game {
             })
             .collect();
         let hits = vec![NativeVoxelDebrisHit { push, ..HIT }; edits.len()];
+        self.shoot_so(session, &edits, debris, &hits);
+    }
+
+    fn shoot_so(
+        &self,
+        session: NativeSpatialSessionHandle,
+        edits: &[NativeVoxelEdit],
+        debris: NativeVoxelDebris,
+        hits: &[NativeVoxelDebrisHit],
+    ) {
         let request = NativeVoxelEditTransaction {
             session,
             edits: edits.as_ptr(),
@@ -1311,7 +1321,7 @@ impl Game {
                 state: 0,
             })
             .collect();
-        let request = NativeVoxelBodyEditRequest {
+        self.edit_body(NativeVoxelBodyEditRequest {
             body: NativeVoxelBodyReference { value: body },
             cells: cells.as_ptr(),
             cells_len: cells.len(),
@@ -1319,7 +1329,10 @@ impl Game {
             rubble_below: 9,
             debris,
             ..Default::default()
-        };
+        });
+    }
+
+    fn edit_body(&self, request: NativeVoxelBodyEditRequest) {
         let bodies = self.bodies();
         let mut result = std::mem::MaybeUninit::<NativeVoxelBodyEditResult>::zeroed();
         let code =
@@ -1574,8 +1587,8 @@ fn the_game_says_how_much_debris_there_is() {
     });
     let mut layer = 0;
     // Of 16 voxels of the scene and 4 of a body.
-    let mut thrown = |game: &mut Game, after, share, most| {
-        let ops = game.debris_of(after, |game| {
+    let mut flown = |game: &mut Game, share, most| {
+        let ops = game.debris_of(10.0, |game| {
             let settings = NativeVoxelDebrisSettings { share, most };
             let voxel = &game.api.voxel;
             let code = unsafe { (voxel.configure_debris)(voxel.context, &settings, null_mut()) };
@@ -1591,10 +1604,6 @@ fn the_game_says_how_much_debris_there_is() {
             game.chip(body.value, &[11 - layer], FLIES);
         });
         layer += 1;
-        ops
-    };
-    let mut flown = |game: &mut Game, share, most| {
-        let ops = thrown(game, 10.0, share, most);
         let pieces = throws(&ops).into_iter().flat_map(|throw| &throw.pieces);
         let (halves, whole): (Vec<_>, Vec<_>) = pieces
             .map(|piece| render_presentation::DebrisPiece::unpack(*piece).half)
@@ -1607,14 +1616,184 @@ fn the_game_says_how_much_debris_there_is() {
     assert_eq!(flown(&mut game, 0.0, 1_000), (0, 0));
     // The body's take 4 of the first 5, the scene's half of the 6 left.
     assert_eq!(flown(&mut game, 1.0, 10), (7, 0));
-    // As many come a moment later: four of those there make way for them.
-    let ops = thrown(&mut game, 0.5, 1.0, 10);
-    let pieces: usize = throws(&ops).iter().map(|throw| throw.pieces.len()).sum();
-    let go = ops.iter().find_map(|op| match op {
-        DebrisProjectionOp::Hurry { share, .. } => Some(7.0 * share),
-        _ => None,
+}
+
+/// However edits follow each other, there are never more cubes than the game
+/// wants, by how long the renderer has each: the oldest go early, and there is
+/// room for the next.
+#[test]
+fn there_are_never_more_than_the_game_wants() {
+    let mut game = Game::new();
+    let ((session, ..), _) = game.call(|game| game.post(NativeVoxelSurfaceMode::GreedyCubes));
+    let set = |game: &Game, most| {
+        let settings = NativeVoxelDebrisSettings { share: 1.0, most };
+        let voxel = &game.api.voxel;
+        let code = unsafe { (voxel.configure_debris)(voxel.context, &settings, null_mut()) };
+        assert_eq!(code, ABI_OK);
+    };
+    // Rows of cells apart from each other, cleared one after the other.
+    let row = |at: i64, count: i64| {
+        (0..count).map(move |x| NativeVoxelAddress {
+            x: 20 + x,
+            y: 0,
+            z: 4 * at,
+        })
+    };
+    for (most, waits, counts) in [
+        (8, 3.0, &[4, 2, 1][..]),
+        (8, 0.3, &[4, 2, 1]),
+        (40, 0.1, &[12, 1, 9]),
+        (1, 1.5, &[3, 1]),
+    ] {
+        game.debris_of(10.0, |game| set(game, most));
+        // Each that there is, and when it goes.
+        let mut there = Vec::<((u64, u32), f64, f64)>::new();
+        let (mut now, mut without) = (0.0, 0.0);
+        for _ in 0..60 {
+            let ops = game.debris_of(waits, |game| {
+                for (at, count) in (0..).zip(counts) {
+                    game.fill(session, row(at, *count));
+                }
+                for (at, count) in (0..).zip(counts) {
+                    game.shoot(session, row(at, *count), FLIES, NativeVec3::default());
+                }
+            });
+            now += waits;
+            for op in &ops {
+                match op {
+                    DebrisProjectionOp::Hurry { throw, pieces } => {
+                        for (which, seconds, ends) in &mut there {
+                            if which.0 == *throw && pieces.contains(&which.1) {
+                                let goes_in = DebrisThrow::goes_in(*seconds as f32);
+                                *ends = ends.min(now + f64::from(goes_in));
+                            }
+                        }
+                    }
+                    DebrisProjectionOp::Throw(throw) => {
+                        there.extend((0..throw.pieces.len() as u32).map(|piece| {
+                            let seconds = f64::from(throw.seconds_of(piece));
+                            ((throw.throw, piece), seconds, now + seconds)
+                        }));
+                    }
+                    _ => {}
+                }
+            }
+            there.retain(|(.., ends)| *ends > now);
+            assert!(there.len() <= most as usize, "{} of {most}", there.len());
+            without = if throws(&ops).is_empty() {
+                without + waits
+            } else {
+                0.0
+            };
+            // One alone stays its time.
+            assert!(without < if most == 1 { 4.1 } else { 0.9 }, "{without}");
+        }
+    }
+}
+
+/// Of a transaction what it takes out in the end flies, once and as the edit
+/// that holds says.
+#[test]
+fn only_edits_that_hold_throw_anything() {
+    let mut game = Game::new();
+    let ((session, ..), _) = game.call(|game| game.post(NativeVoxelSurfaceMode::GreedyCubes));
+    let edit = |kind, x| NativeVoxelEdit {
+        state: 0,
+        kind,
+        address: NativeVoxelAddress { x, y: 0, z: 0 },
+        material_slot: WOOD,
+    };
+    let clear = |x| edit(NativeVoxelEditKind::Clear, x);
+    let set = |x| edit(NativeVoxelEditKind::Set, x);
+    let none = NativeVoxelDebrisHit { share: 0.0, ..HIT };
+    let mut flown = |edits: &[NativeVoxelEdit], hits: &[NativeVoxelDebrisHit]| {
+        let ops = game.debris_of(0.0, |game| {
+            game.fill(session, (0..4).map(|x| set(x).address));
+            game.shoot_so(session, edits, FLIES, hits);
+        });
+        let pieces = throws(&ops).into_iter().flat_map(|throw| &throw.pieces);
+        pieces.count()
+    };
+    assert_eq!(flown(&[clear(0), clear(0)], &[]), 1);
+    assert_eq!(flown(&[clear(0), set(0)], &[]), 0);
+    let mixed = [
+        clear(0),
+        clear(1),
+        set(1),
+        set(2),
+        clear(2),
+        clear(0),
+        clear(3),
+    ];
+    assert_eq!(flown(&mixed, &[]), 3);
+    // The last one's hit counts.
+    assert_eq!(flown(&[clear(0), clear(0)], &[none, HIT]), 1);
+    assert_eq!(flown(&[clear(0), clear(0)], &[HIT, none]), 0);
+}
+
+/// What a brush takes flies as that brush's hit says, however few cells it is
+/// over and whatever other brush is nearer.
+#[test]
+fn a_hit_is_of_all_that_its_brush_takes() {
+    let mut game = Game::new();
+    let ((body, presentation), _) = game.call(|game| {
+        let body = game.beam();
+        (body, game.presentation(game.material()))
     });
-    assert_eq!((pieces, go.map(f32::round)), (7, Some(4.0)));
+    let cell = CELL as f32;
+    // In cells of the beam, which stands with its low corner at the origin.
+    let brush = |x: f32, radius: f32| NativeVoxelBodyBrush {
+        center: NativeVec3 {
+            x: x * cell,
+            y: 0.5 * cell,
+            z: 0.5 * cell,
+        },
+        radius: radius * cell,
+        power: 1.0,
+        scorch: -1.0,
+        ..Default::default()
+    };
+    let up = |y| NativeVoxelDebrisHit {
+        push: NativeVec3 { x: 0.0, y, z: 0.0 },
+        ..HIT
+    };
+    let none = NativeVoxelDebrisHit { share: 0.0, ..HIT };
+    let mut flown = |brushes: &[NativeVoxelBodyBrush], hits: &[NativeVoxelDebrisHit]| {
+        let ops = game.debris_of(0.0, |game| {
+            game.show(presentation, body.value, true);
+            game.edit_body(NativeVoxelBodyEditRequest {
+                body: NativeVoxelBodyReference { value: body.value },
+                brushes: brushes.as_ptr(),
+                brushes_len: brushes.len(),
+                debris: FLIES,
+                debris_hits: hits.as_ptr(),
+                debris_hits_len: hits.len(),
+                ..Default::default()
+            });
+        });
+        let pieces = throws(&ops).into_iter().flat_map(|throw| &throw.pieces);
+        let mut pieces: Vec<_> = pieces
+            .map(|piece| render_presentation::DebrisPiece::unpack(*piece))
+            .map(|piece| (piece.cell[0], piece.velocity[1] > 25.0))
+            .collect();
+        pieces.sort_unstable();
+        pieces
+    };
+    // Over the middles of two cells, from the edge between them.
+    assert_eq!(flown(&[brush(1.0, 0.75)], &[none]), []);
+    assert_eq!(
+        flown(&[brush(3.0, 0.75)], &[up(50.0)]),
+        [(2, true), (3, true)]
+    );
+    // The second is nearer the cells about it, and takes one alone.
+    let (wide, narrow) = (brush(6.0, 1.6), brush(8.5, 0.4));
+    assert_eq!(
+        flown(&[wide, narrow], &[up(50.0), HIT])
+            .into_iter()
+            .filter(|(_, pushed)| !pushed)
+            .collect::<Vec<_>>(),
+        [(8, false)]
+    );
 }
 
 /// Of more voxels than are to fly, those that do are of all of them.

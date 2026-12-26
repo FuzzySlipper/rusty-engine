@@ -19,7 +19,7 @@ mod scene;
 pub(crate) use presentation::Surroundings;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::BTreeMap,
     ffi::c_void,
     sync::Arc,
     time::{Duration, Instant},
@@ -81,57 +81,42 @@ pub(crate) struct RuntimeVoxelBodiesBridge {
     result: BorrowedResult,
 }
 
-/// How the debris of an edit's hits flies, each where it is.
-struct Hits {
-    cells: HashMap<[i64; 3], NativeVoxelDebrisHit>,
-    /// Those that are wider than a cell, in cells.
-    brushes: Vec<([f64; 3], NativeVoxelDebrisHit)>,
+/// How the debris of an edit's cuts flies: of its cells, and then of its
+/// brushes, as [`svc_volume::VacatedCell::cut`] counts them.
+struct Hits<'a> {
+    hits: &'a [NativeVoxelDebrisHit],
+    /// Where each is, in cells.
+    places: Vec<[f64; 3]>,
 }
 
-impl Hits {
-    /// `hits` are of `cells`, and then of `brushes`.
+impl<'a> Hits<'a> {
     fn of(
         cells: &[(LocalVoxelCoord, VoxelValue)],
         brushes: &[VoxelBrush],
-        hits: &[NativeVoxelDebrisHit],
-        grid: Grid,
+        hits: &'a [NativeVoxelDebrisHit],
+        cell_size: f64,
     ) -> Self {
-        let (of_cells, of_brushes) = hits.split_at(hits.len().min(cells.len()));
-        let mut hits = Self {
-            cells: (cells.iter().zip(of_cells))
-                .map(|((cell, _), hit)| (cell.to_array().map(i64::from), *hit))
-                .collect(),
-            brushes: Vec::new(),
-        };
-        for (brush, hit) in brushes.iter().zip(of_brushes) {
-            let at = brush.center.map(|along| along / grid.cell_size);
-            // A box about one cell, as a blast's are.
-            let narrow = match brush.shape {
-                VoxelBrushShape::Sphere { radius } => radius <= grid.cell_size,
-                VoxelBrushShape::Box { half_extents, .. } => {
-                    half_extents.iter().all(|half| *half <= grid.cell_size)
-                }
-            };
-            if narrow {
-                let cell = at.map(|along| along.floor() as i64);
-                hits.cells.insert(cell, *hit);
-            } else {
-                hits.brushes.push((at, *hit));
-            }
-        }
-        hits
+        let cells = (cells.iter()).map(|(cell, _)| cell.to_array().map(|at| f64::from(at) + 0.5));
+        let brushes = (brushes.iter()).map(|brush| brush.center.map(|along| along / cell_size));
+        let places = cells.chain(brushes).take(hits.len()).collect();
+        Self { hits, places }
     }
 
-    /// That of the hit nearest `cell`.
-    fn at(&self, cell: [i64; 3]) -> NativeVoxelDebrisHit {
-        if let Some(hit) = self.cells.get(&cell) {
-            return *hit;
-        }
-        let apart = |at: &[f64; 3]| {
-            let off = [0, 1, 2].map(|axis| at[axis] - cell[axis] as f64 - 0.5);
-            off.iter().map(|off| off * off).sum::<f64>()
+    /// That of what a cut took.
+    fn of_cut(&self, cut: Option<u32>) -> NativeVoxelDebrisHit {
+        let hit = cut.and_then(|cut| self.hits.get(cut as usize));
+        hit.copied().unwrap_or(HIT)
+    }
+
+    /// That of the cut nearest the middle of `region`.
+    fn beside(&self, region: LocalVoxelRegion) -> NativeVoxelDebrisHit {
+        let (low, high) = (region.min.to_array(), region.max.to_array());
+        let middle = [0, 1, 2].map(|axis| f64::from(low[axis] + high[axis]) * 0.5);
+        let apart = |at: &[f64; 3]| -> f64 {
+            let off = [0, 1, 2].map(|axis| at[axis] - middle[axis]);
+            off.iter().map(|off| off * off).sum()
         };
-        (self.brushes.iter())
+        (self.places.iter().zip(self.hits))
             .min_by(|(a, _), (b, _)| apart(a).total_cmp(&apart(b)))
             .map_or(HIT, |(_, hit)| *hit)
     }
@@ -689,7 +674,7 @@ impl RuntimeVoxelBodiesBridge {
                     "voxel body debris hits",
                 )?
             };
-            let hits = Hits::of(&cells, &brushes, hits, grid);
+            let hits = Hits::of(&cells, &brushes, hits, grid.cell_size);
             self.throw(edit, handle, flight, grid, &hits);
         }
         let mut rows = edit.as_ref().map(Receipt::new);
@@ -758,20 +743,26 @@ impl RuntimeVoxelBodiesBridge {
         grid: Grid,
         hits: &Hits,
     ) {
+        // It was beside the hit, and all of it goes.
+        let rubble: Vec<_> = (edit.rubble.iter())
+            .map(|rubble| NativeVoxelDebrisHit {
+                share: 1.0,
+                speed: CRUMBLES,
+                ..hits.beside(rubble.occupied)
+            })
+            .collect();
         let gone: Vec<_> = (edit.vacated.iter())
-            .filter(|gone| !matches!(gone.to, VacatedTo::Child(_)))
-            .map(|gone| {
-                let cell = gone.cell.to_array().map(i64::from);
-                let mut hit = hits.at(cell);
-                if matches!(gone.to, VacatedTo::Rubble(_)) {
-                    // It was beside the hit, and all of it goes.
-                    (hit.share, hit.speed) = (1.0, CRUMBLES);
-                }
-                Gone {
-                    cell,
+            .filter_map(|gone| {
+                let hit = match gone.to {
+                    VacatedTo::Destroyed => hits.of_cut(gone.cut),
+                    VacatedTo::Rubble(index) => rubble[index as usize],
+                    VacatedTo::Child(_) => return None,
+                };
+                Some(Gone {
+                    cell: gone.cell.to_array().map(i64::from),
                     value: gone.before,
                     hit,
-                }
+                })
             })
             .filter(|gone| gone.hit.share > 0.0)
             .collect();

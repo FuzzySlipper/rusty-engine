@@ -273,7 +273,7 @@ impl CutScratch {
         let mut holes: Vec<LocalVoxelRegion> = Vec::new();
         let mut painted = Vec::new();
         let mut hole: Option<LocalVoxelRegion> = None;
-        for &(cell, value) in batch.cells {
+        for (&(cell, value), cut) in batch.cells.iter().zip(0..) {
             if !solid.contains(cell) {
                 continue;
             }
@@ -289,11 +289,17 @@ impl CutScratch {
                 }
             } else {
                 plan.destroyed.push(cell);
+                plan.cuts.push(cut);
                 hole = Some(hole.map_or(LocalVoxelRegion::of(cell), |hole| hole.including(cell)));
             }
         }
         holes.extend(hole);
-        for (brush, stamp) in batch.brushes.iter().zip(&stamps) {
+        for ((brush, stamp), cut) in batch
+            .brushes
+            .iter()
+            .zip(&stamps)
+            .zip(batch.cells.len() as u32..)
+        {
             let Some(power) = brush.power else { continue };
             let mut known: Option<(u16, bool)> = None;
             let mut hole: Option<LocalVoxelRegion> = None;
@@ -308,6 +314,7 @@ impl CutScratch {
                 if gives && self.taken[word] & bit == 0 && !body.protected().contains(cell) {
                     self.taken[word] |= bit;
                     plan.destroyed.push(cell);
+                    plan.cuts.push(cut);
                     hole =
                         Some(hole.map_or(LocalVoxelRegion::of(cell), |hole| hole.including(cell)));
                 }

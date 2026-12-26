@@ -4,7 +4,9 @@
 use wgpu::util::DeviceExt;
 
 use super::ground::{GRID_FLOATS, MOST_BRICKS, MOST_GRIDS, MOST_PLACES};
-use super::{Debris, BATCH_FLOATS, LONGEST_STEP, MOST_BATCHES, MOST_STEPS, PIECE_WORDS};
+use super::{
+    Debris, BATCH_FLOATS, LONGEST_STEP, MOST_BATCHES, MOST_PIECES, MOST_STEPS, PIECE_WORDS,
+};
 use crate::cube_pages::CubeRanges;
 use crate::frame::storage_buffer;
 use crate::gpu::Gpu;
@@ -18,6 +20,8 @@ use render_presentation::DEBRIS_BRICK_WORDS;
 const STEP_BYTES: u64 = 3 * 16;
 const PIECE_BYTES: u64 = PIECE_WORDS as u64 * 4;
 const GROUP: u32 = 64;
+/// A bit for each place there may be.
+const GOING_BYTES: u64 = MOST_PIECES as u64 / 8;
 
 const STEP_TIMER: &str = "debris-steps";
 const DRAW_TIMER: &str = "debris";
@@ -30,7 +34,7 @@ pub(crate) struct Kernel {
 
 impl Kernel {
     pub fn new(device: &wgpu::Device, module: &wgpu::ShaderModule) -> Self {
-        use Binding::{Read, Slots, Write};
+        use Binding::{Read, Slots, Uniform, Write};
         let own = [
             (0, Slots),
             (1, Write),
@@ -40,6 +44,7 @@ impl Kernel {
             (5, Read),
             (6, Write),
             (7, Write),
+            (8, Uniform),
         ];
         let label = "render-wgpu debris step";
         let layout = layout(device, label, &[&own[..], &SURROUNDINGS].concat());
@@ -63,6 +68,8 @@ impl Kernel {
 
 pub(crate) struct Card {
     steps: wgpu::Buffer,
+    /// Which places' pieces are to go, a bit each.
+    going: wgpu::Buffer,
     pieces: wgpu::Buffer,
     batches: wgpu::Buffer,
     grids: wgpu::Buffer,
@@ -99,6 +106,12 @@ impl Card {
                 device,
                 "render-wgpu debris step",
                 SLOT * MOST_STEPS as u64,
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            ),
+            going: buffer(
+                device,
+                "render-wgpu debris that goes",
+                GOING_BYTES,
                 wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             ),
             pieces: buffer(
@@ -187,7 +200,7 @@ impl Debris {
         }
         let Some(card) = self.card.as_mut().filter(|_| !self.lots.is_empty()) else {
             (self.waits, self.shift, self.moved) = (0.0, glam::Vec3::ZERO, false);
-            self.hurry.share = 0.0;
+            self.hurry = Default::default();
             self.born.clear();
             return;
         };
@@ -244,12 +257,13 @@ impl Debris {
             queue.write_buffer(&card.grids, 0, bytemuck::cast_slice(&ground.rows()));
         }
 
-        // How long those that may go had flown at the step before.
-        let hurry = &mut self.hurry;
-        let older_than = (clock - f64::from(seconds) - hurry.before) as f32;
-        let goes = std::mem::take(&mut hurry.share);
-        hurry.count = hurry.count.wrapping_add(1);
-        let salt = hurry.count;
+        let some_go = std::mem::take(&mut self.hurry.any);
+        if some_go {
+            let going = &mut self.hurry.places;
+            going.resize(GOING_BYTES as usize / 4, 0);
+            queue.write_buffer(&card.going, 0, bytemuck::cast_slice(&going[..]));
+            going.clear();
+        }
 
         let last = self.lots.iter().map(|lot| lot.slots.end).max().unwrap_or(0);
         let count = ((seconds / LONGEST_STEP).ceil() as usize).clamp(1, MOST_STEPS);
@@ -260,10 +274,9 @@ impl Debris {
             let shift = if first { shift } else { glam::Vec3::ZERO };
             step[0] = (seconds / count as f32).to_bits();
             step[1] = follows.to_bits();
-            step[2] = older_than.to_bits();
-            step[3] = if first { goes.to_bits() } else { 0 };
+            step[2] = f32::from(first && some_go).to_bits();
             step[4..7].copy_from_slice(&shift.to_array().map(f32::to_bits));
-            step[8..12].copy_from_slice(&[last, card.grid_count, card.places - 1, salt]);
+            step[8..11].copy_from_slice(&[last, card.grid_count, card.places - 1]);
         }
         self.frame_drew = false;
         queue.write_buffer(
@@ -283,6 +296,7 @@ impl Debris {
             entry(5, &card.cells),
             entry(6, &card.parts),
             entry(7, &card.previous),
+            entry(8, &card.going),
         ];
         entries.extend(particles.surroundings(air));
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {

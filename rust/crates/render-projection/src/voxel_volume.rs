@@ -505,7 +505,7 @@ mod tests {
                     destroyed: cut(9..10),
                     repainted: vec![(LocalVoxelCoord::new(2, 0, 0), VoxelValue::solid_raw(TRIM))],
                     children: vec![cut(10..20)],
-                    rubble: Vec::new(),
+                    ..VoxelBodyPlan::default()
                 },
             )
             .unwrap();

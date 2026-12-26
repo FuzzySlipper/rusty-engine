@@ -68,13 +68,13 @@ struct Grid {
 };
 
 struct Step {
-    // x: seconds; y: 1 when a frame drew since the last step; z, w: of those
-    // older than z seconds, w go now.
+    // x: seconds; y: 1 when a frame drew since the last step; z: 1 when some
+    // go early, those in `going`.
     time: vec4<f32>,
     // xyz: what the world's origin moved every place by before it.
     shift: vec4<f32>,
     // x: the pieces' places in use; y: the grids; z: the places in `bricks`,
-    // less one; w: another number each time.
+    // less one.
     counts: vec4<u32>,
 };
 
@@ -88,6 +88,8 @@ struct Step {
 @group(0) @binding(5) var<storage, read> cells: array<u32>;
 @group(0) @binding(6) var<storage, read_write> parts: array<Part>;
 @group(0) @binding(7) var<storage, read_write> previous: array<mat4x4<f32>>;
+// A bit for each piece's place.
+@group(0) @binding(8) var<uniform> going: array<vec4<u32>, 128>;
 
 const BRICK: i32 = 16;
 const BRICK_WORDS: u32 = 128u;
@@ -458,7 +460,8 @@ fn moved(start: Piece, seconds: f32) -> Piece {
     return piece;
 }
 
-// It gets smaller over so long at its end, or a fourth of its time.
+// It gets smaller over so long at its end, or a fourth of its time
+// (render-presentation `DebrisThrow::goes_in`).
 const GOES: f32 = 0.6;
 // How much smaller than its voxel some are once out of it: the sides of those
 // that lie in one another then do not lie in one plane.
@@ -478,7 +481,7 @@ fn cs_step(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     var piece = pieces[slot];
     piece.place += step.shift.xyz;
-    if piece.age > step.time.z && random(slot ^ (step.counts.w << 14u)) < step.time.w {
+    if step.time.z > 0.0 && ((going[slot >> 7u][(slot >> 5u) & 3u] >> (slot & 31u)) & 1u) != 0u {
         piece.seconds = min(piece.seconds, piece.age + min(GOES, piece.seconds * 0.25));
     }
     var seconds = step.time.x;

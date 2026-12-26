@@ -12,9 +12,8 @@ use super::ground::Held;
 use super::{Debris, Look, PIECE_WORDS};
 use crate::Gpu;
 
-/// Where among a piece's words stand its age, its lifetime and its batch
+/// Where among a piece's words stand its lifetime, half its width and its batch
 /// (`debris.wgsl` `Piece`).
-const AGE: usize = 3;
 const SECONDS: usize = 7;
 const HALF: usize = 15;
 const BATCH: usize = 19;
@@ -33,6 +32,9 @@ pub struct LivingDebris {
 struct LivingLot {
     look: DebrisLook,
     gravity: [f32; 3],
+    throw: u64,
+    /// Which of the throw's the first is.
+    first: u32,
     pieces: u32,
     /// How long until the last of them goes.
     seconds: f64,
@@ -62,6 +64,7 @@ impl LivingDebris {
         let count = self.lots.iter().map(|lot| lot.pieces as usize).sum();
         let pieces = words.as_chunks::<PIECE_WORDS>().0.iter().take(count);
         pieces
+            .filter(|piece| f32::from_bits(piece[SECONDS]) > 0.0)
             .map(|piece| {
                 let place = Vec3::from([0, 1, 2].map(|axis| f32::from_bits(piece[axis])));
                 (place, f32::from_bits(piece[HALF]))
@@ -84,16 +87,15 @@ impl Debris {
             let Some(batch) = &self.batches[lot.batch as usize] else {
                 continue;
             };
-            let before = words.len();
-            for piece in &pieces[lot.slots.start as usize..lot.slots.end as usize] {
-                if f32::from_bits(piece[AGE]) < f32::from_bits(piece[SECONDS]) {
-                    words.extend(piece);
-                }
-            }
+            // Those that have gone as well: each keeps its number.
+            let own = &pieces[lot.slots.start as usize..lot.slots.end as usize];
+            words.extend(own.as_flattened());
             lots.push(LivingLot {
                 look: batch.look.descriptor.clone(),
                 gravity: batch.gravity,
-                pieces: ((words.len() - before) / PIECE_WORDS) as u32,
+                throw: lot.throw.0,
+                first: lot.throw.1,
+                pieces: own.len() as u32,
                 seconds: lot.ends - self.clock,
             });
         }
@@ -151,7 +153,8 @@ impl Debris {
                 }
                 piece[BATCH] = batch;
             }
-            self.place(&own, batch, self.clock + lot.seconds);
+            let ends = self.clock + lot.seconds;
+            self.place(&own, batch, (lot.throw, lot.first), ends);
         }
         for grid in living.grids {
             let cells = (grid.bricks.iter())

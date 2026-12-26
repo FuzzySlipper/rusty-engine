@@ -265,6 +265,7 @@ fn incremental_drawing_is_that_of_a_fresh_one() {
                 repainted: ring,
                 children: if slab.is_empty() { vec![] } else { vec![slab] },
                 rubble: vec![],
+                ..VoxelBodyPlan::default()
             };
             if let Some(edit) = bodies.commit(first, &plan) {
                 drawing.edit(&edit, &bodies);

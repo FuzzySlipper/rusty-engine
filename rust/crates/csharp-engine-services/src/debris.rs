@@ -327,10 +327,12 @@ fn tile_origin(origin: [i64; 3], faces: &[Face; 6]) -> [f64; 3] {
 pub(crate) struct RuntimeDebris {
     grounds: Grounds,
     air: Air,
+    /// How many throws there have been.
+    throws: u64,
 }
 
 impl RuntimeDebris {
-    /// About how many cubes are in the air or lie there.
+    /// How many cubes are in the air or lie there.
     pub(crate) fn there(&self) -> usize {
         self.air.there()
     }
@@ -357,9 +359,8 @@ impl RuntimeDebris {
             self.send(thrown, shifted, bodies, spatial, scenes, &mut throws);
         }
         let mut ops = self.grounds.settle(bodies, spatial, scenes);
-        if let Some((older_than, share)) = self.air.make_way(most) {
-            ops.push(DebrisProjectionOp::Hurry { older_than, share });
-        }
+        let going = self.air.make_way(most).into_iter();
+        ops.extend(going.map(|(throw, pieces)| DebrisProjectionOp::Hurry { throw, pieces }));
         ops.extend(throws.into_iter().map(DebrisProjectionOp::Throw));
         ops
     }
@@ -491,9 +492,9 @@ impl RuntimeDebris {
             // Those of a look side by side.
             pieces.sort_by_key(|piece| piece.look);
             let seconds = f32::from_bits(seconds);
-            let seconds = [seconds * 0.5, seconds];
-            self.air.throw(seconds, pieces.len());
-            throws.push(DebrisThrow {
+            self.throws += 1;
+            let throw = DebrisThrow {
+                throw: self.throws,
                 pose: DebrisPose {
                     position: [place.x, place.y, place.z].map(|along| along as f32),
                     rotation: grid.pose.rotation.map(|part| part as f32),
@@ -503,10 +504,12 @@ impl RuntimeDebris {
                 spin: [0.0; 3],
                 tumble: how.tumble * if slow { CRUMBLES } else { 1.0 },
                 gravity: [how.gravity.x, how.gravity.y, how.gravity.z],
-                seconds,
+                seconds: [seconds * 0.5, seconds],
                 looks: described.clone(),
                 pieces: pieces.into_iter().map(DebrisPiece::pack).collect(),
-            });
+            };
+            self.air.throw(&throw);
+            throws.push(throw);
         }
     }
 }

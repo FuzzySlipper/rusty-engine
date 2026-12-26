@@ -1,6 +1,10 @@
 //! How many cubes fly: so many for each voxel, at most so many of an edit,
 //! and at most so many at once in all.
 
+use std::collections::BTreeMap;
+
+use render_presentation::DebrisThrow;
+
 use super::share;
 
 /// The most cubes one voxel comes apart into: its eight half cubes.
@@ -80,97 +84,90 @@ pub(super) fn cubes(
 }
 
 /// Cubes make way for new ones when they have flown so long, in seconds.
-const MAKES_WAY: f32 = 0.25;
-/// About how long one that makes way is there yet.
-const GOES: f64 = 0.6;
+const MAKES_WAY: f64 = 0.25;
 
-struct Throw {
-    born: f64,
-    /// When the first of them go, and when the last.
-    first: f64,
-    last: f64,
-    cubes: f64,
-    /// They make way.
+/// One that flies or lies there.
+struct Cube {
+    /// Which it is: its throw, and its number in that.
+    throw: u64,
+    piece: u32,
+    /// How long it is there in all, if nothing has it go early.
+    seconds: f32,
+    ends: f64,
+    /// It makes way.
     goes: bool,
 }
 
-impl Throw {
-    /// About how many are left: they go one by one from when the first does.
-    fn left(&self, now: f64) -> f64 {
-        self.cubes * ((self.last - now) / (self.last - self.first)).clamp(0.0, 1.0)
+impl Cube {
+    fn old(&self, now: f64) -> bool {
+        now - (self.ends - f64::from(self.seconds)) > MAKES_WAY
     }
 }
 
-/// What is in the air or lies there.
+/// What is in the air or lies there, cube by cube as the renderer has them.
 #[derive(Default)]
 pub(super) struct Air {
     now: f64,
-    thrown: Vec<Throw>,
+    cubes: Vec<Cube>,
 }
 
 impl Air {
     pub fn advance(&mut self, seconds: f64) {
         self.now += seconds;
-        self.thrown.retain(|throw| throw.last > self.now);
+        self.cubes.retain(|cube| cube.ends > self.now);
     }
 
-    pub fn throw(&mut self, [first, last]: [f32; 2], cubes: usize) {
-        let at = |seconds| self.now + f64::from(seconds);
-        self.thrown.push(Throw {
-            born: self.now,
-            first: at(first),
-            last: at(last),
-            cubes: cubes as f64,
-            goes: false,
-        });
-    }
-
-    /// About how many there are.
-    pub fn there(&self) -> usize {
-        self.left(|_| true).ceil() as usize
-    }
-
-    fn left(&self, of: impl Fn(&Throw) -> bool) -> f64 {
-        let thrown = self.thrown.iter().filter(|throw| of(throw));
-        thrown.map(|throw| throw.left(self.now)).sum()
-    }
-
-    /// Whether they give their room to new ones.
-    fn makes_way(&self, throw: &Throw) -> bool {
-        self.now - throw.born > f64::from(MAKES_WAY)
-    }
-
-    /// How many one edit may add where there are to be `most`: half of what
-    /// those have left that have only just flown off, so that the next one
-    /// shows as well. The others make way.
-    pub fn room(&self, most: usize) -> usize {
-        let young = self.left(|throw| !throw.goes && !self.makes_way(throw));
-        most.saturating_sub(young.ceil() as usize) / 2
-    }
-
-    /// Where more than `most` are to stay: those that have flown how long
-    /// make way, and what share of them.
-    pub fn make_way(&mut self, most: usize) -> Option<(f32, f32)> {
-        let over = self.left(|throw| !throw.goes) - most as f64;
-        let old = self.left(|throw| !throw.goes && self.makes_way(throw));
-        if over < 1.0 || old < 1.0 {
-            return None;
-        }
-        let share = (over / old).min(1.0);
+    pub fn throw(&mut self, throw: &DebrisThrow) {
         let now = self.now;
-        for throw in &mut self.thrown {
-            if !throw.goes && now - throw.born > f64::from(MAKES_WAY) {
-                throw.cubes *= 1.0 - share;
+        let pieces = 0..throw.pieces.len() as u32;
+        self.cubes.extend(pieces.map(|piece| {
+            let seconds = throw.seconds_of(piece);
+            Cube {
+                throw: throw.throw,
+                piece,
+                seconds,
+                ends: now + f64::from(seconds),
+                goes: false,
             }
+        }));
+    }
+
+    /// How many there are.
+    pub fn there(&self) -> usize {
+        self.cubes.len()
+    }
+
+    /// How many one edit may add where there are to be `most`: half of what is
+    /// free, so that the next one shows as well.
+    pub fn room(&self, most: usize) -> usize {
+        most.saturating_sub(self.there()).div_ceil(2)
+    }
+
+    /// Have the oldest go where more than half of `most` would stay, so that
+    /// there is room for what comes next: those with the least time left,
+    /// which are here and there among those of a throw. By throw, which of its
+    /// pieces go.
+    pub fn make_way(&mut self, most: usize) -> BTreeMap<u64, Vec<u32>> {
+        let stay = self.cubes.iter().filter(|cube| !cube.goes).count();
+        let over = stay.saturating_sub(most.div_ceil(2));
+        let mut going = BTreeMap::<u64, Vec<u32>>::new();
+        if over == 0 {
+            return going;
         }
-        self.thrown.push(Throw {
-            born: now,
-            first: now,
-            last: now + GOES,
-            cubes: old * share,
-            goes: true,
-        });
-        Some((MAKES_WAY, share as f32))
+        let now = self.now;
+        let mut old: Vec<_> = (self.cubes.iter_mut())
+            .filter(|cube| !cube.goes && cube.old(now))
+            .collect();
+        if over < old.len() {
+            old.select_nth_unstable_by(over, |a, b| a.ends.total_cmp(&b.ends));
+        }
+        for cube in old.into_iter().take(over) {
+            let goes_in = DebrisThrow::goes_in(cube.seconds);
+            cube.ends = cube.ends.min(now + f64::from(goes_in));
+            cube.goes = true;
+            going.entry(cube.throw).or_default().push(cube.piece);
+        }
+        going
     }
 }
 
@@ -219,28 +216,70 @@ mod tests {
         assert_eq!((some.len(), first), (400, 300));
     }
 
-    /// Of what flies off at once each edit may add half of what is left, and a
-    /// moment later as much as ever: what flew before makes way.
+    /// Each edit may add half of what is free, and what flew before makes way
+    /// for the next: never more than there are to be.
     #[test]
     fn the_air_fills_up() {
         let mut air = Air::default();
+        let mut thrown = 0;
+        let mut throw = |air: &mut Air, count| {
+            thrown += 1;
+            air.throw(&DebrisThrow {
+                throw: thrown,
+                pose: render_presentation::DebrisPose {
+                    position: [0.0; 3],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                },
+                cell_size: 0.1,
+                seed: 7 + thrown as u32,
+                spin: [0.0; 3],
+                tumble: 0.0,
+                gravity: [0.0; 3],
+                seconds: [2.0, 4.0],
+                looks: Vec::new(),
+                pieces: vec![[0; 4]; count],
+            });
+        };
+        let went = |going: BTreeMap<u64, Vec<u32>>| -> Vec<_> {
+            going
+                .into_iter()
+                .map(|(at, some)| (at, some.len()))
+                .collect()
+        };
         assert_eq!(air.room(1_000), 500);
-        air.throw([2.0, 4.0], 500);
-        assert_eq!((air.room(1_000), air.make_way(1_000)), (250, None));
-        air.throw([2.0, 4.0], 500);
-        assert_eq!((air.room(1_000), air.make_way(1_000)), (0, None));
+        throw(&mut air, 500);
+        throw(&mut air, 250);
+        assert_eq!((air.there(), air.room(1_000)), (750, 125));
+        // What has only just flown off stays.
+        assert!(air.make_way(1_000).is_empty());
         air.advance(1.0);
-        assert_eq!((air.room(1_000), air.make_way(1_000)), (500, None));
-
-        // A fourth of those there make way for 250, and are gone soon.
-        air.throw([2.0, 4.0], 250);
-        assert_eq!(air.make_way(1_000), Some((MAKES_WAY, 0.25)));
-        assert_eq!((air.there(), air.make_way(1_000)), (1_250, None));
-        air.advance(GOES);
-        assert_eq!(air.there(), 1_000);
+        let going = air.make_way(1_000);
+        let first: f64 = (going[&1].iter()).map(|piece| f64::from(*piece)).sum();
+        // From all over the throw.
+        assert!((200.0..300.0).contains(&(first / going[&1].len() as f64)));
+        assert_eq!(going.values().map(Vec::len).sum::<usize>(), 250);
+        assert!(air.make_way(1_000).is_empty());
+        air.advance(0.61);
+        assert_eq!((air.there(), air.room(1_000)), (500, 250));
+        // The older ones first.
+        throw(&mut air, 250);
+        air.advance(0.3);
+        let left = 750 - air.there();
+        let going = went(air.make_way(1_000));
+        assert_eq!(
+            going.iter().map(|(_, some)| some).sum::<usize>(),
+            250 - left
+        );
+        assert!(going.iter().all(|(at, _)| *at < 3), "{going:?}");
         // They do too when the game wants fewer.
-        assert_eq!(air.make_way(500), Some((MAKES_WAY, 0.5)));
+        air.advance(0.61);
+        assert!(air.there() <= 500);
+        air.make_way(100);
+        air.advance(0.61);
+        assert_eq!(air.there(), 50);
         air.advance(4.0);
-        assert_eq!((air.there(), air.room(1_000)), (0, 500));
+        assert_eq!(air.there(), 0);
+        // One is enough to see something.
+        assert_eq!((air.room(1), air.room(0)), (1, 0));
     }
 }

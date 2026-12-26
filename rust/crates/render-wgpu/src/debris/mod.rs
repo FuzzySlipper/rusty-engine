@@ -64,6 +64,8 @@ pub(crate) struct Look {
 struct Lot {
     slots: Range<u32>,
     batch: u32,
+    /// The throw they are of, and which of its pieces the first is.
+    throw: (u64, u32),
     /// When the last of them goes, on the renderer's clock of debris.
     ends: f64,
 }
@@ -81,13 +83,30 @@ struct Born {
     words: Vec<u32>,
 }
 
-/// What goes early in the next step: `share` of those born before `before`, on
-/// the clock of debris. `count` has it be others each time.
+/// Which places' pieces go early in the next step, a bit each.
 #[derive(Default)]
 struct Hurry {
-    before: f64,
-    share: f32,
-    count: u32,
+    places: Vec<u32>,
+    any: bool,
+}
+
+impl Hurry {
+    fn set(&mut self, place: u32) {
+        let word = (place / 32) as usize;
+        if self.places.len() <= word {
+            self.places.resize(word + 1, 0);
+        }
+        self.places[word] |= 1 << (place % 32);
+        self.any = true;
+    }
+
+    fn clear(&mut self, places: Range<u32>) {
+        for place in places.filter(|_| self.any) {
+            if let Some(word) = self.places.get_mut((place / 32) as usize) {
+                *word &= !(1 << (place % 32));
+            }
+        }
+    }
 }
 
 pub(crate) struct Debris {
@@ -118,19 +137,6 @@ pub(crate) struct Debris {
 pub(crate) struct DebrisDraw<'a> {
     pub look: &'a LookDraw,
     pub slots: Range<u32>,
-}
-
-/// A number from 0 to 1, the same for the same three.
-fn share(seed: u32, piece: u32, nth: u32) -> f32 {
-    let mut word = seed
-        .wrapping_add(piece.wrapping_mul(747_796_405))
-        .wrapping_add(nth.wrapping_mul(2_891_336_453));
-    word ^= word >> 16;
-    word = word.wrapping_mul(0x7feb_352d);
-    word ^= word >> 15;
-    word = word.wrapping_mul(0x846c_a68b);
-    word ^= word >> 16;
-    (word >> 8) as f32 / (1 << 24) as f32
 }
 
 impl Debris {
@@ -196,10 +202,15 @@ impl Debris {
             DebrisProjectionOp::Ground(ground) => self.ground.tell(ground),
             DebrisProjectionOp::DropGround { grid } => self.ground.drop_grid(*grid),
             DebrisProjectionOp::Shift { offset } => self.shift(Vec3::from(*offset)),
-            DebrisProjectionOp::Hurry { older_than, share } => {
-                let hurry = &mut self.hurry;
-                hurry.before = hurry.before.max(self.clock - f64::from(*older_than));
-                hurry.share = 1.0 - (1.0 - hurry.share) * (1.0 - share);
+            DebrisProjectionOp::Hurry { throw, pieces } => {
+                for lot in self.lots.iter().filter(|lot| lot.throw.0 == *throw) {
+                    for piece in pieces {
+                        let place = piece.wrapping_sub(lot.throw.1);
+                        if place < lot.slots.len() as u32 {
+                            self.hurry.set(lot.slots.start + place);
+                        }
+                    }
+                }
             }
             DebrisProjectionOp::Throw(_) => {}
         }
@@ -229,12 +240,14 @@ impl Debris {
                 longest = longest.max(seconds);
                 words.extend(piece);
             }
-            self.place(&words, batch, self.clock + f64::from(longest));
+            let ends = self.clock + f64::from(longest);
+            self.place(&words, batch, (throw.throw, first), ends);
         }
     }
 
-    /// Put `words`, pieces of one batch, where there is room.
-    fn place(&mut self, words: &[u32], batch: u32, ends: f64) {
+    /// Put `words`, pieces of one batch and one after the other in `throw`
+    /// from its so manyth on, where there is room.
+    fn place(&mut self, words: &[u32], batch: u32, mut throw: (u64, u32), ends: f64) {
         let mut left = words;
         while !left.is_empty() {
             let slots = self.room((left.len() / PIECE_WORDS) as u32);
@@ -244,7 +257,14 @@ impl Debris {
                 first: slots.start,
                 words: now.to_vec(),
             });
-            self.lots.push(Lot { slots, batch, ends });
+            let count = slots.len() as u32;
+            self.lots.push(Lot {
+                slots,
+                batch,
+                throw,
+                ends,
+            });
+            throw.1 += count;
             if let Some(Some(batch)) = self.batches.get_mut(batch as usize) {
                 batch.lots += 1;
             }
@@ -288,6 +308,7 @@ impl Debris {
 
     fn end_lot(&mut self, index: usize) {
         let lot = self.lots.swap_remove(index);
+        self.hurry.clear(lot.slots);
         let batch = &mut self.batches[lot.batch as usize];
         if let Some(held) = batch {
             held.lots -= 1;
@@ -340,7 +361,7 @@ impl Debris {
     ) -> ([u32; PIECE_WORDS], f32) {
         const HALF: u32 = 1;
         let piece = DebrisPiece::unpack(piece);
-        let random = |nth| share(throw.seed, number, nth);
+        let random = |nth| throw.random(number, nth);
         let corner = Vec3::from(piece.cell.map(f32::from));
         let (corner, width) = match piece.half {
             None => (corner, 1.0),
@@ -353,8 +374,7 @@ impl Debris {
         let middle = (corner + width * 0.5) * throw.cell_size;
         // The step that has it born moves it by what waits.
         let place = Vec3::from(throw.pose.position) + turn * middle - self.shift;
-        let [least, most] = throw.seconds;
-        let seconds = least + (most - least) * random(0);
+        let seconds = throw.seconds_of(number);
         // Any way as likely as another.
         let up = random(1) * 2.0 - 1.0;
         let (sin, cos) = (random(2) * std::f32::consts::TAU).sin_cos();

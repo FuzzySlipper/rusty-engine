@@ -154,10 +154,9 @@ whole go over them:
 - **`Voxel.ConfigureDebris`** says both for the whole game: a share that goes on top of every
   edit's, and how many cubes there are at once. It is what a video option of the game would
   set. A game that says nothing has `VoxelDebrisSettings.Default`: 1, and 4,096 at once.
-  Where a new hit would make it more, as many of the cubes that flew before shrink away
-  early, picked evenly. So a new hit always shows, and nothing vanishes; for the half
-  second they take there are a few more. One edit throws half of the number at most, and
-  those of one moment share it.
+  There are never more. One edit throws at most half of what is free of it, and once more
+  than half are there, the cubes nearest their end shrink away early. So there is room
+  again within a second, and nothing vanishes at a stroke.
 
 ```csharp
 kept.Rules = kept.Rules with { Debris = new(1_500) with { Share = 0.5f }, DebrisMatters = matters.Debris };

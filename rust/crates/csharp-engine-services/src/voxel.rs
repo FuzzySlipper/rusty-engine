@@ -4,7 +4,7 @@
 //! second voxel store. Edits and residency changes mutate that scene in place,
 //! so collision, character motion and Dynamics see them directly.
 
-use std::{ffi::c_void, sync::Arc, time::Instant};
+use std::{collections::HashMap, ffi::c_void, sync::Arc, time::Instant};
 
 use crate::composition::borrowed_slice;
 use crate::operation_diagnostics::serve;
@@ -26,16 +26,21 @@ use crate::{
     voxel_bodies::value,
 };
 
-/// The voxels that `edits` take out of `scene`, as they are before. `hits` are
-/// the edits'.
+/// The voxels that `edits` take out of `scene`, as they are before: of several
+/// edits of a cell the last one holds. `hits` are the edits'.
 fn cleared(
     scene: &engine_spatial::VoxelCollisionScene,
     edits: &[VoxelEdit],
     hits: &[NativeVoxelDebrisHit],
 ) -> Vec<Gone> {
     let passes = scene.noncollidable_materials();
+    let last: HashMap<_, _> = (edits.iter().enumerate())
+        .map(|(index, edit)| (edit.address(), index))
+        .collect();
     (edits.iter().enumerate())
-        .filter(|(_, edit)| matches!(edit, VoxelEdit::Clear { .. }))
+        .filter(|(index, edit)| {
+            matches!(edit, VoxelEdit::Clear { .. }) && last[&edit.address()] == *index
+        })
         .map(|(index, edit)| (hits.get(index).copied().unwrap_or(HIT), edit.address()))
         .filter(|(hit, _)| hit.share > 0.0)
         .filter_map(|(hit, cell)| {

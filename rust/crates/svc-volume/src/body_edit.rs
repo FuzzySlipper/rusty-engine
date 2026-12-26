@@ -30,6 +30,9 @@ use crate::{
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct VoxelBodyPlan {
     pub destroyed: Vec<LocalVoxelCoord>,
+    /// Which cut of a batch took each of `destroyed`: its cells count first,
+    /// then its brushes. A plan that no batch made may leave them out.
+    pub cuts: Vec<u32>,
     /// Solid cells and the solid values they take.
     pub repainted: Vec<(LocalVoxelCoord, VoxelValue)>,
     /// The cells of each piece that becomes a body of its own.
@@ -57,6 +60,8 @@ pub struct VacatedCell {
     /// The value it left with, after any repaint in the same edit.
     pub value: VoxelValue,
     pub to: VacatedTo,
+    /// Which cut destroyed it ([`VoxelBodyPlan::cuts`]).
+    pub cut: Option<u32>,
 }
 
 /// A cell that stayed solid in the body and changed value.
@@ -276,6 +281,11 @@ impl VoxelBodies {
         let breaks = body.has_surface().then(|| Breaks::new(body, plan));
         let mut vacated = Vec::new();
         take(body, &plan.destroyed, VacatedTo::Destroyed, &mut vacated);
+        if vacated.len() == plan.cuts.len() {
+            for (vacated, cut) in vacated.iter_mut().zip(&plan.cuts) {
+                vacated.cut = Some(*cut);
+            }
+        }
         let mut repainted: Vec<_> = plan
             .repainted
             .iter()
@@ -442,6 +452,7 @@ fn take(
             before: value,
             value,
             to,
+            cut: None,
         });
     });
     start
@@ -588,6 +599,7 @@ mod tests {
             ],
             children: vec![vec![l(5, 5, 5)]],
             rubble: vec![vec![]],
+            ..VoxelBodyPlan::default()
         };
         assert_eq!(bodies.commit(id, &plan), None);
         assert_eq!(bodies.get(id), Some(&before));
@@ -636,8 +648,8 @@ mod tests {
                 &VoxelBodyPlan {
                     destroyed: vec![l(1, 0, 0)],
                     repainted: vec![(l(2, 0, 0), paint)],
-                    children: vec![],
                     rubble: vec![vec![l(0, 0, 0)], vec![l(2, 0, 0), l(3, 0, 0)]],
+                    ..VoxelBodyPlan::default()
                 },
             )
             .unwrap();

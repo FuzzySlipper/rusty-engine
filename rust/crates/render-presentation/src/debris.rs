@@ -86,6 +86,8 @@ impl DebrisPiece {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DebrisThrow {
+    /// Another for each throw.
+    pub throw: u64,
     /// Where the grid stood when they broke out of it.
     pub pose: DebrisPose,
     pub cell_size: f32,
@@ -101,6 +103,35 @@ pub struct DebrisThrow {
     /// Those of a look one after the other, look by look.
     #[serde(with = "render_model::packed")]
     pub pieces: Vec<PackedDebrisPiece>,
+}
+
+impl DebrisThrow {
+    /// A number from 0 to 1, the same for the same three.
+    pub fn random(&self, piece: u32, nth: u32) -> f32 {
+        let mut word = self
+            .seed
+            .wrapping_add(piece.wrapping_mul(747_796_405))
+            .wrapping_add(nth.wrapping_mul(2_891_336_453));
+        word ^= word >> 16;
+        word = word.wrapping_mul(0x7feb_352d);
+        word ^= word >> 15;
+        word = word.wrapping_mul(0x846c_a68b);
+        word ^= word >> 16;
+        (word >> 8) as f32 / (1 << 24) as f32
+    }
+
+    /// How long one of `pieces` is there.
+    pub fn seconds_of(&self, piece: u32) -> f32 {
+        let [least, most] = self.seconds;
+        least + (most - least) * self.random(piece, 0)
+    }
+
+    /// How long one is there yet that is there for `seconds` in all and is
+    /// told to go ([`DebrisProjectionOp::Hurry`]), at most: `debris.wgsl` has
+    /// the same.
+    pub fn goes_in(seconds: f32) -> f32 {
+        (seconds * 0.25).min(0.6)
+    }
 }
 
 /// Which cells of a grid are solid, in the bricks given: added to those the
@@ -135,11 +166,12 @@ pub enum DebrisProjectionOp {
     DropGround {
         grid: u64,
     },
-    /// Of the pieces that have flown longer than `older_than` seconds, `share`
-    /// go now, from all over: something new needs their room.
+    /// These of a throw's pieces go now, before their time: something new
+    /// needs their room.
     Hurry {
-        older_than: f32,
-        share: f32,
+        throw: u64,
+        #[serde(with = "render_model::packed")]
+        pieces: Vec<u32>,
     },
     /// Every place in the world is `offset` further on: debris and the grids
     /// it bounces off move with it.

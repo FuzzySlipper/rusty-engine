@@ -525,8 +525,8 @@ pub struct NativeVoxelBodyEditRequest {
     pub debris_matters: *const NativeVoxelDebrisMatter,
     pub debris_matters_len: usize,
     /// How debris of each of `cells`, and then of each of `brushes`, flies, or
-    /// of the first so many of them. What a brush took is of the nearest, and
-    /// so is rubble, which goes off slower than what was hit.
+    /// of the first so many of them. Rubble is of the nearest, and goes off
+    /// slower than what was hit.
     pub debris_hits: *const NativeVoxelDebrisHit,
     pub debris_hits_len: usize,
 }
