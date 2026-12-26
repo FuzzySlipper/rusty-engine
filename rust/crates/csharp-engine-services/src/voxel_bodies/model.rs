@@ -100,6 +100,14 @@ impl Model {
                 .map(|corner| state_tile_point(side, corner.map(i64::from), look.state));
             let [(low_u, wide), (low_v, high)] =
                 [0, 1].map(|axis| (a[axis].min(b[axis]), (a[axis] - b[axis]).abs()));
+            // Its upper left is at the far corner of a cell that stands the other
+            // way, which has a picture on its top and one under it.
+            let backwards = (picture.turn).is_some_and(|turn| turn != look.state & 3);
+            let laid = |low: f32, length: f32| match backwards {
+                true => (-1.0 / length, (low + length) / length),
+                false => (1.0 / length, -low / length),
+            };
+            let ((scale_u, offset_u), (scale_v, offset_v)) = (laid(low_u, wide), laid(low_v, high));
             let fit = NativeVoxelBodyModelPictureFit {
                 picture: number as u32,
                 material_slot: value.material_slot,
@@ -114,12 +122,12 @@ impl Model {
                     Direction6::NegZ => NativeSpatialFace::NegZ,
                 },
                 texture_scale: NativeVec2 {
-                    x: 1.0 / wide,
-                    y: 1.0 / high,
+                    x: scale_u,
+                    y: scale_v,
                 },
                 texture_offset: NativeVec2 {
-                    x: -low_u / wide,
-                    y: -low_v / high,
+                    x: offset_u,
+                    y: offset_v,
                 },
             };
             if value.material_slot != 0 && !fits.contains(&fit) {
@@ -553,41 +561,78 @@ mod tests {
                         "layers": [{{ "times": 4, "rows": ["wwwww", "wwwww", "wwwww"] }}],
                         "pictures": {{ "a": {{ "side": "{side}", "marks": ["w"]{turned} }} }} }}"#
                 );
-                let packed = pack(&text).expect("a file").remove(0);
-                let mut models = Models::default();
-                let opened = models.open(packed.object.expect("it packs"));
-                let model = &models.models[&opened];
-                let fits = model.fits(0, &model.object.pictures[0]);
-                let [fit] = fits[..] else {
-                    panic!("one way to show it: {fits:?}");
-                };
-                let state =
-                    model.object.looks[model.object.pictures[0].looks[0] as usize - 1].state;
-                assert_eq!(
-                    (fit.material_slot, fit.variant, fit.plain_variant),
-                    (1, u32::from(state >> 2), 0)
-                );
-                let facing = match side {
-                    "south" => Direction6::PosZ,
-                    "north" => Direction6::NegZ,
-                    "east" => Direction6::PosX,
-                    "west" => Direction6::NegX,
-                    "top" => Direction6::PosY,
-                    _ => Direction6::NegY,
-                };
-                let shown = |corner: [i64; 3]| {
-                    let [u, v] = state_tile_point(facing, corner, state);
-                    [
-                        u * fit.texture_scale.x + fit.texture_offset.x,
-                        v * fit.texture_scale.y + fit.texture_offset.y,
-                    ]
-                };
-                for (corner, place) in [(first, [0.0, 0.0]), (last, [1.0, 1.0])] {
-                    let shown = shown(corner);
-                    let near = (0..2).all(|axis| (shown[axis] - place[axis] as f32).abs() < 1e-5);
-                    assert!(near, "{side}, turned {turn}, of cubes turned {own}: {corner:?} shows {shown:?}, not {place:?}");
-                }
+                let what = format!("{side}, turned {turn}, of cubes turned {own}");
+                assert_laid(&text, 0, [first, last], &what);
             }
+        }
+    }
+
+    /// Cubes that show a picture on their top and one on their underside stand
+    /// for the first of them, and the other lies on them backwards.
+    #[test]
+    fn a_picture_on_top_and_one_under_the_same_cubes_both_lie_the_right_way_round() {
+        let (west, east, down, up, north, south) = (-2, 3, 0, 1, -1, 2);
+        let over = [
+            [[west, up, north], [east, up, south]],
+            [[east, up, north], [west, up, south]],
+            [[east, up, south], [west, up, north]],
+            [[west, up, south], [east, up, north]],
+        ];
+        let under = [
+            [[east, down, north], [west, down, south]],
+            [[west, down, north], [east, down, south]],
+            [[west, down, south], [east, down, north]],
+            [[east, down, south], [west, down, north]],
+        ];
+        for (top, bottom) in [(0, 0), (0, 2), (1, 1), (3, 1), (2, 0)] {
+            let text = format!(
+                r#"{{ "type": "voxel_model", "id": "tray", "size": [5, 3, 1], "legend": {{ "w": "pine" }},
+                    "layers": [{{ "rows": ["wwwww", "wwwww", "wwwww"] }}],
+                    "pictures": {{ "a": {{ "side": "top", "marks": ["w"], "turn": {top} }},
+                        "b": {{ "side": "under", "marks": ["w"], "turn": {bottom} }} }} }}"#
+            );
+            let what = format!("turned {top} on top and {bottom} under it");
+            assert_laid(&text, 0, over[top], &what);
+            assert_laid(&text, 1, under[bottom], &what);
+        }
+    }
+
+    /// Picture `number` of the model has its first corner at `corners`' first,
+    /// and its last there too.
+    fn assert_laid(text: &str, number: usize, corners: [[i64; 3]; 2], what: &str) {
+        let packed = pack(text).expect("a file").remove(0);
+        let mut models = Models::default();
+        let opened = models.open(packed.object.expect(what));
+        let model = &models.models[&opened];
+        let picture = &model.object.pictures[number];
+        let fits = model.fits(number, picture);
+        let [fit] = fits[..] else {
+            panic!("one way to show it: {fits:?}");
+        };
+        let state = model.object.looks[picture.looks[0] as usize - 1].state;
+        assert_eq!(
+            (fit.material_slot, fit.variant, fit.plain_variant),
+            (1, u32::from(state >> 2), 0)
+        );
+        let facing = match picture.side {
+            Side::South => Direction6::PosZ,
+            Side::North => Direction6::NegZ,
+            Side::East => Direction6::PosX,
+            Side::West => Direction6::NegX,
+            Side::Top => Direction6::PosY,
+            Side::Under => Direction6::NegY,
+        };
+        for (corner, place) in corners.into_iter().zip([0.0, 1.0]) {
+            let [u, v] = state_tile_point(facing, corner, state);
+            let shown = [
+                u * fit.texture_scale.x + fit.texture_offset.x,
+                v * fit.texture_scale.y + fit.texture_offset.y,
+            ];
+            let near = shown.iter().all(|at| (at - place).abs() < 1e-5);
+            assert!(
+                near,
+                "{what}: {corner:?} shows {shown:?} of picture {number}, not {place}"
+            );
         }
     }
 }

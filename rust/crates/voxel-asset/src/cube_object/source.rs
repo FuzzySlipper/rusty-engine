@@ -636,11 +636,13 @@ impl<'a> Packing<'a> {
                         self.said(at)
                     ));
                 }
-                if on.turn.is_some() && turn.is_some() && on.turn != turn {
-                    told.error(format!(
-                        "the pictures over and under the cube at {:?} go different ways: give `{name}` another `turn`",
-                        self.said(at)
-                    ));
+                if let (Some(other), Some(turn)) = (on.turn, turn) {
+                    if (other + turn) % 2 == 1 {
+                        told.error(format!(
+                            "the pictures over and under the cube at {:?} go across each other: give `{name}` one `turn` more or less",
+                            self.said(at)
+                        ));
+                    }
                 }
                 on.turn = on.turn.or(turn);
                 on.pictures.push(pictures.len());
@@ -651,6 +653,7 @@ impl<'a> Packing<'a> {
                 side: picture.side,
                 from,
                 to,
+                turn,
                 looks: Vec::new(),
             });
         }
@@ -1210,7 +1213,11 @@ mod tests {
                 "`a` and `b` are both on the cube",
             ),
             (
-                r#""a": { "side": "top", "marks": ["l"] }, "b": { "side": "under", "marks": ["l"], "turn": 2 }, "c": { "side": "west", "marks": ["l"] }"#,
+                r#""a": { "side": "top", "marks": ["d"] }, "b": { "side": "under", "marks": ["d"], "turn": 1 }"#,
+                "go across each other",
+            ),
+            (
+                r#""a": { "side": "top", "marks": ["d"] }, "b": { "side": "under", "marks": ["d"] }, "c": { "side": "east", "marks": ["d"] }"#,
                 "",
             ),
         ] {
