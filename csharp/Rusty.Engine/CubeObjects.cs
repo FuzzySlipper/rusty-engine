@@ -113,9 +113,14 @@ public sealed record CubeObjectSave(string Kind, ulong Id, Vector3 Position, Qua
     Dictionary<string, string>? Pictures = null);
 
 /// <summary>A body of a cube object: whole and only elsewhere, or with the <paramref name="Cells"/> that are left of it.</summary>
-/// <param name="Cells">Pairs of how many cells follow each other and what they are: the slot, and the state in the upper half. None for a whole part.</param>
 /// <param name="Asleep">Whether it lay still.</param>
-public sealed record CubeBodySave(uint Part, Vector3 Position, Quaternion Turn, bool Asleep, bool Held, VoxelBodyCell Size, VoxelAddress Origin, uint[]? Cells);
+/// <param name="Velocity">How fast its centre of mass went, in metres a second.</param>
+/// <param name="Spin">How fast it turned, in radians a second about the world's axes.</param>
+/// <param name="Support">The cells that hold it to its wall or ceiling; none if nothing does.</param>
+/// <param name="Cells">Pairs of how many cells follow each other and what they are: the slot, and the state in the upper half. None for
+/// a whole part that all of its support holds, or nothing.</param>
+public sealed record CubeBodySave(uint Part, Vector3 Position, Quaternion Turn, bool Asleep, Vector3 Velocity, Vector3 Spin, VoxelBodyRegion[] Support,
+    VoxelBodyCell Size, VoxelAddress Origin, uint[]? Cells);
 
 /// <summary>
 /// Furniture and other things of small cubes, from files of the Voxel Lab that <c>rusty asset cube-objects</c> packed. Each is a
@@ -313,11 +318,11 @@ public sealed class CubeObjects : IDisposable
                 VoxelBody made;
                 if (body.Cells is null)
                 {
-                    made = _engine.VoxelBodies.Place(new(kind.Model, body.Part, at, !body.Held));
+                    made = _engine.VoxelBodies.Place(new(kind.Model, body.Part, at, body.Support.Length == 0));
                     _engine.VoxelBodies.SetPose(new(made, at));
                 }
-                else made = _engine.VoxelBodies.Restore(new(kind.Model, body.Part, body.Size, body.Origin, at, Unpack(body.Cells), !body.Held));
-                Keep(placed, body.Part, made, body.Asleep, body.Cells is null);
+                else made = _engine.VoxelBodies.Restore(new(kind.Model, body.Part, body.Size, body.Origin, at, Unpack(body.Cells), body.Support));
+                Keep(placed, body.Part, made, body.Asleep, body.Cells is null, body.Velocity, body.Spin);
             }
             Finish(placed);
         }
@@ -334,10 +339,11 @@ public sealed class CubeObjects : IDisposable
         _kept.Rebuilt -= _changed.Add;
     }
 
-    private void Keep(CubeObject placed, uint part, VoxelBody body, bool asleep, bool whole)
+    private void Keep(CubeObject placed, uint part, VoxelBody body, bool asleep, bool whole, Vector3 velocity = default, Vector3 spin = default)
     {
         VoxelUpkeepRules rules = _kept.Rules;
-        DynamicsBody moving = _engine.VoxelBodies.Bind(new VoxelBodyBindRequest(body, _world, rules.Body with { Sleeping = asleep }) with { Weights = rules.Weights });
+        VoxelBodyProperties moves = rules.Body with { Sleeping = asleep, LinearVelocity = velocity, AngularVelocity = spin };
+        DynamicsBody moving = _engine.VoxelBodies.Bind(new VoxelBodyBindRequest(body, _world, moves) with { Weights = rules.Weights });
         Add(placed, part, _kept.Keep(body, moving, Burns), whole);
     }
 
@@ -580,20 +586,23 @@ public sealed class CubeObjects : IDisposable
 
     private CubeObjectSave Save(CubeObject placed)
     {
-        bool stands = placed.Pieces.Count == placed.Kind.Parts.Count;
+        // What is put there anew lies still, by all that holds it. All else is told in full.
+        bool stands = !placed.Loose && placed.Pieces.Count == placed.Kind.Parts.Count;
         List<CubeBodySave> bodies = [];
         foreach (CubeObject.Piece piece in placed.Pieces.Values)
         {
             VoxelBodyReadout read = _engine.VoxelBodies.Read(piece.Body.Body);
-            bool whole = piece.Whole && read.State.OccupancyRevision == piece.Occupancy && read.State.MaterialRevision == piece.Material;
-            // What lost its wall and was caught by a shelf is not held by one when it is put back.
-            bool held = read.State.SupportCount > 0, was = !placed.Loose && placed.Kind.Parts[(int)piece.Part].SupportCount > 0;
-            Vector3 put = placed.Position + Vector3.Transform(placed.Kind.Parts[(int)piece.Part].Corner, placed.Turn);
-            stands = stands && whole && held == was && Vector3.Distance(put, read.Transform.Translation) < Stays
+            DynamicsReadout moves = _engine.Dynamics.Read(new DynamicsReadRequest(piece.Body.Moving));
+            VoxelBodyModelPart part = placed.Kind.Parts[(int)piece.Part];
+            // A wall may have gone from behind some of the cells that held it.
+            uint held = read.State.SupportCount;
+            bool whole = piece.Whole && read.State.OccupancyRevision == piece.Occupancy && read.State.MaterialRevision == piece.Material
+                && (held == 0 || held == part.SupportCount);
+            Vector3 put = placed.Position + Vector3.Transform(part.Corner, placed.Turn);
+            stands = stands && whole && held == part.SupportCount && moves.Sleeping && Vector3.Distance(put, read.Transform.Translation) < Stays
                 && MathF.Abs(Quaternion.Dot(Quaternion.Normalize(placed.Turn), read.Transform.Rotation)) > 1 - Stays * Stays;
-            bool asleep = _engine.Dynamics.Read(new DynamicsReadRequest(piece.Body.Moving)).Sleeping;
-            bodies.Add(new(piece.Part, read.Transform.Translation, read.Transform.Rotation, asleep, held, read.Size, read.TextureOrigin,
-                whole ? null : Pack(_engine.VoxelBodies.ReadCells(piece.Body.Body))));
+            bodies.Add(new(piece.Part, read.Transform.Translation, read.Transform.Rotation, moves.Sleeping, moves.LinearVelocity, moves.AngularVelocity,
+                _engine.VoxelBodies.ReadSupport(piece.Body.Body).ToArray(), read.Size, read.TextureOrigin, whole ? null : Pack(_engine.VoxelBodies.ReadCells(piece.Body.Body))));
         }
         return new(placed.Kind.Name, placed.Id, placed.Position, placed.Turn, placed.Loose, stands ? null : [.. bodies], [.. placed.Shines],
             placed.Chosen.Count > 0 ? new(placed.Chosen) : null);

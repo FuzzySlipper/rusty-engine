@@ -7,6 +7,7 @@ struct Saved {
     stands: NativeVoxelBodyReadout,
     slots: Vec<u32>,
     states: Vec<u32>,
+    support: Vec<NativeVoxelBodyRegion>,
     densities: Vec<f32>,
     crossings: Vec<NativeVoxelBodyCrossing>,
 }
@@ -27,6 +28,10 @@ impl Saved {
             cells: null(),
             cells_len: 0,
         };
+        let mut support = NativeVoxelBodySupportResult {
+            regions: null(),
+            regions_len: 0,
+        };
         let mut surface = NativeVoxelBodySurfaceResult {
             densities: null(),
             densities_len: 0,
@@ -38,12 +43,16 @@ impl Saved {
         let code = unsafe { (bodies.read_cells)(context, body, &mut cells, null_mut()) };
         assert_eq!(code, ABI_OK);
         let cells = copied(cells.cells, cells.cells_len);
+        let code = unsafe { (bodies.read_support)(context, body, &mut support, null_mut()) };
+        assert_eq!(code, ABI_OK);
+        let support = copied(support.regions, support.regions_len);
         let code = unsafe { (bodies.read_surface)(context, body, &mut surface, null_mut()) };
         assert_eq!(code, ABI_OK);
         Self {
             stands,
             slots: cells.iter().map(|cell| cell.material_slot).collect(),
             states: cells.iter().map(|cell| cell.state).collect(),
+            support,
             densities: copied(surface.densities, surface.densities_len),
             crossings: copied(surface.crossings, surface.crossings_len),
         }
@@ -68,8 +77,8 @@ impl Saved {
             material_slots_len: self.slots.len(),
             states: self.states.as_ptr(),
             states_len: self.states.len(),
-            support_cells: null(),
-            support_cells_len: 0,
+            support_cells: self.support.as_ptr(),
+            support_cells_len: self.support.len(),
             protected_cells: null(),
             protected_cells_len: 0,
             texture_origin: self.stands.texture_origin,
@@ -164,5 +173,27 @@ fn a_surface_takes_the_session_that_draws_it_and_air_around_its_cells() {
         assert!(saved.made(game, smooth).is_some());
         saved.slots[0] = WOOD;
         assert_eq!(saved.made(game, smooth), None);
+    });
+}
+
+/// What holds a body is read as the fewest boxes, and holds it when it is made
+/// again.
+#[test]
+fn a_body_made_again_is_held_by_the_cells_that_held_it() {
+    let mut game = Game::new();
+    game.call(|game| {
+        let (session, scene, _) = game.post(NativeVoxelSurfaceMode::GreedyCubes);
+        let at = |x, y, z| NativeVoxelAddress { x, y, z };
+        let floor = game.detach(session, scene, at(0, 0, 0), at(4, 1, 4)).value;
+        let mut saved = Saved::of(game, floor);
+        assert!(saved.support.is_empty());
+        let cell = |x, y, z| NativeVoxelBodyCell { x, y, z };
+        let region = |min, max| NativeVoxelBodyRegion { min, max };
+        let half = region(cell(0, 0, 0), cell(4, 1, 2));
+        let nail = region(cell(1, 0, 3), cell(2, 1, 4));
+        saved.support = vec![half, nail];
+        let held = Saved::of(game, saved.made(game, session).unwrap());
+        assert_eq!(held.stands.state.support_count, 9);
+        assert_eq!(held.support, saved.support);
     });
 }

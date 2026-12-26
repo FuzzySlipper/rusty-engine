@@ -700,14 +700,15 @@ A product saves a body by what it reads of it, and makes it again from that:
 VoxelBodyReadout stands = bodies.Read(piece);                        // size, place, texture origin
 ReadOnlyMemory<VoxelBodyCellValue> cells = bodies.ReadCells(piece);  // slots and states
 VoxelBodySurfaceResult surface = bodies.ReadSurface(piece);          // empty for a body of cubes
+ReadOnlyMemory<VoxelBodyRegion> held = bodies.ReadSupport(piece);    // empty for a free body
 // Later, with the scene loaded:
-VoxelBody again = bodies.Create(new(stands, cells, surface, session));
+VoxelBody again = bodies.Create(new VoxelBodyCreateRequest(stands, cells, surface, session) with { SupportCells = held });
 ```
 
 The new body is drawn, collides, breaks and settles as the one that was read, a
 [surface](#pieces-of-a-smooth-scene) and its breaks included. It has an identity of its
-own. What only the product knows is for it to keep: which cells were support or
-protected, as `SupportCells` and `ProtectedCells` name them, the presentation it was
+own. `ReadSupport` tells what cuts and `LetGo` have left of the cells that hold it. What only
+the product knows is for it to keep: which cells were protected, the presentation it was
 shown in, and for a body in a Dynamics world its properties and the velocities
 `Dynamics.Read` gives.
 
