@@ -1,6 +1,6 @@
 import type { RustyApplicationUiContext } from '@rusty-engine/application-host';
 
-import { httpTransport, type Catalogue, type OptionsChange, type OptionsTransport, type OptionValue } from './catalogue.js';
+import { httpTransport, type Catalogue, type OptionsChange, type OptionsTransport, type OptionValue, type PlayerOption } from './catalogue.js';
 
 /** The player's options as the page knows them: for the menu, and for a game's own prompts. */
 export interface PageOptions {
@@ -81,12 +81,22 @@ export function readPlayerOptions(
     const scale = Math.max(0.25, Math.min(size, largestInterfaceSize(window.innerWidth, window.innerHeight)) / 100);
     if (context.ui.scale() !== scale) context.ui.setScale(scale);
   };
+  /** With the choices that still wait their turn, which are newer than the answer to the one before. */
+  const withWaiting = (from: Catalogue): Catalogue => (waiting.size === 0 ? from : {
+    ...from,
+    options: from.options.map((option) => {
+      const change = waiting.get(option.id)?.change;
+      if (!change || !('choose' in change)) return option;
+      const { value: chosen } = change.choose;
+      return { ...option, ...(option.requested === undefined ? { value: chosen } : { requested: chosen }) } as PlayerOption;
+    }),
+  });
   const ask = (change?: () => OptionsChange): Promise<Catalogue> => {
     const answer = last.then(() => transport(change?.())).then((next) => {
       if (disposed) return next;
       catalogue = next;
       fit();
-      for (const listener of [...listeners]) listener(next);
+      for (const listener of [...listeners]) listener(withWaiting(next));
       return next;
     });
     last = answer.catch(() => undefined);
@@ -95,7 +105,7 @@ export function readPlayerOptions(
 
   window.addEventListener('resize', fit);
   return {
-    catalogue: () => catalogue,
+    catalogue: () => catalogue && withWaiting(catalogue),
     value,
     label(name, device = 'keys') {
       const now = catalogue?.actions.find((action) => action.id === name)?.now;

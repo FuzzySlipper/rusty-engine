@@ -73,6 +73,7 @@ const answer = (change) => {
 };
 const transport = async (change) => {
   if (change) sent.push(change);
+  await window.slowly?.();
   if (change?.choose?.value === 'soft') throw new Error('Not on this device.');
   return answer(change);
 };
@@ -394,6 +395,23 @@ test('a swap is not offered where the other cannot have the key', () => onPage(a
   await page.waitForSelector('[role=alertdialog]');
   assert.deepEqual(await page.locator('[role=alertdialog] button').allTextContents(), ['Use it for Kick only', 'Leave it']);
 }));
+
+test('presses faster than the answers all count', () => onPage(async (page) => {
+  await open(page, 'video');
+  await page.evaluate('window.slowly = () => new Promise((resolve) => { window.answerOne = resolve; })');
+  const slider = page.locator('[data-rusty-key="option-textSize"]');
+  await slider.focus();
+  for (let count = 0; count < 2; count += 1) await page.keyboard.press('ArrowRight');
+  // The answer to the first comes while the second waits, and the third counts from the second.
+  await page.waitForFunction('sent.length === 1 && window.answerOne');
+  await page.evaluate('answerOne()');
+  await page.waitForFunction(`document.documentElement.style.getPropertyValue('--rusty-text-scale') === '1.1'`);
+  assert.equal(await slider.getAttribute('aria-valuenow'), '120');
+  await page.keyboard.press('ArrowRight');
+  await page.evaluate('window.slowly = null, answerOne()');
+  await page.waitForFunction(`document.documentElement.style.getPropertyValue('--rusty-text-scale') === '1.3'`);
+  assert.equal(await slider.getAttribute('aria-valuenow'), '130');
+}, { width: 1920, height: 1080 }));
 
 test('the interface has the size the player chose, as far as the window has room', () => onPage(async (page) => {
   await open(page, 'video');
