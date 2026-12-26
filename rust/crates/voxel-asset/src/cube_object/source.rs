@@ -22,10 +22,10 @@ const DEFAULT_ANGLE: f32 = 60.0;
 const DEFAULT_REACH: f32 = 6.0;
 const DEFAULT_CANDELA: f32 = 20.0;
 
-/// A model of the lab. What only the lab reads is left out.
 /// The Engine has a byte for the part of a cell.
 const MOST_GLUES: usize = 255;
 
+/// A model of the lab. What only the lab reads is left out.
 #[derive(Debug, Clone, Deserialize)]
 struct Model {
     id: String,
@@ -457,10 +457,13 @@ impl<'a> Packing<'a> {
     }
 
     fn object(&self, told: &mut Told) -> Option<CubeObject> {
-        for part in self.model.parts.keys() {
+        for (part, spec) in &self.model.parts {
             let used = |(_, mark): &(String, Mark)| mark.part.as_deref().unwrap_or(BODY) == part;
-            if !self.marks.iter().any(used) {
-                told.error(format!("no mark is of the part `{part}`"));
+            // Parts that only group others for the lab's motions have no cube.
+            if spec.joint.is_some() && !self.marks.iter().any(used) {
+                told.error(format!(
+                    "no mark is of the part `{part}`, which has a joint"
+                ));
             }
         }
         if self
@@ -901,7 +904,9 @@ mod tests {
         assert!(of("wqw", "").contains("no legend for the marks {'q'}"));
         assert!(of("wwww", "").contains("goes past the size"));
         assert!(of("...", "").contains("no cube"));
-        assert!(of("www", r#", "parts": { "lid": {} }"#).contains("no mark is of the part `lid`"));
+        let empty = |joint: &str| of("www", &format!(r#", "parts": {{ "lid": {joint} }}"#));
+        assert!(empty(r#"{ "joint": "loose" }"#).contains("no mark is of the part `lid`"));
+        assert_eq!(empty("{}"), "", "it groups others for the lab");
         assert!(of("whw", r#", "stands": "wall", "min": [0, 1, 0]"#).contains("against the wall"));
         assert!(of("www", r#", "lamps": { "a": { "marks": ["z"] } }"#).contains("the legend lacks"));
         let part = |joint: &str| {
