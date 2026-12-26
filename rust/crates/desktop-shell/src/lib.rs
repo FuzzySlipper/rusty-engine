@@ -721,6 +721,9 @@ impl Shell {
                     eprintln!("desktop-shell: could not keep the window placement: {error}");
                 }
             }
+            // Chromium's end waits for its processes, on a busy machine for
+            // many seconds; the player closed the window and sees it go now.
+            open.window.set_visible(false);
             #[cfg(feature = "ui-overlay")]
             drop(open.ui);
             drop(open.presenter);
