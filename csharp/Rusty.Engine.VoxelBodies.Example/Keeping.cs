@@ -265,6 +265,94 @@ internal static class Keeping
         return [.. within];
     }
 
+    /// <summary>What goes flies off where the rules say so: each as what took it has it fly, and no more of it than they say.</summary>
+    public static void FliesOff(IEngineContext real)
+    {
+        const uint Most = 40, Length = 30;
+        using Gate gate = new(real);
+        VoxelUpkeep kept = gate.Kept;
+        List<VoxelEditTransaction> edits = [];
+        List<VoxelBodyEditRequest> cuts = [];
+        gate.Told.Voxel = Heard<IVoxelService>.Of(real.Voxel, asked => { if (asked is VoxelEditTransaction edit) edits.Add(edit); });
+        gate.Told.VoxelBodies = Heard<IVoxelBodiesService>.Of(real.VoxelBodies, asked => { if (asked is VoxelBodyEditRequest cut) cuts.Add(cut); });
+        VoxelAddress burns = new(8, 9, 0), cracks = new(9, 9, 0), breaks = new(8, 7, 0), shot = new(-10, 8, 0);
+        void Tell()
+        {
+            gate.Told.Burnt = [Burn(burns), Turn(cracks, FireEvent.Broke, Wood)];
+            gate.Told.Broken = [Break(breaks) with { Velocity = new(3, 0, 0) }];
+        }
+
+        // Nobody asked for any.
+        Tell();
+        kept.Follow();
+        Check.That(edits is [{ Debris: var none, DebrisHits.IsEmpty: true }] && none == VoxelDebris.None, "what goes is gone");
+        kept.Follow();
+        edits.Clear();
+
+        MatterTable matters = new() { [Wood] = Matters.Boards(Char), [Stone] = Matters.Stone };
+        kept.Rules = kept.Rules with { Debris = new(Most), DebrisMatters = matters.Debris };
+        (burns, cracks, breaks) = (new(8, 5, 0), new(9, 5, 0), new(8, 3, 0));
+        Tell();
+        kept.Follow();
+        VoxelEditTransaction told = edits.Single();
+        Check.That(told.Debris.Most == Most && told.DebrisMatters.ToArray() is [{ MaterialSlot: Stone }, { MaterialSlot: Wood, Halves: > 0 }], "as the rules say");
+        VoxelDebrisHit Flew(VoxelAddress at) => told.DebrisHits.Span[Array.FindIndex(told.Edits.ToArray(), edit => edit.Address == at)];
+        Check.That(Flew(burns) == VoxelDebrisHit.Burnt && Flew(cracks) == VoxelDebrisHit.Drops && Flew(breaks) == new VoxelDebrisHit(new Vector3(3, 0, 0)),
+            "little is left of what burnt, what cracked drops, and what broke flies as it was blown");
+        List<VoxelDebrisHit> hits = [];
+        new ReadOnlyMemory<FireChange>([Burn(burns), Turn(cracks, FireEvent.Charred, Char)]).AddDebris(hits);
+        new ReadOnlyMemory<BlastBreak>([Break(breaks)]).AddDebris(hits);
+        Check.That(hits.Count == 3 && hits[0] == VoxelDebrisHit.Burnt, "one for each edit, for a product that makes them itself");
+        kept.Follow();
+        edits.Clear();
+
+        // A shot, with the push it gives, cuts a crumb off, which drops.
+        VoxelAddress crumb = new(-10, 9, 0);
+        VoxelDebrisHit push = new(new Vector3(0, 0, 5));
+        VoxelUpkeepResult hole = kept.Edit([.. Within(new(new(-10, 8, 0), new(-8, 11, 2))).Where(at => at != crumb).Select(at => new VoxelEdit(VoxelEditKind.Clear, at, 0))], push);
+        told = edits.Single();
+        Check.That(hole.Crumbs == 1 && Flew(shot) == push && Flew(crumb) == VoxelDebrisHit.Drops, "the shot pushes what it took, and not the crumb");
+
+        // What breaks of bodies shares what is to fly.
+        LooseVoxelBody Plank(float z) => kept.Keep(real.VoxelBodies.Create(
+            new VoxelBodyCreateRequest(new(Length, 1, 1), VoxelSize, new Vector3(0, 0, z), Enumerable.Repeat(Wood, (int)Length).ToArray())));
+        BlastBreak[] Broken(LooseVoxelBody of, int count) => [.. gate.CellsOf(of.Body).Take(count).Select(at =>
+            new BlastBreak(BlastBreakKind.Body, Wood, default, of.Body.Handle.Value, at, VoxelSize, Vector3.UnitY))];
+        gate.Told.Broken = [.. Broken(Plank(3), 25), .. Broken(Plank(4), 1)];
+        kept.Follow();
+        Check.That(cuts.Select(cut => cut.Debris.Most).SequenceEqual([Most * 25 / 26, 12u]) && cuts[0].DebrisHits.Length == 25
+            && cuts[0].DebrisHits.Span[0] == new VoxelDebrisHit(Vector3.UnitY), "each has its share, and one that is hardly hit some");
+
+        // So does what a blow bites off, the way the blow went.
+        cuts.Clear();
+        gate.Told.Broken = [];
+        kept.Rules = kept.Rules with { Knocks = matters.Knocks };
+        LooseVoxelBody struck = Plank(5);
+        kept.Strike(default(DynamicsRayHit) with { Hit = true, VoxelBody = struck.Body, Point = new(VoxelSize / 2, VoxelSize / 2, 5), Normal = -Vector3.UnitZ }, Vector3.UnitZ * 10, 350);
+        Check.That(cuts is [{ Debris.Most: Most, DebrisHits: { Length: 1 } bitten }] && bitten.Span[0].Push is { X: 0, Z: > 0 }, "what a blow bites off flies the way it went");
+    }
+
+    /// <summary>A service of the Engine, and what it is asked.</summary>
+    public class Heard<T> : System.Reflection.DispatchProxy where T : class
+    {
+        private T _real = null!;
+        private Action<object?> _hears = _ => { };
+
+        public static T Of(T real, Action<object?> hears)
+        {
+            T heard = Create<T, Heard<T>>();
+            ((Heard<T>)(object)heard)._real = real;
+            ((Heard<T>)(object)heard)._hears = hears;
+            return heard;
+        }
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? asked)
+        {
+            if (asked is [var request, ..]) _hears(request);
+            return method!.Invoke(_real, asked);
+        }
+    }
+
     private sealed class Gate : IDisposable
     {
         private readonly IEngineContext _real;
@@ -327,8 +415,9 @@ internal static class Keeping
         public List<ulong> Removed { get; } = [];
         public List<VoxelBodyReference> Burns { get; } = [];
 
-        IVoxelService IEngineContext.Voxel => real.Voxel;
-        IVoxelBodiesService IEngineContext.VoxelBodies => real.VoxelBodies;
+        public IVoxelService Voxel { get; set; } = real.Voxel;
+        public IVoxelBodiesService VoxelBodies { get; set; } = real.VoxelBodies;
+
         IDynamicsService IEngineContext.Dynamics => real.Dynamics;
 
         ReadOnlyMemory<FireChange> IFireService.ReadChanges(Fire fire)

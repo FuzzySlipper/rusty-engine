@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Numerics;
 
 namespace Rusty.Engine;
@@ -39,6 +40,9 @@ public static class BlastConvenience
 {
     /// <summary>What a kilogram of TNT holds. Black powder has some 3,000,000.</summary>
     public const double TntJoules = 4_200_000;
+
+    /// <summary>So many cubes may fly of each body that a blast or a fire breaks.</summary>
+    private const uint FewestCubes = 12;
 
     /// <summary>Joules of flames for a kilogram of TNT: about half of what its gas gives as it burns in the air.</summary>
     public const float TntFlame = 5_000_000;
@@ -92,11 +96,15 @@ public static class BlastConvenience
     /// lose what the second did to a piece that the first broke off, which is another body then. What is in
     /// <paramref name="shatters"/> comes apart about what the blasts broke.
     /// </summary>
+    /// <remarks>With <paramref name="debris"/> what goes of them flies off: that many cubes of all the bodies together.</remarks>
     public static void BreakBodies(this ReadOnlyMemory<BlastBreak> breaks, IVoxelBodiesService bodies, ReadOnlyMemory<FireChange> burnt,
-        Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0, ReadOnlyMemory<VoxelBodyShatter> shatters = default)
+        Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0, ReadOnlyMemory<VoxelBodyShatter> shatters = default,
+        VoxelDebris debris = default, ReadOnlyMemory<VoxelDebrisMatter> debrisMatters = default)
     {
         // Plain loops: a query is compiled for the structs it is first used with, in the update in which something breaks.
         Dictionary<VoxelBodyReference, List<VoxelBodyBrush>>? broke = null;
+        Dictionary<VoxelBodyReference, List<VoxelDebrisHit>>? blown = null;
+        int all = 0;
         foreach (BlastBreak broken in breaks.Span)
         {
             if (broken.Kind != BlastBreakKind.Body) continue;
@@ -105,10 +113,17 @@ public static class BlastConvenience
             if (!broke.TryGetValue(body, out List<VoxelBodyBrush>? brushes)) broke[body] = brushes = [];
             // Boxes, because voxels that broke side by side leave nothing between them.
             brushes.Add(VoxelBodyBrush.Box(broken.Position, new Vector3(broken.Size / 2), Quaternion.Identity));
+            if (debris.Most == 0) continue;
+            all++;
+            blown ??= [];
+            if (!blown.TryGetValue(body, out List<VoxelDebrisHit>? hits)) blown[body] = hits = [];
+            hits.Add(new(broken.Velocity));
         }
         if (FireConvenience.CellsOfBodies(burnt) is { } burns)
         {
             List<VoxelBodyCellEdit> goes = [], chars = [];
+            List<VoxelDebrisHit> burning = [];
+            foreach (Dictionary<VoxelBodyCell, uint> cells in burns.Values) all += cells.Count;
             foreach ((VoxelBodyReference body, Dictionary<VoxelBodyCell, uint> cells) in burns)
             {
                 goes.Clear();
@@ -118,15 +133,32 @@ public static class BlastConvenience
                 // An edit's brushes leave the cells it names alone, so what chars where the blast is does so before.
                 foreach ((VoxelBodyCell cell, uint slot) in cells) (brushes is not null && slot != 0 ? chars : goes).Add(new(cell, slot, 0));
                 if (chars.Count > 0) bodies.Edit(new VoxelBodyEditRequest(body, chars.ToArray()) with { Split = false });
-                Edit(new VoxelBodyEditRequest(body, goes.ToArray()) with { Brushes = brushes?.ToArray(), Shatters = brushes is null ? default : shatters });
+                burning.Clear();
+                if (debris.Most > 0)
+                {
+                    burning.AddRange(Enumerable.Repeat(VoxelDebrisHit.Burnt, goes.Count));
+                    if (brushes is not null) burning.AddRange(blown![body]);
+                }
+                Edit(new VoxelBodyEditRequest(body, goes.ToArray()) with
+                {
+                    Brushes = brushes?.ToArray(), Shatters = brushes is null ? default : shatters, DebrisHits = burning.ToArray(),
+                });
             }
         }
         if (broke is null) return;
-        foreach ((VoxelBodyReference body, List<VoxelBodyBrush> brushes) in broke) Edit(new VoxelBodyEditRequest(body, brushes.ToArray()) with { Shatters = shatters });
+        foreach ((VoxelBodyReference body, List<VoxelBodyBrush> brushes) in broke)
+            Edit(new VoxelBodyEditRequest(body, brushes.ToArray()) with { Shatters = shatters, DebrisHits = blown?[body].ToArray() });
 
         void Edit(VoxelBodyEditRequest edit)
         {
-            VoxelBodyEditResult result = bodies.Edit(edit with { RubbleBelow = rubbleBelow });
+            edit = edit with { RubbleBelow = rubbleBelow };
+            if (debris.Most > 0)
+            {
+                // Each has its share of what is to fly, and one that is hardly hit still some.
+                float share = (edit.Brushes.Length + edit.Cells.Length) / (float)Math.Max(all, 1);
+                edit = edit with { Debris = debris with { Most = Math.Max((uint)(debris.Most * share), Math.Min(debris.Most, FewestCubes)) }, DebrisMatters = debrisMatters };
+            }
+            VoxelBodyEditResult result = bodies.Edit(edit);
             if (result.Before.Present) then?.Invoke(result);
         }
     }

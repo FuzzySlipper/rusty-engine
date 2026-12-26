@@ -126,19 +126,26 @@ public static class FireConvenience
     {
         foreach (FireChange change in changes.Span)
         {
-            if (change.Ground || change.Body.Value != 0 || change.Panel.Place != 0 || !Turns(change)) continue;
+            if (!IsOfSession(change)) continue;
             edits.Add(change.Solid
                 ? new VoxelEdit(0, VoxelEditKind.Set, change.Address, change.MaterialSlot)
                 : new VoxelEdit(0, VoxelEditKind.Clear, change.Address, 0));
         }
     }
 
+    /// <summary>Whether a voxel of the session is another now.</summary>
+    internal static bool IsOfSession(FireChange change) =>
+        !change.Ground && change.Body.Value == 0 && change.Panel.Place == 0 && Turns(change);
+
+    /// <summary>What flies of a voxel that the fire took.</summary>
+    internal static VoxelDebrisHit Debris(FireEvent took) => took == FireEvent.Broke ? VoxelDebrisHit.Drops : VoxelDebrisHit.Burnt;
+
     /// <summary>
     /// Makes voxel bodies what the fire says they are, as <see cref="AddEdits"/> does the session's voxels: one edit for
     /// each that changed, which breaks it where it burnt through. <paramref name="then"/> is shown what each edit did, to
     /// take and draw the pieces, which burn on by themselves; pieces of fewer than <paramref name="rubbleBelow"/> cells
     /// are gone. Bodies that went before are passed over. Where a blast breaks bodies too, make both so in one with
-    /// <see cref="BlastConvenience.BreakBodies(ReadOnlyMemory{BlastBreak}, IVoxelBodiesService, ReadOnlyMemory{FireChange}, Action{VoxelBodyEditResult}, uint, ReadOnlyMemory{VoxelBodyShatter})"/>.
+    /// <see cref="BlastConvenience.BreakBodies(ReadOnlyMemory{BlastBreak}, IVoxelBodiesService, ReadOnlyMemory{FireChange}, Action{VoxelBodyEditResult}, uint, ReadOnlyMemory{VoxelBodyShatter}, VoxelDebris, ReadOnlyMemory{VoxelDebrisMatter})"/>.
     /// </summary>
     public static void BurnBodies(this ReadOnlyMemory<FireChange> changes, IVoxelBodiesService bodies, Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0) =>
         default(ReadOnlyMemory<BlastBreak>).BreakBodies(bodies, changes, then, rubbleBelow);

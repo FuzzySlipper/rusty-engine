@@ -23,6 +23,7 @@ host.Call(Keeping.ByHand);
 host.Call(Keeping.ByItsOwnRule);
 host.Call(Keeping.ByWeight);
 host.Call(Knocking.Run);
+host.Call(Keeping.FliesOff);
 host.Call(Saving.Run);
 host.Call(Splintering.Run);
 host.Call(Firelight.Run);

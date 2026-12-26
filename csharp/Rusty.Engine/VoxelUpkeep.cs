@@ -28,6 +28,15 @@ public sealed record VoxelUpkeepRules
     /// <summary>What comes loose in pieces of fewer voxels than this is gone, from the session and from bodies alike.</summary>
     public uint SmallestBody { get; init; } = 10;
 
+    /// <summary>
+    /// Has what goes fly off as the cubes it was, up to so many in a change: what a shot or a dig took, what a blast or the
+    /// water broke, what a knock bit off, what cracked or burnt, and crumbs. <c>new(400)</c> is a good deal of it. As it is by default, it is gone.
+    /// </summary>
+    public VoxelDebris Debris { get; init; }
+
+    /// <summary>How each material flies, bounces and breaks further. <see cref="MatterTable.Debris"/> has them.</summary>
+    public ReadOnlyMemory<VoxelDebrisMatter> DebrisMatters { get; init; }
+
     /// <summary>How what falls slides and bounces, and what it weighs where its material has none of <see cref="Weights"/>.</summary>
     public VoxelBodyProperties Body { get; init; } = new(Density: 500);
 
@@ -153,6 +162,8 @@ public sealed class VoxelUpkeep : IDisposable
     private readonly List<VoxelBodyReference> _went = [];
     private readonly List<ReadOnlyMemory<VoxelAddress>> _falls = [], _crumbs = [];
     private readonly HashSet<VoxelAddress> _cut = [];
+    /// <summary>How the voxels that go fly off, where that is not as the rest: until their edits are made.</summary>
+    private readonly Dictionary<VoxelAddress, VoxelDebrisHit> _hits = [];
     private readonly HashSet<VoxelBodyReference> _spared = [];
     private readonly VoxelObstacles _obstacles;
     private VoxelUpkeepRules _rules = new();
@@ -239,7 +250,7 @@ public sealed class VoxelUpkeep : IDisposable
         Begin();
         VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken, Pressed = pressed, Knocked = dealt };
         long began = Stopwatch.GetTimestamp();
-        broken.BreakBodies(_engine.VoxelBodies, burnt, Break, Rules.SmallestBody, _shatters);
+        broken.BreakBodies(_engine.VoxelBodies, burnt, Break, Rules.SmallestBody, _shatters, Rules.Debris, Rules.DebrisMatters);
         if (!knocked.IsEmpty) Knock(knocked);
         TimeSpan bodies = Lap(ref began);
         if (Place is not null)
@@ -255,6 +266,7 @@ public sealed class VoxelUpkeep : IDisposable
         List<VoxelEdit> told = [];
         burnt.AddEdits(told);
         broken.AddEdits(told);
+        if (Rules.Debris.Most > 0) Fly(burnt.Span, broken.Span);
         _late.AddRange(told);
         bool falls = _made.Count > 0;
         if (falls || Rules.Loosens is not null || (Rules.HasGround && told.Exists(edit => edit.Kind == VoxelEditKind.Clear))) _made.AddRange(told);
@@ -276,13 +288,18 @@ public sealed class VoxelUpkeep : IDisposable
     /// <summary>
     /// Makes the product's own edits: a hole that is shot or dug, or a wall that is built. What they leave loose falls at once,
     /// so that it can be pushed; what hangs on something that they set stays. Only a voxel that is cleared lets go of what hung
-    /// on it: where one is set to what holds nothing, such as water, say so with <see cref="Changed"/>.
+    /// on it: where one is set to what holds nothing, such as water, say so with <see cref="Changed"/>. What is cleared flies
+    /// off where the rules have <see cref="VoxelUpkeepRules.Debris"/>, as <paramref name="hit"/> says: with the push of a shot,
+    /// or not at all.
     /// </summary>
-    public VoxelUpkeepResult Edit(IEnumerable<VoxelEdit> edits)
+    public VoxelUpkeepResult Edit(IEnumerable<VoxelEdit> edits, VoxelDebrisHit? hit = null)
     {
         Begin();
         MakeLate();
         VoxelEdit[] own = [.. edits];
+        if (hit is { } flies && Rules.Debris.Most > 0)
+            foreach (VoxelEdit edit in own)
+                if (edit.Kind == VoxelEditKind.Clear) _hits[edit.Address] = flies;
         _edits.AddRange(own);
         _made.AddRange(own);
         VoxelUpkeepResult done = new();
@@ -453,6 +470,7 @@ public sealed class VoxelUpkeep : IDisposable
     {
         VoxelBodyBrush[] brushes = new VoxelBodyBrush[blows.Count];
         VoxelBodyJolt[] jolts = new VoxelBodyJolt[blows.Count];
+        VoxelDebrisHit[] flies = new VoxelDebrisHit[blows.Count];
         VoxelBodyShatter[] shatters = _shatters.ToArray();
         for (int each = 0; each < shatters.Length; each++) shatters[each] = shatters[each] with { Reach = 0 };
         float fastest = 0;
@@ -465,6 +483,7 @@ public sealed class VoxelUpkeep : IDisposable
             if (!breaks) struck = KnockMatters.Timber(blow.MaterialSlot);
             float reach = struck.Reach(blow.Energy), bite = breaks && struck.Shard <= 0 && blow.Speed > struck.Stands ? reach : 0;
             brushes[at] = VoxelBodyBrush.Sphere(blow.Point + blow.Direction * (bite * BiteDepth), bite, bite > 0 ? blow.Speed : -1);
+            flies[at] = new(blow.Direction * (blow.Speed * Rebound), 1, blow.Speed / MostSpeed);
             jolts[at] = new(blow.Point, (moves ?? blow.Speed) / struck.Stands, reach * JoltReach);
             for (int each = 0; each < shatters.Length; each++)
             {
@@ -479,6 +498,7 @@ public sealed class VoxelUpkeep : IDisposable
         {
             Resistances = _resists, Shatters = Array.FindAll(shatters, static shatter => shatter.Reach > 0), Jolts = jolts,
             Burst = fastest * Rebound, Impulses = push, RubbleBelow = Rules.SmallestBody,
+            Debris = Rules.Debris, DebrisMatters = Rules.DebrisMatters, DebrisHits = flies,
         });
         if (edited.Before.Present) Break(edited);
     }
@@ -530,6 +550,8 @@ public sealed class VoxelUpkeep : IDisposable
         foreach (ReadOnlyMemory<VoxelAddress> piece in _crumbs)
         {
             done.Crumbs += piece.Length;
+            if (Rules.Debris.Most > 0)
+                foreach (VoxelAddress at in piece.Span) _hits.TryAdd(at, VoxelDebrisHit.Drops);
             Clear(piece);
         }
         TimeSpan loosen = Lap(ref began);
@@ -564,6 +586,9 @@ public sealed class VoxelUpkeep : IDisposable
         Sort(none);
         TakeAlong();
         Clear(none);
+        Fly(default, default);
+        _hits.TryAdd(default, VoxelDebrisHit.Drops);
+        Hits(new VoxelEdit[1]);
         _engine.Voxel.FindLoose(new(_session, default, default, default, default, default, default, 0));
         _cut.Clear();
         _falls.Clear();
@@ -620,9 +645,34 @@ public sealed class VoxelUpkeep : IDisposable
     {
         if (_applied == _edits.Count) return;
         done.Edits = _edits.ToArray();
-        VoxelEditReceipt receipt = _engine.Voxel.ApplyEdits(new(_session, done.Edits[_applied..]));
+        ReadOnlyMemory<VoxelEdit> edits = done.Edits[_applied..];
+        VoxelEditReceipt receipt = _engine.Voxel.ApplyEdits(new VoxelEditTransaction(_session, edits) with
+        {
+            Debris = Rules.Debris, DebrisMatters = Rules.DebrisMatters, DebrisHits = Hits(edits.Span),
+        });
         _applied = _edits.Count;
         if (receipt.Status == VoxelEditStatus.Accepted) Widen(done, receipt);
+    }
+
+    /// <summary>What a blast or water broke flies as it was pushed, what cracked drops, and little is left of what burnt.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private void Fly(ReadOnlySpan<FireChange> burnt, ReadOnlySpan<BlastBreak> broken)
+    {
+        foreach (FireChange change in burnt)
+            if (!change.Solid && FireConvenience.IsOfSession(change)) _hits[change.Address] = FireConvenience.Debris(change.Event);
+        foreach (BlastBreak voxel in broken)
+            if (voxel.Kind == BlastBreakKind.Voxel) _hits[voxel.Address] = new(voxel.Velocity);
+    }
+
+    /// <summary>How each of the edits' voxels flies, and nothing where all do alike.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+    private ReadOnlyMemory<VoxelDebrisHit> Hits(ReadOnlySpan<VoxelEdit> edits)
+    {
+        if (_hits.Count == 0) return default;
+        VoxelDebrisHit[] hits = new VoxelDebrisHit[edits.Length];
+        VoxelDebrisHit rest = new(default(Vector3));
+        for (int at = 0; at < hits.Length; at++) hits[at] = _hits.Remove(edits[at].Address, out VoxelDebrisHit hit) ? hit : rest;
+        return hits;
     }
 
     private void End(VoxelUpkeepResult done)

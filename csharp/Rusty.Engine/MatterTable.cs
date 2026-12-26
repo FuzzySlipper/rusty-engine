@@ -23,7 +23,13 @@ public sealed record Matter
     /// <summary>Kilograms a cubic metre of what falls of it, where that is not the density of <see cref="Breaks"/>.</summary>
     public float? Weighs { get; init; }
 
-    /// <summary>What flies of it when it breaks.</summary>
+    /// <summary>
+    /// How its voxels fly off as cubes, where an edit has <see cref="VoxelUpkeepRules.Debris"/>. As it is by default, as those
+    /// of a material that nothing is said about.
+    /// </summary>
+    public VoxelDebrisMatter Debris { get; init; } = new(0);
+
+    /// <summary>The bits and dust that <see cref="BlastPresentation"/> has fly of it when it breaks.</summary>
     public BlastSplinters Splinters { get; init; } = BlastSplinters.Masonry;
 
     /// <summary>How it takes up warmth and passes it on. As it is by default, as stone does.</summary>
@@ -77,6 +83,16 @@ public static class Matters
 {
     private static readonly SmokeMaterial Wooden = new(0, Conductivity: 0.15f, HeatCapacity: 800_000);
 
+    // Slots are the table's to fill in. Wood is light and clatters, glass sprays in small bits that slide, stone drops and lies,
+    // iron rings and rolls on, and what is soft falls where it was.
+    private static readonly VoxelDebrisMatter Planks = new(0) { Bounce = 0.32f, Friction = 0.45f, Halves = 0.25f };
+    private static readonly VoxelDebrisMatter Panes = new(0) { Speed = 1.3f, Bounce = 0.3f, Friction = 0.3f, Halves = 0.85f };
+    private static readonly VoxelDebrisMatter Rock = new(0) { Speed = 0.85f, Bounce = 0.2f, Friction = 0.7f, Halves = 0.3f };
+    private static readonly VoxelDebrisMatter Metal = new(0) { Bounce = 0.45f, Friction = 0.35f, Halves = 0.15f };
+    private static readonly VoxelDebrisMatter Soil = new(0) { Speed = 0.6f, Bounce = 0.05f, Friction = 1, Halves = 0.5f };
+    private static readonly VoxelDebrisMatter Fluff = new(0) { Speed = 0.5f, Seconds = 0.75f, Bounce = 0.02f, Friction = 1, Halves = 0.3f };
+    private static readonly VoxelDebrisMatter Cinder = new(0) { Speed = 0.7f, Seconds = 0.75f, Bounce = 0.12f, Friction = 0.8f, Halves = 0.6f };
+
     /// <summary>Beams and posts, which stand what a wall of bricks does. They char to voxels of <paramref name="charSlot"/>.</summary>
     public static Matter Timber(uint charSlot) => Boards(charSlot) with { Breaks = BlastMatters.Brick(0) with { Density = 600, Dust = 2 }, Knocks = KnockMatters.Timber(0) };
 
@@ -84,7 +100,7 @@ public static class Matters
     public static Matter Boards(uint charSlot) => new()
     {
         Burns = FireMatters.Timber(0, charSlot), Breaks = BlastMatters.Boards(0), Splinters = BlastSplinters.Timber, Warms = Wooden, Sounds = new(0, ImpactSound.Wood),
-        Knocks = KnockMatters.Boards(0),
+        Knocks = KnockMatters.Boards(0), Debris = Planks,
     };
 
     /// <summary>What timber and boards char to: weak, and it burns on until nothing is left.</summary>
@@ -92,54 +108,54 @@ public static class Matters
     {
         Burns = FireMatters.Char(0), Breaks = BlastMatters.Boards(0) with { Pressure = 3_000, Density = 200 },
         Splinters = BlastSplinters.Timber with { Colour = new(0.03f, 0.027f, 0.025f, 1) }, Warms = new(0, 0.1f, 300_000), Sounds = new(0, ImpactSound.Wood),
-        Knocks = KnockMatters.Boards(0) with { Stands = 3, Toughness = 30 },
+        Knocks = KnockMatters.Boards(0) with { Stands = 3, Toughness = 30 }, Debris = Cinder,
     };
 
     /// <summary>Thatch, straw and hay.</summary>
     public static Matter Thatch { get; } = new()
     {
         Burns = FireMatters.Thatch(0), Breaks = new(0, 4_000, 100, 4), Splinters = BlastSplinters.Timber with { Colour = new(0.5f, 0.36f, 0.12f, 1) },
-        Warms = new(0, 0.07f, 200_000), Sounds = new(0, ImpactSound.Earth),
+        Warms = new(0, 0.07f, 200_000), Sounds = new(0, ImpactSound.Earth), Debris = Fluff,
     };
 
     /// <summary>Curtains, carpets and bedding.</summary>
     public static Matter Cloth { get; } = new()
     {
         Burns = FireMatters.Cloth(0), Breaks = new(0, 4_000, 150, 1), Splinters = BlastSplinters.Timber with { Colour = new(0.4f, 0.36f, 0.3f, 1) },
-        Warms = new(0, 0.06f, 300_000), Sounds = new(0, ImpactSound.Earth),
+        Warms = new(0, 0.06f, 300_000), Sounds = new(0, ImpactSound.Earth), Debris = Fluff,
     };
 
     /// <summary>Spilt oil, a cover that is no voxel.</summary>
     public static Matter Oil { get; } = new() { Burns = FireMatters.Oil(0) };
 
     /// <summary>Walls of loose bricks or of plaster on laths.</summary>
-    public static Matter Brick { get; } = new() { Breaks = BlastMatters.Brick(0), Warms = new(0, 0.7f, 1_400_000), Sounds = new(0, ImpactSound.Brick), Knocks = KnockMatters.Brick(0) };
+    public static Matter Brick { get; } = new() { Breaks = BlastMatters.Brick(0), Warms = new(0, 0.7f, 1_400_000), Sounds = new(0, ImpactSound.Brick), Knocks = KnockMatters.Brick(0), Debris = Rock };
 
     /// <summary>Walls of stone in mortar.</summary>
     public static Matter Stone { get; } = new()
     {
         Breaks = BlastMatters.Stone(0), Splinters = BlastSplinters.Masonry with { Colour = new(0.4f, 0.39f, 0.37f, 1) }, Sounds = new(0, ImpactSound.Stone),
-        Knocks = KnockMatters.Stone(0),
+        Knocks = KnockMatters.Stone(0), Debris = Rock,
     };
 
     /// <summary>Vases, jugs and plates, which fall to shards.</summary>
     public static Matter Pottery { get; } = new()
     {
         Breaks = new(0, 5_000, 1_900, 2), Splinters = BlastSplinters.Masonry with { Colour = new(0.5f, 0.27f, 0.16f, 1) }, Warms = new(0, 1, 1_800_000), Sounds = new(0, ImpactSound.Glass),
-        Knocks = KnockMatters.Pottery(0),
+        Knocks = KnockMatters.Pottery(0), Debris = Panes with { Speed = 1, Halves = 0.5f },
     };
 
     /// <summary>Ground, which stands any blast.</summary>
-    public static Matter Earth { get; } = new() { Weighs = 1_600, Splinters = BlastSplinters.Masonry with { Colour = new(0.18f, 0.12f, 0.07f, 1) }, Sounds = new(0, ImpactSound.Earth) };
+    public static Matter Earth { get; } = new() { Weighs = 1_600, Splinters = BlastSplinters.Masonry with { Colour = new(0.18f, 0.12f, 0.07f, 1) }, Sounds = new(0, ImpactSound.Earth), Debris = Soil };
 
     public static Matter Glass { get; } = new()
     {
         Burns = FireMatters.Glass(0), Breaks = BlastMatters.Glass(0), Splinters = BlastSplinters.Glass, Warms = new(0, 1, 2_000_000), Sounds = new(0, ImpactSound.Glass),
-        Knocks = KnockMatters.Glass(0),
+        Knocks = KnockMatters.Glass(0), Debris = Panes,
     };
 
     /// <summary>Posts, girders and gratings, which stand any blast and lead heat and shocks.</summary>
-    public static Matter Iron { get; } = new() { Weighs = 7_800, Warms = new(0, 45, 3_500_000), Sounds = new(0, ImpactSound.Metal), Conducts = true };
+    public static Matter Iron { get; } = new() { Weighs = 7_800, Warms = new(0, 45, 3_500_000), Sounds = new(0, ImpactSound.Metal), Conducts = true, Debris = Metal };
 }
 
 /// <summary>
@@ -148,7 +164,7 @@ public static class Matters
 /// var matters = new MatterTable { [Wood] = Matters.Boards(Char), [Char] = Matters.Char, [Pane] = Matters.Glass };
 /// matters.Tell(engine, place, fire, blast);
 /// engine.Impacts.SetSounds(matters.Sounds());
-/// kept.Rules = kept.Rules with { Weights = matters.Weights, Knocks = matters.Knocks };
+/// kept.Rules = kept.Rules with { Weights = matters.Weights, Knocks = matters.Knocks, Debris = new(400), DebrisMatters = matters.Debris };
 /// </code>
 /// The services' own tables stay for a product that uses one of them, or wants something else of one.
 /// </summary>
@@ -176,6 +192,9 @@ public sealed class MatterTable
 
     /// <summary>What knocks do to voxel bodies of them, for <see cref="VoxelUpkeepRules.Knocks"/>.</summary>
     public KnockMatter[] Knocks => [.. _matters.Select(matter => matter.Value.Knocks with { MaterialSlot = matter.Key })];
+
+    /// <summary>How their voxels fly off as cubes, for <see cref="VoxelUpkeepRules.DebrisMatters"/> and the requests of edits.</summary>
+    public VoxelDebrisMatter[] Debris => [.. _matters.Select(matter => matter.Value.Debris with { MaterialSlot = matter.Key })];
 
     /// <summary>What flies of a slot, for <see cref="BlastLook.Splinters"/>.</summary>
     public BlastSplinters Splinters(uint slot) => _matters.TryGetValue(slot, out Matter? matter) ? matter.Splinters : BlastSplinters.Masonry;
