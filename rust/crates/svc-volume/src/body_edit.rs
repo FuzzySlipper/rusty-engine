@@ -193,9 +193,12 @@ pub struct VoxelBodies {
 impl VoxelBodies {
     /// Hold `body` under a new identity. Identities count up and are never
     /// used again, so the same edits in the same order name the same pieces.
-    pub fn insert(&mut self, body: VoxelBody) -> VoxelBodyId {
+    pub fn insert(&mut self, mut body: VoxelBody) -> VoxelBodyId {
         self.last_id += 1;
         let id = VoxelBodyId(self.last_id);
+        if body.grain == 0 {
+            body.grain = id.0;
+        }
         self.bodies.insert(id, body);
         id
     }
@@ -477,6 +480,10 @@ fn piece(
             origin.z + i64::from(offset.z),
         ));
     Arc::make_mut(&mut child.known).palette = parent.palette().clone();
+    child.grain = parent.grain;
+    if let Some(parts) = parent.parts() {
+        child = child.with_parts(Arc::clone(parts));
+    }
     if let Some(broken) = broken {
         let from = offset.to_array();
         let to = [from[0] + x, from[1] + y, from[2] + z];

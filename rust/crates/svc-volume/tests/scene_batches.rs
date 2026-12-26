@@ -57,6 +57,8 @@ fn agree(mut grid: Grid, batches: &[Vec<Impact>]) {
                 brushes: &brushes,
                 resistances: &resistances,
                 scorches: &scorches,
+                shatters: &[],
+                jolts: &[],
                 pieces: VoxelPieces::Keep,
                 cells: &[],
             },

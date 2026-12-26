@@ -314,6 +314,8 @@ impl Run {
             brushes,
             resistances: &self.resistances,
             scorches: &self.scorches,
+            shatters: &[],
+            jolts: &[],
             pieces: VoxelPieces::Split {
                 rubble_below: RUBBLE as u32,
             },
