@@ -2,8 +2,11 @@ using System.Numerics;
 
 namespace CsharpCubeObjects;
 
-/// <summary>What stands, lies and hangs where in the house: a model's name, where its foot goes in metres, and its turn in degrees.</summary>
-internal readonly record struct Put(string Model, Vector3 At, float Turn = 0)
+/// <summary>
+/// What stands, lies and hangs where in the house: a model's name, where its foot goes in metres, its turn in degrees, and what it
+/// shows if not the picture that its model came with.
+/// </summary>
+internal readonly record struct Put(string Model, Vector3 At, float Turn = 0, string? Shows = null)
 {
     public Quaternion Facing => Quaternion.CreateFromAxisAngle(Vector3.UnitY, float.DegreesToRadians(Turn));
 }
@@ -18,7 +21,7 @@ internal static class Furniture
     private const float North = 0.25f, NorthPost = 0.3125f, West = 0.25f, WestPost = 0.3125f, East = 8.75f, EastPost = 8.6875f, SouthPost = 6.6875f;
 
     public static readonly IReadOnlyList<string> Models =
-        ["table", "chair", "stool", "vase", "bowl", "bottle", "lamp", "sconce", "lantern", "barrel", "crate", "bookcase", "chest", "cupboard", "clock", "picture", "plant"];
+        ["table", "chair", "stool", "vase", "bowl", "bottle", "lamp", "sconce", "lantern", "barrel", "crate", "bookcase", "chest", "cupboard", "clock", "picture", "poster", "plant"];
 
     /// <summary>Some are looked for by their number: see <see cref="Marked"/>.</summary>
     public static IReadOnlyList<Put> All { get; } =
@@ -28,7 +31,7 @@ internal static class Furniture
         new("vase", new(5.5f, Floor + Table, 3.5f)),
         new("bowl", new(5.98f, Floor + Table, 3.36f)),
         new("bottle", new(5.02f, Floor + Table, 3.7f), 20),
-        new("bottle", new(5.12f, Floor + Table, 3.26f), 70),
+        new("bottle", new(5.12f, Floor + Table, 3.26f), 70, "cider"),
         new("chair", new(5.2f, Floor, 2.86f)), new("chair", new(5.85f, Floor, 2.82f), -8),
         new("chair", new(5.16f, Floor, 4.16f), 180), new("chair", new(5.82f, Floor, 4.24f), 168),
         new("chair", new(6.62f, Floor, 3.5f), -90),
@@ -39,9 +42,9 @@ internal static class Furniture
         new("bookcase", new(5.54f, Floor, 0.52f)),
         new("chest", new(7.1f, Floor, 0.66f)),
         new("crate", new(8.2f, Floor, 0.74f), 6),
-        new("vase", new(6.48f, Shelf, 0.45f)), new("bottle", new(6.8f, Shelf, 0.43f), 10), new("bottle", new(7.02f, Shelf, 0.46f), 50),
+        new("vase", new(6.48f, Shelf, 0.45f)), new("bottle", new(6.8f, Shelf, 0.43f), 10), new("bottle", new(7.02f, Shelf, 0.46f), -14, "cider"),
         new("vase", new(7.32f, Shelf, 0.45f), 90), new("bottle", new(7.62f, Shelf, 0.44f)), new("bowl", new(7.92f, Shelf, 0.46f)), new("vase", new(8.28f, Shelf, 0.45f), 45),
-        new("picture", new(5.1f, 3.05f, North)),
+        new("picture", new(5.1f, 3.05f, North)), new("poster", new(7.35f, 2.75f, North)),
         new("sconce", new(4.125f, 2.55f, NorthPost)), new("sconce", new(6.125f, 2.4f, NorthPost)),
 
         // The east wall and its window.
@@ -49,8 +52,8 @@ internal static class Furniture
         new("stool", new(8.3f, Floor, 2.6f), 12), new("vase", new(8.3f, Floor + Stool, 2.6f)),
         new("stool", new(7.7f, Floor, 3.7f), 30),
         new("cupboard", new(8.41f, Floor, 5.62f), -90),
-        new("lamp", new(8.41f, Floor + Cupboard, 5.36f), -90), new("bottle", new(8.45f, Floor + Cupboard, 5.92f), 33), new("bottle", new(8.3f, Floor + Cupboard, 6.05f), 80),
-        new("picture", new(East, 2.35f, 1.0f), -90),
+        new("lamp", new(8.41f, Floor + Cupboard, 5.36f), -90), new("bottle", new(8.45f, Floor + Cupboard, 5.92f), 33), new("bottle", new(8.3f, Floor + Cupboard, 6.05f), -80, "cider"),
+        new("picture", new(East, 2.35f, 1.0f), -90, "sea"),
         new("sconce", new(EastPost, 2.5f, 1.625f), -90), new("sconce", new(EastPost, 2.5f, 5.375f), -90),
 
         // Under the window to the south.
@@ -63,7 +66,7 @@ internal static class Furniture
         // Beside the door.
         new("barrel", new(2.72f, Floor, 6.28f)), new("barrel", new(1.96f, Floor, 6.3f), 25), new("barrel", new(2.3f, Floor, 5.58f), 50),
         new("crate", new(0.74f, Floor, 6.28f)), new("crate", new(0.76f, Floor, 5.46f), 4), new("crate", new(0.78f, Floor + Crate, 5.92f), -9),
-        new("picture", new(West, 2.4f, 5.3f), 90),
+        new("picture", new(West, 2.4f, 5.3f), 90, "sea"),
         new("sconce", new(WestPost, 2.3f, 4.5f), 90),
 
         // Under the loft: nothing high, for it to come down on.

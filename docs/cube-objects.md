@@ -116,15 +116,16 @@ Open the textures with `TextureWrap.Clamp` and `TextureFilter.Linear`. The Engin
 material's `TextureScale` and `TextureOffset`; the rest of it is the game's, such as
 an emission texture for a screen that glows.
 
-- **Each cube keeps its part of the picture.** A shot leaves a hole in it, a corner that
-  breaks off takes its corner along, and a picture over two doors parts as they open. The
-  other sides of those cubes, and what is behind, look as their material does.
+- **Each cube keeps its part of the picture.** A shot leaves a hole in it, and the cubes
+  that fly off have their bits of it. A corner that breaks off takes its corner along, and
+  a picture over two doors parts as they open. The other sides of those cubes, and what is
+  behind, look as their material does.
 - **It burns and goes dark with its cubes**, as it is bound to their material: char and
   the `spent` of a lamp show none.
 - **Relief** is that of the cubes' own material. The picture lies over it.
 - **A save** has the names that were chosen in place of the model's.
 
-The same works on a wall of a [voxel scene](voxel-bodies.md#drawn) and on any voxel body,
+The same works on a wall of a [voxel scene](voxel-bodies.md#on-the-screen) and on any voxel body,
 by hand. Give the cells a variant of their own and bind a material to one side of it:
 
 ```csharp
