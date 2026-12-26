@@ -66,7 +66,7 @@ internal sealed class Room : IDisposable
     private int costAt;
     private readonly HashSet<uint> hard = [Palette.Slot("stone"), Palette.Slot("timber")];
 
-    public Room(IEngineContext engine, VoxelSceneMaterialBinding[] looks, Saved? saved = null)
+    public Room(IEngineContext engine, Paints paints, Saved? saved = null)
     {
         this.engine = engine;
         if (saved is not null) house.Load(saved.House);
@@ -81,8 +81,9 @@ internal sealed class Room : IDisposable
         Triangle[] faces = [new(0, 1, 2), new(0, 2, 3)];
         engine.Spatial.ApplyCollisionResidency(new(session, new[] { new StaticMeshAsset(1, 0, (uint)corners.Length, 0, (uint)faces.Length) }, corners, faces,
             new[] { new StaticMeshInstance(1, 1, new(Vector3.Zero, Quaternion.Identity, Vector3.One)) }, default, default));
-        scene = engine.VoxelScenePresentation.ProjectScene(new(session, looks));
-        drawn = engine.VoxelBodies.CreatePresentation(new VoxelBodyPresentationCreateRequest(looks) with { Drawing = VoxelBodyDrawing.Automatic, CornerOcclusion = CornerShade });
+        scene = engine.VoxelScenePresentation.ProjectScene(new(session, paints.Bindings));
+        VoxelBodyPresentationCreateRequest look = new VoxelBodyPresentationCreateRequest(paints.Bindings) with { Drawing = VoxelBodyDrawing.Automatic, CornerOcclusion = CornerShade };
+        drawn = engine.VoxelBodies.CreatePresentation(look);
         world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(new Vector3(0, -9.81f, 0)));
         engine.Dynamics.BindWorldCollision(new(world, session));
 
@@ -112,10 +113,15 @@ internal sealed class Room : IDisposable
             },
         };
         things = new CubeObjects(engine, session, world, kept);
+        things.SetPictures(look, paints.Picture);
         Dictionary<string, CubeObjectKind> kinds = Furniture.Models.ToDictionary(name => name, name => things.Open($"objects/{name}.cubeobject", Palette.Slot));
         if (saved is null)
         {
-            foreach (Put put in Furniture.All) things.Place(kinds[put.Model], put.At, put.Facing);
+            foreach (Put put in Furniture.All)
+            {
+                CubeObjectKind kind = kinds[put.Model];
+                things.Place(kind, put.At, put.Facing, pictures: put.Shows is null ? null : new Dictionary<string, string> { [kind.Pictures[0].Name] = put.Shows });
+            }
         }
         else
         {
