@@ -91,7 +91,8 @@ pub struct DynamicsBodyInput {
 pub struct DynamicsSleep {
     /// Speed, in metres per second, below which the body may sleep.
     pub linear_speed: f64,
-    /// Seconds the body must stay below `linear_speed` before it sleeps.
+    /// Seconds the body must stay below `linear_speed` before it sleeps. One
+    /// smaller than a metre takes less, by the root of its size.
     pub seconds: f64,
 }
 
@@ -3504,13 +3505,9 @@ mod tests {
         id
     }
 
-    fn low_and_carried(solver: &DynamicsSolver) -> (f64, f64) {
-        let carried = solver.contacts().iter().map(|c| c.impulse_magnitude);
-        (output(solver, 1).translation[1], carried.sum())
-    }
-
     /// It was woken by its own contacts, and carried nothing for six steps: it
-    /// fell 5 cm into the floor and was thrown out of it (#12442).
+    /// fell 5 cm into the floor and was thrown out of it (#12442). What does
+    /// not rest on what is touched sleeps on (#12818).
     #[test]
     fn a_wall_created_asleep_stands_until_it_is_touched_and_then_carries_itself() {
         let mut awake = DynamicsSolver::new(GRAVITY);
@@ -3523,20 +3520,33 @@ mod tests {
         }
         assert_eq!(output(&solver, 1).translation[1], 0.1);
 
-        let nudge = DynamicsAction::impulse(DynamicsBodyId(bricks / 2), [0.0, 0.0, 1.0]);
-        for step in 0..30 {
-            let nudge = if step == 0 { &[nudge][..] } else { &[] };
-            solver.step(TICK, 1, nudge).unwrap();
-            awake.step(TICK, 1, &[]).unwrap();
-            let ((low, carried), (its_low, its)) =
-                (low_and_carried(&solver), low_and_carried(&awake));
-            assert!((low - its_low).abs() < 1e-4, "step {step}: {low} {its_low}");
-            assert!(
-                (carried / its - 1.0).abs() < 0.1,
-                "step {step}: {carried} of {its} N s"
-            );
+        // 4 cm/s for one brick in the middle, and then 9 m/s.
+        let nudge = |speed| {
+            let impulse = [0.0, 0.0, 23.0 * speed];
+            DynamicsAction::impulse(DynamicsBodyId(bricks / 2), impulse)
+        };
+        solver.step(TICK, 1, &[nudge(0.04)]).unwrap();
+        settle(&mut solver, 10);
+        let woken = |solver: &DynamicsSolver| {
+            (1..=bricks)
+                .filter(|id| !output(solver, *id).sleeping)
+                .count()
+        };
+        // What rests on it woke with it, and nothing below.
+        for id in 1..bricks / 2 - 6 {
+            assert!(output(&solver, id).sleeping, "brick {id} woke");
         }
-        assert!((1..=bricks).all(|id| !output(&solver, id).sleeping));
+        assert!(woken(&solver) > 20, "{} woke", woken(&solver));
+
+        solver.step(TICK, 1, &[nudge(9.0)]).unwrap();
+        for step in 0..30 {
+            settle(&mut solver, 1);
+            awake.step(TICK, 1, &[]).unwrap();
+            let low = output(&solver, 1).translation[1];
+            let its_low = output(&awake, 1).translation[1];
+            assert!((low - its_low).abs() < 2e-3, "step {step}: {low} {its_low}");
+        }
+        assert!(woken(&solver) > 20, "{} woke", woken(&solver));
     }
 
     /// A touch wakes bodies when the step has found its contacts: for that step
@@ -3545,26 +3555,219 @@ mod tests {
     fn a_wall_carries_itself_in_the_step_a_touch_wakes_it() {
         for settled in [true, false] {
             let mut solver = DynamicsSolver::new(GRAVITY);
-            build_wall(&mut solver, !settled);
+            let bricks = build_wall(&mut solver, !settled);
             settle(&mut solver, if settled { 400 } else { 1 });
             let mut ball = body();
             ball.id = DynamicsBodyId(1000);
             ball.shape = DynamicsShape::Sphere { radius: 0.1 };
+            ball.mass = 10.0;
             ball.translation = [2.75, 2.0, 4.6];
             ball.linear_velocity = [0.0, 0.0, -6.0];
             solver.insert_body(ball).unwrap();
-            let mut before = low_and_carried(&solver).0;
+            let heights = |solver: &DynamicsSolver| -> Vec<(f64, bool)> {
+                (1..=bricks)
+                    .map(|id| output(solver, id))
+                    .map(|brick| (brick.translation[1], brick.sleeping))
+                    .collect()
+            };
             let mut steps = 0;
-            while output(&solver, 1).sleeping {
-                before = low_and_carried(&solver).0;
+            let before = loop {
+                let before = heights(&solver);
+                assert!(steps < 20, "the ball wakes the wall");
                 settle(&mut solver, 1);
                 steps += 1;
-                assert!(steps < 20, "the ball wakes the wall");
-            }
+                if heights(&solver).iter().any(|brick| !brick.1) {
+                    break before;
+                }
+            };
             assert!(steps > 1, "the wall slept until the ball came");
-            let (low, carried) = low_and_carried(&solver);
-            assert!(before - low < 5e-4, "sank {} m", before - low);
-            assert!(carried > 200.0, "{carried} N s");
+            // A step of falling freely is 2.7 mm. One that never settled gives
+            // by nearly that where its load is new.
+            let most = if settled { 1e-3 } else { 2.5e-3 };
+            let after = heights(&solver);
+            assert!(after.iter().filter(|brick| !brick.1).count() > 3);
+            for (id, (before, after)) in before.iter().zip(&after).enumerate() {
+                let sank = before.0 - after.0;
+                assert!(sank < most, "brick {} sank {sank} m", id + 1);
+            }
+        }
+    }
+
+    /// A pile of crates on the floor, four by four and three high, each course
+    /// half a crate further than the one below it.
+    fn build_pile(solver: &mut DynamicsSolver) -> u64 {
+        solver.bind_environment(&CollisionProjection::build(&floor_world(&[0])));
+        let mut id = 0;
+        for level in 0..3 {
+            for place in 0..16 {
+                id += 1;
+                let mut crate_ = body();
+                crate_.id = DynamicsBodyId(id);
+                crate_.mass = 30.0;
+                crate_.friction = 0.6;
+                crate_.gravity_scale = 1.0;
+                crate_.shape = DynamicsShape::Cuboid {
+                    half_extents: [0.2; 3],
+                };
+                let bond = 0.2 * f64::from(level % 2);
+                crate_.translation = [
+                    2.0 + 0.41 * f64::from(place % 4) + bond,
+                    0.2 + 0.4 * f64::from(level),
+                    2.0 + 0.41 * f64::from(place / 4) + bond,
+                ];
+                solver.insert_body(crate_).unwrap();
+            }
+        }
+        settle(solver, 240);
+        assert!((1..=id).all(|id| output(solver, id).sleeping));
+        id
+    }
+
+    /// One chip that rattles on a heap kept all of it awake (#12818).
+    #[test]
+    fn a_heap_sleeps_under_a_chip_that_rattles_on_it() {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        let crates = build_pile(&mut solver);
+        let mut chip = body();
+        chip.id = DynamicsBodyId(1000);
+        chip.mass = 0.2;
+        chip.gravity_scale = 1.0;
+        chip.shape = DynamicsShape::Cuboid {
+            half_extents: [0.03; 3],
+        };
+        chip.translation = [2.6, 1.3, 2.6];
+        solver.insert_body(chip.clone()).unwrap();
+        for step in 0..300 {
+            let toss = DynamicsAction::impulse(chip.id, [0.0, 0.3, 0.0]);
+            let toss = if step % 20 == 0 { &[toss][..] } else { &[] };
+            solver.step(TICK, 1, toss).unwrap();
+            let awake = (1..=crates)
+                .filter(|id| !output(&solver, *id).sleeping)
+                .count();
+            assert!(awake <= 4, "step {step}: {awake} crates awake");
+        }
+        assert!(!output(&solver, 1000).sleeping);
+    }
+
+    /// A crate under a sleeping one carried less than its load, and got all of
+    /// it at once as that woke: a blow that broke things (#12818).
+    #[test]
+    fn what_lies_on_something_awake_stays_awake_and_what_stands_beside_it_sleeps() {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        solver.bind_environment(&CollisionProjection::build(&floor_world(&[0])));
+        let mut one = body();
+        one.gravity_scale = 1.0;
+        one.shape = DynamicsShape::Cuboid {
+            half_extents: [0.5; 3],
+        };
+        // The first does not sleep. The second lies on it, the third beside it.
+        for (id, translation) in [
+            (1, [3.0, 0.5, 3.0]),
+            (2, [2.8, 1.5, 3.0]),
+            (3, [4.0, 0.5, 3.0]),
+        ] {
+            one.id = DynamicsBodyId(id);
+            one.translation = translation;
+            one.sleep.seconds = if id == 1 { 1000.0 } else { 0.0 };
+            solver.insert_body(one.clone()).unwrap();
+        }
+        settle(&mut solver, 120);
+        assert_eq!(
+            [1, 2, 3].map(|id| output(&solver, id).sleeping),
+            [false, false, true]
+        );
+        let load: f64 = (solver.contacts().iter())
+            .filter(|contact| [contact.first.0, contact.second.map_or(0, |id| id.0)] == [1, 2])
+            .map(|contact| contact.impulse_magnitude)
+            .sum();
+        assert!(
+            (load - one.mass * 9.81 * TICK).abs() < 0.05 * load,
+            "{load}"
+        );
+    }
+
+    /// Pieces of a heap shift their loads as one of them sleeps, and woke each
+    /// other in turn for half a minute.
+    #[test]
+    fn what_does_not_move_for_its_load_stops_waking_for_it() {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        solver.bind_environment(&CollisionProjection::build(&floor_world(&[0])));
+        let mut one = body();
+        one.gravity_scale = 1.0;
+        one.mass = 10.0;
+        one.shape = DynamicsShape::Cuboid {
+            half_extents: [0.5; 3],
+        };
+        // The second lies on the first, is pressed down on it now and then, and does not sleep.
+        for (id, translation) in [(1, [3.0, 0.5, 3.0]), (2, [3.0, 1.5, 3.0])] {
+            one.id = DynamicsBodyId(id);
+            one.translation = translation;
+            one.sleep.seconds = if id == 1 { 0.0 } else { 1000.0 };
+            solver.insert_body(one.clone()).unwrap();
+        }
+        settle(&mut solver, 90);
+        let (mut slept, mut wakes) = (true, 0);
+        for turn in 0..16 {
+            let push = [0.0, if turn % 2 == 0 { -400.0 } else { 0.0 }, 0.0];
+            for _ in 0..90 {
+                let push = DynamicsAction {
+                    force: push,
+                    ..DynamicsAction::impulse(one.id, [0.0; 3])
+                };
+                solver.step(TICK, 1, &[push]).unwrap();
+                let sleeps = output(&solver, 1).sleeping;
+                wakes += u32::from(slept && !sleeps);
+                slept = sleeps;
+            }
+        }
+        assert!(slept && (1..=4).contains(&wakes), "it woke {wakes} times");
+    }
+
+    /// What lies on something wakes when that is taken away, and falls.
+    #[test]
+    fn a_heap_falls_where_a_crate_is_taken_out_of_it() {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        let crates = build_pile(&mut solver);
+        // The four that carry the crate at a corner of the second course. The
+        // corner opposite does not mind.
+        for id in [1, 2, 5, 6] {
+            solver.remove_body(DynamicsBodyId(id));
+        }
+        settle(&mut solver, 1);
+        assert!(!output(&solver, 17).sleeping);
+        settle(&mut solver, 40);
+        assert!(output(&solver, 17).translation[1] < 0.25);
+        assert!(output(&solver, 16).sleeping);
+        settle(&mut solver, 300);
+        assert!((7..=crates).all(|id| output(&solver, id).sleeping));
+    }
+
+    /// A shove at the floor's height moves all that stands on what it shoves,
+    /// as it did when a heap woke as one.
+    #[test]
+    fn a_heavy_blow_wakes_all_it_can_move() {
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        let crates = build_pile(&mut solver);
+        let mut ram = body();
+        ram.id = DynamicsBodyId(1000);
+        ram.mass = 600.0;
+        ram.shape = DynamicsShape::Cuboid {
+            half_extents: [0.2, 0.5, 0.8],
+        };
+        ram.translation = [1.0, 0.55, 2.6];
+        ram.linear_velocity = [5.0, 0.0, 0.0];
+        solver.insert_body(ram).unwrap();
+        settle(&mut solver, 12);
+        let still: Vec<_> = (1..=crates)
+            .filter(|id| output(&solver, *id).sleeping)
+            .collect();
+        assert!(still.is_empty(), "{still:?} sleep");
+        settle(&mut solver, 60);
+        for id in 1..=crates {
+            let bond = if (id - 1) / 16 == 1 { 0.2 } else { 0.0 };
+            let from = 2.0 + 0.41 * ((id - 1) % 4) as f64 + bond;
+            let moved = output(&solver, id).translation[0] - from;
+            assert!(moved > 0.1, "crate {id} moved {moved} m");
         }
     }
 
@@ -3590,7 +3793,7 @@ mod tests {
         upper.translation[1] = 1.2;
         upper.sleeping = false;
         on_floor.insert_body(upper).unwrap();
-        settle(&mut on_floor, 1);
+        settle(&mut on_floor, 20);
         assert!(!output(&on_floor, 1).sleeping);
         settle(&mut on_floor, 240);
         assert!(output(&on_floor, 1).sleeping && output(&on_floor, 2).sleeping);

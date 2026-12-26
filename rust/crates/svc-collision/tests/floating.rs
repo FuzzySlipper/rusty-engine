@@ -747,10 +747,13 @@ fn what_wakes_afloat_does_not_drop_first() {
     solver.step(STEP, 1, &[quiet]).unwrap();
     let rest = solver.body(id).unwrap();
     assert!(rest.sleeping);
-    let mut feather = raft(2, [0.0, rest.translation[1] + 0.2, 0.0]);
-    feather.shape = DynamicsShape::Sphere { radius: 0.05 };
-    feather.mass = 0.01;
-    solver.insert_body(feather).unwrap();
+    // From the side, so that its height says only whether its water carries it.
+    let mut ball = raft(2, [-0.7, rest.translation[1], 0.0]);
+    ball.shape = DynamicsShape::Sphere { radius: 0.1 };
+    ball.mass = 20.0;
+    ball.gravity_scale = 0.0;
+    ball.linear_velocity = [4.0, 0.0, 0.0];
+    solver.insert_body(ball).unwrap();
     until(&mut solver, 1, false, 1.0);
     for _ in 0..30 {
         let speed = solver.body(id).unwrap().linear_velocity[1];

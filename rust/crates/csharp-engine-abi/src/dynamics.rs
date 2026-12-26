@@ -265,7 +265,8 @@ pub struct NativeDynamicsBodyProperties {
 pub struct NativeDynamicsSleepThresholds {
     /// Speed, in metres per second, below which the body may sleep.
     pub linear_speed: f32,
-    /// Seconds the body must stay below `linear_speed` before it sleeps.
+    /// Seconds the body must stay below `linear_speed` before it sleeps. One
+    /// smaller than a metre takes less, by the root of its size.
     pub seconds: f32,
 }
 

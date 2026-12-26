@@ -5,6 +5,8 @@
 use std::collections::BTreeMap;
 
 use rapier3d_f64::prelude::*;
+#[cfg(not(target_family = "wasm"))]
+use rayon::prelude::*;
 
 use crate::dynamics::{dynamic_id, DynamicsContact, DynamicsSolver};
 use crate::shape::DynamicsShape;
@@ -92,15 +94,30 @@ fn in_order(mut bodies: Vec<RigidBodyHandle>) -> Vec<RigidBodyHandle> {
     bodies
 }
 
-/// The contacts being read, and where each pair's is of which a body has
-/// several shapes: with another body, or with one thing of the environment.
-#[derive(Default)]
-struct Read {
-    contacts: Vec<Contact>,
-    found: BTreeMap<Pair, (usize, bool)>,
+/// What a pair of colliders says, and which they are.
+struct Part {
+    said: Contact,
+    colliders: [(u32, u32); 2],
+    /// Whether the body it names first is of the second collider.
+    turned: bool,
+    /// Whether one of its bodies has several shapes.
+    several: bool,
 }
 
 type Pair = (DynamicsBodyId, Option<DynamicsBodyId>, Option<(u32, u32)>);
+
+/// Of so many bodies the contacts are read as one piece of work.
+#[cfg(not(target_family = "wasm"))]
+const AT_ONCE: usize = 16;
+
+/// The world as contacts are read of it, by several threads.
+#[derive(Clone, Copy)]
+struct Reader<'a> {
+    bodies: &'a RigidBodySet,
+    colliders: &'a ColliderSet,
+    pairs: &'a NarrowPhase,
+    shapes: &'a BTreeMap<DynamicsBodyId, DynamicsShape>,
+}
 
 impl DynamicsSolver {
     /// Read what touches after a step, ordered by body identity.
@@ -130,7 +147,7 @@ impl DynamicsSolver {
             if !entered.is_empty() {
                 still.retain(|contact| !contact.is_of(&entered));
             }
-            let left = self.read_pairs(self.pairs_of(&without(&before, watched)));
+            let left = self.read_of(&without(&before, watched));
             let rest = still.len();
             still.extend(left.iter().filter(|contact| !contact.is_of(watched)));
             for contact in &mut still[rest..] {
@@ -140,13 +157,13 @@ impl DynamicsSolver {
                 still.sort_by_key(Contact::order);
             }
         } else {
-            still = self.read_pairs(self.world.contact_pairs().collect());
+            still = self.read_all();
             still.retain(|contact| !contact.is_of(watched));
             for contact in &mut still {
                 contact.said.still = true;
             }
         }
-        let moving = self.read_pairs(self.pairs_of(watched));
+        let moving = self.read_of(watched);
         let mut rest = still.iter().peekable();
         self.contacts.clear();
         for moving in &moving {
@@ -162,65 +179,113 @@ impl DynamicsSolver {
         self.check_contacts();
     }
 
-    /// The pairs that bodies in order are in, each once.
-    fn pairs_of(&self, bodies: &[RigidBodyHandle]) -> Vec<&ContactPair> {
-        let parts = (bodies.iter())
-            .filter_map(|body| self.world.bodies.get(*body))
-            .flat_map(|body| body.colliders());
+    fn reader(&self) -> Reader<'_> {
+        Reader {
+            bodies: &self.world.bodies,
+            colliders: &self.world.colliders,
+            pairs: &self.world.narrow_phase,
+            shapes: &self.shapes,
+        }
+    }
+
+    /// The contacts that `bodies`, in order, are in. They are read on the
+    /// threads the world was stepped on: hundreds of awake bodies took a
+    /// quarter of a step (#12818).
+    fn read_of(&self, bodies: &[RigidBodyHandle]) -> Vec<Contact> {
+        let reader = self.reader();
+        let some = |some: &[RigidBodyHandle]| reader.of(some, bodies);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(threads) = (self.world.thread_pool()).filter(|_| bodies.len() > AT_ONCE) {
+            let some = bodies.par_chunks(AT_ONCE).flat_map_iter(some);
+            return in_one(threads.install(|| some.collect()));
+        }
+        in_one(some(bodies))
+    }
+
+    fn read_all(&self) -> Vec<Contact> {
+        let reader = self.reader();
+        let pairs = self.world.contact_pairs();
+        in_one(pairs.filter_map(|pair| reader.read(pair)).collect())
+    }
+}
+
+/// The contacts of pairs in whichever order they were read, those of a body of
+/// several shapes with another body, or with one thing of the environment, as
+/// one.
+fn in_one(mut parts: Vec<Part>) -> Vec<Contact> {
+    let mut contacts: Vec<Contact> = Vec::with_capacity(parts.len());
+    if parts.iter().any(|part| part.several) {
+        parts.sort_by_cached_key(|part| part.colliders);
+    }
+    let mut found: BTreeMap<Pair, (usize, bool)> = BTreeMap::new();
+    for part in parts {
+        let Contact { said, other, .. } = part.said;
+        if part.several {
+            let with = match said.second {
+                Some(second) => (said.first.min(second), Some(said.first.max(second)), None),
+                None => (said.first, None, Some(other)),
+            };
+            let next = (contacts.len(), part.turned);
+            let (at, way) = *found.entry(with).or_insert(next);
+            if let Some(Contact { said: known, .. }) = contacts.get_mut(at) {
+                let along = (known.first == said.first) == (way == part.turned);
+                add_part(known, &said, if along { 1.0 } else { -1.0 });
+                continue;
+            }
+        }
+        contacts.push(part.said);
+    }
+    contacts.sort_by_cached_key(Contact::order);
+    contacts
+}
+
+impl Reader<'_> {
+    /// The contacts of the pairs that `some` of the bodies in order are in,
+    /// each pair with the first of them it comes up for.
+    fn of(self, some: &[RigidBodyHandle], bodies: &[RigidBodyHandle]) -> Vec<Part> {
         let is_of = |collider: ColliderHandle| {
-            let body = self.world.colliders[collider].parent();
+            let body = self.colliders[collider].parent();
             body.is_some_and(|body| has(bodies, body))
         };
-        let pairs = parts.flat_map(|&part| {
-            let pairs = self.world.contact_pairs_with(part);
-            // Between two of them it comes up twice.
-            pairs.filter(move |pair| {
-                (pair.collider1 == part || !is_of(pair.collider1)) && pair.has_any_active_contact()
-            })
-        });
-        pairs.collect()
-    }
-
-    /// The contacts of `pairs` in order, the same in whichever they come.
-    fn read_pairs(&self, mut pairs: Vec<&ContactPair>) -> Vec<Contact> {
-        pairs.sort_unstable_by_key(|pair| {
-            (
-                pair.collider1.into_raw_parts(),
-                pair.collider2.into_raw_parts(),
-            )
-        });
-        let mut read = Read::default();
-        for pair in pairs {
-            self.read_pair(pair, &mut read);
+        let mut read = Vec::new();
+        for body in some.iter().filter_map(|body| self.bodies.get(*body)) {
+            for &part in body.colliders() {
+                let pairs = self.pairs.contact_pairs_with(part);
+                // Between two of them it comes up twice.
+                let pairs = pairs.filter(|pair| {
+                    pair.has_any_active_contact()
+                        && (pair.collider1 == part || !is_of(pair.collider1))
+                });
+                read.extend(pairs.filter_map(|pair| self.read(pair)));
+            }
         }
-        read.contacts.sort_unstable_by_key(Contact::order);
-        read.contacts
+        read
     }
 
-    fn read_pair(&self, pair: &ContactPair, read: &mut Read) {
+    fn read(self, pair: &ContactPair) -> Option<Part> {
         if !pair.has_any_active_contact() {
-            return;
+            return None;
         }
         let (first, second) = (
-            self.world.colliders[pair.collider1].user_data,
-            self.world.colliders[pair.collider2].user_data,
+            self.colliders[pair.collider1].user_data,
+            self.colliders[pair.collider2].user_data,
         );
         // Soft-body contacts are counted on the soft body.
         if soft_id(first).is_some() || soft_id(second).is_some() {
-            return;
+            return None;
         }
         let (first, second, other) = match (dynamic_id(first), dynamic_id(second)) {
             (Some(first), second) => (first, second, pair.collider2),
             (None, Some(second)) => (second, None, pair.collider1),
-            (None, None) => return,
+            (None, None) => return None,
         };
         // An impulse is from the first collider to the second.
         let turned = other == pair.collider1;
         let (point, slip, pace) = self.touching(pair, turned);
-        let body = |collider: ColliderHandle| self.world.colliders[collider].parent();
+        let body = |collider: ColliderHandle| self.colliders[collider].parent();
         let bodies = [body(pair.collider1), body(pair.collider2)];
         let mut masses = bodies.map(|body| {
-            let body = body.map(|body| &self.world.bodies[body]);
+            let body = body.map(|body| &self.bodies[body]);
             let moves = body.filter(|body| body.is_dynamic());
             moves.map_or(f64::INFINITY, |body| body.mass())
         });
@@ -239,30 +304,22 @@ impl DynamicsSolver {
             still: false,
         };
         let several = |id| matches!(self.shapes.get(&id), Some(DynamicsShape::Compound(_)));
-        if several(first) || second.is_some_and(several) {
-            let with = match second {
-                Some(second) => (first.min(second), Some(first.max(second)), None),
-                None => (first, None, Some(other.into_raw_parts())),
-            };
-            let next = (read.contacts.len(), turned);
-            let (at, way) = *read.found.entry(with).or_insert(next);
-            if let Some(Contact { said: known, .. }) = read.contacts.get_mut(at) {
-                let along = (known.first == first) == (way == turned);
-                add_part(known, &contact, if along { 1.0 } else { -1.0 });
-                return;
-            }
-        }
-        read.contacts.push(Contact {
-            said: contact,
-            other: other.into_raw_parts(),
-            bodies,
-        });
+        Some(Part {
+            said: Contact {
+                said: contact,
+                other: other.into_raw_parts(),
+                bodies,
+            },
+            colliders: [pair.collider1, pair.collider2].map(ColliderHandle::into_raw_parts),
+            turned,
+            several: several(first) || second.is_some_and(several),
+        })
     }
 
     /// Where a pair of colliders touches, and how fast the body a contact names
     /// first slides there over the other (collider 2 when `turned`), and goes
     /// along it.
-    fn touching(&self, pair: &ContactPair, turned: bool) -> ([f64; 3], [f64; 3], f64) {
+    fn touching(self, pair: &ContactPair, turned: bool) -> ([f64; 3], [f64; 3], f64) {
         let (mut sum, mut normal, mut whole) = (Vector::ZERO, Vector::ZERO, 0.0);
         for manifold in pair.solver_manifolds() {
             let points = manifold.data.solver_contacts.len();
@@ -277,7 +334,7 @@ impl DynamicsSolver {
             for contact in &manifold.data.solver_contacts {
                 let (on_first, on_second) = manifold
                     .data
-                    .solver_contact_world_points(contact, &self.world.bodies);
+                    .solver_contact_world_points(contact, self.bodies);
                 sum += (on_first + on_second) * (0.5 * impulse / points as f64);
             }
             normal += manifold.data.normal * impulse;
@@ -289,9 +346,9 @@ impl DynamicsSolver {
         let point = sum / whole;
         // At the point, and at the middle.
         let speeds = |collider: ColliderHandle| {
-            let body = self.world.colliders[collider].parent();
+            let body = self.colliders[collider].parent();
             body.map_or([Vector::ZERO; 2], |body| {
-                let body = &self.world.bodies[body];
+                let body = &self.bodies[body];
                 [body.velocity_at_point(point), body.linvel()]
             })
         };
@@ -347,7 +404,7 @@ mod tests {
         /// What is kept is what reading every pair gives, after every step of
         /// this crate's unit tests.
         pub(super) fn check_contacts(&self) {
-            let all = self.read_pairs(self.world.contact_pairs().collect());
+            let all = self.read_all();
             let reshaped = |contact: &Contact| {
                 let bodies = contact.bodies.iter().flatten();
                 let mut parts = bodies.flat_map(|body| self.world.bodies[*body].colliders());

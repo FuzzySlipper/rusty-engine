@@ -8,9 +8,9 @@ use super::pair_update::{
 };
 use super::soft_contacts::SoftDetectionCtx;
 use super::{
-    NarrowPhase, PAIR_HINT_COUNT_MASK, PAIR_HINT_DYN_BIT, assign_pair_solver_color,
-    clear_pair_solver_color, collect_pairs_to_update, pack_color_body_info,
-    pair_qualified_manifold_count, placed_asleep, strong_wake_sleeping_side,
+    NarrowPhase, assign_pair_solver_color,
+    both_dynamic, clear_pair_solver_color, collect_pairs_to_update, pack_color_body_info,
+    placed_asleep, strong_wake_sleeping_side,
     unpack_color_body_info,
 };
 use crate::alloc_prelude::*;
@@ -345,7 +345,6 @@ impl NarrowPhase {
 
         let mut color_todo = core::mem::take(&mut self.solver_color_todo);
         color_todo.clear();
-        let mut woken = false;
         for &(edge_id, parent1, parent2, any_active_contact) in transitions.iter() {
             {
                 let pair = &mut self.contact_graph.graph.edges[edge_id as usize].weight;
@@ -367,11 +366,11 @@ impl NarrowPhase {
                 }
             }
 
-            // Wake rule (whole-island sleep): starts wake unconditionally; stops
-            // never wake (touching implies same island, so a moving support means the
-            // island is already awake — support loss can't strand a sleeping body).
+            // Rusty (#12818): of two bodies that begin to touch, `stir` finds out which wakes. New
+            // ground wakes what touches it.
             // Rusty (#12442): but for what was put there asleep, on what does not move.
             let wakes = any_active_contact
+                && !both_dynamic(bodies, parent1, parent2)
                 && !placed_asleep(
                     islands,
                     bodies,
@@ -379,7 +378,17 @@ impl NarrowPhase {
                     &self.contact_graph.graph.edges[edge_id as usize].weight,
                 );
             if wakes {
-                woken |= strong_wake_sleeping_side(islands, bodies, parent1, parent2);
+                strong_wake_sleeping_side(islands, bodies, parent1, parent2);
+            }
+            let pair = &mut self.contact_graph.graph.edges[edge_id as usize].weight;
+            if any_active_contact {
+                let awake = |body: Option<crate::dynamics::RigidBodyHandle>| {
+                    body.is_some_and(|body| !bodies[body].is_fixed() && !bodies[body].is_sleeping())
+                };
+                pair.rested = (awake(parent1) || awake(parent2)).then_some(crate::math::Vector::ZERO);
+            } else {
+                let lost = pair.rested.map_or(Real::INFINITY, |held| held.length());
+                islands.let_go([parent1, parent2], lost);
             }
             if any_active_contact {
                 let body_info = |h: Option<crate::dynamics::RigidBodyHandle>| {
@@ -408,35 +417,6 @@ impl NarrowPhase {
         }
         self.apply_deferred_solver_coloring(&mut color_todo);
         self.solver_color_todo = color_todo;
-        if woken {
-            self.requalify_woken_pairs(bodies, colliders);
-        }
-    }
-
-    /// Rusty (#12442): the pairs of bodies a touch just woke carry them in this step already.
-    /// Their hints are from when they slept, and upstream looked at them again in the next step:
-    /// a pile fell freely for the one it was woken in. Waking has the whole solver graph built
-    /// anew, so going over every pair once more is of the same order.
-    fn requalify_woken_pairs(&mut self, bodies: &RigidBodySet, colliders: &ColliderSet) {
-        let dyn_awake = |handle: ColliderHandle| {
-            let parent = colliders.get(handle).and_then(|co| co.parent.as_ref());
-            parent.is_some_and(|parent| {
-                let rb = &bodies[parent.handle];
-                rb.body_type.is_dynamic() && !rb.activation.sleeping
-            })
-        };
-        let edges = &self.contact_graph.graph.edges;
-        for (id, hint) in self.pair_solver_hints.iter_mut().enumerate() {
-            if *hint & PAIR_HINT_DYN_BIT != 0 && *hint & PAIR_HINT_COUNT_MASK != 0 {
-                continue;
-            }
-            let pair = &edges[id].weight;
-            let count = pair_qualified_manifold_count(pair);
-            if count != 0 && (dyn_awake(pair.collider1) || dyn_awake(pair.collider2)) {
-                *hint = count | PAIR_HINT_DYN_BIT;
-                self.force_event_flagged.push(id as u32);
-            }
-        }
     }
 
     /// Greedily colors `color_todo` entries (`(edge id, packed body infos)`, see

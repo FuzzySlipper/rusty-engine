@@ -215,6 +215,10 @@ pub struct ContactPair {
     /// Event bookkeeping: `CollisionEvent::Started` emission and force-event
     /// threshold status.
     pub(crate) event_status: PairEventStatus,
+    /// Rusty (#12818): the impulse it carried when a side of it fell asleep, or none if both lay
+    /// still when they began to touch, and nobody knows.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(crate) rested: Option<Vector>,
     /// The pair's contacts, in the form the two colliders call for: contact manifolds, or
     /// the contact candidates of two soft surfaces.
     pub contacts: PairContacts,
@@ -449,6 +453,7 @@ impl ContactPair {
             collider1,
             collider2,
             event_status: PairEventStatus::empty(),
+            rested: None,
             contacts: PairContacts::Rigid(RigidPairContacts::new()),
         }
     }
@@ -460,6 +465,7 @@ impl ContactPair {
         self.collider1 = collider1;
         self.collider2 = collider2;
         self.event_status = PairEventStatus::empty();
+        self.rested = None;
         match &mut self.contacts {
             PairContacts::Rigid(rigid) => {
                 rigid.clear();

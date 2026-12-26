@@ -57,6 +57,7 @@ impl VelocitySolver {
         &mut self,
         params: &IntegrationParameters,
         island_bodies: &[RigidBodyHandle],
+        frontier: &[RigidBodyHandle],
         num_awake_soft_mass_points: usize,
         bodies: &mut RigidBodySet,
         multibodies: &mut MultibodyJointSet,
@@ -64,10 +65,15 @@ impl VelocitySolver {
         self.multibody_roots.clear();
         self.solver_bodies.clear();
 
-        // The island's rigid bodies, then the awake soft bodies' particles.
+        // The island's rigid bodies, those that sleep beside them (Rusty, #12818), then the awake
+        // soft bodies' particles.
+        let num_rigid = island_bodies.len() + frontier.len();
         let aligned_solver_bodies_len =
-            (island_bodies.len() + num_awake_soft_mass_points).div_ceil(SIMD_WIDTH) * SIMD_WIDTH;
+            (num_rigid + num_awake_soft_mass_points).div_ceil(SIMD_WIDTH) * SIMD_WIDTH;
         self.solver_bodies.resize(aligned_solver_bodies_len);
+        for (place, handle) in (island_bodies.len()..).zip(frontier) {
+            self.solver_bodies.copy_from(place, &bodies[*handle]);
+        }
 
         self.solver_vels_increment.clear();
         self.solver_vels_increment

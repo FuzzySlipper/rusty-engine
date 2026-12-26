@@ -22,7 +22,8 @@ use parry::utils::VecMap;
 /// All awake bodies live in a single active set solved together. Sleep is decided per
 /// **island** — a connected component of the touching-contact/joint graph, maintained
 /// persistently (eager merges, deferred splits): an island falls asleep once
-/// *every* body has been sleep-eligible long enough, and wakes as a single unit.
+/// *every* body has been sleep-eligible long enough. Rusty (#12818): bodies of an island that
+/// stays awake sleep too, and wake, one by one (`piecemeal.rs`).
 ///
 /// You rarely interact with this directly - it's automatically managed by [`PhysicsPipeline`](crate::pipeline::PhysicsPipeline).
 #[cfg_attr(feature = "serde-serialize", derive(Serialize, Deserialize))]
@@ -48,6 +49,20 @@ pub struct IslandManager {
     /// The persistent islands: connected components of the touching-contact/joint
     /// graph, maintained incrementally.
     pub(crate) persistent: super::PersistentIslands,
+    /// Rusty (#12818): what the bodies that move could move, as of this step.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(super) pushes: super::piecemeal::Pushes,
+    /// What something no longer touches, and the impulse that held it.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(super) let_go: Vec<(RigidBodyHandle, Real)>,
+    /// What bore another load than it fell asleep under when that was looked at last.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(super) uneven: Vec<RigidBodyHandle>,
+    /// All that woke since the last step.
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(super) woken: Vec<RigidBodyHandle>,
+    /// Counts the steps for `settle`.
+    pub(super) settled: u32,
 }
 
 impl IslandManager {
@@ -68,6 +83,7 @@ impl IslandManager {
         bodies: &mut RigidBodySet,
     ) {
         self.bump_active_set_epoch();
+        self.pushes.forget(removed_handle);
 
         // Persistent islands: drop the body (clears the live body's ids too,
         // for the disabled case; uses the captured ids for the removed case).
@@ -437,7 +453,12 @@ impl IslandManager {
             let sleepable = self.persistent.finish_sleep_scan();
             for id in sleepable {
                 self.persistent.mark_island_sleeping(id);
-                chunks.push(self.persistent.islands[id as usize].bodies.clone());
+                // Rusty (#12818): some may sleep already.
+                let awake = |body: &&RigidBodyHandle| {
+                    self.awake_island == Some(bodies[**body].ids.active_island_id as usize)
+                };
+                let members = self.persistent.islands[id as usize].bodies.iter();
+                chunks.push(members.filter(awake).copied().collect());
             }
         }
 

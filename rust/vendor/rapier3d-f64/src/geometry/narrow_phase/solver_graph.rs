@@ -2,7 +2,9 @@
 //! solver contact graph and its incremental maintenance, and the
 //! contact-force-event pair list.
 
-use super::{NarrowPhase, PAIR_HINT_COUNT_MASK, PAIR_HINT_DYN_BIT};
+use super::{
+    NarrowPhase, PAIR_HINT_COUNT_MASK, PAIR_HINT_DYN_BIT, pair_qualified_manifold_count,
+};
 use crate::alloc_prelude::*;
 use crate::dynamics::solver::manifold_store::ManifoldStoreParts;
 use crate::dynamics::solver::solver_contact_graph::{
@@ -37,14 +39,57 @@ impl NarrowPhase {
             let hints = &mut self.pair_solver_hints;
             let force_list = &mut self.force_event_pairs;
             let force_pos = &mut self.force_event_pos;
-            for edge in self.contact_graph.graph.edges(gid.contact_graph_index) {
-                if let Some(hint) = hints.get_mut(edge.id().index()) {
+            let edges = self.contact_graph.graph.edges(gid.contact_graph_index);
+            let edges: Vec<usize> = edges.map(|edge| edge.id().index()).collect();
+            for edge in edges {
+                if let Some(hint) = hints.get_mut(edge) {
                     *hint &= PAIR_HINT_DYN_BIT;
                 }
                 // Count-cleared pairs leave the solver selection, so they
                 // leave the force-event list too (no full contact update will
                 // follow while both sides sleep).
-                Self::force_event_remove(force_list, force_pos, edge.id().index() as u32);
+                Self::force_event_remove(force_list, force_pos, edge as u32);
+                let pair = &mut self.contact_graph.graph.edges[edge].weight;
+                pair.rested = Some(pair.total_impulse());
+            }
+        }
+    }
+
+    /// Rusty (#12818): makes good the hints of the pairs of bodies that woke or fell asleep since
+    /// the pairs were looked at, which what is awake beside them needs in this step.
+    pub(crate) fn requalify_pairs_of(
+        &mut self,
+        changed: &[crate::dynamics::RigidBodyHandle],
+        bodies: &RigidBodySet,
+        colliders: &ColliderSet,
+    ) {
+        let dyn_awake = |handle: ColliderHandle| {
+            let parent = colliders.get(handle).and_then(|co| co.parent.as_ref());
+            parent.is_some_and(|parent| {
+                let rb = &bodies[parent.handle];
+                rb.body_type.is_dynamic() && !rb.activation.sleeping
+            })
+        };
+        for rb in changed.iter().filter_map(|body| bodies.get(*body)) {
+            self.solver_graph_valid = false;
+            for collider in &rb.colliders.0 {
+                let Some(gid) = self.graph_indices.get(collider.0) else {
+                    continue;
+                };
+                for edge in self.contact_graph.graph.edges(gid.contact_graph_index) {
+                    let (id, pair) = (edge.id().index(), edge.weight());
+                    let Some(hint) = self.pair_solver_hints.get_mut(id) else {
+                        continue;
+                    };
+                    if *hint & PAIR_HINT_DYN_BIT != 0 && *hint & PAIR_HINT_COUNT_MASK != 0 {
+                        continue;
+                    }
+                    let count = pair_qualified_manifold_count(pair);
+                    if count != 0 && (dyn_awake(pair.collider1) || dyn_awake(pair.collider2)) {
+                        *hint = count | PAIR_HINT_DYN_BIT;
+                        self.force_event_flagged.push(id as u32);
+                    }
+                }
             }
         }
     }
@@ -94,6 +139,43 @@ impl NarrowPhase {
                     ((rb.ids.active_set_id as u64) << 32) | rb.body_type.is_dynamic() as u64;
             }
         }
+    }
+
+    /// Rusty (#12818): gives the side of a pair that sleeps beside one that is awake a place in
+    /// the solver, after all that are awake. Its contacts are kept in its own frame, so the
+    /// solver has to know where it is, though nothing moves it.
+    fn add_to_frontier(&mut self, edge: u32, num_awake: usize, bodies: &RigidBodySet) {
+        let hint = self.pair_solver_hints[edge as usize];
+        if hint & PAIR_HINT_DYN_BIT == 0 || hint & PAIR_HINT_COUNT_MASK == 0 {
+            return;
+        }
+        let pair = &self.contact_graph.graph.edges[edge as usize].weight;
+        let Some(manifold) = pair.solver_manifolds().first() else {
+            return;
+        };
+        for handle in [manifold.data.rigid_body1, manifold.data.rigid_body2] {
+            let Some(handle) = handle else { continue };
+            let index = handle.into_raw_parts().0 as usize;
+            if (self.body_qualify_info.get(index)).is_some_and(|info| *info != u64::MAX) {
+                continue;
+            }
+            let asleep = |rb: &crate::dynamics::RigidBody| {
+                rb.is_dynamic_or_kinematic() && rb.is_sleeping() && rb.is_enabled()
+            };
+            if !bodies.get(handle).is_some_and(asleep) {
+                continue;
+            }
+            if self.body_qualify_info.len() <= index {
+                self.body_qualify_info.resize(index + 1, u64::MAX);
+            }
+            self.body_qualify_info[index] = ((num_awake + self.frontier.len()) as u64) << 32;
+            self.frontier.push(handle);
+        }
+    }
+
+    /// Those that sleep beside one that is awake, in the order of their places in the solver.
+    pub(crate) fn frontier(&self) -> &[crate::dynamics::RigidBodyHandle] {
+        &self.frontier
     }
 
     /// The manifold's solver-body indices if solver-active (at least one dynamic awake
@@ -146,6 +228,16 @@ impl NarrowPhase {
         // into `full_rebuild`), so it rebuilds on exactly the solver graph's rebuild condition.
         if full_rebuild || self.body_qualify_info.is_empty() {
             self.rebuild_body_qualify_info(islands, bodies);
+            self.frontier.clear();
+            for edge in 0..self.pair_solver_hints.len() as u32 {
+                self.add_to_frontier(edge, islands.num_active_bodies(), bodies);
+            }
+        } else {
+            let dirty = core::mem::take(&mut self.solver_graph_dirty);
+            for edge in &dirty {
+                self.add_to_frontier(*edge, islands.num_active_bodies(), bodies);
+            }
+            self.solver_graph_dirty = dirty;
         }
         #[cfg(debug_assertions)]
         self.debug_validate_body_qualify_info(islands, bodies);
@@ -709,10 +801,16 @@ impl NarrowPhase {
     fn debug_validate_body_qualify_info(&mut self, islands: &IslandManager, bodies: &RigidBodySet) {
         let cached = self.body_qualify_info.clone();
         self.rebuild_body_qualify_info(islands, bodies);
-        debug_assert!(
-            cached == self.body_qualify_info,
-            "stale cached body qualification table"
-        );
+        let rebuilt = core::mem::replace(&mut self.body_qualify_info, cached);
+        for (index, info) in self.body_qualify_info.iter().enumerate() {
+            let place = (*info >> 32) as usize;
+            let frontier = *info != u64::MAX && place >= islands.num_active_bodies();
+            let info = if frontier { u64::MAX } else { *info };
+            debug_assert!(
+                rebuilt.get(index).copied().unwrap_or(u64::MAX) == info,
+                "stale cached body qualification table"
+            );
+        }
     }
 
     /// Debug-only shadow validator: recomputes the exact solver-active manifold set and

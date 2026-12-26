@@ -519,7 +519,7 @@ moving body wakes it. `DynamicsBodyProperties.Sleep` sets both per body:
 
 - `LinearSpeed`, in metres per second: the body may sleep below this speed,
   measured at its farthest point from its centre, so spinning counts too.
-- `Seconds`: how long it must stay below that speed before it sleeps.
+- `Seconds`: how long it must stay below that speed before it sleeps; a smaller body less long.
 
 A value that is not positive keeps the solver's default, 0.1 m/s for 0.5 s;
 `DynamicsSleepThresholds.Default` keeps both. Creation, `UpdateBody` and the
@@ -535,16 +535,27 @@ the ground or on others created asleep, until something wakes it. So a wall or a
 heap that is there from the start is best created asleep: it costs nothing and
 does not settle until it is hit, and carries its weight from the step it wakes in.
 That also holds for one placed a little into the ground or into another, which is
-pushed out when it wakes. An awake body that touches it wakes it, and so does ground
-that comes or goes under it: where a scene of cubes is edited, what lies within half
-a voxel of a changed cell, and of a smooth scene what touches the part made anew. A voxel body that loses a few cells wakes when it, or
-what lies on it, touched something with one of them, or when it has come to weigh 2 %
-less since an edit last woke it.
+pushed out when it wakes. Ground that comes or goes under it wakes it: where a scene of
+cubes is edited, what lies within half a voxel of a changed cell, and of a smooth scene what
+touches the part made anew. A voxel body that loses a few cells wakes when something touched
+it at one of them, and wakes that too, or when it has come to weigh 2 % less since an edit
+last woke it.
 `Reset` is another matter: a body it moves asleep wakes
 when it touches something new there.
 
-Touching bodies sleep together, once every one of them is ready, so an item
-resting on an awake body with default values sleeps when that body does.
+Each body of a heap sleeps by itself (#12818), also beside others that are awake, but not on
+one that is: what lies on an awake body stays awake with it. One smaller than a metre from
+its middle to its farthest corner sleeps sooner than `Seconds` says, by the root of that size,
+a chip of 10 cm after a third of the time, unless a force such as water's pulls at it. To
+what is awake, a sleeping body is a wall until something wakes it:
+
+- a push that could move it faster than `LinearSpeed`: a crate that hits it, but not a chip,
+  and not again a push that it has just lain still under;
+- the going of what carried it, or a load that changed by half its own weight and more;
+- what it lies on, as that wakes, or a body it is joined to.
+
+Bodies that are joined, by joints or as a chain, sleep and wake together, and so does all
+that touches a soft body.
 Ragdoll bones and soft bodies keep the defaults; chain beads take their
 chain's body properties.
 

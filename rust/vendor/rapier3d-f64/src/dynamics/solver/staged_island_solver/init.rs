@@ -21,7 +21,7 @@ use crate::dynamics::FrictionModel;
 use super::sync::StageSync;
 use super::worker::run_worker;
 use super::{
-    CHUNK_BATCH, ChunkSegment, GroupLayout, LAYOUT_REF_WORKERS, SharedCtx, StagedIslandSolver,
+    ChunkSegment, GroupLayout, MIN_COLOR_CHUNKS, SharedCtx, StagedIslandSolver,
 };
 
 impl StagedIslandSolver {
@@ -59,6 +59,9 @@ impl StagedIslandSolver {
         // real substeps buy convergence on high mass ratios, unlike the flat PGS sweeps they
         // replaced. Multibody scenes: one group at max extra (generic tables not group-major yet).
         let island_bodies = islands.island(island_id).bodies();
+        // Rusty (#12818): those asleep beside them have the places after theirs.
+        let frontier = narrow_phase.frontier();
+        let num_rigid = island_bodies.len() + frontier.len();
         let multi_group = islands.solve_groups.len() >= 2 && multibodies.iter().next().is_none();
         let max_extra = islands
             .solve_groups
@@ -137,7 +140,7 @@ impl StagedIslandSolver {
             let group_dt = |gi: usize| groups[gi].dt;
             self.soft_constraints.assemble(
                 island_id,
-                island_bodies.len(),
+                num_rigid,
                 groups.len(),
                 group_of_slot,
                 group_dt,
@@ -158,6 +161,7 @@ impl StagedIslandSolver {
         self.velocity_solver.init_solver_buffers_and_multibodies(
             &params,
             island_bodies,
+            frontier,
             num_soft_slots,
             bodies,
             multibodies,
@@ -270,7 +274,7 @@ impl StagedIslandSolver {
             + (soft.scalar_constraints.len() + soft.shape_constraints.len() + soft.contacts.len())
                 / 8
             + fem_chunks;
-        let num_workers = num_workers.clamp(1, (approx_chunks / 16).max(1));
+        let num_workers = num_workers.clamp(1, (approx_chunks / MIN_COLOR_CHUNKS).max(1));
 
         // Joints: colored like contacts and laid out color by color (scalar
         // constraints only). Colors too small to parallelize plus the generic
@@ -304,9 +308,8 @@ impl StagedIslandSolver {
 
         // Build the SIMD chunk layout, group-major then color by color, straight from the
         // persistent buckets. Colors too small to distribute across workers merge into a
-        // per-group serial "overflow" tail. The threshold is calibrated for
-        // [`LAYOUT_REF_WORKERS`], NOT the pool size (see that constant's docs).
-        let min_color_chunks = CHUNK_BATCH * LAYOUT_REF_WORKERS / 2;
+        // per-group serial "overflow" tail.
+        let min_color_chunks = MIN_COLOR_CHUNKS;
         self.chunk_segments.clear();
         self.overflow_chunk_refs.clear();
         self.grouped_chunk_refs.clear();
@@ -342,51 +345,44 @@ impl StagedIslandSolver {
                 }
             }
 
-            let overflow_start = next_chunk;
-            // The overflow grouper's output lands in `overflow_chunk_refs`; its segments are
-            // created only once the vec stops growing (they hold raw pointers into it). The
-            // overflow color sorts last, so deferring them preserves the global chunk order.
-            let mut overflow_grouped_len = 0usize;
-            for (color, refs) in graph.buckets() {
-                let is_overflow_color = (color as usize) == NUM_COLORS - 1;
-                if is_overflow_color {
-                    // Overflow color: uncolorable pairs / 2nd+ manifolds of a pair CAN share both
-                    // bodies; linear chunking would alias a dynamic body across SIMD lanes and the
-                    // last-writer-wins scatter would drop an impulse. Body-mask grouping keeps each
-                    // chunk's lanes disjoint (ungroupable => 1-lane chunks); worker 0 solves serially.
-                    self.overflow_workspace.clear();
-                    self.overflow_workspace.extend_from_slice(refs);
-                    set.interaction_groups.clear_groups();
-                    set.interaction_groups.group_manifold_refs(
-                        island_bodies.len(),
-                        store,
-                        &self.overflow_workspace,
+            // Rusty (#12818): what has no color, as the 2nd+ manifolds of a pair, gets one here.
+            // All of it was solved by one worker, and so was more than half of a heap.
+            let uncolored = graph.buckets().filter(|(color, _)| *color as usize == NUM_COLORS - 1);
+            self.overflow_workspace.clear();
+            self.overflow_workspace
+                .extend(uncolored.flat_map(|(_, refs)| refs.iter().copied()));
+            self.overflow_colors
+                .group(&self.overflow_workspace, store, &mut self.overflow_chunk_refs);
+            for range in self.overflow_colors.groups() {
+                if range.len().div_ceil(SIMD_WIDTH) >= min_color_chunks {
+                    let range_start = next_chunk;
+                    push_segment(
+                        &mut self.chunk_segments,
+                        &mut next_chunk,
+                        &self.overflow_chunk_refs[range],
                     );
-                    self.overflow_chunk_refs
-                        .extend_from_slice(&set.interaction_groups.simd_ref_interactions);
-                    overflow_grouped_len = self.overflow_chunk_refs.len();
-                    self.overflow_chunk_refs
-                        .extend_from_slice(&set.interaction_groups.nongrouped_ref_interactions);
-                } else if refs.len().div_ceil(SIMD_WIDTH) < min_color_chunks {
-                    // A real color too small to parallelize: body-disjoint already.
+                    self.color_ranges
+                        .push((NUM_COLORS as u8 - 1, range_start..next_chunk));
+                }
+            }
+
+            // The colors too small to share, body-disjoint each.
+            let overflow_start = next_chunk;
+            for (color, refs) in graph.buckets() {
+                if (color as usize) < NUM_COLORS - 1
+                    && refs.len().div_ceil(SIMD_WIDTH) < min_color_chunks
+                {
                     push_segment(&mut self.chunk_segments, &mut next_chunk, refs);
                 }
             }
-            // The overflow segments: the grouped prefix is a multiple of SIMD_WIDTH
-            // (whole body-disjoint chunks); each ungroupable ref is its own 1-lane
-            // chunk, so it gets its own single-ref segment.
-            debug_assert_eq!(overflow_grouped_len % SIMD_WIDTH, 0);
-            push_segment(
-                &mut self.chunk_segments,
-                &mut next_chunk,
-                &self.overflow_chunk_refs[..overflow_grouped_len],
-            );
-            for i in overflow_grouped_len..self.overflow_chunk_refs.len() {
-                push_segment(
-                    &mut self.chunk_segments,
-                    &mut next_chunk,
-                    &self.overflow_chunk_refs[i..i + 1],
-                );
+            for range in self.overflow_colors.groups() {
+                if range.len().div_ceil(SIMD_WIDTH) < min_color_chunks {
+                    push_segment(
+                        &mut self.chunk_segments,
+                        &mut next_chunk,
+                        &self.overflow_chunk_refs[range],
+                    );
+                }
             }
             let g = &mut self.groups[0];
             g.chunks = 0..next_chunk;
@@ -469,6 +465,23 @@ impl StagedIslandSolver {
                         self.color_ranges.push((*color, range_start..next_chunk));
                     }
                 }
+                self.overflow_colors.group(
+                    &overflow_by_group[gi],
+                    store,
+                    &mut self.overflow_chunk_refs,
+                );
+                for range in self.overflow_colors.groups() {
+                    if range.len().div_ceil(SIMD_WIDTH) >= min_color_chunks {
+                        let range_start = next_chunk;
+                        push_segment(
+                            &mut self.chunk_segments,
+                            &mut next_chunk,
+                            &self.overflow_chunk_refs[range],
+                        );
+                        self.color_ranges
+                            .push((NUM_COLORS as u8 - 1, range_start..next_chunk));
+                    }
+                }
                 let overflow_start = next_chunk;
                 for (color, start, len) in &runs[gi] {
                     let _ = color;
@@ -477,30 +490,14 @@ impl StagedIslandSolver {
                         push_segment(&mut self.chunk_segments, &mut next_chunk, refs);
                     }
                 }
-                set.interaction_groups.clear_groups();
-                set.interaction_groups.group_manifold_refs(
-                    island_bodies.len(),
-                    store,
-                    &overflow_by_group[gi],
-                );
-                let grouped_start = self.overflow_chunk_refs.len();
-                self.overflow_chunk_refs
-                    .extend_from_slice(&set.interaction_groups.simd_ref_interactions);
-                let grouped_end = self.overflow_chunk_refs.len();
-                self.overflow_chunk_refs
-                    .extend_from_slice(&set.interaction_groups.nongrouped_ref_interactions);
-                debug_assert_eq!((grouped_end - grouped_start) % SIMD_WIDTH, 0);
-                push_segment(
-                    &mut self.chunk_segments,
-                    &mut next_chunk,
-                    &self.overflow_chunk_refs[grouped_start..grouped_end],
-                );
-                for i in grouped_end..self.overflow_chunk_refs.len() {
-                    push_segment(
-                        &mut self.chunk_segments,
-                        &mut next_chunk,
-                        &self.overflow_chunk_refs[i..i + 1],
-                    );
+                for range in self.overflow_colors.groups() {
+                    if range.len().div_ceil(SIMD_WIDTH) < min_color_chunks {
+                        push_segment(
+                            &mut self.chunk_segments,
+                            &mut next_chunk,
+                            &self.overflow_chunk_refs[range],
+                        );
+                    }
                 }
 
                 let g = &mut self.groups[gi];

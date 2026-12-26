@@ -3,7 +3,6 @@ use crate::dynamics::solver::contact_constraint::{
     ContactWithCoulombFriction, ContactWithCoulombFrictionBuilder, GenericContactConstraint,
     GenericContactConstraintBuilder,
 };
-use crate::dynamics::solver::interaction_groups::InteractionGroups;
 use crate::dynamics::{ImpulseJoint, JointAxesMask};
 use crate::math::DVector;
 use parry::math::SimdReal;
@@ -38,10 +37,6 @@ pub fn joint_data_num_constraints(joint: &crate::dynamics::GenericJoint) -> usiz
 
 pub(crate) struct ContactConstraintsSet {
     pub generic_jacobians: DVector,
-    /// Greedy body-mask grouper, only used for the overflow-color manifolds
-    /// (they may share bodies, so the color-run chunking can't cover them).
-    pub interaction_groups: InteractionGroups,
-
     pub generic_velocity_constraints: Vec<GenericContactConstraint>,
     pub simd_velocity_coulomb_constraints: Vec<ContactWithCoulombFriction<SimdReal>>,
     #[cfg(feature = "dim3")]
@@ -57,7 +52,6 @@ impl ContactConstraintsSet {
     pub fn new() -> Self {
         Self {
             generic_jacobians: DVector::zeros(0),
-            interaction_groups: InteractionGroups::new(),
             generic_velocity_constraints: vec![],
             simd_velocity_coulomb_constraints: vec![],
             generic_velocity_constraints_builder: vec![],

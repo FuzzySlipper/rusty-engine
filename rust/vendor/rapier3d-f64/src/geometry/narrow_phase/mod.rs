@@ -50,24 +50,31 @@ enum PairRemovalMode {
     Auto,
 }
 
-/// Strong-wakes whichever of the two bodies is a sleeping dynamic body. Whether one was.
+/// Strong-wakes whichever of the two bodies is a sleeping dynamic body.
 fn strong_wake_sleeping_side(
     islands: &mut IslandManager,
     bodies: &mut RigidBodySet,
     h1: Option<crate::dynamics::RigidBodyHandle>,
     h2: Option<crate::dynamics::RigidBodyHandle>,
-) -> bool {
-    let mut woken = false;
+) {
     for h in [h1, h2].into_iter().flatten() {
         let sleeping_dyn = bodies
             .get(h)
             .is_some_and(|rb| rb.is_dynamic() && rb.activation.sleeping);
         if sleeping_dyn {
             islands.wake_up(bodies, h, true);
-            woken = true;
         }
     }
-    woken
+}
+
+/// Rusty (#12818): whether both sides of a pair are bodies that a push can move.
+fn both_dynamic(
+    bodies: &RigidBodySet,
+    h1: Option<crate::dynamics::RigidBodyHandle>,
+    h2: Option<crate::dynamics::RigidBodyHandle>,
+) -> bool {
+    let dynamic = |h| bodies.get(h).is_some_and(|rb| rb.is_dynamic());
+    h1.is_some_and(dynamic) && h2.is_some_and(dynamic)
 }
 
 /// Rusty (#12442): whether a pair that begins to touch is of a body just inserted asleep, on
@@ -377,6 +384,9 @@ pub struct NarrowPhase {
     /// else `(active_set_id << 32) | is_dynamic`.
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     body_qualify_info: Vec<u64>,
+    /// Rusty (#12818): the bodies asleep that touch one that is awake (`Self::add_to_frontier`).
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    frontier: Vec<crate::dynamics::RigidBodyHandle>,
     /// Workspace: per-body awake bit (arena index), rebuilt each narrow-phase update.
     /// Internal motion sets no change flags, so "the parent body is awake" is the
     /// narrow-phase's it-may-have-moved signal for pair updates.
@@ -467,6 +477,7 @@ impl NarrowPhase {
             retired_pairs: Vec::new(),
             body_solver_color_masks: Vec::new(),
             body_qualify_info: Vec::new(),
+            frontier: Vec::new(),
             awake_body_mask: Vec::new(),
             pair_solver_hints: Vec::new(),
             solver_contact_graph: SolverContactGraph::new(),

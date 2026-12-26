@@ -33,7 +33,7 @@ use parry3d_f64::math::IVector;
 use parry3d_f64::query::{Ray, RayCast};
 use parry3d_f64::shape::Voxels;
 use rapier3d_f64::prelude::{
-    ColliderBuilder, InteractionGroups, MassProperties, PhysicsWorld, Pose, RigidBody,
+    Collider, ColliderBuilder, InteractionGroups, MassProperties, PhysicsWorld, Pose, RigidBody,
     RigidBodyHandle, RigidBodyType, SharedShape, Vector,
 };
 use svc_volume::{
@@ -635,14 +635,13 @@ impl DynamicsSolver {
     }
 
     /// Whether a body touches anything at one of the cells an edit takes from
-    /// it, as far as is worth looking.
-    fn touches_at(&self, id: DynamicsBodyId, vacated: &[VacatedCell]) -> bool {
-        let (Some(&handle), Some(voxels)) = (self.bodies.get(&id), self.voxels.get(&id)) else {
-            return false;
-        };
-        if vacated.len() > FEW_CELLS {
-            return true;
-        }
+    /// it, as far as is worth looking, and which bodies.
+    fn touched_at(
+        &self,
+        id: DynamicsBodyId,
+        vacated: &[VacatedCell],
+    ) -> Option<Vec<RigidBodyHandle>> {
+        let (handle, voxels) = (*self.bodies.get(&id)?, self.voxels.get(&id)?);
         let rigid = &self.world.bodies[handle];
         let at_one = |point: Vector| {
             let point = rigid.position().inverse_transform_point(point) / voxels.cell_size;
@@ -651,19 +650,34 @@ impl DynamicsSolver {
                 (point - middle).abs().max_element() <= AT_CELL
             })
         };
-        let mut manifolds = (self.world.contact_pairs_with(rigid.colliders()[0]))
-            .flat_map(|pair| pair.solver_manifolds());
-        manifolds.any(|manifold| {
-            let data = &manifold.data;
-            data.solver_contacts.iter().any(|contact| {
-                let (first, second) = data.solver_contact_world_points(contact, &self.world.bodies);
-                at_one(if data.rigid_body1 == Some(handle) {
-                    first
+        let part = rigid.colliders()[0];
+        let mut touched = vacated.len() > FEW_CELLS;
+        let mut others = Vec::new();
+        for pair in self.world.contact_pairs_with(part) {
+            let there = vacated.len() > FEW_CELLS
+                || pair.solver_manifolds().iter().any(|manifold| {
+                    let data = &manifold.data;
+                    data.solver_contacts.iter().any(|contact| {
+                        let (first, second) =
+                            data.solver_contact_world_points(contact, &self.world.bodies);
+                        at_one(if data.rigid_body1 == Some(handle) {
+                            first
+                        } else {
+                            second
+                        })
+                    })
+                });
+            if there {
+                touched = true;
+                let other = if pair.collider1 == part {
+                    pair.collider2
                 } else {
-                    second
-                })
-            })
-        })
+                    pair.collider1
+                };
+                others.extend(self.world.colliders.get(other).and_then(Collider::parent));
+            }
+        }
+        touched.then_some(others)
     }
 
     /// Carry out one committed edit of a voxel body: clear the cells that
@@ -673,8 +687,8 @@ impl DynamicsSolver {
     ///
     /// Each piece takes over the parent's behaviour and, at its own centre of
     /// mass, the velocity the parent's matter had there before the edit. The
-    /// body and what touched it wake, unless all it lost was a few cells that
-    /// touched nothing and weigh next to nothing. An impulse from the same blast follows with
+    /// body wakes, unless all it lost was a few cells that touched nothing and
+    /// weigh next to nothing, and with it what they touched. An impulse from the same blast follows with
     /// [`apply_impulse_at_point`](Self::apply_impulse_at_point), which needs
     /// no step in between.
     ///
@@ -690,7 +704,7 @@ impl DynamicsSolver {
         children: &[DynamicsBodyId],
     ) -> Result<Vec<u64>, DynamicsError> {
         let handle = self.handle(id)?;
-        let touched = self.touches_at(id, &edit.vacated);
+        let touched = self.touched_at(id, &edit.vacated);
         let Some(voxels) = self
             .voxels
             .get_mut(&id)
@@ -736,7 +750,8 @@ impl DynamicsSolver {
             let otherwise = (properties.mass() - voxels.woke_at).abs()
                 > WAKES_AT_WEIGHT * voxels.woke_at
                 || freed;
-            let wakes = touched || otherwise || !children.is_empty() || voxels.surface.is_some();
+            let wakes =
+                touched.is_some() || otherwise || !children.is_empty() || voxels.surface.is_some();
             let body = &mut self.world.bodies[handle];
             let part = body.colliders()[0];
             if wakes {
@@ -760,9 +775,9 @@ impl DynamicsSolver {
                 }
             }
             collider.set_mass_properties(properties);
-            if !wakes {
-                collider.change_apart();
-            }
+            // Rapier would wake all it touches: a chip off one piece of a heap
+            // woke the thirty around it (#12818).
+            collider.change_apart();
             body.recompute_mass_properties_from_colliders(&self.world.colliders);
             if !body.is_kinematic() {
                 body.set_body_type(voxels.body_type(), true);
@@ -772,8 +787,10 @@ impl DynamicsSolver {
                 mask_locked_axes(velocity.to_array(), input.locked_translation_axes),
                 wakes,
             );
-            if otherwise {
-                self.world.wake_up(handle, true);
+            if wakes {
+                for body in touched.into_iter().flatten().chain([handle]) {
+                    self.world.wake_up(body, true);
+                }
             }
             Vec::new()
         };

@@ -548,6 +548,40 @@ fn a_beam_that_embers_eat_sleeps_on_until_it_loses_a_hold_or_some_weight() {
     }
 }
 
+/// A chip off one piece of a heap woke all that touched the piece (#12818).
+#[test]
+fn an_edit_wakes_what_the_lost_cells_touched_and_nothing_else() {
+    let mut solver = world();
+    // A beam that lies on two blocks.
+    let blocks = [(OTHER, 2.0), (DynamicsBodyId(4), 14.0)];
+    for (id, x) in blocks {
+        let shape = DynamicsShape::Cuboid {
+            half_extents: [2.0 * VOXEL_SIZE; 3],
+        };
+        let place = [x, 2.0, 2.0].map(|cells| cells * VOXEL_SIZE);
+        solver.insert_body(solid_body(id, shape, place)).unwrap();
+    }
+    let beam = block([16, 4, 4], at(0.0, 4.0 * VOXEL_SIZE, 0.0));
+    let input = DynamicsVoxelBodyInput::new(BODY, 1000.0);
+    let mut beam = Edited::insert(&mut solver, input, beam);
+    step(&mut solver, 180);
+    let sleeping = |solver: &DynamicsSolver| {
+        [BODY, blocks[0].0, blocks[1].0].map(|id| solver.body(id).unwrap().sleeping)
+    };
+    assert_eq!(sleeping(&solver), [true; 3]);
+
+    // From its top, by more than it sleeps through.
+    beam.cut(&mut solver, |[x, y, _]| y == 3 && (6..10).contains(&x));
+    step(&mut solver, 1);
+    assert_eq!(sleeping(&solver), [false, true, true]);
+    step(&mut solver, 180);
+    assert_eq!(sleeping(&solver), [true; 3]);
+
+    beam.cut(&mut solver, |cell| cell == [3, 0, 3]);
+    step(&mut solver, 1);
+    assert_eq!(sleeping(&solver), [false, false, true]);
+}
+
 #[test]
 fn a_piece_rests_on_another_voxel_body_and_wakes_when_it_is_shot() {
     let mut solver = world();

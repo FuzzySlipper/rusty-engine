@@ -7,9 +7,8 @@ use super::{Island, IslandManager};
 impl IslandManager {
     /// Wakes up a sleeping body, forcing it back into the active simulation.
     ///
-    /// Waking any body of a sleeping island wakes the **whole island** (its
-    /// entire touching-contact/joint connected component) and resets every
-    /// member's sleep timer.
+    /// Rusty (#12818): what rests on it and what it hits wake as soon as it moves, and what it is
+    /// joined to in the coming step (`stir`). Upstream woke all that touches, however far away.
     ///
     /// # Parameters
     /// * `strong` - If `true`, the body is guaranteed to stay awake for multiple frames.
@@ -33,9 +32,17 @@ impl IslandManager {
         //       deleting a joint attached to an already-removed body) where we could be
         //       attempting to wake-up a rigid-body that has already been deleted.
         if bodies.get(handle).map(|rb| !rb.is_fixed()) == Some(true) {
-            let rb = bodies.index_mut_internal(handle);
+            bodies
+                .index_mut_internal(handle)
+                .activation
+                .wake_up(strong);
+            self.wake_alone(bodies, handle);
+        }
+    }
 
-            rb.activation.wake_up(strong);
+    /// Wakes the whole island of a body.
+    pub(super) fn wake_whole(&mut self, bodies: &mut RigidBodySet, handle: RigidBodyHandle) {
+        if let Some(rb) = bodies.get(handle) {
             let persistent_id = rb.ids.island_id;
             let island_to_wake_up = rb.ids.active_island_id;
 
@@ -58,6 +65,7 @@ impl IslandManager {
                     for h in &handles {
                         if let Some(rb) = bodies.get_mut(*h) {
                             rb.activation.wake_up(true);
+                            self.woken.push(*h);
                         }
                     }
                     for h in handles {

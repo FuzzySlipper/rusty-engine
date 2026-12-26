@@ -74,7 +74,7 @@ again. Three things were wrong:
   is now made good as soon as one of them is awake.
 - A touch wakes bodies after the step has chosen the solver's contacts, so what it
   woke had none in that step: a settled wall hit by a ball sank by 1.7 mm. Their
-  pairs are now chosen in the same step (`requalify_woken_pairs`).
+  pairs are now chosen in the same step (`requalify_pairs_of`).
 
 `a_wall_created_asleep_stands_until_it_is_touched_and_then_carries_itself` and
 `a_wall_carries_itself_in_the_step_a_touch_wakes_it` in `svc-collision` fail without.
@@ -159,15 +159,59 @@ alone. A bent arm that hung on the twist limit of a shoulder swung far out was d
 by it for ever, at up to 1.2 m/s
 (`a_bent_arm_comes_to_rest_on_its_limits_whichever_way_it_hangs` in `svc-collision`).
 
+## A heap sleeps and wakes piece by piece (Engine #12818)
+
+In `src/dynamics/island_manager/` (`piecemeal.rs`, `sleep.rs`, `manager.rs`),
+`src/geometry/narrow_phase/`, `src/geometry/contact_pair.rs`,
+`src/dynamics/solver/staged_island_solver/` and `src/pipeline/physics_pipeline/solve.rs`.
+All that touches is one island, which slept when every body in it had been still for a
+while, and woke as one. One chip that rattled on a heap of 500 pieces kept all of them
+awake, and one that fell on it later woke them again.
+
+- `settle` puts what has been still for long enough to sleep in every eighth step, beside
+  others that are awake, unless what moves could move it. A small body needs to be still
+  for less long, by the root of its size, unless a force pulls at it.
+- Nothing sleeps on what is awake, and all that rests on a body wakes with it. A sleeper is a
+  wall, which presses on nothing: the crate under it carried too little, and all of it at once
+  as the sleeper woke. That passed for a blow, and broke things that stood whole before.
+- `stir` wakes, before a step is solved, what the moving bodies could move: from one to the
+  next, by the share of its speed that each gives to the next by their weights, and with all
+  of it to what rests on it. What a body has lain still under does not wake it again.
+- `weigh` wakes one that lost what carried it, or whose load is another than it fell asleep
+  under. A pair remembers the impulse it carried then (`ContactPair::rested`).
+- One that was woken and did not move bears twice as much the next time, until it moves. Pieces
+  that lean on each other shift their loads as one of them sleeps, and woke each other in turn
+  for up to half a minute.
+- Joined bodies sleep and wake together. An island with a soft body or a multibody does so as
+  a whole, as before.
+- To the solver, one that sleeps beside one awake is a wall: it has a slot, at its own
+  place, that nothing writes to (`NarrowPhase::frontier`).
+
+`a_heap_sleeps_under_a_chip_that_rattles_on_it`,
+`a_heap_falls_where_a_crate_is_taken_out_of_it`, `a_heavy_blow_wakes_all_it_can_move` and
+`what_lies_on_something_awake_stays_awake_and_what_stands_beside_it_sleeps` in `svc-collision`
+hold it.
+
+## All contacts have a color, and small colors are shared (Engine #12818)
+
+In `src/dynamics/solver/interaction_groups.rs` (`OverflowColors`) and
+`staged_island_solver/` (`init.rs`, `mod.rs`). The solver's threads share the contacts of a
+color, in which no body is twice. Only a pair's first manifold had a color, and only a color
+of 32 or more groups of four was shared: one thread solved all else, which was half of a
+heap of 500 pieces and all of one of 200. The other manifolds now get colors when a step is
+laid out, and a color is shared from 8 groups on (`MIN_COLOR_CHUNKS`). The layout still
+depends on the scene alone and not on the number of threads, so results do not either.
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does all twelve: picks from the contacts a step
+When a `rapier3d-f64` release does all fourteen: picks from the contacts a step
 brings, shares out few pairs that are slow or lets the caller say how many to
 take, orders pairs by nothing that comes from elsewhere, describes a sweep only
 when it is needed, leaves asleep what was put there asleep and holds what wakes,
 never only waits on a thread of the pool, lets a shape change without waking all that
 lies on it, without a pool steps on the caller's thread, judges how far a small
 thing moved by its own size, lists what is fixed anew only when that changed,
-yields no processor in the middle of a step, and turns a twist limit about both axes. Offering the change upstream is
+yields no processor in the middle of a step, turns a twist limit about both axes, lets a
+heap sleep piece by piece, and shares out all contacts of a heap. Offering the change upstream is
 Patch's call, and has not been done. Keep the version at the one `Cargo.lock`
 names.

@@ -187,6 +187,17 @@ impl PhysicsPipeline {
             integration_parameters.length_unit,
         );
         islands.persistent.run_pending_split(bodies);
+        // Rusty (#12818): before the traversal below, which gives what wakes its weight.
+        let length_unit = integration_parameters.length_unit;
+        islands.stir(
+            bodies,
+            colliders,
+            narrow_phase,
+            impulse_joints,
+            gravity,
+            integration_parameters.dt,
+            length_unit,
+        );
         self.counters.stages.island_construction_time.pause();
 
         // Single fused traversal of the active bodies: sleep-energy/candidacy update (must
@@ -316,6 +327,14 @@ impl PhysicsPipeline {
             multibody_joints,
             soft_bodies,
             &self.sleep_observations,
+        );
+        islands.settle(
+            bodies,
+            colliders,
+            narrow_phase,
+            impulse_joints,
+            gravity,
+            length_unit,
         );
 
         // Substep solve-groups: partition the awake body list by effective

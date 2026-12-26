@@ -9,5 +9,6 @@ mod island;
 mod local_split;
 mod manager;
 mod persistent;
+mod piecemeal;
 mod sleep;
 mod substep_groups;

@@ -15,7 +15,7 @@ use core::ops::Range;
 use core::sync::atomic::AtomicBool;
 
 use crate::dynamics::solver::contact_constraint::ContactConstraintsSet;
-use crate::dynamics::solver::interaction_groups::ParallelInteractionGroups;
+use crate::dynamics::solver::interaction_groups::{OverflowColors, ParallelInteractionGroups};
 use crate::dynamics::solver::manifold_store::ManifoldStore;
 use crate::dynamics::solver::soft_constraint::SoftConstraintsSet;
 use crate::dynamics::solver::solver_contact_graph::ContactRef;
@@ -40,7 +40,7 @@ use self::sync::StageSync;
 
 /// Number of work items claimed at once by a worker.
 const BODY_BATCH: usize = 256;
-const CHUNK_BATCH: usize = 8;
+const CHUNK_BATCH: usize = 2;
 const JOINT_BATCH: usize = 16;
 
 /// Reference worker count the parallel-vs-serial color split is calibrated for.
@@ -50,6 +50,10 @@ const JOINT_BATCH: usize = 16;
 /// so a pool-sized threshold would change the Gauss-Seidel order (and therefore the
 /// results) across machines with different core counts.
 const LAYOUT_REF_WORKERS: usize = 8;
+
+/// Rusty (#12818): a color of fewer SIMD chunks is solved by one worker. It was 32, and a heap of
+/// 200 bodies was solved by one worker altogether.
+const MIN_COLOR_CHUNKS: usize = 8;
 
 /// Claim-batch size of a constraint stage (~8 claims per worker): tiny batches multiply the
 /// claim/steal cross-core traffic (measurably throttles high worker counts); huge batches leave
@@ -238,10 +242,10 @@ pub(crate) struct StagedIslandSolver {
     /// The SIMD chunk layout: segments over the persistent bucket slices (and
     /// over `overflow_chunk_refs`), in global chunk-id order.
     chunk_segments: Vec<ChunkSegment>,
-    /// The overflow grouper's output, copied flat (the body-disjoint SIMD groups
-    /// first — a multiple of SIMD_WIDTH — then the ungroupable refs, one 1-lane
-    /// chunk each) so `chunk_segments` can point into stable storage.
+    /// What `overflow_colors` found for the manifolds without a color, so `chunk_segments` can
+    /// point into stable storage.
     overflow_chunk_refs: Vec<ContactRef>,
+    overflow_colors: OverflowColors,
     /// For each parallel color: the color id and its range of global chunk ids
     /// (and of the SIMD constraint vectors). Constraints within a range touch
     /// pairwise-disjoint bodies.
@@ -323,6 +327,7 @@ impl StagedIslandSolver {
             groups: Vec::new(),
             grouped_chunk_refs: Vec::new(),
             overflow_workspace: Vec::new(),
+            overflow_colors: OverflowColors::new(),
             joint_colors: ParallelInteractionGroups::new(),
             joint_color_ranges: Vec::new(),
             joint_chunk_lanes: Vec::new(),
