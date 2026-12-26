@@ -1,6 +1,6 @@
 //! The player's video options (docs/renderer-settings.md, "Video options"):
 //! the renderer settings catalogue with the values in effect, for the
-//! Engine's options panel, and the player's choices, stored for the install
+//! options menu, and the player's choices, stored for the install
 //! under the persistence root. The host carries both between the panel and
 //! its renderer, which applies the choices over every product request.
 

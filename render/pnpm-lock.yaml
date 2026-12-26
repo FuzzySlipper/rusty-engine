@@ -29,9 +29,6 @@ importers:
       '@rusty-engine/screen-navigation':
         specifier: workspace:*
         version: link:packages/screen-navigation
-      '@rusty-engine/video-options':
-        specifier: workspace:*
-        version: link:packages/video-options
       '@types/node':
         specifier: ^25.0.0
         version: 25.9.5
@@ -104,15 +101,6 @@ importers:
       '@rusty-engine/application-host':
         specifier: workspace:*
         version: link:../application-host
-      '@types/node':
-        specifier: ^24.0.0
-        version: 24.13.3
-
-  packages/video-options:
-    devDependencies:
-      '@playwright/test':
-        specifier: ^1.61.1
-        version: 1.61.1
       '@types/node':
         specifier: ^24.0.0
         version: 24.13.3

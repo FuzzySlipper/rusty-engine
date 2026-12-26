@@ -11,7 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use csharp_engine_services::{EngineServiceSet, RenderOutputWork};
+use csharp_engine_services::{EngineServiceSet, Picture, RenderOutputWork};
 use libloading::Library;
 use netcorehost::{nethost, pdcstring::PdCString};
 use product_host_contracts::{
@@ -398,9 +398,8 @@ pub struct NativeOutputs {
     /// Set when the product asks to end (`Host.RequestExit`); present only
     /// in window output, where ending closes the window.
     host_exit: Option<Arc<std::sync::atomic::AtomicBool>>,
-    /// The player's video options: the renderer settings they chose, served
-    /// to the Engine's options panel and stored for the install.
-    video_options: Arc<product_host::ProductHostOptions>,
+    /// The renderer's settings for the options menu; absent with the renderer.
+    picture: Option<Picture>,
     /// Runs the product's RenderOutput jobs.
     render_outputs: render_output::OutputExecutor,
     /// What a scene snapshot records about the renderer and the Product.
@@ -408,13 +407,10 @@ pub struct NativeOutputs {
     product: Option<scene_snapshot::SceneSnapshotProduct>,
 }
 
-/// Serves the video options panel from the renderer behind `frames`, with
-/// the player's choices stored under `persistence_root`, applying them now.
-fn serve_video_options(
-    host: &product_host::ProductHostOptions,
-    frames: &frame_output::FrameOutput,
-    persistence_root: Option<&Path>,
-) {
+/// The settings of the renderer behind `frames` as the options menu shows and
+/// changes them, with the player's choices stored under `persistence_root`,
+/// applying them now.
+fn picture(frames: &frame_output::FrameOutput, persistence_root: Option<&Path>) -> Picture {
     let options = Arc::new(VideoOptions::open(persistence_root, frames.display()));
     frames.keep_what_is_drawn(Arc::clone(&options));
     let driver = frames.driver();
@@ -422,13 +418,13 @@ fn serve_video_options(
     if !choices.is_empty() {
         driver.set_player_settings(choices);
     }
-    host.set_handler(move |request| {
-        if let product_host::ProductHostOptionsRequest::Change(change) = request {
+    Arc::new(move |change| {
+        if let Some(change) = change {
             options.follow_window(&driver.settings_readout().player);
-            driver.set_player_settings(options.change(&change)?);
+            driver.set_player_settings(options.change(change)?);
         }
         Ok(options.catalogue(&driver.settings_readout()))
-    });
+    })
 }
 
 impl NativeOutputs {
@@ -468,10 +464,9 @@ impl NativeOutputs {
                 driver.set_viewport_anchors(anchors.clone());
             });
         }
-        let video_options = product_host::ProductHostOptions::new();
-        if let Some(frames) = &frame_output {
-            serve_video_options(&video_options, frames, persistence_root);
-        }
+        let picture = frame_output
+            .as_ref()
+            .map(|frames| picture(frames, persistence_root));
         // The process that draws the world plays its sound.
         let audio_output = match frame_output {
             Some(_) => audio_output::AudioOutput::open(config.audio_output)?,
@@ -491,17 +486,17 @@ impl NativeOutputs {
             audio_output,
             frame_output,
             host_exit: None,
-            video_options,
+            picture,
             render_outputs,
             renderer_options: config.renderer_options,
             product: config.product,
         })
     }
 
-    /// Where the Engine's video options panel reads and changes the
-    /// player's renderer settings.
-    pub fn video_options(&self) -> Arc<product_host::ProductHostOptions> {
-        Arc::clone(&self.video_options)
+    /// The renderer's settings for the options menu
+    /// (`PlayerOptions::show_picture`), when something is drawn.
+    pub fn picture(&self) -> Option<Picture> {
+        self.picture.clone()
     }
 
     /// The mixed audio the watching pages play, when audio output is

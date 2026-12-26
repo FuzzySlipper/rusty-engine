@@ -176,29 +176,20 @@ async function connect(size) {
     return loop.take().receipts.find((receipt) => receipt.kind === 'operation').result;
 }
 
-// What the video options panel reads: the catalogue, after `change` (its
-// request's body) when there is one. It needs the renderer, not the product.
-function videoOptions(change) {
-    return changing(change, host.changeVideoOptions, host.videoOptions);
-}
-
-// What the options menu reads, in the same way. The options are the
-// product's, so a page that asks before it connected is answered then.
+// What the options menu reads: the catalogue, after `change` (its request's
+// body) when there is one. The options are the product's, so a page that asks
+// before it connected is answered then.
 async function playerOptions(change) {
     await product;
-    return changing(change, host.changePlayerOptions, host.playerOptions);
-}
-
-async function changing(change, take, read) {
     const renderer = await starting;
     if (change !== undefined) {
-        if (!take(change)) throw refusal();
+        if (!host.changePlayerOptions(change)) throw refusal();
         renderer.deliver();
         // A product that stands is drawn with the change.
         loop?.wake();
     }
     renderer.report();
-    const answer = read();
+    const answer = host.playerOptions();
     if (answer === undefined) throw refusal();
     return answer;
 }
@@ -224,7 +215,6 @@ function call(data) {
         connected.catch(stopped);
         return connected;
     }
-    if (data.videoOptions) return videoOptions(data.videoOptions.change);
     if (data.playerOptions) return playerOptions(data.playerOptions.change);
     if (data.saves) {
         saves = openSaves(data.saves);

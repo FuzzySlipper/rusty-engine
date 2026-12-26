@@ -64,8 +64,7 @@ async function offerPlaytest(game) {
 async function serveUiRequests(game) {
     navigator.serviceWorker.addEventListener('message', ({ data, ports }) => {
         if (data.rustyOptions) {
-            const { route, change } = data.rustyOptions;
-            game[route](change).then(
+            game.playerOptions(data.rustyOptions.change).then(
                 (catalogue) => ports[0].postMessage({ catalogue }),
                 (error) => ports[0].postMessage({ diagnostic: error.message }),
             );

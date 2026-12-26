@@ -70,9 +70,8 @@ with the `content/band.png` band, both from `generate-stars.py`) to that
 limiting magnitude, turned about its pole;
 `lighting.twilight <elevation> <radiance>` places the sky's sun apart from the
 ground's light (below the horizon when negative), its disc blooming at that
-radiance, over clouds lit through an 8° twilight; the panel behind
-the "Video options" button is the Engine's video options panel with one
-option of the fixture's own.
+radiance, over clouds lit through an 8° twilight. Escape opens the Engine's
+[options menu](../../docs/player-options.md).
 The fixture owns the supplied clock value and source light descriptor; Engine
 owns rendering, light sampling, scene persistence primitives and GPU resources.
 

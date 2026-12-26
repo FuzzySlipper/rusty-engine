@@ -66,27 +66,19 @@ export function gameWorker(worker, surface) {
         const offscreen = behind.transferControlToOffscreen();
         worker.postMessage({ anotherCanvas: offscreen }, [offscreen]);
     };
-    // A call that needs the renderer. The first hands the worker the world's
-    // canvas, on which it starts one: connecting, or the product's UI
-    // reading the video options while it mounts, before the page connects.
-    let handed = false;
-    const rendererCall = async (message) => {
-        if (handed) return call(message);
-        const { canvas, size } = laidOut();
-        [canvas.width, canvas.height] = size;
-        handed = true;
-        const offscreen = canvas.transferControlToOffscreen();
-        return call({ canvas: offscreen, ...message }, [offscreen]);
-    };
     const subscribeOutputBatches = (listener) => {
         batches.add(listener);
         return () => batches.delete(listener);
     };
     return {
         adapter: {
-            /// The worker creates the product and attaches the page.
+            /// The worker starts its renderer on the world's canvas, creates
+            /// the product and attaches the page.
             async connect() {
-                const result = await rendererCall({ connect: laidOut().size });
+                const { canvas, size } = laidOut();
+                [canvas.width, canvas.height] = size;
+                const offscreen = canvas.transferControlToOffscreen();
+                const result = await call({ canvas: offscreen, connect: size }, [offscreen]);
                 connected = true;
                 return result;
             },
@@ -117,11 +109,8 @@ export function gameWorker(worker, surface) {
         shown: () => worker.postMessage({ shown: true }),
         /// Opens the saves of the product with this ID; before the page connects.
         openSaves: (product) => call({ saves: product }),
-        /// The video options catalogue, after `change` (a panel's request
-        /// body) when there is one (`files.sw.js`).
-        videoOptions: (change) => rendererCall({ videoOptions: { change } }),
-        /// What the options menu shows, in the same way, once the product
-        /// has started.
+        /// What the options menu shows, after `change` (its request's body)
+        /// when there is one (`files.sw.js`), once the product has started.
         playerOptions: (change) => call({ playerOptions: { change } }),
         /// An image or font the product granted its UI (`files.sw.js`).
         uiFile: (id) => call({ uiFile: id }),

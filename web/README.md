@@ -83,8 +83,6 @@ calls:
 | `rusty_web_presentation(json, len)` | How the page presents the product: the report the desktop host's presentation route takes (size, pixel ratio, UI scale, anchored rects). The renderer follows the anchors at once; the product reads the rest (`CameraView.ReadSurface`). |
 | `rusty_web_take(&bytes, &len)` | What the calls answered since the last take, as JSON: `page` holds the outputs the desktop event stream carries, in its order (binding, baseline markers, UI projections, each input's result ahead of what its call published, a readout when it changes what a page shows); `receipts` holds each call's typed result in order with the range of `page` that is its; `renderer` counts what left for the renderer module and what encoding it cost; `refused` and `error` report failures. |
 | `rusty_web_ui_file(id, len, ...)` | An image or font the product granted its UI, by the ID its URL ends with: what it is served as, and its bytes. |
-| `rusty_web_video_options(&bytes, &len)` | The video options catalogue the desktop host's route answers, with the values the renderer last reported. It needs the renderer, not the product. |
-| `rusty_web_video_options_change(json, len)` | Takes a change of them, the body that route takes: the choice is kept and queued for the renderer. |
 | `rusty_web_player_options(&bytes, &len)` | What the desktop host's player-options route answers, for the options menu, with the picture's values as the renderer last reported them. It needs the product. |
 | `rusty_web_player_options_change(json, len)` | Takes the menu's change, the body that route takes: it is kept, and what of it is the renderer's queued for it. |
 | `rusty_web_stop()` | Destroys the product. |
@@ -306,7 +304,7 @@ names the features the module uses instead, so the workload's own
 | `sound.mjs`, `sound/` | [`sound`](sound) and the sound module, in the web pack |
 | `renderer/` | the renderer module and its `snippets/` folder, which holds the script of the indirect light's worker, in the web pack |
 | `_framework/` | the product's browser module |
-| `engine/product-browser-host.js`, `engine/live-debug-panel/`, `engine/options-menu/`, `engine/screen-navigation/`, `engine/video-options/` | the pair's runtime pack (`share/browser/engine`) |
+| `engine/product-browser-host.js`, `engine/live-debug-panel/`, `engine/options-menu/`, `engine/screen-navigation/` | the pair's runtime pack (`share/browser/engine`) |
 | `product.rpak` | the staged Product (its manifest, UI and content) in one container, as a release's `product.rpak`; the game worker puts it in the module's file system before the product is named |
 | `product-ui/` | the staged Product's `ui` folder, which the page mounts |
 | `product-content/` | the content subtrees the product opened to its UI (`RustyEngineProductUiContent`, `content.ui` in its manifest), at the paths a desktop host serves them; their files are also in `product.rpak`, so the page carries them twice |
@@ -326,11 +324,10 @@ host's input, focus, cursor and layout, and the UI projection are the same
 code as on a desktop page. The adapter carries and decides nothing:
 
 - **Start.** The game worker loads both modules while the page mounts the
-  UI. The first call that needs the renderer hands it the world's canvas
+  UI. Connecting hands it the world's canvas
   (the one the application host lays out, transferred): it puts the
-  product's saves in place and starts the renderer there. That is
-  connecting, or a video options panel the UI mounts before the page
-  connects. Connecting then creates the product and attaches the page. The
+  product's saves in place, starts the renderer there, creates the product
+  and attaches the page. The
   page's baseline goes out when the first frame is shown; the page says
   "Loading" until then, and the product stands until the page says the
   cover is off (`shown`).
@@ -356,17 +353,15 @@ code as on a desktop page. The adapter carries and decides nothing:
   module, whose choices and store are the desktop host's
   (`csharp_engine_services::PlayerOptions`). The menu asks before the
   product has started and is answered when it has.
-- **Video options.** The same service worker answers the route of the
-  Engine's panel (`@rusty-engine/video-options`), as the desktop host does:
-  its catalogue, its choices and their store are the desktop host's
-  (`csharp_product_core::VideoOptions`). A choice is drawn from the next
-  frame, outlives the page with the [saves](#saves), and is what the renderer
+- **Video options.** The menu's renderer settings, their choices and their
+  store are the desktop host's too (`csharp_product_core::VideoOptions`). A
+  choice is drawn from the next frame, outlives the page with the [saves](#saves), and is what the renderer
   starts with on the next visit. The settings WebGPU cannot run read as
   refused with the renderer's reason ([below](#the-renderer-module)), and
   the window mode as a page has no window. A choice the browser has no room
   to keep is not made, with the reason, as on a desktop. A page whose saves
   the browser keeps none of (a second page, or no storage) starts with the
-  choices it can read, and a change lasts for the session, as the panel says.
+  choices it can read, and a change lasts for the session, as the menu says.
 
 - **Live-debug panel.** A UI may import `@rusty-engine/live-debug` as on a
   desktop. A page serves none of the panel's routes, so a mounted panel says

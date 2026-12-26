@@ -16,8 +16,8 @@ rusty demo garments
 | H | start the walk again |
 | T | put her four metres to the side at once |
 
-"Video options" opens the Engine's options panel, as a game's menu shows it. Its
-"Cloth simulation" turns the solving off and on.
+Escape opens the Engine's [options menu](../../docs/player-options.md), behind which
+she walks on. "Cloth simulation" under Video turns the solving off and on.
 
 Live-debug commands: `garments.play`, `garments.view <back|side|front|quarter>`,
 `garments.teleport`, `garments.friend <true|false>` and the read-only

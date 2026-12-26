@@ -226,12 +226,11 @@ fn main() -> Result<std::process::ExitCode, String> {
         .with_diagnostics(diagnostics.clone())
         .with_ui_files(runtime.ui_files());
     config = config.with_presentation(runtime.presentation());
-    let video_options = runtime.outputs().video_options();
-    config = config.with_player_options(player_options(
-        runtime.services().player_options(),
-        Arc::clone(&video_options),
-    ));
-    config = config.with_video_options(video_options);
+    let options = runtime.services().player_options();
+    if let Some(picture) = runtime.outputs().picture() {
+        options.show_picture(picture);
+    }
+    config = config.with_player_options(player_options(options));
     if let Some(audio) = runtime.outputs().audio_stream() {
         config = config.with_audio_stream(audio);
     }
@@ -430,19 +429,7 @@ struct WindowEnd {
 }
 
 /// Answers the options menu from the player's choices.
-fn player_options(
-    options: Arc<csharp_engine_services::PlayerOptions>,
-    video: Arc<ProductHostOptions>,
-) -> Arc<ProductHostOptions> {
-    options.show_picture(Arc::new(move |change| {
-        let request = match change {
-            Some(change) => ProductHostOptionsRequest::Change(change.clone()),
-            None => ProductHostOptionsRequest::Read,
-        };
-        video
-            .answer(request)
-            .unwrap_or_else(|| Err("this runtime draws nothing".to_owned()))
-    }));
+fn player_options(options: Arc<csharp_engine_services::PlayerOptions>) -> Arc<ProductHostOptions> {
     let answers = ProductHostOptions::new();
     answers.set_handler(move |request| {
         let asked = match request {

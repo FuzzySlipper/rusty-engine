@@ -220,14 +220,14 @@ for binary in "${BINARIES[@]}"; do
   esac
 done
 if [[ -z $RUNTIME_PACK ]]; then
-  install -d "$STAGE/share/browser/engine/live-debug-panel" "$STAGE/share/browser/engine/video-options" \
+  install -d "$STAGE/share/browser/engine/live-debug-panel" \
     "$STAGE/share/browser/engine/options-menu" "$STAGE/share/browser/engine/screen-navigation" \
     "$STAGE/share/live-debug-client" "$STAGE/share/live-debug-panel"
   install -m 644 render/artifacts/product-browser-host/product-browser-host.js \
     "$STAGE/share/browser/engine/product-browser-host.js"
   install -m 644 render/artifacts/live-debug-panel/index.js \
     "$STAGE/share/browser/engine/live-debug-panel/index.js"
-  for module in video-options options-menu screen-navigation; do
+  for module in options-menu screen-navigation; do
     install -m 644 "render/artifacts/$module/index.js" "$STAGE/share/browser/engine/$module/index.js"
   done
   install -m 644 render/packages/product-browser-host/runtime-pack-shell/index.html \

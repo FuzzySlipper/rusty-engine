@@ -1,9 +1,6 @@
-//! The options routes, each a `GET` of a catalogue and a `POST` of a change:
-//!
-//! - `/__rusty/product/runtime/player-options`: the player's options, which
-//!   the options menu shows (`@rusty-engine/options-menu`).
-//! - `/__rusty/product/runtime/video-options`: the renderer settings, which
-//!   the video options panel shows (`@rusty-engine/video-options`).
+//! The route of the player's options, which the options menu shows
+//! (`@rusty-engine/options-menu`): `/__rusty/product/runtime/player-options`,
+//! a `GET` of the catalogue and a `POST` of a change.
 //!
 //! This is presentation, not gameplay input: a choice is applied and stored
 //! for the install at once, without a product call, so it works while the
@@ -13,7 +10,6 @@
 use std::sync::{Arc, Mutex};
 
 pub const PRODUCT_HOST_PLAYER_OPTIONS_PATH: &str = "/__rusty/product/runtime/player-options";
-pub const PRODUCT_HOST_VIDEO_OPTIONS_PATH: &str = "/__rusty/product/runtime/video-options";
 
 /// What the page asks.
 #[derive(Debug, Clone, PartialEq)]
@@ -27,7 +23,7 @@ pub enum ProductHostOptionsRequest {
 type Handler =
     Box<dyn Fn(ProductHostOptionsRequest) -> Result<serde_json::Value, String> + Send + Sync>;
 
-/// The runtime's answer to one options route, shared with the host.
+/// The runtime's answer to the options route, shared with the host.
 #[derive(Default)]
 pub struct ProductHostOptions {
     handler: Mutex<Option<Handler>>,
@@ -53,7 +49,7 @@ impl ProductHostOptions {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Box::new(handler));
     }
 
-    /// `None` when no runtime answers (one that draws nothing).
+    /// `None` when no runtime answers.
     pub fn answer(
         &self,
         request: ProductHostOptionsRequest,

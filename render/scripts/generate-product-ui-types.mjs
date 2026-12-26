@@ -4,7 +4,6 @@
 //   @rusty-engine/live-debug  the optional debug panel the shell serves
 //   @rusty-engine/options-menu  the options menu the shell serves
 //   @rusty-engine/screen-navigation  keys and controller on a game's screens, served too
-//   @rusty-engine/video-options  the optional video options panel the shell serves
 // Each is tsc's declaration output for one entry module; the modules it
 // reaches are renamed under the public name so none can collide with a
 // product's own. `--check` fails when the checked-in file is stale.
@@ -68,7 +67,6 @@ const generated = [
     ...PRODUCT_UI,
     '@rusty-engine/screen-navigation': ['packages/screen-navigation/src/index.ts'],
   }),
-  declarations('packages/video-options/src/browser-mount.ts', '@rusty-engine/video-options'),
   '',
 ].join('\n');
 

@@ -69,7 +69,6 @@ pub use host::{
 };
 pub use options::{
     ProductHostOptions, ProductHostOptionsRequest, PRODUCT_HOST_PLAYER_OPTIONS_PATH,
-    PRODUCT_HOST_VIDEO_OPTIONS_PATH,
 };
 pub use window_page::ProductHostWindowPage;
 

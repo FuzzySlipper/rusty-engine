@@ -1090,10 +1090,10 @@ export const mountProductUi: RustyApplicationUiMount = (root, context) => { /* .
 `@rusty-engine/product-ui` holds the mount signature, the context ports
 (`RustyApplicationUiContext`: `ui`, `projection`, `intents`, `input`) and the
 projection envelope. A claim's product payload takes the product's own typed
-data. `@rusty-engine/live-debug`, `@rusty-engine/options-menu`,
-`@rusty-engine/screen-navigation` and `@rusty-engine/video-options` are
-resolved at run time by the shell's import map. Add the file to
-`RustyEngineProductUiInput` so a pair move rebuilds the UI.
+data. `@rusty-engine/live-debug`, `@rusty-engine/options-menu` and
+`@rusty-engine/screen-navigation` are resolved at run time by the shell's
+import map. Add the file to `RustyEngineProductUiInput` so a pair move rebuilds
+the UI.
 
 `mountTunablesPanel(element)` from `@rusty-engine/live-debug` mounts the
 [tunables panel](playtest-inspection.md#tunables-panel) over the product's
@@ -1105,46 +1105,6 @@ for values bound to source content.
 `addOptionsMenu(root, { context })` from `@rusty-engine/options-menu` is the
 game's whole options menu, with the renderer's settings, the sound levels, the
 keys and the game's own options ([player options](player-options.md)).
-
-### Video options
-
-`@rusty-engine/video-options` is the renderer's settings alone, for a game
-that has a settings menu of its own and none of the Engine's. `mountVideoOptions(element, options)` draws every
-renderer setting the pair has
-([video options](renderer-settings.md#video-options)), with presets, applies a
-player's change at once and keeps it for the install. A game opts in by
-mounting it, trims and names it, and adds its own options beside the
-Engine's:
-
-```ts
-import { mountVideoOptions } from '@rusty-engine/video-options';
-
-const panel = await mountVideoOptions(menuElement, {
-  hide: ['gpuCulling', 'clusteredLighting'],      // ids a newer pair adds are simply shown
-  labels: { Display: 'Screen' },                   // option ids or group names
-  productOptions: [{
-    id: 'fieldOfView', label: 'Field of view', group: 'Game', description: '',
-    kind: 'range', min: 60, max: 110, step: 1, value: fov,
-    onChange: (value) => context.intents?.claim('settings.fov', /* the game's payload */),
-  }],
-});
-```
-
-The game applies its own options (through its intents, as any UI action)
-and calls `panel.setProductOptions` with their new values. A new catalogue
-(after a change, `refresh`, or another page's change) and new product options
-update the rows in place. The control a player is using keeps keyboard focus
-and its value, so arrow keys and a controller keep stepping it. The panel is
-styled by its `rusty-video-options*` classes and the `--rusty-video-options-*`
-custom properties (background, foreground, muted, accent, border, warning,
-radius, font), set on `.rusty-video-options` or any ancestor, such as the
-element the game mounts it in. It
-talks only to the product host's `/__rusty/product/runtime/video-options`
-route; the game's C# need not take part. A pair update brings the options
-that pair adds, with no change to the game; ids in `hide` or `labels` that
-the pinned pair does not have are ignored. The `csharp-lighting-sky`
-fixture mounts it behind a "Video options" button, with one option of its
-own.
 
 The SDK runs the command with MSBuild `Exec`: under `cmd.exe` on Windows and
 `/bin/sh` on Linux. Keep it one invocation both run, with quoted paths and no

@@ -70,7 +70,7 @@ fail() {
     exit 1
 }
 # Files the opened page does not ask for.
-for file in engine/live-debug-panel/index.js engine/video-options/index.js engine/options-menu/index.js engine/screen-navigation/index.js product-content/icons/lamp.svg robots.txt; do
+for file in engine/live-debug-panel/index.js engine/options-menu/index.js engine/screen-navigation/index.js product-content/icons/lamp.svg robots.txt; do
     [[ -f "$page/$file" ]] || fail "the page has no $file"
 done
 [[ ! -e "$page/product-content/runner.glb" ]] || fail "the page serves content not opened to the UI"

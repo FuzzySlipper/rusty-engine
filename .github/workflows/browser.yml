@@ -45,7 +45,7 @@ jobs:
       - name: Install browser shell dependencies
         run: pnpm --dir render install --frozen-lockfile --ignore-scripts
 
-      # The video options panel's tests drive it in headless Chromium.
+      # The options menu's tests drive it in headless Chromium.
       - name: Install headless Chromium
         run: pnpm --dir render exec playwright install --only-shell chromium
 

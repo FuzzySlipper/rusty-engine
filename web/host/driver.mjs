@@ -65,15 +65,6 @@ export function driver(runtime) {
             const [at, length] = answer();
             return text.decode(heap().slice(at, at + length));
         },
-        /// The player's change of a video option, as the panel's request
-        /// body. The renderer has it once the next `deliver` hands it over.
-        changeVideoOptions: (change) => passing(encoder.encode(change), (at, length) => module._rusty_web_video_options_change(at, length)),
-        /// The video options catalogue as JSON, as of the last report.
-        videoOptions() {
-            if (!module._rusty_web_video_options(out, out + 4)) return undefined;
-            const [at, length] = answer();
-            return text.decode(heap().slice(at, at + length));
-        },
         take() {
             module._rusty_web_take(out, out + 4);
             const [at, length] = answer();

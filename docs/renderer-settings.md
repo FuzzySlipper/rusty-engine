@@ -11,7 +11,7 @@ and quality: `Read()` returns a `RendererSettingsReadout` and
 `Set(RendererSettingsRequest)` replaces every setting from the next frame,
 and `Read()` reports the change from the next product call.
 `Describe()` returns the catalogue a product's own menu is built from, the
-same one the Engine's [video options](#video-options) panel draws. Each
+same one the Engine's options menu draws under [Video](#video-options). Each
 `RendererSettingOptionReadout` gives:
 - the setting's id, label, group and description;
 - its kind (`Toggle`, `Choice`, or `Range` with min, max, step and unit);
@@ -277,28 +277,26 @@ The library keeps NVIDIA's signature: NGX loads nothing unsigned.
 
 ## Video options
 
-A player chooses renderer settings under Video in the Engine's
-[options menu](player-options.md#the-menu), or in the
-[panel](csharp-product-project.md#video-options) that has them alone. Both
-draw a catalogue of the settings this pair has, without those about something
-the game has never drawn: `backdropShadows`, `heightfieldShadows`,
-`splatCardLevelBias`, `voxelVolumes`, `smallestCube`, `surfaceRelief`, `garmentSolving`, `volumetricFog` and
+A player chooses renderer settings under Video in the Engine's [options
+menu](player-options.md#the-menu). It draws a catalogue of the settings this
+pair has, without those about something the game has never drawn:
+`backdropShadows`, `heightfieldShadows`, `splatCardLevelBias`, `voxelVolumes`,
+`smallestCube`, `surfaceRelief`, `garmentSolving`, `volumetricFog` and
 `volumetricClouds` are there once it has. What was drawn is kept with the
 choices, so they are there from the next start on. The player's choices apply
 over the game's own: over the manifest at startup and over every
 `RendererSettings.Set`, so a game that sets its settings again does not undo
 them, and a choice the player forgets returns to the game's value. `Read()`
-reports `Requested` as the game asked for it, without the player's choices,
-so a game that edits it with `Set(Read().Requested with { ... })` keeps its
-own values and the panel's "Game default" still returns to them. A second
-edit before a frame has drawn keeps the first. A choice
-shows in `Effective`, not as a refusal. The choices are kept for
-the install in `engine-video-options.json` under the persistence root, read
-at startup; a game run without a persistence root keeps them for the session
-only, and a damaged file, or one holding a choice the options do not name,
-is reported and ignored. A number outside its option's range is chosen as
-given; the renderer draws the render scale and the splat card level bias
-clamped to their ranges.
+reports `Requested` as the game asked for it, without the player's choices, so
+a game that edits it with `Set(Read().Requested with { ... })` keeps its own
+values, to which a forgotten choice still returns. A second edit before a frame
+has drawn keeps the first. A choice shows in `Effective`, not as a refusal. The
+choices are kept for the install in `engine-video-options.json` under the
+persistence root, read at startup; a game run without a persistence root keeps
+them for the session only, and a damaged file, or one holding a choice the
+options do not name, is reported and ignored. A number outside its option's
+range is chosen as given; the renderer draws the render scale and the splat
+card level bias clamped to their ranges.
 
 | Option | Group | Values |
 | --- | --- | --- |
@@ -338,17 +336,17 @@ ray-traced choice (`rayTracedShadows`, `rayTracedDirectLight`,
 `rayTracedReflections`, `globalIllumination`, `rayTraced` occlusion) refused `NoRayQueries` on a GPU that traces rays on Vulkan,
 whose device was made before a ray-traced setting was selected, is not
 refused but `pending`: "Takes effect when the game restarts.", shown as a
-note with the toggle still offered. The panel's route,
-`/__rusty/product/runtime/video-options`, answers `GET` with the catalogue
-(each option's `value` drawn, `requested`, `gameDefault`, `chosen`,
+note with the toggle still offered. The menu's route,
+`/__rusty/product/runtime/player-options`, answers `GET` with these among the
+player's options (each option's `value` drawn, `requested`, `gameDefault`, `chosen`,
 `refused` and `pending`, whether a change needs a `restart` (only
 `rayTracedShadows`, `rayTracedDirectLight`, `rayTracedReflections` and
 `globalIllumination` do) and its measured
-`cost`, which the panel shows under the description) and `POST` with one change: `{"choose": {"id", "value"}}`,
+`cost`, which the menu shows with the description) and `POST` with one change: `{"choose": {"id", "value"}}`,
 `{"forget": id}`, `{"forget": null}` for every choice, or
 `{"preset": id}`. A scene snapshot records the player's choices, and
 `rusty-scene-render` applies them, with its own feature flags as choices
-over them. A game in a browser has the same panel, choices and route
+over them. A game in a browser has the same menu, choices and route
 ([browser host](../web/README.md#a-products-page)).
 
 A new renderer setting is declared once, with its type and Engine default,

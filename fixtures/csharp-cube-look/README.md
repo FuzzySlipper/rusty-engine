@@ -24,8 +24,8 @@ rusty demo cubes
 | G | be walked round the scene, shooting on the way: the same every time |
 | R | build the scene again |
 
-"Video options" (Escape lets go of the mouse) opens the Engine's
-[video options](../../docs/renderer-settings.md#video-options): "Distant cubes" says how small
+Escape opens the Engine's [options menu](../../docs/player-options.md). Under Video,
+"Distant cubes" says how small
 a cube may get on the screen before a wider one stands in for it, and "Surface relief" is
 what C switches.
 
