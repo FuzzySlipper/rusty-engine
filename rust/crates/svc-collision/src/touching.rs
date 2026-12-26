@@ -174,7 +174,9 @@ impl DynamicsSolver {
         let pairs = parts.flat_map(|&part| {
             let pairs = self.world.contact_pairs_with(part);
             // Between two of them it comes up twice.
-            pairs.filter(move |pair| pair.collider1 == part || !is_of(pair.collider1))
+            pairs.filter(move |pair| {
+                (pair.collider1 == part || !is_of(pair.collider1)) && pair.has_any_active_contact()
+            })
         });
         pairs.collect()
     }

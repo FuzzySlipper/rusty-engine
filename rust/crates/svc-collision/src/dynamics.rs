@@ -1177,14 +1177,14 @@ impl DynamicsSolver {
     /// the step begins. Both are forces for this substep, left in `forces` to
     /// take back after it. The solver spreads them over its small steps as it
     /// does gravity, so a body at rest is carried throughout and floats at its
-    /// true draft. Adds to `sums`, one entry per floating body in order. Of
-    /// those that sleep the ones whose `turn` it is are looked at.
+    /// true draft. Adds to `sums`, one entry per floating body in order, with how
+    /// often. Of those that sleep the ones whose `turn` it is are looked at.
     fn apply_water(
         &mut self,
         substep: Substep,
         turn: Option<u64>,
         waves: Option<&dyn DynamicsWaves>,
-        sums: &mut [DynamicsWaterReadout],
+        sums: &mut [(DynamicsWaterReadout, u32)],
         forces: &mut Vec<(DynamicsBodyId, RigidBodyHandle, WaterLoad)>,
     ) {
         let gravity = self.world.gravity;
@@ -1206,13 +1206,12 @@ impl DynamicsSolver {
             let asleep = self.world.bodies[handle].is_sleeping();
             let turns = turn == Some(index as u64 % LOOK_AGAIN_STEPS);
             if asleep && !turns {
-                if let Some(held) = &floating.held {
-                    held.add_to(sum);
-                }
-                // It reads the water anew once it wakes.
-                floating.over = None;
+                // Most of what is in a street sleeps, and what the water does to it
+                // was said as it fell asleep. To touch it here again is what costs.
                 continue;
             }
+            let (sum, times) = sum;
+            *times += 1;
             let held = floating.held.take();
             if let Some(held) = &held {
                 held.push(&mut self.world.bodies[handle], -1.0, false);
@@ -1288,7 +1287,7 @@ impl DynamicsSolver {
                         let stays = floating.stays && !turns && plane_span > 0.0;
                         let ago = into_call - floating.read_at;
                         let gets_on = body.linvel().length() * ago;
-                        let slow = !floating.stays
+                        let slow = !(floating.stays || asleep)
                             && ago < 1.5 * step
                             && gets_on < GETS_ON_WITHIN * plane_span;
                         let known = floating.over.is_some() && (stays || slow);
@@ -1381,6 +1380,8 @@ impl DynamicsSolver {
                     held.push(body, 1.0, false);
                     held.add_to(sum);
                     floating.held = Some(held);
+                    // It reads the water anew once it wakes.
+                    floating.over = None;
                     continue;
                 }
             }
@@ -1469,10 +1470,10 @@ impl DynamicsSolver {
         let held_steps = self.refine_held_bodies(subdivisions);
         #[cfg(not(target_family = "wasm"))]
         {
-            let awake = self.bodies.iter().filter_map(|(id, handle)| {
-                let body = &self.world.bodies[*handle];
-                let voxels = || self.voxels.get(id).map_or(0, SolverVoxelBody::count);
-                (body.is_dynamic() && !body.is_sleeping()).then(voxels)
+            let awake = self.world.islands.active_bodies().filter_map(|handle| {
+                let body = &self.world.bodies[handle];
+                let id = dynamic_id(body.user_data).filter(|_| body.is_dynamic())?;
+                Some(self.voxels.get(&id).map_or(0, SolverVoxelBody::count))
             });
             let threads = crate::threads::step_on(awake);
             self.world.set_thread_pool(threads);
@@ -1482,7 +1483,7 @@ impl DynamicsSolver {
             tether.begin_step();
         }
         let substeps = steps as usize * subdivisions;
-        let mut water = vec![DynamicsWaterReadout::default(); self.floating.len()];
+        let mut water = vec![(DynamicsWaterReadout::default(), 0); self.floating.len()];
         let mut wet: Vec<(_, _, WaterLoad)> = Vec::new();
         // Kinematic bodies reach their targets at the end of the step, at the
         // step's velocity in every substep rather than all in the first.
@@ -1540,6 +1541,7 @@ impl DynamicsSolver {
                     // So that it is carried in the step something wakes it in.
                     if let Some(floating) = self.floating.get_mut(&id) {
                         floating.held = Some(load);
+                        floating.over = None;
                         continue;
                     }
                 }
@@ -1551,8 +1553,11 @@ impl DynamicsSolver {
                 tether.accumulate(&self.world);
             }
         }
-        let average = |value: [f64; 3]| value.map(|component| component / substeps.max(1) as f64);
-        for (floating, sum) in self.floating.values_mut().zip(water) {
+        for (floating, (sum, times)) in self.floating.values_mut().zip(water) {
+            if times == 0 {
+                continue;
+            }
+            let average = |value: [f64; 3]| value.map(|component| component / f64::from(times));
             let last = &mut floating.readout;
             last.buoyancy = average(sum.buoyancy);
             last.drag = average(sum.drag);

@@ -12,6 +12,7 @@ mod water;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     ffi::c_void,
+    hash::{BuildHasherDefault, Hasher},
 };
 
 use crate::operation_diagnostics::serve;
@@ -144,7 +145,7 @@ struct DynamicsWorld {
     /// The bodies that are voxel bodies; the solver knows how they behave, and
     /// the VoxelBodies bridge what they are made of.
     voxel_bodies: BTreeMap<u64, voxel_body::BoundVoxelBody>,
-    contacts: HashMap<u64, BodyContactSummary>,
+    contacts: ByBody,
     invalidated_tethers: BTreeSet<u64>,
     chains: BTreeMap<u64, chain::DynamicsChain>,
     invalidated_chains: BTreeSet<u64>,
@@ -161,6 +162,26 @@ struct DynamicsWorld {
     heard: Option<heard::Heard>,
     /// The bodies with a sound of their own, by the product's number for it.
     sounds: BTreeMap<u64, u32>,
+}
+
+/// By the bodies' ids, which are counted: they need no hash that nobody can guess.
+type ByBody = HashMap<u64, BodyContactSummary, BuildHasherDefault<IdHasher>>;
+
+#[derive(Default)]
+struct IdHasher(u64);
+
+impl Hasher for IdHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, _: &[u8]) {
+        unreachable!("an id is a u64");
+    }
+
+    fn write_u64(&mut self, id: u64) {
+        self.0 = id.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(32);
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -390,7 +411,7 @@ impl RuntimeDynamicsBridge {
                 bound_scene: None,
                 bodies: BTreeMap::new(),
                 voxel_bodies: BTreeMap::new(),
-                contacts: HashMap::new(),
+                contacts: ByBody::default(),
                 invalidated_tethers: BTreeSet::new(),
                 chains: BTreeMap::new(),
                 invalidated_chains: BTreeSet::new(),
@@ -712,7 +733,7 @@ impl RuntimeDynamicsBridge {
             )
             .map_err(solver_error("CSHARP_DYNAMICS_STEP"))?;
         let water_ahead = waves.map_or(0.0, |waves| world.water_clock.stepped(&waves, seconds));
-        world.contacts = contacts_by_body(world.solver.contacts());
+        contacts_by_body(world.solver.contacts(), &mut world.contacts);
         world.listen(seconds, newest);
         self.place_ragdolls_of(world_handle)?;
         self.place_severed_parts_of(world_handle)?;
@@ -1235,15 +1256,13 @@ fn body_with_properties(
     Ok(body)
 }
 
-fn contacts_by_body(
-    contacts: &[engine_spatial::DynamicsContact],
-) -> HashMap<u64, BodyContactSummary> {
-    let mut summary = HashMap::with_capacity(contacts.len());
+fn contacts_by_body(contacts: &[engine_spatial::DynamicsContact], summary: &mut ByBody) {
+    summary.clear();
     for contact in contacts {
         let impulse = vec3_f32(contact.impulse);
         let magnitude = contact.impulse_magnitude as f32;
         record_contact(
-            &mut summary,
+            summary,
             contact.first.0,
             contact.second.is_none(),
             impulse,
@@ -1251,7 +1270,7 @@ fn contacts_by_body(
         );
         if let Some(second) = contact.second {
             record_contact(
-                &mut summary,
+                summary,
                 second.0,
                 false,
                 Vec3::new(-impulse.x, -impulse.y, -impulse.z),
@@ -1259,11 +1278,10 @@ fn contacts_by_body(
             );
         }
     }
-    summary
 }
 
 fn record_contact(
-    contacts: &mut HashMap<u64, BodyContactSummary>,
+    contacts: &mut ByBody,
     body: u64,
     environment: bool,
     impulse: Vec3,

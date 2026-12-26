@@ -940,6 +940,10 @@ fn what_lies_on_the_ground_sleeps_on_as_water_slops_over_it() {
     let (lay, _) = flow(&mut solver, 240, &slops);
     let (lie, slept) = flow(&mut solver, 600, &slops);
     assert_eq!((lie, slept), (lay, [600; 2]));
+    // What sleeps still says what the water does to it.
+    let said = solver.water_readout(bricks[0]).unwrap();
+    let lift = 0.008 * WATER_DENSITY * GRAVITY;
+    assert!((said.buoyancy[1] - lift).abs() < 1.0e-6, "{said:?}");
 
     let (went, _) = flow(&mut solver, 180, &|_| PULLS);
     assert!((went[0] - lie[0]).abs() < 0.02, "{went:?} from {lie:?}");
