@@ -12,8 +12,9 @@
 //! across the face. A chunk with no solid at all, or nothing but solid, is
 //! kept without cells.
 //!
-//! A route through air runs over ports between built chunks; only the
-//! chunks at its two ends are read cell by cell. Chunks are built by
+//! A route through air runs over ports between built chunks, and between two
+//! near points is then searched cell by cell for a shorter one (`near`).
+//! Chunks are built by
 //! whoever keeps the graph ([`AirGraph::with_chunk`]), as residency and
 //! collision changes call for ([`AirSceneWatch`]).
 
@@ -52,6 +53,15 @@ const ACROSS: [[usize; 2]; 3] = [[1, 2], [0, 2], [0, 1]];
 const ANCHOR_METRES: f64 = AIR_CELL_METRES * 1.75;
 /// The nearest cells an endpoint tries a clear line to.
 const ANCHOR_TRIES: usize = 4;
+/// A way over ports is searched for a shorter one that saves this much.
+const NEAR_GAIN_METRES: f64 = 0.5;
+/// And only between ends no farther apart than this: what a far way is out by
+/// is little of its length, and the search for it much.
+const NEAR_METRES: f64 = 16.0;
+/// An endpoint that sees no port of its pocket marches to this many.
+const MARCHED_PORTS: usize = 4;
+/// The cells one call spends on shorter ways, one or two milliseconds'.
+const NEAR_CELLS: u32 = 4096;
 /// A traced cell path keeps every this many cells as a waypoint.
 const TRACE_STEP: usize = 4;
 const NO_LABEL: u16 = u16::MAX;
@@ -378,6 +388,16 @@ impl AirChunk {
         }
     }
 
+    /// Whether a face cell joins the one beyond the face, as far as this
+    /// chunk knows.
+    fn passes(&self, axis: usize, side: usize, bit: usize) -> bool {
+        match &self.body {
+            Body::Open => true,
+            Body::Solid => false,
+            Body::Mixed(mixed) => get(&mixed.faces[axis][side], bit),
+        }
+    }
+
     fn label(&self, cell: usize) -> u16 {
         match &self.body {
             Body::Open => 0,
@@ -423,11 +443,11 @@ impl AirChunk {
         }
     }
 
-    /// Distances by fast marching from `seeds` through joined cells; none
-    /// in a chunk without cells.
-    fn march(&self, seeds: &[(usize, f64)]) -> Option<Field> {
+    /// Distances by fast marching from `seeds` through joined cells as far
+    /// as `enough` of `goals`; none in a chunk without cells.
+    fn march(&self, seeds: &[(usize, f64)], goals: &[usize], enough: usize) -> Option<Field> {
         match &self.body {
-            Body::Mixed(mixed) => Some(mixed.march(seeds)),
+            Body::Mixed(mixed) => Some(mixed.march(seeds, goals, enough)),
             Body::Open | Body::Solid => None,
         }
     }
@@ -514,62 +534,70 @@ impl Mixed {
         };
     }
 
-    /// Groups each face's passable cells by tile and pocket.
+    /// Groups each face's passable cells by tile and by what joins them
+    /// within it: air on both sides of a wall that stands on a face may be
+    /// one pocket, and one port of both would lead through the wall.
     fn find_ports(&mut self) {
         for face in 0..6_u8 {
             let axis = usize::from(face / 2);
             let side = usize::from(face % 2);
             let layer = if side == 0 { 0 } else { N - 1 };
-            let mut groups: HashMap<(u8, u16), (u64, [usize; 2], u16)> = HashMap::new();
-            for u in 0..N {
-                for v in 0..N {
-                    if !get(&self.faces[axis][side], u * N + v) {
-                        continue;
-                    }
-                    let cell = face_cell(axis, layer, u, v);
-                    let tile = (u / TILE * TILES + v / TILE) as u8;
-                    let group =
-                        groups
-                            .entry((tile, self.labels.get(cell)))
-                            .or_insert((0, [0, 0], 0));
-                    group.0 |= 1 << ((u % TILE) * TILE + v % TILE);
-                    group.1[0] += u;
-                    group.1[1] += v;
-                    group.2 += 1;
-                }
-            }
-            let mut groups: Vec<_> = groups.into_iter().collect();
-            groups.sort_unstable_by_key(|(key, _)| *key);
-            for ((tile, pocket), (mask, sum, cells)) in groups {
-                let mean = [
-                    sum[0] as f64 / f64::from(cells),
-                    sum[1] as f64 / f64::from(cells),
-                ];
+            let along = ACROSS[axis].map(|other| (other, STRIDE[other]));
+            for tile in 0..(TILES * TILES) as u8 {
                 let (base_u, base_v) = (
                     usize::from(tile) / TILES * TILE,
                     usize::from(tile) % TILES * TILE,
                 );
-                let mut centre = (f64::INFINITY, 0);
+                let cell_at =
+                    |bit: usize| face_cell(axis, layer, base_u + bit / TILE, base_v + bit % TILE);
+                let mut left = 0_u64;
                 for bit in 0..64 {
-                    if mask & (1 << bit) == 0 {
-                        continue;
-                    }
                     let (u, v) = (base_u + bit / TILE, base_v + bit % TILE);
-                    let off = (u as f64 - mean[0]).powi(2) + (v as f64 - mean[1]).powi(2);
-                    if off < centre.0 {
-                        centre = (off, face_cell(axis, layer, u, v));
+                    left |= u64::from(get(&self.faces[axis][side], u * N + v)) << bit;
+                }
+                while left != 0 {
+                    let mask = self.joined_in_tile(left, along, cell_at);
+                    left &= !mask;
+                    self.ports.push(port_of(
+                        mask,
+                        face,
+                        tile,
+                        self.labels.get(cell_at(mask.trailing_zeros() as usize)),
+                        cell_at,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The cells of `left` that its first one joins, step by step through
+    /// others of it. A bit's cell is `cell_at`'s.
+    fn joined_in_tile(
+        &self,
+        left: u64,
+        along: [(usize, usize); 2],
+        cell_at: impl Fn(usize) -> usize,
+    ) -> u64 {
+        let mut mask = 1_u64 << left.trailing_zeros();
+        loop {
+            let mut grown = mask;
+            for bit in (0..64).filter(|bit| mask & (1 << bit) != 0) {
+                let cell = cell_at(bit);
+                for (step, (axis, stride)) in [TILE, 1].into_iter().zip(along) {
+                    let place = bit / step % TILE;
+                    if place + 1 < TILE && get(&self.links[axis], cell) {
+                        grown |= 1 << (bit + step);
+                    }
+                    if place > 0 && get(&self.links[axis], cell - stride) {
+                        grown |= 1 << (bit - step);
                     }
                 }
-                self.ports.push(Port {
-                    face,
-                    tile,
-                    pocket,
-                    mask,
-                    centre: centre.1 as u16,
-                    cells,
-                    slot: 0,
-                });
             }
+            grown &= left;
+            if grown == mask {
+                return mask;
+            }
+            mask = grown;
         }
     }
 
@@ -598,7 +626,7 @@ impl Mixed {
                 let field = (!hidden.is_empty()).then(|| {
                     let goals: Vec<usize> =
                         hidden.iter().map(|to| centre(pocket.ports[*to])).collect();
-                    self.march_to(&[(a, 0.0)], &goals)
+                    self.march(&[(a, 0.0)], &goals, goals.len())
                 });
                 for to in from + 1..count {
                     let b = centre(pocket.ports[to]);
@@ -666,19 +694,15 @@ impl Mixed {
 
     /// Distances through joined cells from `seeds` (a cell and its start),
     /// solving the eikonal equation over the lattice so a diagonal measures
-    /// close to its straight length rather than its steps.
-    fn march(&self, seeds: &[(usize, f64)]) -> Field {
-        self.march_to(seeds, &[])
-    }
-
-    /// [`Self::march`], ended once every one of `goals` is settled; the
-    /// whole of the seeds' pocket without goals.
-    fn march_to(&self, seeds: &[(usize, f64)], goals: &[usize]) -> Field {
-        let mut left = goals.len();
+    /// close to its straight length rather than its steps. It ends once
+    /// `enough` of `goals` are settled.
+    fn march(&self, seeds: &[(usize, f64)], goals: &[usize], enough: usize) -> Field {
+        let mut left = goals.len().min(enough);
         let mut field = Field {
             metres: vec![f32::INFINITY; CELLS],
             parent: vec![NO_CELL; CELLS],
             marched: 0,
+            last: 0.0,
         };
         let mut settled = vec![false; CELLS];
         let mut front = BinaryHeap::new();
@@ -694,9 +718,10 @@ impl Mixed {
                 continue;
             }
             settled[cell] = true;
+            field.last = metres;
             field.marched += 1;
             if left > 0 && goals.contains(&cell) {
-                left -= goals.iter().filter(|goal| **goal == cell).count();
+                left -= left.min(goals.iter().filter(|goal| **goal == cell).count());
                 if left == 0 {
                     break;
                 }
@@ -730,26 +755,54 @@ impl Mixed {
         }
         axes.sort_by(|left, right| left.0.total_cmp(&right.0));
         let (nearest, parent) = axes[0];
-        if !nearest.is_finite() {
-            return None;
-        }
-        let h = AIR_CELL_METRES as f32;
-        let mut value = nearest + h;
-        let mut used = 1;
-        while used < 3 && axes[used].0 < value {
-            used += 1;
-            let values = &axes[..used];
-            let sum: f32 = values.iter().map(|axis| axis.0).sum();
-            let squares: f32 = values.iter().map(|axis| axis.0 * axis.0).sum();
-            let count = used as f32;
-            let discriminant = sum * sum - count * (squares - h * h);
-            if discriminant < 0.0 {
-                break;
-            }
-            value = (sum + discriminant.sqrt()) / count;
-        }
-        Some((value, parent))
+        (nearest.is_finite()).then(|| (eikonal(axes.map(|axis| axis.0)), parent))
     }
+}
+
+/// The port of a face's cells in `mask`, bits `u * TILE + v` of a tile.
+fn port_of(mask: u64, face: u8, tile: u8, pocket: u16, cell_at: impl Fn(usize) -> usize) -> Port {
+    let bits = || (0..64_usize).filter(|bit| mask & (1 << bit) != 0);
+    let cells = mask.count_ones();
+    let mean = [
+        bits().map(|bit| bit / TILE).sum::<usize>() as f64 / f64::from(cells),
+        bits().map(|bit| bit % TILE).sum::<usize>() as f64 / f64::from(cells),
+    ];
+    let off = |bit: usize| {
+        ((bit / TILE) as f64 - mean[0]).powi(2) + ((bit % TILE) as f64 - mean[1]).powi(2)
+    };
+    let middle = bits()
+        .min_by(|left, right| off(*left).total_cmp(&off(*right)))
+        .unwrap_or(0);
+    Port {
+        face,
+        tile,
+        pocket,
+        mask,
+        centre: cell_at(middle) as u16,
+        cells: cells as u16,
+        slot: 0,
+    }
+}
+
+/// How far a cell is whose nearest neighbour along each axis is `axes` away,
+/// nearest first and infinite where none.
+fn eikonal(axes: [f32; 3]) -> f32 {
+    let h = AIR_CELL_METRES as f32;
+    let mut value = axes[0] + h;
+    let mut used = 1;
+    while used < 3 && axes[used] < value {
+        used += 1;
+        let values = &axes[..used];
+        let sum: f32 = values.iter().sum();
+        let squares: f32 = values.iter().map(|value| value * value).sum();
+        let count = used as f32;
+        let discriminant = sum * sum - count * (squares - h * h);
+        if discriminant < 0.0 {
+            break;
+        }
+        value = (sum + discriminant.sqrt()) / count;
+    }
+    value
 }
 
 /// Distances through one chunk's cells from a march's seeds.
@@ -757,11 +810,18 @@ pub struct Field {
     metres: Vec<f32>,
     parent: Vec<u16>,
     marched: u32,
+    /// How far it came.
+    last: f32,
 }
 
 impl Field {
     fn metres(&self, cell: usize) -> f64 {
         f64::from(self.metres[cell])
+    }
+
+    /// Whether the march came as far as `cell`.
+    fn settled(&self, cell: usize) -> bool {
+        self.metres[cell] <= self.last
     }
 
     /// The cells from `cell` back to a seed, every [`TRACE_STEP`]th one.
@@ -846,6 +906,12 @@ fn scanline(spans: &[(f64, f64)]) -> ([bool; N + 2], [bool; N + 1]) {
     (solid, blocked)
 }
 
+/// The ways [`AirGraph::shorten`] found, by target.
+struct Shortened {
+    ways: Vec<Option<AirRoute>>,
+    settled: u32,
+}
+
 /// An endpoint of a route: the open cell beside a point it starts from.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Anchor {
@@ -870,7 +936,7 @@ struct End {
 enum Via {
     /// A straight line from the endpoint's cell.
     Straight,
-    /// Straight to this port first, then its path on.
+    /// To this port first, then its path on.
     Port(usize),
     /// The march from the endpoint.
     Marched,
@@ -1158,26 +1224,22 @@ impl AirGraph {
                 return result;
             }
         };
-        let mut ends: Vec<Result<End, AirRouteFailure>> = targets
+        let ends: Vec<Result<End, AirRouteFailure>> = targets
             .iter()
             .map(|target| self.anchor(walls, *target).map(|anchor| self.end(anchor)))
             .collect();
-        let mut start = start;
         // A target in the start's own pocket may be reached within it.
         let mut best: Vec<(f64, Option<Node>)> = vec![(f64::INFINITY, None); targets.len()];
-        for (index, end) in ends.iter_mut().enumerate() {
+        for (index, end) in ends.iter().enumerate() {
             let Ok(end) = end else { continue };
             if end.anchor.chunk != start.anchor.chunk || end.pocket != start.pocket {
                 continue;
             }
-            best[index].0 = if start.chunk.sees(start.anchor.cell, end.anchor.cell) {
-                start.anchor.metres
+            if start.chunk.sees(start.anchor.cell, end.anchor.cell) {
+                best[index].0 = start.anchor.metres
                     + distance(cell_offset(start.anchor.cell), cell_offset(end.anchor.cell))
-                    + end.anchor.metres
-            } else {
-                let field = self.lower_field(&mut start, end);
-                field.unwrap_or(f64::INFINITY)
-            };
+                    + end.anchor.metres;
+            }
         }
         for end in [&start]
             .into_iter()
@@ -1231,7 +1293,8 @@ impl AirGraph {
             if visit.settled || metres > visit.metres {
                 continue;
             }
-            if order > max_metres {
+            // A way over ports is longer than the one the lattice finds.
+            if order > max_metres + AIR_PORT_METRES {
                 break;
             }
             let pending = ends
@@ -1242,6 +1305,9 @@ impl AirGraph {
                 break;
             }
             visit.settled = true;
+            // Reached within its pocket, or from the start, so are the
+            // pocket's others, and no longer a way.
+            let entered = visit.parent.is_some_and(|parent| parent.0 != node.0);
             result.ports_settled += 1;
             if let Some(arriving) = arrivals.get(&node) {
                 for &(index, on) in arriving {
@@ -1264,10 +1330,12 @@ impl AirGraph {
                         front.push(Step(metres + held.ahead, metres, next));
                     }
                 };
-            chunk.paths(usize::from(node.1), |other, path| {
-                let point = add(chunk_min, cell_offset(ports[other].centre.into()));
-                relax((node.0, other as u16), point, metres + path, &mut front);
-            });
+            if entered {
+                chunk.paths(usize::from(node.1), |other, path| {
+                    let point = add(chunk_min, cell_offset(ports[other].centre.into()));
+                    relax((node.0, other as u16), point, metres + path, &mut front);
+                });
+            }
             let port = ports[usize::from(node.1)];
             if !self.chunks.contains_key(&self.beyond(node.0, port)) {
                 result.incomplete = true;
@@ -1277,9 +1345,14 @@ impl AirGraph {
             }
         }
 
+        let mut near = self.shorten(walls, &start, &ends, &best, &reached, max_metres);
+        result.cells_marched += near.settled;
         for (index, end) in ends.into_iter().enumerate() {
             let route = match end {
                 Err(failure) => Err(failure),
+                Ok(_) if near.ways[index].is_some() => {
+                    Ok(near.ways[index].take().expect("it is there"))
+                }
                 Ok(end) => {
                     let (metres, node) = best[index];
                     if !metres.is_finite() || metres > max_metres {
@@ -1301,20 +1374,90 @@ impl AirGraph {
         result
     }
 
-    /// The length within one pocket between two of its ends, by the march
-    /// from the end with the lower cell (so either way round measures the
-    /// same), and keeps the march on that end.
-    fn lower_field(&self, start: &mut End, end: &mut End) -> Option<f64> {
-        let (from, to) = if start.anchor.cell <= end.anchor.cell {
-            (start, end)
-        } else {
-            (end, start)
+    /// The ways between `start` and `ends` that the lattice shortens: over
+    /// ports alone (`held`), one passes each opening by its middle cell, or
+    /// is not found at all within one pocket.
+    fn shorten(
+        &self,
+        walls: SoundWalls<'_>,
+        start: &End,
+        ends: &[Result<End, AirRouteFailure>],
+        held: &[(f64, Option<Node>)],
+        reached: &Reached,
+        max_metres: f64,
+    ) -> Shortened {
+        let mut found = Shortened {
+            ways: vec![None; ends.len()],
+            settled: 0,
         };
-        if from.field.is_none() {
-            from.field = from.chunk.march(&[(from.anchor.cell, from.anchor.metres)]);
+        // The shortest first, which are heard loudest, while cells last.
+        let mut order: Vec<usize> = (0..ends.len()).collect();
+        order.sort_by(|left, right| held[*left].0.total_cmp(&held[*right].0));
+        let mut near = near::Near::new(self);
+        for index in order {
+            let Ok(end) = &ends[index] else { continue };
+            let (metres, node) = held[index];
+            let within = end.anchor.chunk == start.anchor.chunk && end.pocket == start.pocket;
+            if !(metres.is_finite() || within) || (metres.is_finite() && node.is_none()) {
+                continue;
+            }
+            let beside = start.anchor.metres + end.anchor.metres;
+            // From the lower cell, so either way round measures the same.
+            let (here, there) = (
+                near::global(start.anchor.chunk, start.anchor.cell),
+                near::global(end.anchor.chunk, end.anchor.cell),
+            );
+            let (mut best, mut most) = (None, u32::MAX);
+            if metres.is_finite() {
+                // A far way is only pulled straight where it runs in sight.
+                let far = distance(start.anchor.point, end.anchor.point) > NEAR_METRES;
+                let spend = if far { 0 } else { NEAR_CELLS };
+                most = spend.saturating_sub(near.settled);
+                let points = self.waypoints(start, end, node, reached);
+                let mut cells: Vec<near::Global> = (points[1..points.len() - 1].iter())
+                    .map(|point| near::cell_of(*point))
+                    .collect();
+                cells.dedup();
+                if there < here {
+                    cells.reverse();
+                }
+                best = near.through(&cells, most);
+                most = spend.saturating_sub(near.settled);
+            }
+            let known = best.as_ref().map_or(metres - beside, |way| way.metres);
+            let limit = (known - NEAR_GAIN_METRES).min(max_metres - beside);
+            let way = near
+                .way(here.min(there), here.max(there), limit, most)
+                .or(best)
+                .filter(|way| way.metres + beside <= max_metres);
+            found.ways[index] = way.map(|way| {
+                let (first, last) = if there < here {
+                    (end.anchor.point, start.anchor.point)
+                } else {
+                    (start.anchor.point, end.anchor.point)
+                };
+                // Past the cells' centres the walls let it pass.
+                let mut waypoints = vec![first];
+                let mut ahead = way.points.into_iter().chain([last]).peekable();
+                while let Some(point) = ahead.next() {
+                    let from = waypoints[waypoints.len() - 1];
+                    if !(ahead.peek()).is_some_and(|next| walls.segment_clear(from, *next)) {
+                        waypoints.push(point);
+                    }
+                }
+                if there < here {
+                    waypoints.reverse();
+                }
+                AirRoute {
+                    metres: (waypoints.windows(2))
+                        .map(|leg| distance(leg[0], leg[1]))
+                        .sum(),
+                    waypoints,
+                }
+            });
         }
-        let marched = from.field.as_ref()?.metres(to.anchor.cell) + to.anchor.metres;
-        marched.is_finite().then_some(marched)
+        found.settled = near.settled;
+        found
     }
 
     /// Places `point` in the open cell beside it nearest it with a clear
@@ -1360,64 +1503,55 @@ impl AirGraph {
     }
 
     /// An endpoint's way to each port of its pocket: straight to those its
-    /// cell sees, through a seen port to the rest, by a march when it sees
-    /// none.
+    /// cell sees, or by a march to the nearest when it sees none, and
+    /// through those to the rest.
     fn end(&self, anchor: Anchor) -> End {
         let chunk = Arc::clone(&self.chunks[&anchor.chunk]);
         let pocket = chunk.label(anchor.cell);
-        let members: Vec<usize> = chunk
-            .ports()
-            .iter()
-            .enumerate()
-            .filter(|(_, port)| port.pocket == pocket)
-            .map(|(index, _)| index)
+        let all = chunk.ports();
+        let members: Vec<usize> = (0..all.len())
+            .filter(|port| all[*port].pocket == pocket)
             .collect();
-        let mut ways: HashMap<usize, (f64, Via)> = HashMap::new();
+        let goal = |port: usize| usize::from(all[port].centre);
+        // By port, the way there; infinite without one.
+        let mut ways = vec![(f64::INFINITY, Via::Straight); all.len()];
+        let mut first = Vec::new();
         let here = cell_offset(anchor.cell);
         for &port in &members {
-            let centre = usize::from(chunk.ports()[port].centre);
-            if chunk.sees(anchor.cell, centre) {
-                ways.insert(
-                    port,
-                    (
-                        anchor.metres + distance(here, cell_offset(centre)),
-                        Via::Straight,
-                    ),
-                );
+            if chunk.sees(anchor.cell, goal(port)) {
+                let metres = anchor.metres + distance(here, cell_offset(goal(port)));
+                ways[port] = (metres, Via::Straight);
+                first.push(port);
             }
         }
-        // Through a seen port to those not seen.
-        let seen: Vec<(usize, f64)> = if ways.len() < members.len() {
-            ways.iter().map(|(port, way)| (*port, way.0)).collect()
-        } else {
-            Vec::new()
-        };
-        for (port, metres) in seen {
-            chunk.paths(port, |other, path| {
-                let held = ways.get(&other).map_or(f64::INFINITY, |way| way.0);
-                if metres + path < held {
-                    ways.insert(other, (metres + path, Via::Port(port)));
-                }
-            });
-        }
         let mut field = None;
-        if members.iter().any(|port| !ways.contains_key(port)) {
-            field = chunk.march(&[(anchor.cell, anchor.metres)]);
+        if first.is_empty() && !members.is_empty() {
+            let goals: Vec<usize> = members.iter().map(|port| goal(*port)).collect();
+            field = chunk.march(&[(anchor.cell, anchor.metres)], &goals, MARCHED_PORTS);
             if let Some(field) = &field {
                 for &port in &members {
-                    let marched = field.metres(usize::from(chunk.ports()[port].centre));
-                    let held = ways.get(&port).map_or(f64::INFINITY, |way| way.0);
-                    if marched < held {
-                        ways.insert(port, (marched, Via::Marched));
+                    if field.settled(goal(port)) {
+                        ways[port] = (field.metres(goal(port)), Via::Marched);
+                        first.push(port);
                     }
                 }
             }
         }
-        let mut ports: Vec<(usize, f64, Via)> = ways
-            .into_iter()
-            .map(|(port, (metres, via))| (port, metres, via))
+        // Through a port with a way to those without.
+        if first.len() < members.len() {
+            for port in first {
+                let metres = ways[port].0;
+                chunk.paths(port, |other, path| {
+                    if metres + path < ways[other].0 {
+                        ways[other] = (metres + path, Via::Port(port));
+                    }
+                });
+            }
+        }
+        let ports = (members.into_iter())
+            .filter(|port| ways[*port].0.is_finite())
+            .map(|port| (port, ways[port].0, ways[port].1))
             .collect();
-        ports.sort_unstable_by_key(|(port, _, _)| *port);
         End {
             anchor,
             chunk,
@@ -1439,13 +1573,13 @@ impl AirGraph {
         };
         let facing = port.face ^ 1;
         let here = add(chunk_min(key), cell_offset(port.centre.into()));
-        beyond
-            .ports()
-            .iter()
-            .enumerate()
-            .filter(|(_, other)| {
-                other.face == facing && other.tile == port.tile && other.mask & port.mask != 0
-            })
+        // Ports stand by face and tile.
+        let place = (facing, port.tile);
+        let ports = beyond.ports();
+        let first = ports.partition_point(|other| (other.face, other.tile) < place);
+        (ports.iter().enumerate().skip(first))
+            .take_while(|(_, other)| (other.face, other.tile) == place)
+            .filter(|(_, other)| other.mask & port.mask != 0)
             .map(|(index, other)| {
                 let there = add(chunk_min(beyond_key), cell_offset(other.centre.into()));
                 ((beyond_key, index as u16), distance(here, there))
@@ -1483,31 +1617,8 @@ impl AirGraph {
         let end_cell = add(end_min, cell_offset(end.anchor.cell));
         let mut points = vec![start.anchor.point, start_cell];
         match node {
-            None => {
-                // Within the start's pocket: straight, or by a march.
-                let marched = [start, end]
-                    .into_iter()
-                    .find(|held| held.field.is_some() && held.anchor.chunk == start.anchor.chunk);
-                if let Some(held) = marched {
-                    let field = held.field.as_ref().expect("found with a field");
-                    let other = if std::ptr::eq(held, start) {
-                        end
-                    } else {
-                        start
-                    };
-                    let mut cells: Vec<[f64; 3]> = field
-                        .trace(other.anchor.cell)
-                        .into_iter()
-                        .map(|cell| add(start_min, cell_offset(cell)))
-                        .collect();
-                    if std::ptr::eq(held, end) {
-                        // Traced from the start back to the end.
-                    } else {
-                        cells.reverse();
-                    }
-                    points.extend(cells);
-                }
-            }
+            // Within the start's pocket, straight.
+            None => {}
             Some(last) => {
                 let mut chain = vec![last];
                 let mut at = last;
@@ -1540,7 +1651,11 @@ impl AirGraph {
             .map_or(Via::Straight, |way| way.2);
         match via {
             Via::Straight => vec![centre(port)],
-            Via::Port(first) => vec![centre(first), centre(port)],
+            Via::Port(first) => {
+                let mut points = self.end_leg(end, first);
+                points.push(centre(port));
+                points
+            }
             Via::Marched => {
                 let Some(field) = &end.field else {
                     return vec![centre(port)];
@@ -1824,5 +1939,6 @@ fn distance(left: [f64; 3], right: [f64; 3]) -> f64 {
         .sqrt()
 }
 
+mod near;
 #[cfg(test)]
 mod tests;

@@ -319,3 +319,86 @@ fn a_watch_names_the_chunks_a_voxel_edit_reaches() {
     assert!(change.reaches([0, 0, 0]));
     assert!(!change.reaches([2, 0, 0]) && !change.reaches([0, 0, 2]));
 }
+
+/// Boxes standing on open ground whose top is at `at`, all moved by it.
+fn standing(at: [f64; 3], boxes: &[[[f64; 3]; 2]]) -> VoxelCollisionScene {
+    let mut scene = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
+    let ground = [[-30.0, -1.0, -30.0], [30.0, 0.0, 30.0]];
+    let meshes = std::iter::once(&ground)
+        .chain(boxes)
+        .enumerate()
+        .map(|(id, corners)| box_mesh(id as u64 + 1, &[corners.map(|corner| add(corner, at))]))
+        .collect();
+    place(&mut scene, meshes);
+    scene
+}
+
+/// The way from `from` to `to`, as long either way round, and what one
+/// query of it searched.
+fn way(walls: SoundWalls<'_>, from: [f64; 3], to: [f64; 3]) -> (AirRoute, u32) {
+    assert!(!walls.segment_clear(from, to));
+    let graph = AirGraph::around(walls, &[from, to], 8.0);
+    let routes = graph.route(walls, from, &[to], 60.0);
+    let route = found(&routes, 0).clone();
+    let back = graph.route(walls, to, &[from], 60.0);
+    assert!(
+        (found(&back, 0).metres - route.metres).abs() < 0.1,
+        "{route:?} {back:?}"
+    );
+    (route, routes.cells_marched)
+}
+
+#[test]
+fn a_way_through_a_gateway_is_as_long_as_it_is_wherever_chunks_meet() {
+    // Round the post beside them it is about 2.3 m.
+    let posts = [
+        [[-10.0, 0.0, -0.2], [-0.7, 3.0, 0.2]],
+        [[0.7, 0.0, -0.2], [10.0, 3.0, 0.2]],
+    ];
+    for at in [
+        [0.0; 3],
+        [6.0, 0.0, 7.0],
+        [8.0, 0.0, 0.0],
+        [0.3, 0.0, 15.8],
+        [15.9, 0.0, 16.1],
+    ] {
+        let scene = standing(at, &posts);
+        let (from, to) = (add([1.2, 1.2, 1.0], at), add([1.2, 1.2, -1.0], at));
+        let (open, _) = way(SoundWalls::of(&scene), from, to);
+        assert!((2.2..3.2).contains(&open.metres), "{at:?}: {open:?}");
+        let gate = TurnedBox::new(add([-0.7, 0.0, -0.1], at), add([0.7, 3.0, 0.1], at), 0.0);
+        let shut = SoundSolids::NONE.changed([(1, gate)], &[]).unwrap();
+        let walls = SoundWalls {
+            scene: &scene,
+            solids: &shut,
+        };
+        let (over, _) = way(walls, from, to);
+        assert!(over.metres > open.metres + 1.0, "{at:?}: {over:?}");
+    }
+}
+
+#[test]
+fn a_way_over_a_low_wall_is_as_long_as_it_is() {
+    let scene = standing([0.0; 3], &[[[-20.0, 0.0, 3.4], [20.0, 1.25, 3.6]]]);
+    let (route, _) = way(SoundWalls::of(&scene), [5.0, 0.3, 4.0], [0.0, 1.65, 3.0]);
+    assert!((5.3..6.5).contains(&route.metres), "{route:?}");
+}
+
+#[test]
+fn a_wall_across_a_chunk_face_is_not_passed_where_chunks_meet() {
+    // One pocket has air on both sides of it, joined over its top.
+    let scene = standing([0.0; 3], &[[[1.9, 0.0, -20.0], [2.1, 6.0, 20.0]]]);
+    let (route, _) = way(SoundWalls::of(&scene), [1.0, 1.0, 3.0], [3.0, 1.0, -3.0]);
+    assert!((11.5..14.0).contains(&route.metres), "{route:?}");
+}
+
+#[test]
+fn a_way_round_a_wall_on_open_ground_searches_little() {
+    let scene = standing([0.0; 3], &[[[4.0, 0.0, 7.8], [12.0, 3.0, 8.2]]]);
+    for to in [[8.0, 1.6, 10.0], [7.0, 1.6, 9.0], [11.0, 0.5, 13.0]] {
+        let (route, searched) = way(SoundWalls::of(&scene), [8.0, 1.0, 6.0], to);
+        assert!((4.5..11.0).contains(&route.metres), "{route:?}");
+        // Its chunk has 32,768 cells.
+        assert!(searched < 2500, "{searched} cells for {route:?}");
+    }
+}

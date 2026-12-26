@@ -216,7 +216,10 @@ stays open; a slit narrower than that may close. Each chunk keeps its
 **pockets** (the air its joined cells connect) and its **ports**, where a
 pocket meets a chunk face, in tiles 4 m square. A chunk with no solid in it,
 or no air, is kept without cells. A route runs over ports between chunks and
-reads cells only in the chunks at its two ends.
+is then pulled straight. Between two points within 16 m of each other it is
+also searched cell by cell for a shorter way, so a way through a doorway or
+round a wall comes out within about half a metre; a farther one may be a few
+metres too long, since it passes each opening by one middle cell.
 
 Chunks are built within 64 m of the listener and of recent query sources,
 nearest first, and dropped once all of those are 80 m away; at most 512
@@ -243,7 +246,7 @@ Limits and cost:
   `Truncated`. There is no per-update query limit.
 - In a 96 × 24 × 96 m cave, measured on a quiet Ryzen 7 3700X (release):
   a query to one occluded point costs about 70 µs on the update and one to
-  eight about 0.2–0.3 ms; a refresh costs about 4 µs per occluded sound with
+  eight about 0.2–0.3 ms (these are more than 16 m off); a refresh costs about 4 µs per occluded sound with
   voxel rock and 13 µs with static-mesh rock, and the listener's routes
   about 0.5 ms on their worker. The graph round the listener (428 chunks, 119
   holding air and solid, about 60 KB each, 7 MB in all) builds in about a
@@ -251,6 +254,11 @@ Limits and cost:
   about 27 ms, and 1.5 ms for an open one. A door rebuilds 2 chunks and
   shows in 13–23 ms; a 2 m voxel edit rebuilds 8–12 chunks and shows in
   about 85 ms.
+- A query to one point within 16 m, round a wall on open ground or through a
+  gateway, costs about 0.1–0.5 ms, and among houses up to about 3 ms where
+  the way is long and winding; one call spends at most about 1.5 ms on
+  searching for shorter ways, the shortest first, and leaves the rest as
+  the ports give them. 64 points among houses cost about 8 ms.
 
 ### Doors
 
