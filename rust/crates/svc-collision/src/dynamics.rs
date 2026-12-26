@@ -10,6 +10,7 @@ use rapier3d_f64::prelude::{
     Vector,
 };
 
+use crate::changes::{extend, State};
 use crate::ground::SmoothGround;
 use crate::hull::{DynamicsHull, SolverHull, WaterLoad};
 use crate::joint::{DynamicsJoint, DynamicsJointError, DynamicsJointMotor, SolverJoint};
@@ -372,35 +373,53 @@ impl DynamicsSolver {
     ) -> DynamicsEnvironmentReceipt {
         let mut receipt = DynamicsEnvironmentReceipt::default();
         let mut removed = Vec::new();
-        let mut changed = Vec::new();
         let chunks_at = projection.shape_pose().translation;
         // A world-origin rebase keeps the shapes and moves them.
-        let moved = std::mem::replace(&mut self.environment.chunks_at, chunks_at) != chunks_at;
-        if moved {
+        if std::mem::replace(&mut self.environment.chunks_at, chunks_at) != chunks_at {
             self.still.forget();
+            for bound in self.environment.chunks.values() {
+                place(&mut self.world, &bound.shapes, chunks_at);
+            }
         }
-        self.environment.chunks.retain(|chunk, bound| {
-            let kept = projection.chunks.contains_key(chunk);
-            if !kept {
-                changed.push(*chunk);
+        let known = projection.changes.after(self.environment.chunks_state);
+        self.environment.chunks_state = projection.changes.state();
+        // Of a scene that is not the one it followed, every chunk is asked.
+        let (gone, stand): (Vec<_>, Vec<_>) = match known {
+            Some(changed) => {
+                let (stand, gone) =
+                    (changed.into_iter()).partition(|chunk| projection.chunks.contains_key(chunk));
+                (gone, stand)
+            }
+            None => (
+                (self.environment.chunks.keys().copied())
+                    .filter(|chunk| !projection.chunks.contains_key(chunk))
+                    .collect(),
+                projection.chunks.keys().copied().collect(),
+            ),
+        };
+        let mut changed = Vec::new();
+        for chunk in gone {
+            if let Some(bound) = self.environment.chunks.remove(&chunk) {
+                changed.push(chunk);
                 removed.extend(bound.shapes.iter().map(|(_, collider)| *collider));
             }
-            kept
-        });
-        for (chunk, collider) in &projection.chunks {
-            let bound = self.environment.chunks.get(chunk);
-            if let Some(bound) = bound.filter(|bound| bound.collider.shares_shapes(collider)) {
-                receipt.retained += bound.shapes.len();
-                if moved {
-                    place(&mut self.world, &bound.shapes, chunks_at);
-                }
+        }
+        // For a whole scene only: it makes room for just so many.
+        if self.environment.chunks.is_empty() {
+            self.world.colliders.reserve(stand.len());
+        }
+        let mut bound = Vec::with_capacity(stand.len());
+        for chunk in stand {
+            let collider = &projection.chunks[&chunk];
+            let mut previous = self.environment.chunks.remove(&chunk);
+            if let Some(bound) = previous.take_if(|bound| bound.collider.shares_shapes(collider)) {
+                self.environment.chunks.insert(chunk, bound);
                 continue;
             }
-            changed.push(*chunk);
-            let mut previous = self.environment.chunks.remove(chunk);
+            changed.push(chunk);
             let reshaped = previous
                 .as_mut()
-                .is_some_and(|bound| self.reshape_cubes(projection, *chunk, bound, collider));
+                .is_some_and(|bound| self.reshape_cubes(projection, chunk, bound, collider));
             let shapes = bind_shapes(
                 &mut self.world,
                 previous.map_or_else(Vec::new, |bound| bound.shapes),
@@ -411,33 +430,32 @@ impl DynamicsSolver {
                 &mut removed,
             );
             if reshaped {
-                receipt.retained -= 1;
                 receipt.inserted += 1;
                 receipt.removed += 1;
             }
-            self.environment.chunks.insert(
-                *chunk,
-                BoundChunk {
-                    collider: collider.clone(),
-                    shapes,
-                },
-            );
+            let collider = collider.clone();
+            bound.push((chunk, BoundChunk { collider, shapes }));
         }
+        extend(&mut self.environment.chunks, bound);
         let mut boxes = self.environment.boxes.write().expect("the scene's boxes");
         boxes.follow(projection, &changed);
         drop(boxes);
         let mut ground = self.environment.ground.write().expect("the smooth ground");
         ground.follow(projection, &changed);
         drop(ground);
-        self.environment.static_meshes = bind_shapes(
-            &mut self.world,
-            std::mem::take(&mut self.environment.static_meshes),
-            projection.static_meshes.dynamics_shapes(),
-            projection.static_meshes.shape_pose().translation,
-            &mut self.still,
-            &mut receipt,
-            &mut removed,
-        );
+        let meshes = &projection.static_meshes;
+        let meshes_are = (meshes.state(), meshes.shape_pose().translation);
+        if std::mem::replace(&mut self.environment.meshes_are, meshes_are) != meshes_are {
+            self.environment.static_meshes = bind_shapes(
+                &mut self.world,
+                std::mem::take(&mut self.environment.static_meshes),
+                meshes.dynamics_shapes(),
+                meshes_are.1,
+                &mut self.still,
+                &mut receipt,
+                &mut removed,
+            );
+        }
         for collider in removed {
             receipt.removed += 1;
             let touching = self
@@ -451,6 +469,8 @@ impl DynamicsSolver {
             }
             self.world.remove_collider(collider);
         }
+        receipt.retained = self.environment.colliders - receipt.removed;
+        self.environment.colliders = receipt.retained + receipt.inserted;
         receipt
     }
 
@@ -2151,13 +2171,20 @@ pub(crate) fn dynamic_id(user_data: u128) -> Option<DynamicsBodyId> {
 }
 
 /// The static colliders in the world, held so a rebind changes only what
-/// differs: a chunk whose shapes are the same ones is passed over whole.
+/// differs. While it follows one projection, it asks only of the chunks that
+/// changed since its own last bind.
 #[derive(Default)]
 struct Environment {
     chunks: BTreeMap<ChunkCoord, BoundChunk>,
+    /// Of which state of a projection they are.
+    chunks_state: State,
     /// Where every chunk's shapes sit.
     chunks_at: Vector,
     static_meshes: BoundShapes,
+    /// Of which state those are, and where they sit.
+    meshes_are: (State, Vector),
+    /// How many colliders all of it is.
+    colliders: usize,
     /// The chunks' boxes, for the solver's contacts with them.
     boxes: Arc<RwLock<SceneBoxes>>,
     /// Their reconstructed surfaces, for the same.
@@ -2199,7 +2226,6 @@ fn bind_shapes(
             continue;
         }
         let collider = if let Some(collider) = held.remove(&key) {
-            receipt.retained += 1;
             collider
         } else {
             receipt.inserted += 1;
@@ -3204,6 +3230,110 @@ mod tests {
         settle(&mut solver, 30);
         assert!(output(&solver, 1).sleeping);
         assert!(output(&solver, 2).translation[1] < -0.5);
+    }
+
+    /// Worlds that follow a scene bind when they like, and go from one scene to
+    /// another. Each ends with what a look at every chunk gives it.
+    #[test]
+    fn a_world_binds_what_changed_since_its_own_last_bind() {
+        /// The chunks of the scene are in a square so wide.
+        const WIDE: u64 = 4;
+        const STONE: VoxelValue = VoxelValue::solid_raw(1);
+        struct Rng(u64);
+        impl Rng {
+            fn below(&mut self, most: u64) -> u64 {
+                self.0 ^= self.0 << 13;
+                self.0 ^= self.0 >> 7;
+                self.0 ^= self.0 << 17;
+                (self.0 >> 32) % most
+            }
+        }
+        let holds = |solver: &DynamicsSolver| {
+            let environment = &solver.environment;
+            assert_eq!(environment.colliders, solver.world.colliders.len());
+            let boxes = |bound: &BoundChunk| bound.collider.boxes.to_vec();
+            (environment.chunks.iter())
+                .map(|(chunk, bound)| (*chunk, boxes(bound), bound.shapes.clone()))
+                .map(|(chunk, boxes, shapes)| {
+                    let handles = shapes.iter().map(|(_, handle)| handle.into_raw_parts());
+                    (chunk, boxes, handles.collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let mut asked_of_changes = 0;
+        for _ in 0..20 {
+            let world = VoxelWorld::new(spec());
+            let mut scenes = vec![(CollisionProjection::build(&world), world)];
+            // Each beside one that is given the same without its history.
+            let new = || DynamicsSolver::new(GRAVITY);
+            let mut worlds: Vec<_> = (0..3).map(|_| (new(), new(), 0)).collect();
+            for _ in 0..120 {
+                let place = rng.below(scenes.len() as u64) as usize;
+                if rng.below(25) == 0 && scenes.len() < 3 {
+                    let (projection, world) = &scenes[place];
+                    let both = (projection.clone(), world.clone());
+                    scenes.push(both);
+                }
+                let (projection, world) = &mut scenes[place];
+                let mut edited = Vec::new();
+                for _ in 0..rng.below(4) {
+                    let [x, z] = [rng.below(WIDE) as i64, rng.below(WIDE) as i64];
+                    let chunk = ChunkCoord::new(x, 0, z);
+                    match rng.below(4) {
+                        0 => drop(world.remove(chunk)),
+                        _ => {
+                            let new = || VoxelChunk::from_spec(&spec());
+                            let mut cells = world.get(chunk).cloned().unwrap_or_else(new);
+                            let at = [0; 3].map(|_| rng.below(4) as u32);
+                            let at = LocalVoxelCoord::new(at[0], at[1], at[2]);
+                            cells.set(at, STONE).unwrap();
+                            world.insert(chunk, cells);
+                        }
+                    }
+                    edited.push(chunk);
+                }
+                projection.reconcile(world, &edited);
+                let (follows, compares, last) = &mut worlds[rng.below(3) as usize];
+                if rng.below(20) == 0 {
+                    *last = rng.below(scenes.len() as u64) as usize;
+                }
+                let projection = &scenes[*last].0;
+                let whole = projection.chunk_subset(projection.collider_chunks());
+                let known = projection.changes.after(follows.environment.chunks_state);
+                asked_of_changes += usize::from(known.is_some());
+                let receipt = follows.bind_environment(projection);
+                assert_eq!(receipt, compares.bind_environment(&whole));
+                assert_eq!(holds(follows), holds(compares));
+                let again = follows.bind_environment(projection);
+                assert_eq!((again.inserted, again.removed), (0, 0));
+            }
+        }
+        assert!(asked_of_changes > 1200, "{asked_of_changes} of 2400");
+    }
+
+    /// Going back and forth between two levels makes room for them once.
+    #[test]
+    fn a_world_that_changes_its_scene_uses_the_same_room() {
+        let levels =
+            [&[0, 1, 2][..], &[5, 6]].map(|at| CollisionProjection::build(&floor_world(at)));
+        let mut solver = DynamicsSolver::new(GRAVITY);
+        let mut round = || {
+            for level in &levels {
+                solver.bind_environment(level);
+                settle(&mut solver, 1);
+            }
+            solver
+                .world
+                .colliders
+                .iter()
+                .map(|(handle, _)| handle.into_raw_parts().0)
+                .max()
+        };
+        let first = round();
+        for _ in 0..10 {
+            assert!(round() <= first);
+        }
     }
 
     #[test]

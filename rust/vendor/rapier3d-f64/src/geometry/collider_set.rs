@@ -75,6 +75,17 @@ impl ColliderSet {
         }
     }
 
+    /// Makes room for so many more colliders, where there is not enough.
+    pub fn reserve(&mut self, additional: usize) {
+        let free = self.colliders.capacity() - self.colliders.len();
+        // The arena adds what it is told, and its list of free places does not
+        // survive room for none.
+        if additional > free {
+            self.colliders.reserve(additional - free);
+        }
+        self.modified_colliders.reserve(additional);
+    }
+
     /// Fetch the set of colliders modified since the last call to
     /// `take_modified`
     ///

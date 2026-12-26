@@ -64,6 +64,12 @@ In `src/geometry/broad_phase_bvh/update.rs`:
   (`a_tree_that_loses_leaves_needs_no_look_at_the_rest`). Beside 22,500 chunks the step
   after a body went took 0.23 ms and takes 0.005.
 
+## Room for a whole scene (Engine #12875)
+
+`ColliderSet::reserve`, with `ModifiedObjects::reserve` under it: a scene enters a
+world as thousands of colliders at once, and growing for them moved them all several
+times.
+
 ## A sweep described when it meets something (Engine #12294)
 
 In `src/dynamics/ccd/sweeps.rs`. A body is swept when it moves more than half the

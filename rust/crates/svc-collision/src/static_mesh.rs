@@ -13,6 +13,7 @@ use parry3d_f64::partitioning::{Bvh, BvhNode};
 use parry3d_f64::query::{cast_shapes, intersection_test, Ray as ParryRay, ShapeCastOptions};
 use parry3d_f64::shape::{Cuboid, Shape, SharedShape};
 
+use crate::changes::State;
 use crate::{identity, same_mesh, world_to_point, Ray, WorldAabb};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -341,6 +342,8 @@ pub struct StaticMeshCollisionProjection {
     instances: BTreeMap<StaticMeshInstanceId, PreparedInstance>,
     places: Places,
     revision: u64,
+    /// The instances as they are, among those of every projection.
+    state: State,
     /// The geometries admitted so far; the last one's revision.
     geometries: u64,
     /// Order-independent sum of every asset and posed instance contribution,
@@ -485,6 +488,10 @@ impl StaticMeshCollisionProjection {
         self.instances
             .values()
             .map(|instance| instance.shape.clone())
+    }
+
+    pub(crate) fn state(&self) -> State {
+        self.state
     }
 
     pub fn revision(&self) -> u64 {
@@ -752,6 +759,7 @@ impl StaticMeshCollisionProjection {
             self.instances.insert(id, instance);
         }
         self.revision = revision_after;
+        self.state = State::next();
         Ok(StaticMeshCollisionReceipt {
             revision_before,
             revision_after,

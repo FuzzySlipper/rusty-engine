@@ -39,6 +39,11 @@ impl<Handle, Object: HasModifiedFlag> ModifiedObjects<Handle, Object> {
         Self(Vec::with_capacity(capacity), PhantomData)
     }
 
+    /// Makes room for so many more handles.
+    pub fn reserve(&mut self, additional: usize) {
+        self.0.reserve(additional);
+    }
+
     /// Remove every handle from this set.
     ///
     /// Note that the corresponding object MODIFIED flags won’t be reset automatically by this function.

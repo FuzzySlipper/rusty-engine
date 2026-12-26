@@ -34,6 +34,7 @@ use parry3d_f64::shape::{Compound, Shape};
 use rapier3d_f64::geometry::{ContactData, ContactManifoldData};
 use rapier3d_f64::prelude::{PhysicsWorld, RigidBody};
 
+use crate::changes::extend;
 use crate::ground::SmoothGround;
 use crate::nested::NestedBodies;
 use crate::CollisionProjection;
@@ -68,13 +69,15 @@ impl SceneBoxes {
     pub fn follow(&mut self, projection: &CollisionProjection, changed: &[ChunkCoord]) {
         let to_grid = projection.shape_shift - projection.world_offset;
         self.grid = Some((projection.grid, to_grid));
+        let mut have = Vec::with_capacity(changed.len());
         for chunk in changed {
             let collider = projection.chunks.get(chunk);
             match collider.and_then(|collider| collider.cubes.as_ref()) {
-                Some(cubes) => self.chunks.insert(*chunk, cubes.clone()),
-                None => self.chunks.remove(chunk),
-            };
+                Some(cubes) => have.push((*chunk, cubes.clone())),
+                None => drop(self.chunks.remove(chunk)),
+            }
         }
+        extend(&mut self.chunks, have);
     }
 
     /// Whether a solid cell covers the `side` (-1 or 1) of the box `part`

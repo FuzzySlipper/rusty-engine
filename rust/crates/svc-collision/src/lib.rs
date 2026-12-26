@@ -36,6 +36,7 @@
 
 mod blast;
 mod cell_mass;
+mod changes;
 mod character_bodies;
 mod contacts;
 mod dynamics;
@@ -131,6 +132,7 @@ use core_voxel::VoxelValue;
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
+use crate::changes::ChunkChanges;
 use crate::sweep::cast_capsule;
 use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::{Pose, Real, Vector};
@@ -481,6 +483,7 @@ pub struct CollisionProjection {
     shape_shift: WorldVec,
     /// Only chunks with at least one solid voxel appear here (deterministic order).
     chunks: BTreeMap<ChunkCoord, ChunkCollider>,
+    changes: ChunkChanges,
     /// A reconstructed surface has been installed: its triangles may reach up
     /// to a cell past their chunk, so box queries look one cell further.
     has_surfaces: bool,
@@ -758,6 +761,7 @@ impl CollisionProjection {
             world_offset,
             shape_shift: WorldVec::ZERO,
             chunks: BTreeMap::new(),
+            changes: ChunkChanges::default(),
             has_surfaces: false,
             unbounded: BTreeSet::new(),
             static_meshes: StaticMeshCollisionProjection::default(),
@@ -1250,6 +1254,7 @@ impl CollisionProjection {
                 .into_iter()
                 .filter_map(|coord| Some((coord, self.chunks.get(&coord)?.clone())))
                 .collect(),
+            changes: ChunkChanges::unknown(),
             has_surfaces: false,
             unbounded: BTreeSet::new(),
             static_meshes: StaticMeshCollisionProjection::default(),
@@ -1445,6 +1450,7 @@ impl CollisionProjection {
                 bounds,
             },
         );
+        self.changes.note(coord, self.chunks.len());
     }
 
     /// Drop one chunk's collider. Does not bump the version.
@@ -1453,7 +1459,9 @@ impl CollisionProjection {
     }
 
     fn drop_collider(&mut self, coord: ChunkCoord) {
-        self.chunks.remove(&coord);
+        if self.chunks.remove(&coord).is_some() {
+            self.changes.note(coord, self.chunks.len());
+        }
         self.unbounded.remove(&coord);
     }
 
