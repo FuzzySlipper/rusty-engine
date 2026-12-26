@@ -62,6 +62,7 @@ mod voxel_body;
 mod voxel_surface;
 mod voxel_sweep;
 mod water;
+mod wedged;
 mod wind;
 
 pub use blast::{DynamicsBlast, DynamicsGust};

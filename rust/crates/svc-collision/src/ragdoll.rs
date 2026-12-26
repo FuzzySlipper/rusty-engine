@@ -287,7 +287,10 @@ impl DynamicsSolver {
                 joined.push(link.joint);
             }
         }
-        if result.is_err() {
+        if result.is_ok() {
+            let bodies = bones.iter().map(|bone| self.bodies[&bone.body]);
+            self.wedged.spawned(bodies.collect());
+        } else {
             for joint in joined {
                 self.remove_joint(joint);
             }
@@ -798,6 +801,72 @@ mod tests {
         assert!(
             speeds.iter().all(|speed| *speed < 0.02),
             "after 40 s the arms still go at {speeds:.3?} m/s"
+        );
+    }
+
+    /// An animation holds a hand in the masonry. A wall is many boxes, which
+    /// push what is deep in it to several sides, and the arm stayed in there
+    /// and tore at its joints.
+    #[test]
+    fn an_arm_that_spawns_in_a_wall_comes_out_and_the_figure_rests() {
+        const CELL: f64 = 0.125;
+        const PER_CHUNK: i64 = 32;
+        let dims = ChunkDims::cubic(PER_CHUNK as u32).unwrap();
+        let spec = VoxelGridSpec::new(GridId::new(0), CELL, dims).unwrap();
+        let mut stuck = Vec::new();
+        for ruin in 0..12_u64 {
+            // The arm reaches from x 7.75 to 7.17, and the ragged wall from 6.5
+            // to 7.625.
+            let mut random = 0x9e37_79b9_7f4a_7c15_u64.wrapping_mul(ruin + 1);
+            let mut world = VoxelWorld::new(spec);
+            for (cx, cy, cz) in [
+                (1, 0, 1),
+                (1, 0, 2),
+                (1, -1, 1),
+                (1, -1, 2),
+                (2, -1, 1),
+                (2, -1, 2),
+            ] {
+                let mut chunk = VoxelChunk::from_spec(&spec);
+                for at in 0..(PER_CHUNK * PER_CHUNK * PER_CHUNK) as u32 {
+                    let side = PER_CHUNK as u32;
+                    let [x, y, z] = [at % side, at / side % side, at / (side * side)];
+                    random ^= random << 13;
+                    random ^= random >> 7;
+                    random ^= random << 17;
+                    let wall = (20..29).contains(&x) && !random.is_multiple_of(3);
+                    if (cy < 0 && y == side - 1) || (cy == 0 && wall) {
+                        let cell = LocalVoxelCoord::new(x, y, z);
+                        chunk.set(cell, VoxelValue::solid_raw(1)).unwrap();
+                    }
+                }
+                world.insert(ChunkCoord::new(cx, cy, cz), chunk);
+            }
+            let (bones, links, rest) = figure();
+            let mut solver = DynamicsSolver::new(GRAVITY);
+            solver.bind_environment(&CollisionProjection::build(&world));
+            let spawn = RagdollSpawn {
+                rest: rest.clone(),
+                current: rest,
+                previous: None,
+            };
+            solver
+                .insert_ragdoll(&bones, &links, material(), &spawn)
+                .unwrap();
+            solver.step(TICK, 60 * 20, &[]).unwrap();
+            assert!(solver.wedged.is_empty());
+            for bone in &bones {
+                let body = &solver.world.bodies[solver.bodies[&bone.body]];
+                let depth = crate::wedged::depth(&solver.world, body.colliders()[0]);
+                if depth > 0.02 || !body.is_sleeping() {
+                    stuck.push((ruin, bone.body.0, depth, body.is_sleeping()));
+                }
+            }
+        }
+        assert!(
+            stuck.is_empty(),
+            "{} stuck or restless: {stuck:.3?}",
+            stuck.len()
         );
     }
 

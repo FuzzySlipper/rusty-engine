@@ -30,6 +30,7 @@ use crate::water::{
     shape_volume, submerged_under, DynamicsFluid, DynamicsWaterPlane, DynamicsWaterReadout,
     DynamicsWave, DynamicsWaves, LocalWater, Submerged, Substep, WaterSurface,
 };
+use crate::wedged::Wedged;
 use crate::wind::{DynamicsWind, Face};
 use crate::{CellRows, ChunkCollider, CollisionProjection};
 
@@ -284,6 +285,8 @@ pub struct DynamicsSolver {
     /// Colliders of the bodies the last step swept
     /// ([`Self::look_again_at_swept`]).
     swept: Vec<ColliderHandle>,
+    /// Bones that spawned in the scene.
+    pub(crate) wedged: Wedged,
     /// Where kinematic bodies are to be by the end of the next step.
     kinematic_targets: BTreeMap<DynamicsBodyId, Pose>,
     pub(crate) soft_bodies: BTreeMap<DynamicsSoftBodyId, SolverSoftBody>,
@@ -333,6 +336,7 @@ impl DynamicsSolver {
             all_float: false,
             blown: BTreeMap::new(),
             swept: Vec::new(),
+            wedged: Wedged::default(),
             kinematic_targets: BTreeMap::new(),
             soft_bodies: BTreeMap::new(),
             soft_settings: DynamicsSoftBodySettings::default(),
@@ -1551,10 +1555,13 @@ impl DynamicsSolver {
             if soft {
                 self.soft_substep(along);
                 let tears = TearEvents::default();
-                self.world.step_with_events(&(), &tears);
+                self.world.step_with_events(&self.wedged, &tears);
                 self.reconcile_soft_tears(tears.take());
             } else {
-                self.world.step();
+                self.world.step_with_events(&self.wedged, &());
+            }
+            if !self.wedged.is_empty() {
+                self.wedged.look(&mut self.world, dt);
             }
             (self.nested.write().expect("the nested bodies")).start(&self.world);
             for (id, handle, load) in wet.drain(..) {
@@ -1688,7 +1695,8 @@ impl DynamicsSolver {
     fn look_again_at_swept(&mut self) {
         for collider in self.swept.drain(..) {
             if let Some(collider) = self.world.colliders.get_mut(collider) {
-                collider.set_active_hooks(ActiveHooks::empty());
+                let others = collider.active_hooks() - ActiveHooks::FILTER_INTERSECTION_PAIR;
+                collider.set_active_hooks(others);
             }
         }
         for handle in self.world.islands.active_bodies() {
@@ -1699,7 +1707,8 @@ impl DynamicsSolver {
         }
         for collider in &self.swept {
             if let Some(collider) = self.world.colliders.get_mut(*collider) {
-                collider.set_active_hooks(ActiveHooks::FILTER_INTERSECTION_PAIR);
+                let others = collider.active_hooks();
+                collider.set_active_hooks(others | ActiveHooks::FILTER_INTERSECTION_PAIR);
             }
         }
     }

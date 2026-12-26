@@ -128,6 +128,10 @@ Engine has posed the instance: in any call after the one that published it.
 It needs no renderer, so it works in the headless test host too.
 
 - It spawns the bodies at the joints drawn for the previous call.
+- A bone may spawn in a wall, as a hand does that leans on one. The wall lets
+  go of what is still more than 2 cm in after a sixth of a second, and that is
+  drawn towards the figure's middle at 1 m/s until it is out. After three
+  seconds it is left where it is.
 - After two evaluations of the pose, it gives them the velocities that pose
   was moving with.
 - It links them, and places the bones at `Blend`.
