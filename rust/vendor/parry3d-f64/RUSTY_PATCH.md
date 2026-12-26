@@ -45,6 +45,18 @@ Only against a composite shape again (Engine #12289):
 - **Each part once.** Voxels tested as the same box share the answer, and which of
   them has a point is looked up in the grid. Each asked again before.
 
+Only against the boxes of one (Engine #12819):
+
+- **Cheap questions first.** A piece blown out of what it was broken from at 40 m/s
+  looks 0.7 m far, and 40 voxels were tested with 3,000 boxes, nine in ten of them
+  for nothing: 2 to 5 ms on one processor. Before that test a voxel is now asked
+  whether the box lies past a side that has a neighbor, and so has its points with
+  that one, and whether the motion can close the gap. A box that touches the voxel may be
+  2 cm past such a side: without that, more of the pieces of a cracked column settle by
+  centimeters. With the piece's motion known (`VoxelMotions::follow` in `svc-collision`)
+  its first step takes a quarter
+  (`a_piece_blown_out_of_ragged_boxes_meets_those_in_its_way`).
+
 There too:
 
 - **Slack in proportion.** A contact point belonged to a voxel up to a
@@ -223,7 +235,11 @@ all of it here. What differs:
   over by where they are.
 - **`VoxelsMotion`.** With it, contacts that the motion does not bring or leave
   near are left out, and voxels are looked for only where there can be others. A
-  prediction grows with speed whichever way that is.
+  prediction grows with speed whichever way that is. What moves may be turned aside by
+  something else it meets on the way, so a gap counts that is up to half the motion beside it
+  (`VoxelsMotion::aside`, Engine #12819). With only the straight way asked about, new pieces
+  that burst apart at 10 m/s were in each other after a step
+  (`a_cell_that_flies_past_a_wall_is_told_of_it`).
 - **The whole prediction.** Upstream looks for voxels up to half of it away. A
   block of 2 m that fell 10 m or more ended inside the one it landed on in 8 drops
   of 168 (`a_fast_body_never_ends_inside_another`).

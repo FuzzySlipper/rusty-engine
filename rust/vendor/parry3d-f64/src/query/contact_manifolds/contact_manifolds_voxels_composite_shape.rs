@@ -1,4 +1,6 @@
-use super::contact_manifolds_voxels_voxels::{merge_same_points, Reach, VoxelsMotion, SAME_NORMAL};
+use super::contact_manifolds_voxels_voxels::{
+    merge_same_points, open_ways, Reach, VoxelsMotion, SAME_NORMAL,
+};
 use crate::bounding_volume::{Aabb, BoundingVolume};
 use crate::math::{IVector, IVectorExt, Pose, Real, Vector};
 use crate::query::details::{
@@ -208,6 +210,20 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
                 return;
             }
 
+            if let Some(motion) = motion.filter(|_| part_shape2.as_cuboid().is_some()) {
+                let may_close = |pt: &TrackedContact<ContactData>| {
+                    let (point, normal) = if flipped {
+                        (pt.local_p2, found.local_n2)
+                    } else {
+                        (pt.local_p1, found.local_n1)
+                    };
+                    pt.dist <= motion.near + motion.aside(point + canonical_center1, normal)
+                };
+                if !found.points.iter().any(may_close) {
+                    return;
+                }
+            }
+
             /*
              * Filter-out points that don’t belong to a voxel of this canonical shape.
              */
@@ -385,12 +401,21 @@ pub fn contact_manifolds_voxels_composite_shape<ManifoldData, ContactData>(
         for vox1 in near {
             let canon1 = CanonicalVoxelShape::in_domain(domain1, &vox1);
             let [low, high] = canon1.workspace_key;
-            let around1 = Aabb::from_half_extents(vox1.center, radius1 + ways(vox1.center, 0.0));
-            for leaf2 in bvh2.intersect_aabb(&around1.transform_by(&pos21)) {
-                if !met.insert([low, high, leaf2]) {
+            let near1 = NearVoxel::new(&vox1, radius1, prediction, motion);
+            for leaf2 in bvh2.intersect_aabb(&near1.around().transform_by(&pos21)) {
+                let key = [low, high, leaf2];
+                if met.contains(&key) {
                     continue;
                 }
                 shape2.map_part_at(leaf2, &mut |part_pos2, part_shape2, normals2| {
+                    if let Some(part) = part_shape2.as_cuboid() {
+                        let pose = part_pos2.prepend_to(pos12);
+                        if !near1.may_meet(&TurnedBox::new(&pose, Vector::ZERO, part.half_extents))
+                        {
+                            return;
+                        }
+                    }
+                    let _ = met.insert(key);
                     meet(&vox1, &canon1, leaf2, part_pos2, part_shape2, normals2);
                 });
             }
@@ -664,6 +689,82 @@ impl TurnedBox {
         let normal = (triangle.b - triangle.a).cross(triangle.c - triangle.a);
         let half: Real = self.sides.iter().map(|side| side.dot(normal).abs()).sum();
         (self.center - triangle.a).dot(normal) > half - sunk * normal.length()
+    }
+}
+
+/// What a voxel may touch, before its contacts are looked for.
+struct NearVoxel {
+    center: Vector,
+    radius: Vector,
+    gaps: Reach,
+    /// How far beside the voxel what a point in it overlaps may be.
+    beside: Real,
+    /// How near is as good as touching.
+    near: Real,
+    /// How far a box may be each way, not to be past a side that has another voxel on it.
+    low: Vector,
+    high: Vector,
+}
+
+impl NearVoxel {
+    fn new(
+        voxel: &VoxelData,
+        radius: Vector,
+        prediction: Real,
+        motion: Option<&VoxelsMotion>,
+    ) -> Self {
+        // What is over the voxel by a sliver is held by it.
+        let (low, high) = open_ways(voxel, radius - NO_OVERLAP);
+        Self {
+            center: voxel.center,
+            radius,
+            gaps: Reach::aside(prediction, motion, voxel.center),
+            beside: radius.min_element(),
+            near: motion.map_or(prediction, |motion| motion.near),
+            low,
+            high,
+        }
+    }
+
+    /// What all that it may touch reaches into.
+    fn around(&self) -> Aabb {
+        let Reach { center, radius } = self.gaps;
+        let (gaps, beside) = (Vector::splat(radius), Vector::splat(self.beside));
+        let held = self.radius + point_slack(self.radius);
+        Aabb::new(
+            self.center - held - (gaps - center).max(beside),
+            self.center + held + (gaps + center).max(beside),
+        )
+    }
+
+    /// Not where the box is past a side that has another voxel on it, which has the points it would
+    /// have with this one, and not where every gap between the two is one that is not looked for.
+    ///
+    /// A box that touches the voxel, or as good as, may be a little past such a side: without those
+    /// contacts more of the ragged pieces that stand on each other settle by centimeters.
+    fn may_meet(&self, part: &TurnedBox) -> bool {
+        let between = part.center - self.center;
+        let [x, y, z] = part.sides;
+        let half = x.abs() + y.abs() + z.abs();
+        let apart = between.abs() - half - self.radius;
+        let touches = apart.max_element() <= self.near;
+        let past = half + if touches { self.near } else { 0.0 };
+        if !((between - past).cmplt(self.high) & (between + past).cmpgt(self.low)).all() {
+            return false;
+        }
+        let Reach { center, radius } = self.gaps;
+        // A gap is as wide as the two are apart along any direction, or wider.
+        let gaps = center * between.signum() + radius;
+        if !apart.cmple(gaps.max(Vector::splat(self.beside))).all() {
+            return false;
+        }
+        part.sides.iter().all(|side| {
+            let length = side.length();
+            let along = between.dot(*side);
+            let apart = along.abs() - length * length - self.radius.dot(side.abs());
+            let gap = center.dot(*side) * along.signum() + radius * length;
+            apart <= gap.max(self.beside * length)
+        })
     }
 }
 

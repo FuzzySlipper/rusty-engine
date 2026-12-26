@@ -4,6 +4,9 @@
 use std::collections::BTreeSet;
 
 use parry3d_f64::math::{IVector, Pose, Vector};
+use parry3d_f64::query::details::{
+    contact_manifolds_voxels_composite_shape, contact_manifolds_voxels_voxels, VoxelsMotion,
+};
 use parry3d_f64::query::{ContactManifold, DefaultQueryDispatcher, PersistentQueryDispatcher};
 use parry3d_f64::shape::{Compound, Shape, SharedShape, TriMesh, TriMeshFlags, Voxels};
 
@@ -63,6 +66,108 @@ fn a_pillar_on_its_ragged_stub_meets_each_box_under_it_and_few_others() {
     // A ragged cut has a few voxels of each column beside those boxes.
     let most = columns().count() * AROUND * 2;
     assert!(manifolds.len() < most, "{} tested", manifolds.len());
+}
+
+/// A piece that is blown out of ragged boxes, half a metre in this step, is told
+/// of those its flight brings near, not of all within half a metre: that was a
+/// few milliseconds for forty voxels (#12819).
+#[test]
+fn a_piece_blown_out_of_ragged_boxes_meets_those_in_its_way() {
+    const ROOM: std::ops::Range<i64> = 6..10;
+    const NEAR: f64 = 0.02;
+    const MOST: usize = 4000;
+    let cells = |wide: i64| {
+        (0..wide).flat_map(move |x| (0..wide).flat_map(move |y| (0..wide).map(move |z| [x, y, z])))
+    };
+    let filled = |[x, y, z]: [i64; 3]| (x * 7 + y * 13 + z * 5 + x * y * 3 + y * z * 11) % 10 < 7;
+    let piece: Vec<_> = cells(4)
+        .filter(|cell| filled(*cell))
+        .map(|[x, y, z]| IVector::new(x, y, z))
+        .collect();
+    let piece = Voxels::new(Vector::splat(CELL), &piece);
+    let boxes = cells(16)
+        .filter(|cell| filled(*cell) && !cell.iter().all(|at| ROOM.contains(at)))
+        .map(|cell| {
+            let [x, y, z] = cell.map(|at| (at - ROOM.start) as f64 + 0.5);
+            let half = 0.5 * CELL;
+            (
+                Pose::from_translation(Vector::new(x, y, z) * CELL),
+                SharedShape::cuboid(half, half, half),
+            )
+        });
+    let scene = Compound::new(boxes.collect());
+    // The boxes come towards the piece.
+    let motion = VoxelsMotion {
+        linear: Vector::new(-0.1, 0.05, -0.48),
+        angular: Vector::ZERO,
+        swing: 0.0,
+        near: NEAR,
+    };
+    let mut manifolds: Vec<ContactManifold<(), ()>> = Vec::new();
+    contact_manifolds_voxels_composite_shape(
+        &DefaultQueryDispatcher,
+        &Pose::IDENTITY,
+        &piece,
+        &scene,
+        motion.linear.length(),
+        Some(&motion),
+        &mut manifolds,
+        &mut None,
+        false,
+    );
+    assert!(manifolds.len() < MOST, "{} told of", manifolds.len());
+    let mut ahead = 0;
+    for manifold in &manifolds {
+        // As far as it gets there if something else turns it aside.
+        let to = 0.5 * (motion.linear.length() - motion.linear.dot(manifold.local_n1));
+        let closing = |dist: f64| dist <= to + NEAR + 1.0e-9;
+        assert!(
+            manifold.points.iter().any(|point| closing(point.dist)),
+            "{manifold:?}"
+        );
+        ahead += usize::from(manifold.local_n1.z > 0.9);
+    }
+    assert!(ahead > 0, "nothing in its way");
+}
+
+/// What flies past a wall may hit something on the way that turns it aside, so
+/// it is told of the wall if it is within half its way in this step. When it was
+/// not, pieces that burst apart ended up in each other (#12819).
+#[test]
+fn a_cell_that_flies_past_a_wall_is_told_of_it() {
+    const NEAR: f64 = 0.02;
+    const WAY: f64 = 0.4;
+    let cell = Voxels::new(Vector::splat(CELL), &[IVector::ZERO]);
+    let middle = Pose::from_translation(Vector::splat(0.5 * CELL));
+    let half = 0.5 * CELL;
+    let block = Compound::new(vec![(middle, SharedShape::cuboid(half, half, half))]);
+    let motion = VoxelsMotion {
+        linear: Vector::new(0.0, 0.0, -WAY),
+        angular: Vector::ZERO,
+        swing: 0.0,
+        near: NEAR,
+    };
+    let told = |to: Vector, gap: f64| {
+        let at = Pose::from_translation(to * (CELL + gap));
+        [true, false].map(|of_boxes| {
+            let mut found: Vec<ContactManifold<(), ()>> = Vec::new();
+            let (around, motion) = (&DefaultQueryDispatcher, Some(&motion));
+            if of_boxes {
+                contact_manifolds_voxels_composite_shape(
+                    around, &at, &cell, &block, WAY, motion, &mut found, &mut None, false,
+                );
+            } else {
+                contact_manifolds_voxels_voxels(
+                    &at, &cell, &cell, WAY, motion, &mut found, &mut None,
+                );
+            }
+            found.iter().any(|manifold| !manifold.points.is_empty())
+        })
+    };
+    assert_eq!(told(Vector::Z, 0.95 * WAY), [true; 2], "ahead");
+    assert_eq!(told(Vector::X, 0.45 * WAY), [true; 2], "beside it");
+    assert_eq!(told(Vector::X, 0.6 * WAY), [false; 2], "too far beside it");
+    assert_eq!(told(-Vector::Z, 0.1 * WAY), [false; 2], "behind");
 }
 
 /// A plate of cells with a checkerboard of single ones on the side `tips` is.

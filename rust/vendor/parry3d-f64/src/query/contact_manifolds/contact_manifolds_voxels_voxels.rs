@@ -38,8 +38,18 @@ pub struct VoxelsMotion {
 
 impl VoxelsMotion {
     /// How far what is at `point` moves.
-    fn at(&self, point: Vector) -> Vector {
+    pub(super) fn at(&self, point: Vector) -> Vector {
         self.linear + self.angular.cross(point)
+    }
+
+    /// How much narrower a gap along `normal` at `point` may get, if what moves is turned aside by
+    /// something else it meets on the way.
+    ///
+    /// Without friction it goes on by its motion `m` less the part along what it met. However that
+    /// lies, it gets no farther along a direction `u` than `(|m| + m . u) / 2`.
+    pub(super) fn aside(&self, point: Vector, normal: Vector) -> Real {
+        let motion = self.at(point);
+        0.5 * (motion.length() - motion.dot(normal))
     }
 }
 
@@ -64,18 +74,39 @@ impl Reach {
             center: Vector::ZERO,
             radius: prediction,
         };
+        everywhere.or_within(motion, middle, 0.5, 0.5)
+    }
+
+    /// All gaps up to `prediction` wide, but for those that stay wide however `motion` is turned
+    /// [aside](VoxelsMotion::aside).
+    pub fn aside(prediction: Real, motion: Option<&VoxelsMotion>, middle: Vector) -> Self {
+        let everywhere = Self {
+            center: Vector::ZERO,
+            radius: prediction,
+        };
+        // The ends of the others fill a cardioid. This ball holds it.
+        everywhere.or_within(motion, middle, 0.4, 0.66)
+    }
+
+    /// The ball about `along` of the way back along the motion, of `wide` times its length and what
+    /// is near, if that is less.
+    fn or_within(
+        self,
+        motion: Option<&VoxelsMotion>,
+        middle: Vector,
+        along: Real,
+        wide: Real,
+    ) -> Self {
         let Some(motion) = motion else {
-            return everywhere;
+            return self;
         };
         let linear = motion.at(middle);
-        let closing = Self {
-            center: linear * -0.5,
-            radius: linear.length() * 0.5 + motion.near + motion.swing,
-        };
-        if closing.radius < prediction {
-            closing
+        let radius = linear.length() * wide + motion.near + motion.swing;
+        if radius < self.radius {
+            let center = linear * -along;
+            Self { center, radius }
         } else {
-            everywhere
+            self
         }
     }
 }
@@ -378,7 +409,7 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
     let Reach {
         center,
         radius: reach,
-    } = Reach::new(prediction, motion, middle);
+    } = Reach::aside(prediction, motion, middle);
     let mut near12 = *pos12;
     near12.translation -= center;
     let between = near12 * aabb2.center() - aabb1.center();
@@ -526,7 +557,7 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
                 }
                 if let Some(motion) = motion {
                     let spread = motion.angular.length() * held1.length();
-                    if *apart + motion.at(center1).dot(normal) - spread > motion.near {
+                    if *apart > motion.near + motion.aside(center1, normal) + spread {
                         continue;
                     }
                 }
@@ -569,8 +600,8 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
                         Point {
                             claimed: dist < -NO_OVERLAP && depth < NO_OVERLAP
                                 || motion.is_some_and(|motion| {
-                                    let closing = motion.at(contact.local_p1).dot(normal);
-                                    contact.dist + closing > motion.near
+                                    let aside = motion.aside(contact.local_p1, normal);
+                                    contact.dist > motion.near + aside
                                 }),
                             depth,
                             contact,
@@ -629,7 +660,7 @@ pub fn contact_manifolds_voxels_voxels<ManifoldData, ContactData>(
 
 /// How far a voxel of the other shape may be from this one, each way, not to be past a side that
 /// has another voxel on it: less than `sizes`, or as far as it likes.
-fn open_ways(voxel: &VoxelData, sizes: Vector) -> (Vector, Vector) {
+pub(super) fn open_ways(voxel: &VoxelData, sizes: Vector) -> (Vector, Vector) {
     let free = voxel.state.free_faces();
     let end = |side: [AxisMask; 3]| {
         let [x, y, z] = side.map(|side| {

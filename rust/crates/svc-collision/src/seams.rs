@@ -196,36 +196,41 @@ impl VoxelMotions {
         // Two of them as fast as this stay near, whichever way they move.
         let slow = 0.5 * self.near / dt;
         // Hundreds more may sleep, and to go through those is what would cost.
+        // A piece that has just come loose is active from the step on.
         let awake = || {
             (world.islands.active_bodies())
+                .chain(world.bodies.changed_since_step())
                 .map(|handle| &world.bodies[handle])
-                .filter(|body| !body.is_sleeping())
+                .filter(|body| !body.is_sleeping() && !body.is_fixed())
         };
         if !awake().any(|body| body.linvel().length() > slow && is_voxels(body)) {
             return;
         }
         for body in awake() {
-            let shapes = body.colliders().iter();
-            let mut shapes = shapes.map(|collider| world.colliders[*collider].shape());
+            let colliders = body.colliders().iter();
+            let mut colliders = colliders.map(|collider| &world.colliders[*collider]);
             if body.is_kinematic() || !is_voxels(body) {
                 let of_parts = |shape: &dyn Shape| {
                     shape.as_composite_shape().is_some() || shape.as_voxels().is_some()
                 };
+                let shapes = colliders.map(|collider| collider.shape());
                 self.others
                     .extend(shapes.filter(|shape| of_parts(*shape)).map(address));
                 continue;
             }
-            let Some(shape) = shapes.next() else {
+            let Some(collider) = colliders.next() else {
                 continue;
             };
+            let shape = collider.shape();
             let bounds = shape.compute_local_aabb();
-            let center = body.mass_properties().local_mprops.local_com;
+            // A new body has its own only in the step.
+            let center = collider.mass_properties().local_com;
             let far = (bounds.maxs - center).max(center - bounds.mins).length();
             let motion = VoxelMotion {
                 pose: *body.position(),
                 linear: body.linvel() * dt,
                 angular: body.angvel() * dt,
-                center: body.center_of_mass(),
+                center: *body.position() * center,
                 swing: body.angvel().length() * far * dt,
             };
             self.of.insert(address(shape), motion);
@@ -474,5 +479,33 @@ impl QueryDispatcher for SceneContacts {
             end_time,
             stop_at_penetration,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rapier3d_f64::prelude::{ColliderBuilder, IVector, RigidBodyBuilder};
+
+    /// The step a piece comes loose in is the one with the most to look at:
+    /// it lies among all it was broken from (#12819).
+    #[test]
+    fn how_a_new_piece_moves_is_known_in_its_first_step() {
+        const SPEED: Real = 40.0;
+        const CELL: Real = 0.1;
+        let mut world = PhysicsWorld::default();
+        let cells = [IVector::ZERO, IVector::X];
+        let piece = ColliderBuilder::voxels(Vector::splat(CELL), &cells).density(500.0);
+        let body = RigidBodyBuilder::dynamic()
+            .translation(Vector::new(3.0, 0.0, 0.0))
+            .linvel(Vector::Z * SPEED);
+        let (_, collider) = world.insert(body, piece);
+        let mut motions = VoxelMotions::default();
+        motions.follow(&world, |_| true);
+        let motion = &motions.of[&address(world.colliders[collider].shape())];
+        let dt = world.integration_parameters.dt;
+        assert!((motion.linear - Vector::Z * SPEED * dt).length() < 1.0e-9);
+        let center = Vector::new(3.0 + CELL, 0.5 * CELL, 0.5 * CELL);
+        assert!((motion.center - center).length() < 1.0e-9);
     }
 }

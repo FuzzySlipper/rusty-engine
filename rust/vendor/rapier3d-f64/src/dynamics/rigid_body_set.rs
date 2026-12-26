@@ -110,6 +110,13 @@ impl RigidBodySet {
         }
     }
 
+    /// The bodies that were inserted or changed since the last step. The [`IslandManager`] hears of
+    /// them in the next one: until then a new body is not among its active ones.
+    pub fn changed_since_step(&self) -> impl Iterator<Item = RigidBodyHandle> + '_ {
+        let changed = self.modified_bodies.iter().copied();
+        changed.filter(|handle| self.contains(*handle))
+    }
+
     pub(crate) fn take_modified(&mut self) -> ModifiedRigidBodies {
         core::mem::take(&mut self.modified_bodies)
     }

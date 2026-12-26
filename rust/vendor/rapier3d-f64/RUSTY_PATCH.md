@@ -202,9 +202,15 @@ heap of 500 pieces and all of one of 200. The other manifolds now get colors whe
 laid out, and a color is shared from 8 groups on (`MIN_COLOR_CHUNKS`). The layout still
 depends on the scene alone and not on the number of threads, so results do not either.
 
+## What changed since the last step (Engine #12819)
+
+`RigidBodySet::changed_since_step` lists the bodies that were inserted or changed, which the
+set keeps for the next step anyway. A new body joins the active ones only in that step, so
+nothing else says before it that there is one.
+
 ## When the copy goes
 
-When a `rapier3d-f64` release does all fourteen: picks from the contacts a step
+When a `rapier3d-f64` release does all fifteen: picks from the contacts a step
 brings, shares out few pairs that are slow or lets the caller say how many to
 take, orders pairs by nothing that comes from elsewhere, describes a sweep only
 when it is needed, leaves asleep what was put there asleep and holds what wakes,
@@ -212,6 +218,7 @@ never only waits on a thread of the pool, lets a shape change without waking all
 lies on it, without a pool steps on the caller's thread, judges how far a small
 thing moved by its own size, lists what is fixed anew only when that changed,
 yields no processor in the middle of a step, turns a twist limit about both axes, lets a
-heap sleep piece by piece, and shares out all contacts of a heap. Offering the change upstream is
+heap sleep piece by piece, shares out all contacts of a heap, and tells which bodies are
+new. Offering the change upstream is
 Patch's call, and has not been done. Keep the version at the one `Cargo.lock`
 names.
