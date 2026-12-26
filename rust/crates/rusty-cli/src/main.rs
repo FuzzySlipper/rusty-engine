@@ -7,6 +7,7 @@
 
 mod arguments;
 mod asset;
+mod cube_objects;
 mod demo;
 mod files;
 mod handover;
@@ -112,6 +113,11 @@ fn run() -> Result<ExitCode, String> {
         CommandName::AssetLighten(options) => {
             println!("{}", lighten::lighten(&options)?);
             Ok(ExitCode::SUCCESS)
+        }
+        CommandName::AssetCubeObjects(options) => {
+            let (report, packed) = cube_objects::pack_all(&options)?;
+            println!("{report}");
+            Ok(ExitCode::from(u8::from(!packed)))
         }
         CommandName::CheckProduct(path) => check_product(&path),
     }
