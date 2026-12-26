@@ -39,6 +39,7 @@ RENDER_PRESENTATION_FORBIDDEN = (
 RENDER_WGPU_WORKSPACE_DEPENDENCIES = frozenset(
     {
         "animation-pose",
+        "core-threads",
         "render-host-contracts",
         "render-model",
         "render-presentation",

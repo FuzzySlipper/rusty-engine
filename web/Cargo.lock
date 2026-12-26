@@ -4125,6 +4125,7 @@ dependencies = [
  "animation-pose",
  "bevy_mikktspace",
  "bytemuck",
+ "core-threads",
  "fontdue",
  "glam 0.33.12",
  "gltf",

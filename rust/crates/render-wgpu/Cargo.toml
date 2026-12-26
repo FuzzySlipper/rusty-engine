@@ -12,6 +12,7 @@ unsafe_code = "deny"
 render-model.workspace = true
 # The pose evaluator, shared with simulation-time sampling.
 animation-pose.workspace = true
+core-threads.workspace = true
 render-host-contracts.workspace = true
 render-presentation.workspace = true
 render-video.workspace = true

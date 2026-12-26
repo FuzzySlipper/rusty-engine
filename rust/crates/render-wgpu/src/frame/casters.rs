@@ -3,7 +3,7 @@
 //! changed are weighed alone: a layer that neither drew one nor holds one now
 //! keeps its lists and its map.
 
-use std::cell::OnceCell;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use glam::Vec3;
 use render_model::RenderLayer;
@@ -68,75 +68,89 @@ impl Changes {
     }
 }
 
+/// Parts that several layers look through.
+type Ids = Arc<Vec<PartId>>;
+
 /// The caster candidates of a render layer: gathered by the first shadow
 /// layer that asks, and once for the layers of a light that share a reach, as
 /// a point light's six faces do. So the changes about a light.
 struct Pool<'a> {
     parts: &'a Parts,
-    world: OnceCell<Vec<PartId>>,
-    backdrop: OnceCell<Vec<PartId>>,
-    reached: Option<((Vec3, f32), Vec<PartId>)>,
-    changed: Vec<PartId>,
-    changed_about: Option<((Vec3, f32), Vec<PartId>)>,
+    world: Option<Ids>,
+    backdrop: Option<Ids>,
+    reached: Option<((Vec3, f32), Ids)>,
+    changed: Ids,
+    changed_about: Option<((Vec3, f32), Ids)>,
 }
 
 impl<'a> Pool<'a> {
     fn new(parts: &'a Parts, changes: &Changes) -> Self {
         Self {
             parts,
-            world: OnceCell::new(),
-            backdrop: OnceCell::new(),
+            world: None,
+            backdrop: None,
             reached: None,
-            changed: changes.iter().collect(),
+            changed: Arc::new(changes.iter().collect()),
             changed_about: None,
         }
     }
 
     /// The parts changed that `layer` may hold or draw now: those that stand
     /// within its light's reach, or did when the layers were last listed.
-    fn changed(&mut self, layer: &ShadowLayer) -> &[PartId] {
+    fn changed(&mut self, layer: &ShadowLayer) -> Ids {
         let Some(reach) = layer.reach() else {
-            return &self.changed;
+            return self.changed.clone();
         };
-        if self
-            .changed_about
-            .as_ref()
-            .is_none_or(|(at, _)| *at != reach)
-        {
-            let state = &self.parts.state;
-            let about = (self.changed.iter().copied())
-                .filter(|&id| {
-                    batch::meets(&state[id as usize].listed_bounds, reach)
-                        || batch::touches(self.parts, id, reach)
-                })
-                .collect();
-            self.changed_about = Some((reach, about));
+        if let Some((_, about)) = self.changed_about.as_ref().filter(|(at, _)| *at == reach) {
+            return about.clone();
         }
-        &self.changed_about.as_ref().expect("gathered").1
+        let state = &self.parts.state;
+        let about = (self.changed.iter().copied()).filter(|&id| {
+            batch::meets(&state[id as usize].listed_bounds, reach)
+                || batch::touches(self.parts, id, reach)
+        });
+        let about = Ids::new(about.collect());
+        self.changed_about = Some((reach, about.clone()));
+        about
     }
 
     /// Those of `layer`'s render layer.
-    fn all(&self, layer: &ShadowLayer) -> &[PartId] {
+    fn all(&mut self, layer: &ShadowLayer) -> Ids {
         let of = layer.casters_of();
         let pool = match of {
-            RenderLayer::Backdrop => &self.backdrop,
-            _ => &self.world,
+            RenderLayer::Backdrop => &mut self.backdrop,
+            _ => &mut self.world,
         };
-        pool.get_or_init(|| batch::caster_candidates(self.parts, of))
+        let all = || Ids::new(batch::caster_candidates(self.parts, of));
+        pool.get_or_insert_with(all).clone()
     }
 
     /// Those that may cast into `layer`: within its light's reach as well.
-    fn of(&mut self, layer: &ShadowLayer) -> &[PartId] {
+    fn of(&mut self, layer: &ShadowLayer) -> Ids {
         let Some(reach) = layer.reach() else {
             return self.all(layer);
         };
-        if self.reached.as_ref().is_none_or(|(at, _)| *at != reach) {
-            let reached = batch::within_reach(self.parts, self.all(layer), reach);
-            self.reached = Some((reach, reached));
+        if let Some((_, reached)) = self.reached.as_ref().filter(|(at, _)| *at == reach) {
+            return reached.clone();
         }
-        &self.reached.as_ref().expect("gathered").1
+        let all = self.all(layer);
+        let reached = Ids::new(batch::within_reach(self.parts, &all, reach));
+        self.reached = Some((reach, reached.clone()));
+        reached
     }
 }
+
+/// What a layer is listed from.
+enum From {
+    /// All that may cast into it.
+    All(Ids),
+    /// What changed about it, and what came to rest in it.
+    Changed(Ids, Vec<PartId>),
+}
+
+/// How many threads help list the layers: a blast breaks walls and throws
+/// things about in the light of dozens of lamps at once.
+const HELPERS: usize = 3;
 
 /// Whether time moves a caster: its stage reads it.
 fn timed(parts: &Parts, id: PartId) -> bool {
@@ -164,28 +178,45 @@ impl Renderer {
         let rest = self.rest();
         let (parts, volumes) = (&self.tables.parts, &self.volumes);
         let mut candidates = Pool::new(parts, changes);
+        // Each layer is listed by itself.
+        let mut work = Vec::new();
+        for layer in (self.shadows.layers.iter_mut()).filter(|layer| layer.has_view()) {
+            let from = if std::mem::take(&mut layer.refit) {
+                layer.settle(rest);
+                From::All(candidates.of(layer))
+            } else {
+                let mut rested = layer.take_rested(rest);
+                let ids = candidates.changed(layer);
+                rested.retain(|id| !ids.contains(id));
+                if ids.is_empty() && rested.is_empty() {
+                    continue;
+                }
+                From::Changed(ids, rested)
+            };
+            work.push(Mutex::new((layer, from, false)));
+        }
+        core_threads::each(HELPERS, work.len(), |at| {
+            let mut work = work[at].lock().unwrap_or_else(PoisonError::into_inner);
+            let (layer, from, changed) = &mut *work;
+            *changed = match from {
+                From::All(ids) => layer.list_all(parts, volumes, ids, changes, rest),
+                From::Changed(ids, rested) => {
+                    let ids = ids.iter().chain(&*rested).copied();
+                    layer.list_changes(parts, volumes, ids, changes, rest)
+                }
+            };
+        });
+        let mut changed = (work.into_iter())
+            .map(|work| work.into_inner().unwrap_or_else(PoisonError::into_inner))
+            .fold(false, |any, (_, _, changed)| any | changed);
         // Casters follow the world and viewmodel lists in the instance
         // buffer: fixed layers' first, then cascades', so a fit moves no
         // fixed layer's list.
         let mut base = VIEW_REGIONS * parts.meta.len() as u32;
-        let mut changed = false;
         for cascades in [false, true] {
             let layers = (self.shadows.layers.iter_mut())
                 .filter(|layer| layer.is_cascade() == cascades && layer.has_view());
             for layer in layers {
-                if std::mem::take(&mut layer.refit) {
-                    layer.settle(rest);
-                    let candidates = candidates.of(layer);
-                    changed |= layer.list_all(parts, volumes, candidates, changes, rest);
-                } else {
-                    let mut rested = layer.take_rested(rest);
-                    let ids = candidates.changed(layer);
-                    rested.retain(|id| !ids.contains(id));
-                    if !ids.is_empty() || !rested.is_empty() {
-                        let ids = ids.iter().chain(&rested).copied();
-                        changed |= layer.list_changes(parts, volumes, ids, changes, rest);
-                    }
-                }
                 changed |= layer.rebase(base);
                 base += layer.instances();
             }

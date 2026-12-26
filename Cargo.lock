@@ -8721,6 +8721,7 @@ dependencies = [
  "bevy_mikktspace",
  "bytemuck",
  "core-space",
+ "core-threads",
  "core-voxel",
  "dlss_wgpu",
  "dpi",
