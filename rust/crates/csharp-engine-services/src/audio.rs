@@ -1178,7 +1178,7 @@ impl RuntimeAudioBridge {
         air.focus(vector(request.source));
         let outcome = crate::acoustics::query(
             walls.read(),
-            &air.latest(),
+            &air.now(),
             vector(request.source),
             request.range,
             match request.rolloff {

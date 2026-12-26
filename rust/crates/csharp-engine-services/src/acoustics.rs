@@ -279,6 +279,7 @@ pub struct QueryOutcome {
     pub arrivals: Vec<(Arrival, [f64; 3])>,
     pub cells_searched: u32,
     pub rays_cast: u32,
+    /// The route met air not built, or not again since a change.
     pub truncated: bool,
 }
 

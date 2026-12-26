@@ -135,8 +135,8 @@ impl AirRoute {
 pub enum AirRouteFailure {
     /// No air joins the two within the range.
     Unreachable,
-    /// An endpoint is in a chunk not yet built, or the search met one
-    /// within the range before finding a way.
+    /// An endpoint is in a chunk not yet built, or the search met one, or one
+    /// to be built again, within the range before finding a way.
     NotBuilt,
 }
 
@@ -149,7 +149,8 @@ pub struct AirRoutes {
     pub ports_settled: u32,
     /// Cells marched where an end could not see its pocket's ports.
     pub cells_marched: u32,
-    /// The search met unbuilt chunks within the range.
+    /// The search met chunks within the range that are not built, or not
+    /// again since a change ([`AirGraph::behind`]).
     pub incomplete: bool,
 }
 
@@ -910,6 +911,7 @@ fn scanline(spans: &[(f64, f64)]) -> ([bool; N + 2], [bool; N + 1]) {
 struct Shortened {
     ways: Vec<Option<AirRoute>>,
     settled: u32,
+    incomplete: bool,
 }
 
 /// An endpoint of a route: the open cell beside a point it starts from.
@@ -1028,6 +1030,8 @@ impl Ord for Step {
 pub struct AirGraph {
     revision: u64,
     chunks: HashMap<AirChunkKey, Arc<AirChunk>>,
+    /// Built chunks a change has reached since.
+    behind: BTreeSet<AirChunkKey>,
 }
 
 impl AirGraph {
@@ -1048,6 +1052,15 @@ impl AirGraph {
     /// Changes with every chunk built or dropped.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// This graph, which a change of what is solid has left behind at `keys`:
+    /// a route that meets one of them is incomplete.
+    pub fn behind(&self, keys: BTreeSet<AirChunkKey>) -> Self {
+        Self {
+            behind: keys,
+            ..self.clone()
+        }
     }
 
     /// This graph with `chunk` at `key`, under the next revision.
@@ -1214,13 +1227,17 @@ impl AirGraph {
             routes: Vec::with_capacity(targets.len()),
             ports_settled: 0,
             cells_marched: 0,
-            incomplete: false,
+            // Every chunk an end is placed by, and below every one a search
+            // looks into: without this the finished air gives the same.
+            incomplete: ([&from].into_iter().chain(targets))
+                .flat_map(|end| chunks_within(*end, ANCHOR_METRES))
+                .any(|key| !self.current(key)),
         };
         let start = match self.anchor(walls, from) {
             Ok(anchor) => self.end(anchor),
             Err(failure) => {
                 result.routes = vec![Err(failure); targets.len()];
-                result.incomplete = failure == AirRouteFailure::NotBuilt;
+                result.incomplete |= failure == AirRouteFailure::NotBuilt;
                 return result;
             }
         };
@@ -1337,9 +1354,8 @@ impl AirGraph {
                 });
             }
             let port = ports[usize::from(node.1)];
-            if !self.chunks.contains_key(&self.beyond(node.0, port)) {
-                result.incomplete = true;
-            }
+            let beyond = self.beyond(node.0, port);
+            result.incomplete |= !self.current(beyond);
             for (next, step) in self.across(node.0, usize::from(node.1)) {
                 relax(next, self.port_point(next), metres + step, &mut front);
             }
@@ -1347,6 +1363,7 @@ impl AirGraph {
 
         let mut near = self.shorten(walls, &start, &ends, &best, &reached, max_metres);
         result.cells_marched += near.settled;
+        result.incomplete |= near.incomplete;
         for (index, end) in ends.into_iter().enumerate() {
             let route = match end {
                 Err(failure) => Err(failure),
@@ -1389,6 +1406,7 @@ impl AirGraph {
         let mut found = Shortened {
             ways: vec![None; ends.len()],
             settled: 0,
+            incomplete: false,
         };
         // The shortest first, which are heard loudest, while cells last.
         let mut order: Vec<usize> = (0..ends.len()).collect();
@@ -1457,7 +1475,13 @@ impl AirGraph {
             });
         }
         found.settled = near.settled;
+        found.incomplete = near.incomplete;
         found
+    }
+
+    /// Whether the chunk at `key` is built and no change has reached it since.
+    fn current(&self, key: AirChunkKey) -> bool {
+        self.chunks.contains_key(&key) && !self.behind.contains(&key)
     }
 
     /// Places `point` in the open cell beside it nearest it with a clear

@@ -402,3 +402,71 @@ fn a_way_round_a_wall_on_open_ground_searches_little() {
         assert!(searched < 2500, "{searched} cells for {route:?}");
     }
 }
+
+/// Whatever chunks are missing, or as they were before a change, a route that
+/// is not incomplete is the one over the finished graph, to the last digit.
+#[test]
+fn a_route_that_is_not_incomplete_is_the_one_of_the_finished_air() {
+    let mut seed = 7_u64;
+    let mut random = move |low: f64, high: f64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        low + (seed >> 12) as f64 / (1_u64 << 52) as f64 * (high - low)
+    };
+    let mut boxes = vec![[[-60.0, -1.0, -60.0], [60.0, 0.0, 60.0]]];
+    for x in -2..2 {
+        for z in -2..2 {
+            // Three walls and a roof, open towards -z.
+            let (x, z) = (
+                f64::from(x) * 10.0 + random(0.0, 3.0),
+                f64::from(z) * 10.0 + random(0.0, 3.0),
+            );
+            let (w, d, h) = (random(4.0, 6.5), random(4.0, 6.5), random(2.8, 5.0));
+            boxes.extend([
+                [[x, 0.0, z], [x + 0.3, h, z + d]],
+                [[x + w - 0.3, 0.0, z], [x + w, h, z + d]],
+                [[x, 0.0, z + d - 0.3], [x + w, h, z + d]],
+                [[x, h, z], [x + w, h + 0.3, z + d]],
+            ]);
+        }
+    }
+    let mut town = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
+    let meshes = (boxes.iter().enumerate())
+        .map(|(id, one)| box_mesh(id as u64 + 1, &[*one]))
+        .collect();
+    place(&mut town, meshes);
+    let walls = SoundWalls::of(&town);
+    let finished = AirGraph::around(walls, &[[0.0, 2.0, 0.0]], 28.0);
+    let bare = VoxelCollisionScene::from_solid_voxels(1.0, 8, []).unwrap();
+    let before = AirGraph::around(SoundWalls::of(&bare), &[[0.0, 2.0, 0.0]], 28.0);
+    let mut keys: Vec<AirChunkKey> = finished.chunk_keys().collect();
+    keys.sort_unstable();
+    let (mut whole, mut round) = (0, 0);
+    for turn in 0..400 {
+        let mut point = || [random(-12.0, 12.0), random(0.3, 1.7), random(-12.0, 12.0)];
+        let (from, targets) = (point(), [point(), point()]);
+        let share = random(0.0, 0.3);
+        let gone: Vec<_> = keys
+            .iter()
+            .copied()
+            .filter(|_| random(0.0, 1.0) < share)
+            .collect();
+        let partly = if turn % 2 == 0 {
+            finished.without(&gone)
+        } else {
+            (gone.iter())
+                .fold(finished.clone(), |graph, key| {
+                    graph.with_chunk(*key, Arc::clone(before.chunk(*key).unwrap()))
+                })
+                .behind(gone.iter().copied().collect())
+        };
+        let routes = partly.route(walls, from, &targets, 24.0);
+        if !routes.incomplete {
+            assert_eq!(routes, finished.route(walls, from, &targets, 24.0));
+            whole += 1;
+            round += u32::from(!gone.is_empty() && routes.cells_marched > 0);
+        }
+    }
+    assert!(whole > 40 && round > 10, "{whole} {round}");
+}

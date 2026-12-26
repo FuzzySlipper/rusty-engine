@@ -88,6 +88,58 @@ fn hear(
     (heard.arrivals[0].0.path, heard.arrivals[0].0.metres)
 }
 
+/// An answer that is not truncated is the one the air gives once it has
+/// settled, however far the worker is when it is asked.
+#[test]
+fn a_query_says_when_the_air_is_behind_a_door() {
+    let (mut bridge, session) = rooms();
+    let ask = |bridge: &RuntimeSpatialBridge| {
+        let source = bridge.collision_source();
+        let air = source.air(session).unwrap();
+        air.focus([5.0, 2.0, 3.0]);
+        let heard = query(
+            source.walls(session).unwrap().read(),
+            &air.now(),
+            [5.0, 2.0, 3.0],
+            60.0,
+            AudioRolloff::LinearDecibels,
+            false,
+            &[[15.0, 2.0, 3.0]],
+        );
+        let arrival = heard.arrivals[0].0;
+        (heard.truncated, (arrival.path, arrival.metres))
+    };
+    let settled = |bridge: &RuntimeSpatialBridge| {
+        let started = Instant::now();
+        loop {
+            let (truncated, heard) = ask(bridge);
+            if !truncated {
+                return heard;
+            }
+            assert!(started.elapsed() < Duration::from_secs(60));
+            std::thread::yield_now();
+        }
+    };
+    let at_rest = |bridge: &RuntimeSpatialBridge| {
+        let air = bridge.collision_source().air(session).unwrap();
+        assert!(air.wait_idle(Duration::from_secs(60)));
+        ask(bridge)
+    };
+    let asked_soon = settled(&bridge);
+    assert_eq!((false, asked_soon), at_rest(&bridge));
+    for turn in 0..10 {
+        if turn % 2 == 0 {
+            set(&mut bridge, session, &[leaf(0.0)], &[]);
+        } else {
+            set(&mut bridge, session, &[], &[LEAF]);
+        }
+        let asked_soon = settled(&bridge);
+        assert_eq!((false, asked_soon), at_rest(&bridge), "{turn}");
+        let expected = [ArrivalPath::Occluded, ArrivalPath::Around][turn % 2];
+        assert_eq!(asked_soon.0, expected, "{turn}");
+    }
+}
+
 #[test]
 fn sound_goes_round_by_a_door_until_it_is_shut() {
     const HERE: [f64; 3] = [0.0; 3];

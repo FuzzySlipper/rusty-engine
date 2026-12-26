@@ -1,7 +1,8 @@
 //! Keeps a spatial session's air graph ([`AirGraph`]) on a worker thread:
 //! chunks are built round the points its readers focus on, rebuilt where
 //! what is solid for sound changes, and dropped as the focus moves away.
-//! Readers take the latest graph published; nothing waits for a build.
+//! Readers take the latest graph published, and can have it say where it is
+//! behind; nothing waits for a build.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
@@ -69,7 +70,10 @@ struct Inbox {
     solids: Arc<SoundSolids>,
     /// A scene arrived since the worker last looked.
     fresh: bool,
+    /// Changes the worker has not yet gone through the graph for.
     changes: Vec<(AirSceneChange, Instant)>,
+    /// Chunks of the latest graph the worker is to build again.
+    behind: BTreeSet<AirChunkKey>,
     focus: Vec<Focus>,
     focus_moved: bool,
     /// Focus calls so far, to tell the least recent.
@@ -148,6 +152,24 @@ impl AirReader {
     /// The latest graph built.
     pub fn latest(&self) -> Arc<AirGraph> {
         Arc::clone(&lock(&self.shared.latest))
+    }
+
+    /// The latest graph built, which knows the chunks that a change told to
+    /// the keeper has reached since.
+    pub fn now(&self) -> Arc<AirGraph> {
+        let inbox = lock(&self.shared.inbox);
+        let latest = self.latest();
+        if inbox.changes.is_empty() && inbox.behind.is_empty() {
+            return latest;
+        }
+        let mut behind = inbox.behind.clone();
+        let changes = inbox.changes.clone();
+        drop(inbox);
+        behind.extend(
+            (latest.chunk_keys())
+                .filter(|key| changes.iter().any(|(change, _)| change.reaches(*key))),
+        );
+        Arc::new(latest.behind(behind))
     }
 
     /// Asks for the graph to be built round `point`.
@@ -259,7 +281,7 @@ impl Work {
             (
                 inbox.scene.clone(),
                 Arc::clone(&inbox.solids),
-                std::mem::take(&mut inbox.changes),
+                inbox.changes.clone(),
                 inbox
                     .focus
                     .iter()
@@ -267,6 +289,7 @@ impl Work {
                     .collect::<Vec<_>>(),
             )
         };
+        let seen = changes.len();
         for (change, at) in changes {
             match change {
                 AirSceneChange::None => {}
@@ -285,6 +308,11 @@ impl Work {
                     }
                 }
             }
+        }
+        if seen > 0 {
+            let mut inbox = lock(&shared.inbox);
+            inbox.changes.drain(..seen);
+            inbox.behind = self.dirty.iter().map(|(key, _)| *key).collect();
         }
         let away = |key: AirChunkKey| {
             focus
@@ -374,10 +402,10 @@ impl Work {
             lock(&shared.inbox).stats.dropped += gone.len() as u64;
             next = next.without(&gone);
         }
+        let changed_at = rebuilding.then(|| self.dirty.remove(0).1);
         self.publish(shared, next);
         let mut inbox = lock(&shared.inbox);
-        if rebuilding {
-            let (_, changed_at) = self.dirty.remove(0);
+        if let Some(changed_at) = changed_at {
             inbox.stats.rebuilds += 1;
             inbox.stats.rebuild_seconds_total += seconds;
             if self.dirty.is_empty() {
@@ -394,6 +422,8 @@ impl Work {
     fn publish(&mut self, shared: &Shared, graph: AirGraph) {
         let graph = Arc::new(graph);
         self.graph = Arc::clone(&graph);
+        let mut inbox = lock(&shared.inbox);
+        inbox.behind = self.dirty.iter().map(|(key, _)| *key).collect();
         *lock(&shared.latest) = graph;
     }
 }

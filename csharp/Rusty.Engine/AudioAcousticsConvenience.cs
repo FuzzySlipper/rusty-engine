@@ -38,7 +38,9 @@ public static class AudioAcousticsConvenience
     /// <paramref name="range"/> with <paramref name="rolloff"/>, arrives at each
     /// of <paramref name="points"/> through <paramref name="session"/>'s
     /// collision: the level playback would play it at, its cutoff and the way
-    /// it came. At most <see cref="MaxArrivalPoints"/> points.
+    /// it came. At most <see cref="MaxArrivalPoints"/> points. It answers from
+    /// the air as built so far: a result that is not <c>Truncated</c> is what
+    /// the finished air gives too, and one that is may differ a moment later.
     /// </summary>
     public static AudioArrivalResult QueryArrival(this IAudioService audio, SpatialSession session, Vector3 source, float range,
         ReadOnlyMemory<Vector3> points, AudioRolloff rolloff = AudioRolloff.LinearDecibels)

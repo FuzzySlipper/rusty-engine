@@ -64,6 +64,8 @@ pub(super) struct Near<'a> {
     by_place: HashMap<Global, u32, std::hash::BuildHasherDefault<NodeHasher>>,
     /// Cells settled by every search of this one.
     pub settled: u32,
+    /// It came to a chunk that is not built as the world is now.
+    pub incomplete: bool,
 }
 
 /// A brick and a cell in it.
@@ -97,6 +99,7 @@ impl<'a> Near<'a> {
             bricks: Vec::new(),
             by_place: HashMap::default(),
             settled: 0,
+            incomplete: false,
         }
     }
 
@@ -350,7 +353,7 @@ impl<'a> Near<'a> {
         Some((beside, next))
     }
 
-    fn read_joins(&self, at: At) -> u8 {
+    fn read_joins(&mut self, at: At) -> u8 {
         let place = self.place(at);
         let Some(chunk) = self.bricks[at.0 as usize].chunk else {
             return 0;
@@ -367,7 +370,9 @@ impl<'a> Near<'a> {
                 let bit = local[first] * N + local[second];
                 let mut beyond = key;
                 beyond[axis] += if up { 1 } else { -1 };
-                chunk.passes(axis, usize::from(up), bit)
+                let passes = chunk.passes(axis, usize::from(up), bit);
+                self.incomplete |= passes && !self.graph.current(beyond);
+                passes
                     && (self.graph.chunks.get(&beyond))
                         .is_some_and(|chunk| chunk.passes(axis, usize::from(!up), bit))
             } else {

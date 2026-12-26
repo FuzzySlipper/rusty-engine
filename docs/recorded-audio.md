@@ -225,9 +225,23 @@ Chunks are built within 64 m of the listener and of recent query sources,
 nearest first, and dropped once all of those are 80 m away; at most 512
 chunks holding both air and solid are kept. A collision change (a voxel
 edit, static-mesh residency such as a door, built work or a heightfield
-tile) rebuilds the chunks it reaches. Until then, and where a chunk is not
-yet built, a sound reads as occluded; a query's `Truncated` says its route
-met unbuilt air. A static mesh is read as solid as above, so rock admitted
+tile) rebuilds the chunks it reaches. Until then a sound goes by the air as it
+was, and where a chunk is not yet built it reads as occluded.
+
+A query answers at once from what is built. Its `Truncated` says that the
+search came to a chunk that is not built, or not again since a change made
+before the call. An answer that is not `Truncated` is, to the last digit, the
+one the finished air gives, whatever else is built or was asked before. Where
+that matters, as for what a guard hears, ask again until it is not, in later
+updates or, where the step must be the same on every machine, in the same one
+with a short sleep between, since the worker builds on meanwhile. After a door
+that takes a chunk or two, and when a scene begins the chunks round the
+source, nearest first (what each takes is below); asking once ahead of need
+starts them. Keep `range` to 55 m for this, and to eight places far apart at a
+time: air farther than 64 m from the last eight asked about may not be built,
+and a search that comes to it stays `Truncated`.
+
+A static mesh is read as solid as above, so rock admitted
 only as surfaces facing the air reads as air deep inside wherever no line
 through a cell meets a surface: such pockets never join real air, but they
 cost build time. Admit rock as closed meshes.
