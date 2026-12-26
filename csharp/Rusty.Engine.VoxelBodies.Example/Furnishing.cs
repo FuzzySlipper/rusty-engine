@@ -17,6 +17,7 @@ internal static class Furnishing
         Dictionary<string, ReadOnlyMemory<byte>> files = new() { [Table] = TableFile(), [Chest] = ChestFile(), [Lamp] = LampFile(), [Crate] = CrateFile() };
         using EngineTestHost host = EngineTestHost.Create(new() { Content = files });
         host.Call(Stand);
+        host.Call(Strike);
         host.Call(Open);
         host.Call(Hang);
         host.Call(Push);
@@ -66,6 +67,30 @@ internal static class Furnishing
         LooseVoxelBody[] legs = [.. falls.Bodies.Where(body => room.Cells(body) == 3 * 3 * 15)];
         Check.That(legs.Length > 0, $"and whole legs came off: {string.Join(' ', falls.Bodies.Select(room.Cells))}");
         Console.WriteLine($"A table shot through a leg leans by {MathF.Acos(up.Y) * 180 / MathF.PI:0} degrees, and one that fell 3 m lost {legs.Length} legs.");
+    }
+
+    /// <summary>A ball goes through a table, a ram takes a leg off one, a globe falls to shards, and what is spared only moves.</summary>
+    private static void Strike(IEngineContext engine)
+    {
+        using Room room = new(engine);
+        CubeObjectKind table = room.Things.Open(Table, room.Slots);
+        CubeObject shot = room.Things.Place(table, new(-5, 0, 0), Quaternion.Identity), kicked = room.Things.Place(table, new(0, 0, 0), Quaternion.Identity);
+        CubeObject spared = room.Things.Place(table, new(5, 0, 0), Quaternion.Identity), lamp = room.Things.Place(room.Things.Open(Lamp, room.Slots), new(0, 2, -9), Quaternion.Identity);
+        uint whole = room.Cells(shot.Bodies.Single());
+        // Its table is of thick timber, and takes more than a boot.
+        Vector3 ball = new(0, -12, 0), ram = new(0, 0, -4 * room.Read(kicked).MassProperties.Mass);
+
+        room.Strike(shot.Position + new Vector3(0, 2, 0), ball, 1_500);
+        uint left = room.Cells(shot.Bodies.Single());
+        Check.That(left < whole && left > whole * 0.8f, $"a hole in one table, whose legs stay on: {left} of {whole} cells");
+        room.Strike(kicked.Position + new Vector3(-0.525f, 0.3f, 2), ram, 400);
+        Check.That(kicked.Bodies.Count() > 1 && kicked.Bodies.Any(body => room.Cells(body) == 3 * 3 * 15), $"a leg off another: {string.Join(' ', kicked.Bodies.Select(room.Cells))}");
+        room.Kept.Spare(spared.Bodies.Single().Body);
+        room.Strike(spared.Position + new Vector3(-0.525f, 0.3f, 2), ram, 400);
+        room.Strike(lamp.Position + new Vector3(0, 0, 3), new(0, 0, -4), 300);
+        room.Step(10);
+        Check.That(spared.Bodies.Single() is { } moved && room.Cells(moved) == whole && !room.Read(spared).Sleeping, "one that is spared is pushed");
+        Check.That(!lamp.IsLit(0) && lamp.Bodies.Count() > 2, $"and a globe is shards: {string.Join(' ', lamp.Bodies.Select(room.Cells))}");
     }
 
     /// <summary>A lid turns on its hinge as far as it may, and is off it once the hinge is gone.</summary>
@@ -274,7 +299,6 @@ internal static class Furnishing
             Things = new(engine, _session, _world, Kept);
         }
 
-
         public VoxelUpkeep Kept { get; }
         public CubeObjects Things { get; }
 
@@ -283,6 +307,9 @@ internal static class Furnishing
         public uint Cells(LooseVoxelBody of) => _engine.VoxelBodies.Read(of.Body).State.SolidCount;
 
         public DynamicsReadout Read(CubeObject of) => _engine.Dynamics.Read(new DynamicsReadRequest(of.Bodies.First().Moving));
+
+        public void Strike(Vector3 from, Vector3 impulse, float energy) =>
+            Kept.Strike(_engine.Dynamics.CastRay(new(_world, from, Vector3.Normalize(impulse), 5)), impulse, energy);
 
         public void Step(int steps)
         {
