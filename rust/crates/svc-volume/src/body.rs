@@ -39,6 +39,7 @@ use core_space::{
 };
 use core_voxel::VoxelValue;
 
+use crate::body_apart::GluedParts;
 use crate::{BrokenSurface, EdgeCrossing, VolumeError, VoxelChunk};
 
 /// One body's identity, kept by the surviving piece through every edit.
@@ -399,6 +400,9 @@ pub struct VoxelBody {
     pose: VoxelBodyPose,
     pub(crate) revisions: VoxelBodyRevisions,
     kind: Option<VoxelBodyKind>,
+    parts: Option<Arc<GluedParts>>,
+    /// Where its brittle cells crack; its pieces have the same.
+    pub(crate) grain: u64,
 }
 
 /// Objects of one kind are copies of one body and share all but their pose, as
@@ -453,7 +457,23 @@ impl VoxelBody {
             pose: VoxelBodyPose::IDENTITY,
             revisions: VoxelBodyRevisions::default(),
             kind: None,
+            parts: None,
+            grain: 0,
         })
+    }
+
+    /// Glued together from parts, as its pieces are.
+    pub fn with_parts(mut self, parts: Arc<GluedParts>) -> Self {
+        self.parts = Some(parts);
+        self
+    }
+
+    pub fn parts(&self) -> Option<&Arc<GluedParts>> {
+        self.parts.as_ref()
+    }
+
+    pub(crate) fn grain(&self) -> u64 {
+        self.grain
     }
 
     /// The same body as the one all objects of `kind` are copies of: a clone of

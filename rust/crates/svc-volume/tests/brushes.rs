@@ -461,6 +461,8 @@ fn power_leaves_what_resists_it_and_scorch_does_not_weaken_it() {
         brushes,
         resistances: &[(2, 3.0)],
         scorches: Box::leak(Box::new(scorches)),
+        shatters: &[],
+        jolts: &[],
         pieces: SPLIT,
         cells: &[],
     };

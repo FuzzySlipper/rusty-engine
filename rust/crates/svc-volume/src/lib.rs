@@ -24,6 +24,7 @@
 #![forbid(unsafe_code)]
 
 mod body;
+mod body_apart;
 mod body_cut;
 mod body_edit;
 mod body_pieces;
@@ -34,6 +35,7 @@ pub use body::{
     CellMask, VoxelBody, VoxelBodyId, VoxelBodyKind, VoxelBodyMotion, VoxelBodyPose,
     VoxelBodyRevisions, VoxelBodyState, VoxelPalette,
 };
+pub use body_apart::{GluedParts, VoxelJolt, VoxelShatter};
 pub use body_cut::{VoxelBodyBatch, VoxelBrush, VoxelBrushShape, VoxelPieces, VoxelScorch};
 pub use body_edit::{
     RepaintedCell, VacatedCell, VacatedTo, VoxelBodies, VoxelBodyChild, VoxelBodyEdit,

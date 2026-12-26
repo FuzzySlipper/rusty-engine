@@ -12,8 +12,9 @@ use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
 use std::collections::BTreeMap;
 
 use crate::body::{CellMask, VoxelBody};
+use crate::body_apart::{Apart, VoxelJolt, VoxelShatter};
 use crate::body_edit::VoxelBodyPlan;
-use crate::body_pieces::PieceSearch;
+use crate::body_pieces::{fates, Fate, Found, PieceSearch};
 use crate::VoxelBodyPose;
 
 /// What a brush covers, about its centre.
@@ -129,11 +130,17 @@ pub struct VoxelBodyBatch<'a> {
     pub resistances: &'a [(u16, f32)],
     /// A material without a rule does not scorch.
     pub scorches: &'a [VoxelScorch],
+    /// The brittle materials. What a brush leaves of one within its reach comes
+    /// apart in shards, which are pieces like others, whether or not it cuts.
+    /// The cracks are the body's own: its pieces do not crack anew.
+    pub shatters: &'a [VoxelShatter],
+    /// What the glue of a body of [`crate::GluedParts`] has to stand.
+    pub jolts: &'a [VoxelJolt],
     pub pieces: VoxelPieces,
 }
 
 /// A brush in cell units, ready to test cell centres.
-struct Stamp {
+pub(crate) struct Stamp {
     center: [f64; 3],
     shape: VoxelBrushShape,
 }
@@ -159,7 +166,7 @@ impl Stamp {
 
     /// Visit the solid cells whose centres are in the shape grown by `grow`
     /// cells on every side, X-fastest.
-    fn cells(&self, solid: &CellMask, grow: f64, mut visit: impl FnMut(LocalVoxelCoord)) {
+    pub fn cells(&self, solid: &CellMask, grow: f64, mut visit: impl FnMut(LocalVoxelCoord)) {
         let (reach, turn) = match self.shape {
             VoxelBrushShape::Sphere { radius } => ([radius + grow; 3], None),
             VoxelBrushShape::Box {
@@ -334,8 +341,10 @@ impl CutScratch {
             VoxelPieces::Keep if plan.destroyed.is_empty() => body.pieces,
             VoxelPieces::Keep => None,
             VoxelPieces::Split { rubble_below } => {
-                self.search
-                    .split(body, &self.taken, holes, rubble_below, &mut plan)
+                match Apart::of(body, batch, &stamps, &self.taken) {
+                    Some(apart) => come_apart(&apart.pieces(&self.taken), rubble_below, &mut plan),
+                    None => (self.search).split(body, &self.taken, holes, rubble_below, &mut plan),
+                }
             }
         };
         for &cell in &plan.destroyed {
@@ -343,6 +352,26 @@ impl CutScratch {
         }
         (plan, pieces)
     }
+}
+
+/// Add to `plan` what leaves of a body that comes apart in `pieces`. Returns how
+/// many it is in after that, if that is known: some that stay may touch.
+fn come_apart(
+    pieces: &[(Found, Vec<LocalVoxelCoord>)],
+    rubble_below: u32,
+    plan: &mut VoxelBodyPlan,
+) -> Option<u32> {
+    let found: Vec<_> = pieces.iter().map(|(found, _)| *found).collect();
+    let unsupported = !found.iter().any(|piece| piece.supported);
+    let mut stay = 0;
+    for (fate, (_, cells)) in fates(&found, unsupported, rubble_below).iter().zip(pieces) {
+        match fate {
+            Fate::Stays => stay += 1,
+            Fate::Child => plan.children.push(cells.clone()),
+            Fate::Rubble => plan.rubble.push(cells.clone()),
+        }
+    }
+    (stay < 2).then_some(stay)
 }
 
 /// The value `value` scorches to, if a rule changes it.
