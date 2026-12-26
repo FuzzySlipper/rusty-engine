@@ -106,8 +106,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
                     things.Scatter(done.Broken.Span);
                     blasts.Break(done.Broken.Span);
                 });
-            blasts.Crack(done.Burnt.Span, Plan.Voxel);
-            Materials.Table.Crack(engine.Impacts, done.Burnt, Plan.Voxel);
+            blasts.Crack(done.Burnt.Span);
+            Materials.Table.Crack(engine.Impacts, done.Burnt);
             Materials.Table.Crack(engine.Impacts, done.Pressed);
             clock.Time("quarter", () => quarter.Step(passed));
             uint steps = update.Facts.AdmittedStepCount;

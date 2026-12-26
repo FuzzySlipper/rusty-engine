@@ -88,7 +88,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             things.Scatter(done.Broken.Span);
             blasts.Break(done.Broken.Span);
         }
-        blasts.Crack(done.Burnt.Span, Plan.Voxel);
+        blasts.Crack(done.Burnt.Span);
         // The world's steps are fine for its slow motion. At full speed several are taken as one.
         double passed = update.Facts.FixedDeltaSeconds * update.Facts.AdmittedStepCount;
         int steps = (int)Math.Ceiling(passed / LongestStep);

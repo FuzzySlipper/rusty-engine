@@ -44,6 +44,14 @@ fn not_meshed(error: SurfaceMeshError) -> CsharpEngineServicesError {
     CsharpEngineServicesError::new(CODE, format!("a voxel body was not meshed: {error}"))
 }
 
+/// The voxel bodies that were awake when the product last asked which rest, and
+/// the newest there was. Handles count up.
+#[derive(Default)]
+pub(super) struct Stirring {
+    newest: u64,
+    awake: BTreeSet<u64>,
+}
+
 impl RuntimeDynamicsBridge {
     /// Put a voxel body into a world where it stands, on the `surface` it is
     /// drawn with if it has one, its materials as heavy as `weights` say. Returns
@@ -91,6 +99,34 @@ impl RuntimeDynamicsBridge {
     pub(crate) fn voxel_body_rests(&self, handle: u64) -> bool {
         let world = self.bodies.live.get(&handle);
         world.is_none_or(|world| self.worlds.live[world].body_output(handle).sleeping)
+    }
+
+    /// The voxel bodies of a world that came to rest, and those that were stirred,
+    /// since this was last asked; the first time all that rest. Asking costs what
+    /// is awake.
+    pub(crate) fn voxel_bodies_rested(
+        &mut self,
+        world: u64,
+    ) -> Result<Vec<(VoxelBodyId, bool)>, CsharpEngineServicesError> {
+        let world = self.active_world_mut(world)?;
+        let bodies = &world.voxel_bodies;
+        let awake = world.solver.awake().map(|body| body.0);
+        let awake: BTreeSet<u64> = awake.filter(|body| bodies.contains_key(body)).collect();
+        let was = &world.stirring;
+        let new = bodies.range(was.newest + 1..).map(|(body, _)| body);
+        let rest = was.awake.iter().chain(new);
+        let rest = rest.filter(|body| !awake.contains(body)).map(|body| (body, true));
+        let stirred = awake.difference(&was.awake);
+        let stirred = stirred.filter(|body| **body <= was.newest);
+        let told = rest.chain(stirred.map(|body| (body, false)));
+        let told = told.filter_map(|(body, rests)| Some((bodies.get(body)?.id(), rests)));
+        let told = told.collect();
+        let newest = bodies.last_key_value().map_or(0, |(body, _)| *body);
+        world.stirring = Stirring {
+            newest: was.newest.max(newest),
+            awake,
+        };
+        Ok(told)
     }
 
     /// Where a voxel body stood when its Dynamics body went, told once.

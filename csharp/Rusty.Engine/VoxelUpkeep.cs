@@ -45,6 +45,15 @@ public sealed record VoxelUpkeepRules
     public ReadOnlyMemory<KnockMatter> Knocks { get; init; }
 
     /// <summary>
+    /// The grids of the walking map, by their ids, on which what lies still of the bodies is in the way as a shut door is: each
+    /// as the box round it. On none by default.
+    /// </summary>
+    public ReadOnlyMemory<ulong> Obstructs { get; init; }
+
+    /// <summary>What is no higher than this, in metres, is in nobody's way there.</summary>
+    public float StepsOver { get; init; } = 0.3f;
+
+    /// <summary>
     /// The product's own say in what comes loose, for a beam that carries only so far or a wall that leans: given the edits
     /// since it was last asked, some of which may still be about to be made, the voxels of each piece that falls once they
     /// are, in any order. The rules above it that say what holds are left out then.
@@ -144,6 +153,7 @@ public sealed class VoxelUpkeep : IDisposable
     private readonly List<ReadOnlyMemory<VoxelAddress>> _falls = [], _crumbs = [];
     private readonly HashSet<VoxelAddress> _cut = [];
     private readonly HashSet<VoxelBodyReference> _spared = [];
+    private readonly VoxelObstacles _obstacles;
     private VoxelUpkeepRules _rules = new();
     private VoxelBodyResistance[] _resists = [];
     private VoxelBodyShatter[] _shatters = [];
@@ -166,6 +176,7 @@ public sealed class VoxelUpkeep : IDisposable
     public VoxelUpkeep(IEngineContext engine, SpatialSession session, DynamicsWorld world)
     {
         (_engine, _session, _world) = (engine, session, world);
+        _obstacles = new(engine, session, world);
         Rehearse();
     }
 
@@ -208,6 +219,7 @@ public sealed class VoxelUpkeep : IDisposable
     /// </summary>
     public VoxelUpkeepResult Follow()
     {
+        _obstacles.Follow(_rules.Obstructs.Span, _rules.StepsOver, _loose);
         ReadOnlyMemory<FireChange> burnt = Fire is null ? default : _engine.Fire.ReadChanges(Fire);
         ReadOnlyMemory<BlastBreak> blown = Blast is null ? default : _engine.Blast.ReadBreaks(Blast);
         ReadOnlyMemory<BlastBreak> pressed = Place is null ? default : _engine.PlaceWater.ReadBreaks(Place);
@@ -287,7 +299,7 @@ public sealed class VoxelUpkeep : IDisposable
     /// <summary>
     /// Keeps a body of the product's with the others: a table, a cart, a tree that was felled. It is drawn, falls by
     /// <see cref="VoxelUpkeepRules.Body"/> and <see cref="VoxelUpkeepRules.Weights"/>, and breaks. With <paramref name="burns"/> it is in the fire too, if there is one,
-    /// which takes bodies whose cells are as large as the session's voxels.
+    /// which takes bodies whose cells are no larger than the session's voxels.
     /// </summary>
     public LooseVoxelBody Keep(VoxelBody body, bool burns = true) =>
         Keep(body, Bind(body), burns);
@@ -300,7 +312,11 @@ public sealed class VoxelUpkeep : IDisposable
     }
 
     /// <summary>Gives a body back to the product, which disposes it from then on: one that has settled into the scene, say. Nothing else changes for it.</summary>
-    public LooseVoxelBody? Release(VoxelBodyReference body) => _loose.Remove(body, out LooseVoxelBody? released) ? released : null;
+    public LooseVoxelBody? Release(VoxelBodyReference body)
+    {
+        _obstacles.Alter(body, present: false);
+        return _loose.Remove(body, out LooseVoxelBody? released) ? released : null;
+    }
 
     /// <summary>
     /// Takes over what an edit of the product's made of a body, as when a shot hits one: its pieces are kept with the others,
@@ -346,7 +362,11 @@ public sealed class VoxelUpkeep : IDisposable
             if (_spared.Contains(edited.Body)) _spared.Add(body);
             Parted?.Invoke(edited.Body, _loose[body]);
         }
-        if (edited.Changed) Altered?.Invoke(edited.Body, edited.After.Present);
+        if (edited.Changed)
+        {
+            _obstacles.Alter(edited.Body, edited.After.Present);
+            Altered?.Invoke(edited.Body, edited.After.Present);
+        }
         if (edited.After.Present) return;
         _went.Add(edited.Body);
         _spared.Remove(edited.Body);

@@ -12,7 +12,7 @@ use flow_fire::{cell_of, Cell, Columns, Ground, Matter, Remains, CELLS, SIDE};
 use svc_volume::VoxelChunk;
 
 /// The kind of what never burns, whatever its slot.
-const PLAIN: u8 = 1;
+pub(super) const PLAIN: u8 = 1;
 
 /// 16 by 16 columns of open ground, x first, then z.
 #[derive(Debug, Clone, PartialEq)]
