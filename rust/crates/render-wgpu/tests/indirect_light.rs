@@ -525,29 +525,35 @@ fn a_new_picture_in_the_sky_rebakes_only_while_its_light_is_on() {
 /// sky the others have, or the edge between them would show.
 #[test]
 fn probes_that_rebake_while_the_sky_changes_slowly_keep_the_light_of_the_others() {
-    let rebaked_under = |level: f32| {
+    let begun = std::time::Instant::now();
+    let rebaked_under = |level: f32| loop {
+        assert!(begun.elapsed().as_secs() < 120, "the probes bake quickly");
         let mut harness = own_lights();
         ground_with_bricks(&mut harness);
         harness.apply(lit_sky(0.5));
         harness.apply(vec![torch_at(3, None, CORNER)]);
         let first = bake(&mut harness);
         // The first frame makes the pipelines, which may take a busy machine
-        // the seconds after which what drifted is baked (`DRIFT_OVER`).
+        // seconds.
         harness.render(&over_the_ground());
+        let started = std::time::Instant::now();
         harness.apply(lit_sky(level));
         harness.apply(vec![torch_burning(3, [-19.0, 2.0, -20.0], 1.0)]);
-        let started = std::time::Instant::now();
         while harness.renderer.indirect_light_readout().bakes == first.bakes {
             assert!(started.elapsed().as_secs() < 60, "the probes bake");
             harness.render(&over_the_ground());
         }
         let after = harness.renderer.indirect_light_readout();
+        if started.elapsed().as_secs() >= 10 {
+            // By then every probe bakes for what drifted. Once more.
+            continue;
+        }
         assert_few(&after);
         harness.apply(lit_sky(0.5));
         for _ in 0..10 {
             harness.render(&over_the_ground());
         }
-        harness.render(&camera([-13.0, 2.0, -16.0], 0.0, -40.0)).1
+        break harness.render(&camera([-13.0, 2.0, -16.0], 0.0, -40.0)).1;
     };
     assert!(rebaked_under(0.48) == rebaked_under(0.5));
 }
@@ -1512,7 +1518,7 @@ fn a_part_that_comes_and_flies_on_bakes_nothing() {
 fn a_flash_bakes_nothing_and_a_lamp_that_stays_on_does() {
     let mut harness = own_lights();
     ground_with_bricks(&mut harness);
-    let baked = bake(&mut harness);
+    bake(&mut harness);
     let view = camera([-13.0, 2.0, -16.0], 0.0, -40.0);
     let dark = harness.render(&view).1;
     let draw = |harness: &mut Harness, change: RenderDiff| {
@@ -1523,26 +1529,32 @@ fn a_flash_bakes_nothing_and_a_lamp_that_stays_on_does() {
     let out = || RenderDiff::Destroy {
         handle: RenderHandle::new(3),
     };
-    for flash in [
-        torch_at(3, None, CORNER),
-        torch_burning(3, CORNER, 0.5),
-        torch_burning(3, CORNER, 0.2),
-        out(),
-    ] {
-        draw(&mut harness, flash);
-    }
+    // One that goes on changing for two seconds is taken in as well: longer
+    // than four quick frames, and not than slow ones.
+    let before = std::cell::Cell::new(0);
+    in_quick_frames(
+        &mut harness,
+        |harness| before.set(drawn_until_rested(harness).bakes),
+        [
+            vec![torch_at(3, None, CORNER)],
+            vec![torch_burning(3, CORNER, 0.5)],
+            vec![torch_burning(3, CORNER, 0.2)],
+            vec![out()],
+        ],
+    );
     let after = drawn_until_rested(&mut harness);
-    assert_eq!(after.bakes, baked.bakes, "{after:?}");
+    let baked = before.get();
+    assert_eq!(after.bakes, baked, "{after:?}");
 
     let on = std::time::Instant::now();
     draw(&mut harness, torch_at(3, None, CORNER));
     let lit = drawn_until_rested(&mut harness);
     assert!(on.elapsed().as_millis() >= 250, "{:?}", on.elapsed());
-    assert_eq!(lit.bakes, baked.bakes + 1, "{lit:?}");
+    assert_eq!(lit.bakes, baked + 1, "{lit:?}");
     assert_few(&lit);
     draw(&mut harness, out());
     let unlit = drawn_until_rested(&mut harness);
-    assert_eq!(unlit.bakes, baked.bakes + 2, "{unlit:?}");
+    assert_eq!(unlit.bakes, baked + 2, "{unlit:?}");
     assert!(harness.render(&view).1 == dark);
 }
 
