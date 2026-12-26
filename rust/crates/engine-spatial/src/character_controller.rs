@@ -2311,6 +2311,7 @@ impl CharacterControllerService {
                                     &capsule,
                                     snap,
                                     wish_velocity,
+                                    config.solver.maximum_queries_per_step - cast_count,
                                     config,
                                     &mut query_stats,
                                 )?;
@@ -2692,7 +2693,7 @@ where
         };
         if may_step
             && config.solver.maximum_step_attempts > 0
-            && casts.saturating_add(5) <= config.solver.maximum_queries_per_step
+            && casts.saturating_add(STEP_CASTS) <= config.solver.maximum_queries_per_step
             && contacts
                 .iter()
                 .all(|contact| contact.kind == CharacterContactKind::Ground)
@@ -2791,7 +2792,8 @@ where
 /// Lowers a body towards a support that a narrower probe found `by` metres down:
 /// along what is steep on the way, until it rests on something it can stand on.
 /// The edge of a tread it walks onto holds it as well, or it would slide down
-/// each step it has just gone up. Where it ends, and how many casts that took.
+/// each step it has just gone up. Where it ends, and how many casts that took:
+/// after `budget` of them it stays where it has got to.
 #[allow(clippy::too_many_arguments)]
 fn lowered(
     surfaces: Surfaces<'_>,
@@ -2799,15 +2801,15 @@ fn lowered(
     capsule: &impl Fn(WorldPos) -> CharacterCapsule,
     by: f32,
     wish: Vec3,
+    budget: u16,
     config: &CharacterControllerConfig,
     stats: &mut CharacterCollisionQueryStats,
 ) -> Result<(WorldPos, u16), CharacterControllerError> {
     let mut remaining = Vec3::new(0.0, -by, 0.0);
     let mut planes = Vec::new();
     let mut casts = 0;
-    while casts < u16::from(config.solver.maximum_slide_planes)
-        && remaining.length_squared() > 1.0e-10
-    {
+    let most = u16::from(config.solver.maximum_slide_planes).min(budget);
+    while casts < most && remaining.length_squared() > 1.0e-10 {
         casts += 1;
         let translation = vec3_world(remaining);
         let Some(hit) = cast_world(surfaces, capsule(center), translation, 0.0, stats)? else {
@@ -2829,6 +2831,9 @@ fn lowered(
             break;
         }
         if wish.dot(normal) < 0.0 {
+            if casts >= budget {
+                break;
+            }
             casts += 1;
             if is_tread_edge(surfaces, &hit, normal, config, stats)? {
                 break;
@@ -2873,6 +2878,12 @@ struct StepLanding {
     rise: f32,
     support: CharacterContactFact,
 }
+
+/// How often a step's sweep forward is lowered under a ceiling ahead.
+const STEP_LOWERINGS: u16 = 2;
+/// The most casts a step takes: up, forward with each lowering, down, and three
+/// for its tread.
+const STEP_CASTS: u16 = 6 + STEP_LOWERINGS;
 
 fn try_step(
     surfaces: Surfaces<'_>,
@@ -2924,10 +2935,9 @@ fn try_step(
     // capsule's top clear of it by twice the skin. The capsule's straight side
     // meets a lintel's face anywhere above its edge, so the first contact may
     // not be the edge; the one after it, on the rounded top, is.
-    const LOWERINGS: u32 = 2;
     let mut lowerings = 0;
     while let Some(blocked) = cast_step(capsule(raised), vec3_world(horizontal), forward_skin)? {
-        if blocked.point.y <= raised.y || lowerings == LOWERINGS {
+        if blocked.point.y <= raised.y || lowerings == STEP_LOWERINGS {
             return Ok((None, casts));
         }
         lowerings += 1;

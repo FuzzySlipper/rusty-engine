@@ -2526,6 +2526,42 @@ fn a_body_steps_onto_the_foot_of_a_ramp_and_so_does_an_edge() {
     assert!(stepped > 100, "{stepped}");
 }
 
+/// Lowered into the groove at a ramp's foot, a body spends no more casts than its
+/// step has, and stays clear of the faces when they run out.
+#[test]
+fn a_body_lowered_into_a_groove_keeps_to_its_queries() {
+    let scene = ramp_foot_scene(0.3, 0.1, 0.6, 0.3);
+    let mut config = CharacterControllerConfig::default();
+    (config.shape.radius, config.shape.standing_height) = (0.25, 1.8);
+    config.surface.maximum_slope_radians = 50.0f32.to_radians();
+    config.surface.maximum_step_height = 0.3;
+    let mut spent = 0;
+    for (queries, iterations) in (1..=12).flat_map(|queries| [1, 2, 8].map(|most| (queries, most)))
+    {
+        config.solver.maximum_queries_per_step = queries;
+        config.solver.maximum_cast_iterations = iterations;
+        let mut service = CharacterControllerService::default();
+        let mut walker = Walker::at(Vec3::new(0.0, 1.33, 0.0));
+        for sequence in 1..=90 {
+            let ahead = command(sequence, Vec2::new(1.0, 0.0));
+            let receipt = walker.step(&mut service, &scene, &config, ahead).unwrap();
+            let named = format!("step {sequence} with {queries} queries, {iterations} casts");
+            assert!(
+                receipt.cast_count <= queries,
+                "{named}: {}",
+                receipt.cast_count
+            );
+            let probed = receipt.floor_probe.is_some_and(|probe| {
+                probe.rejected_hit.is_some() && probe.accepted_support.is_some()
+            });
+            spent += u32::from(probed && receipt.cast_count == queries);
+            let deep = depth_in(&scene, &config, walker.position);
+            assert!(deep < 0.01, "{named}: {deep} deep");
+        }
+    }
+    assert!(spent > 100, "{spent}");
+}
+
 /// Steps of `rise` by `depth` from `x` = 0 up to a level top.
 fn stair_scene(rise: f64, depth: f64, steps: usize) -> VoxelCollisionScene {
     let floor = (-4..12).flat_map(|x| (-2..2).map(move |z| [x, -1, z]));
