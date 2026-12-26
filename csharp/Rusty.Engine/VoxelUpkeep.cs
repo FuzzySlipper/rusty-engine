@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using System.Numerics;
 using System.Runtime.CompilerServices;
 
 namespace Rusty.Engine;
@@ -87,7 +88,7 @@ public sealed class VoxelUpkeepResult
     /// <summary>What the blast and the place's water broke, with how each piece leaves: for splinters and dust.</summary>
     public ReadOnlyMemory<BlastBreak> Broken { get; internal init; }
 
-    /// <summary>The knocks that broke bodies, or came near to: for dust and a cry.</summary>
+    /// <summary>The knocks that broke bodies, or came near to, and what <see cref="VoxelUpkeep.Strike"/> dealt since the last call: for dust and a cry.</summary>
     public ReadOnlyMemory<VoxelBodyBlow> Knocked { get; internal init; }
 
     /// <summary>What of <see cref="Broken"/> gave way under the water, with no bang to hear it by: for <see cref="MatterTable.Crack(IImpactsService, ReadOnlyMemory{BlastBreak})"/>.</summary>
@@ -170,8 +171,14 @@ public sealed class VoxelUpkeep : IDisposable
     /// <summary>How much of a blow's speed what comes off leaves with. The rest of its fall the ground has taken already.</summary>
     private const float Rebound = 0.25f;
 
+    /// <summary>What meets faster than this, in metres a second, breaks no more for it. The Engine's own blows end here too.</summary>
+    private const float MostSpeed = 12;
+
     /// <summary>How many of the edits the session has.</summary>
     private int _applied;
+
+    /// <summary>The blows of the product's own that <see cref="Follow"/> has yet to tell of.</summary>
+    private readonly List<VoxelBodyBlow> _dealt = [];
 
     public VoxelUpkeep(IEngineContext engine, SpatialSession session, DynamicsWorld world)
     {
@@ -226,9 +233,11 @@ public sealed class VoxelUpkeep : IDisposable
         ReadOnlyMemory<BlastBreak> broken = pressed.IsEmpty ? blown : blown.IsEmpty ? pressed : (BlastBreak[])[.. blown.Span, .. pressed.Span];
         // What the blast and the fire do to a body goes first: the knocks land on what is left of it.
         ReadOnlyMemory<VoxelBodyBlow> knocked = _rules.Knocks.IsEmpty ? default : _engine.VoxelBodies.ReadBlows(_world).ToArray();
-        if (burnt.IsEmpty && broken.IsEmpty && knocked.IsEmpty && _made.Count == 0 && _late.Count == 0) return VoxelUpkeepResult.Nothing;
+        ReadOnlyMemory<VoxelBodyBlow> dealt = _dealt.Count == 0 ? knocked : (VoxelBodyBlow[])[.. _dealt, .. knocked.Span];
+        _dealt.Clear();
+        if (burnt.IsEmpty && broken.IsEmpty && dealt.IsEmpty && _made.Count == 0 && _late.Count == 0) return VoxelUpkeepResult.Nothing;
         Begin();
-        VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken, Pressed = pressed, Knocked = knocked };
+        VoxelUpkeepResult done = new() { Burnt = burnt, Broken = broken, Pressed = pressed, Knocked = dealt };
         long began = Stopwatch.GetTimestamp();
         broken.BreakBodies(_engine.VoxelBodies, burnt, Break, Rules.SmallestBody, _shatters);
         if (!knocked.IsEmpty) Knock(knocked);
@@ -329,6 +338,30 @@ public sealed class VoxelUpkeep : IDisposable
         return _came.ToArray();
     }
 
+    /// <summary>
+    /// A blow of the product's own, such as a shot, an axe or a kick, on the body that a ray of the Dynamics world met. It breaks
+    /// what a knock of that <paramref name="energy"/>, in joules, would by <see cref="VoxelUpkeepRules.Knocks"/>, and pushes what
+    /// is left. Glue gives way by how fast the <paramref name="impulse"/>, in newton seconds, sets the body moving: a ball goes
+    /// through a chair that a boot takes to pieces. Gives the pieces that came off; the next <see cref="Follow"/> tells of the blow
+    /// with the others.
+    /// </summary>
+    public IReadOnlyList<LooseVoxelBody> Strike(DynamicsRayHit hit, Vector3 impulse, float energy)
+    {
+        if (!_loose.TryGetValue(hit.VoxelBody, out LooseVoxelBody? struck)) return [];
+        Begin();
+        VoxelBodyImpulse[] push = [new(hit.Point, impulse)];
+        VoxelBodyCell size = _engine.VoxelBodies.Read(hit.VoxelBody).Size;
+        uint slot = _engine.VoxelBodies.ReadCells(hit.VoxelBody).Span[(int)(hit.Cell.X + size.X * (hit.Cell.Y + size.Y * hit.Cell.Z))].MaterialSlot;
+        float hard = impulse.Length(), speed = hard > 0 ? MathF.Min(2 * energy / hard, MostSpeed) : MostSpeed;
+        float moves = MathF.Min(hard / _engine.Dynamics.Read(new DynamicsReadRequest(struck.Moving)).MassProperties.Mass, MostSpeed);
+        Vector3 along = hard > 0 ? impulse / hard : -hit.Normal;
+        VoxelBodyBlow blow = new(hit.VoxelBody, hit.Cell, slot, hit.Point, along, speed, Knocks(slot).Stands, energy);
+        _dealt.Add(blow);
+        if (_spared.Contains(hit.VoxelBody)) Break(_engine.VoxelBodies.Edit(new VoxelBodyEditRequest(hit.VoxelBody, ReadOnlyMemory<VoxelBodyBrush>.Empty) with { Impulses = push }));
+        else Knock(hit.VoxelBody, [blow], moves, push);
+        return _came.ToArray();
+    }
+
     /// <summary>Has no knock break a body, nor what comes off it: a chest that a quest needs. It burns and is blown up as before.</summary>
     public void Spare(VoxelBodyReference body, bool spared = true)
     {
@@ -409,36 +442,42 @@ public sealed class VoxelUpkeep : IDisposable
             if (!bodies.TryGetValue(blow.Body, out List<VoxelBodyBlow>? blows)) bodies[blow.Body] = blows = [];
             blows.Add(blow);
         }
-        foreach ((VoxelBodyReference body, List<VoxelBodyBlow> blows) in bodies)
+        foreach ((VoxelBodyReference body, List<VoxelBodyBlow> blows) in bodies) Knock(body, blows, null, default);
+    }
+
+    /// <param name="moves">How fast the blows set the body moving, for its glue; none where that is how fast they met.</param>
+    private void Knock(VoxelBodyReference body, List<VoxelBodyBlow> blows, float? moves, ReadOnlyMemory<VoxelBodyImpulse> push)
+    {
+        VoxelBodyBrush[] brushes = new VoxelBodyBrush[blows.Count];
+        VoxelBodyJolt[] jolts = new VoxelBodyJolt[blows.Count];
+        VoxelBodyShatter[] shatters = _shatters.ToArray();
+        for (int each = 0; each < shatters.Length; each++) shatters[each] = shatters[each] with { Reach = 0 };
+        float fastest = 0;
+        for (int at = 0; at < blows.Count; at++)
         {
-            VoxelBodyBrush[] brushes = new VoxelBodyBrush[blows.Count];
-            VoxelBodyJolt[] jolts = new VoxelBodyJolt[blows.Count];
-            VoxelBodyShatter[] shatters = _shatters.ToArray();
-            for (int each = 0; each < shatters.Length; each++) shatters[each] = shatters[each] with { Reach = 0 };
-            float fastest = 0;
-            for (int at = 0; at < blows.Count; at++)
+            VoxelBodyBlow blow = blows[at];
+            KnockMatter struck = Knocks(blow.MaterialSlot);
+            bool breaks = struck.Breaks;
+            // An iron band passes a blow on to the staves as if it were one of them.
+            if (!breaks) struck = KnockMatters.Timber(blow.MaterialSlot);
+            float reach = struck.Reach(blow.Energy), bite = breaks && struck.Shard <= 0 && blow.Speed > struck.Stands ? reach : 0;
+            brushes[at] = VoxelBodyBrush.Sphere(blow.Point + blow.Direction * (bite * BiteDepth), bite, bite > 0 ? blow.Speed : -1);
+            jolts[at] = new(blow.Point, (moves ?? blow.Speed) / struck.Stands, reach * JoltReach);
+            for (int each = 0; each < shatters.Length; each++)
             {
-                VoxelBodyBlow blow = blows[at];
-                KnockMatter struck = Knocks(blow.MaterialSlot);
-                float reach = struck.Reach(blow.Energy), bite = struck.Shard <= 0 && blow.Speed > struck.Stands ? reach : 0;
-                brushes[at] = VoxelBodyBrush.Sphere(blow.Point + blow.Direction * (bite * BiteDepth), bite, bite > 0 ? blow.Speed : -1);
-                jolts[at] = new(blow.Point, blow.Speed / blow.Stands, reach * JoltReach);
-                for (int each = 0; each < shatters.Length; each++)
-                {
-                    KnockMatter brittle = Knocks(shatters[each].MaterialSlot);
-                    float cracks = brittle.Reach(blow.Energy);
-                    if (blow.Speed > brittle.Stands && 2 * cracks > brittle.Shard)
-                        shatters[each] = shatters[each] with { Reach = MathF.Max(shatters[each].Reach, cracks - bite) };
-                }
-                fastest = MathF.Max(fastest, blow.Speed);
+                KnockMatter brittle = Knocks(shatters[each].MaterialSlot);
+                float cracks = brittle.Reach(blow.Energy);
+                if (blow.Speed > brittle.Stands && 2 * cracks > brittle.Shard)
+                    shatters[each] = shatters[each] with { Reach = MathF.Max(shatters[each].Reach, cracks - bite) };
             }
-            VoxelBodyEditResult edited = _engine.VoxelBodies.Edit(new VoxelBodyEditRequest(body, brushes) with
-            {
-                Resistances = _resists, Shatters = Array.FindAll(shatters, static shatter => shatter.Reach > 0), Jolts = jolts,
-                Burst = fastest * Rebound, RubbleBelow = Rules.SmallestBody,
-            });
-            if (edited.Before.Present) Break(edited);
+            fastest = MathF.Max(fastest, blow.Speed);
         }
+        VoxelBodyEditResult edited = _engine.VoxelBodies.Edit(new VoxelBodyEditRequest(body, brushes) with
+        {
+            Resistances = _resists, Shatters = Array.FindAll(shatters, static shatter => shatter.Reach > 0), Jolts = jolts,
+            Burst = fastest * Rebound, Impulses = push, RubbleBelow = Rules.SmallestBody,
+        });
+        if (edited.Before.Present) Break(edited);
     }
 
     private KnockMatter Knocks(uint slot)

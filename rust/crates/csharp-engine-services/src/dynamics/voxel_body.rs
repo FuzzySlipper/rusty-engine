@@ -115,7 +115,9 @@ impl RuntimeDynamicsBridge {
         let was = &world.stirring;
         let new = bodies.range(was.newest + 1..).map(|(body, _)| body);
         let rest = was.awake.iter().chain(new);
-        let rest = rest.filter(|body| !awake.contains(body)).map(|body| (body, true));
+        let rest = rest
+            .filter(|body| !awake.contains(body))
+            .map(|body| (body, true));
         let stirred = awake.difference(&was.awake);
         let stirred = stirred.filter(|body| **body <= was.newest);
         let told = rest.chain(stirred.map(|body| (body, false)));
