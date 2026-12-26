@@ -711,6 +711,7 @@ fn cube_request(bindings: &[NativeVoxelSceneMaterialBinding]) -> NativeCubeMeshR
         texture_origin: NativeVoxelAddress::default(),
         step: 1,
         deferred: false,
+        relief: false,
     }
 }
 

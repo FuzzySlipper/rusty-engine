@@ -1,7 +1,10 @@
 //! Voxel bodies drawn as cube meshes: which blocks an edit sends, and that the
 //! retained meshes are always those of the bodies as they are.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use core_space::{ChunkDims, Direction6, LocalVoxelCoord, VoxelCoord, WorldPos};
 use core_voxel::VoxelValue;
@@ -15,9 +18,10 @@ use render_model::{
     VoxelSurfaceMappingDescriptor,
 };
 use render_projection::{
-    cube_mesh, CubeMeshCells, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook,
+    cube_mesh, CubeMeshCells, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyEye, VoxelBodyLook,
     VoxelBodyMeshReadout,
 };
+use svc_mesh::{CubeRelief, Reliefs};
 
 const EDGE: u32 = 8;
 
@@ -513,7 +517,7 @@ fn a_face_draws_with_its_own_material() {
     assert_eq!(readout.unbound_slots, BTreeSet::from([1]));
 }
 
-/// A mesh's faces by corner in the grid it was made of, with their tiles and
+/// A mesh's faces by corner in the half cells of the grid it was made of, with their tiles and
 /// light, and by the material they are drawn with, whose tiles repeat every 4.
 fn drawn_corners(
     mesh: &MeshPayloadDescriptor,
@@ -535,7 +539,8 @@ fn drawn_corners(
             let (normal, material) = (svc_cube_faces::normal(*face), material(slot(index)));
             vertices.map(|vertex| {
                 let corner = std::array::from_fn(|part| match part {
-                    0..3 => (vertex.position[part] / 0.25 + foot[part]).round() as i32,
+                    // In half cells, which relief has.
+                    0..3 => (vertex.position[part] / 0.125 + 2.0 * foot[part]).round() as i32,
                     _ => normal[part - 3] as i32,
                 });
                 let tile = vertex
@@ -600,6 +605,67 @@ fn a_cube_mesh_is_what_a_body_of_its_cells_draws() {
     assert_eq!(mesh.unwrap().unbound, [3]);
 }
 
+/// The relief a body near the viewer has, and wider cells have none.
+#[test]
+fn a_cube_mesh_has_the_relief_a_body_has() {
+    let materials = materials(4.0);
+    let body = block(EDGE);
+    let mut bodies = VoxelBodies::default();
+    let id = bodies.insert(body.clone());
+    let slab = |row: usize| (0..8).map(move |half| row == 0 || half == 3);
+    let picture = CubeRelief::new(8, (0..8).flat_map(slab).collect(), 1, 0.4).unwrap();
+    let look = VoxelBodyLook {
+        relief: Some(Arc::new(Reliefs::of([(1, Arc::new(picture))]))),
+        ..look()
+    };
+    let mut near = Drawing {
+        meshes: VoxelBodyDrawings::new("body", EDGE, SurfaceMeshOptions::default()),
+        retained: Retained::default(),
+    };
+    let eye = VoxelBodyEye {
+        position: WorldPos::ORIGIN,
+        half_height: 0.7,
+        relief: 1000.0,
+        orthographic: false,
+    };
+    near.meshes.see_from(Some(eye), None);
+    let shown = near.meshes.show(
+        id,
+        bodies.get(id).unwrap(),
+        look.clone(),
+        VoxelBodyDrawing::Meshes,
+        None,
+        |_| true,
+    );
+    near.retained.apply(shown);
+    near.draw(&bodies, &materials);
+    assert!(near.meshes.has_relief(id));
+    let own = near.retained.scene().remove(0).1;
+    let expected = drawn_corners(&own[0], [0.0; 3], |slot| format!("material/{}", slot + 1));
+    let foot = [3, 0, 5];
+    let mesh = |doublings| {
+        let cells = CubeMeshCells {
+            cells: body.cells(),
+            cell_size: body.cell_size(),
+            foot,
+            texture_origin: body.texture_origin().to_array(),
+            doublings,
+        };
+        let mesh = cube_mesh(cells, &look, |id| materials.get(id)?.voxel_tile_period());
+        mesh.unwrap().unwrap().payload
+    };
+    let whole = mesh(0);
+    whole.validate().unwrap();
+    let drawn = drawn_corners(&whole, foot.map(|at| at as f32), |slot| {
+        format!("material/{slot}")
+    });
+    assert_eq!(drawn.difference(&expected).next(), None);
+    assert_eq!(drawn.len(), expected.len());
+    let faces =
+        |mesh: &MeshPayloadDescriptor| -> u32 { mesh.groups.iter().map(|group| group.count).sum() };
+    assert!(faces(&whole) > 4 * faces(&mesh(1)));
+}
+
 /// Wider cubes have a corner at the foot, and pictures as large as before.
 #[test]
 fn a_cube_mesh_of_wider_cubes_stands_where_the_finer_one_does() {
@@ -640,7 +706,7 @@ fn a_cube_mesh_of_wider_cubes_stands_where_the_finer_one_does() {
         for (_, corner, tile, _) in tiles {
             if corner[5] == 1 {
                 // The picture starts 100 cells before the grid.
-                let expected = [corner[0], -corner[1]].map(|at| at.rem_euclid(4) * 16);
+                let expected = [corner[0], -corner[1]].map(|at| at.rem_euclid(8) * 8);
                 assert_eq!(tile, expected, "{corner:?}");
             }
         }

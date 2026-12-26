@@ -1188,6 +1188,11 @@ pub struct NativeFoliageMeshRequest {
 /// do, in the material that shows the most, and pictures keep their size.
 /// 1 (or 0) is the cells as they are.
 ///
+/// `relief` cuts the relief of its materials in, as a body near the viewer has
+/// it: for the nearest of a field's meshes, or a copy that is about to become a
+/// body. It is several times the triangles. Meshes of a wider `step`, and those
+/// of more than 128 cells along an edge, have none.
+///
 /// It is made within the call, for tools and small things. `deferred` copies
 /// the cells and makes the mesh on a worker, as
 /// `NativeFoliageMeshRequest::deferred` does: no solid cell, or one that shows
@@ -1212,6 +1217,7 @@ pub struct NativeCubeMeshRequest {
     pub texture_origin: crate::NativeVoxelAddress,
     pub step: u32,
     pub deferred: bool,
+    pub relief: bool,
 }
 
 /// Selects one not-yet-consumed part from a prepared mesh partition.
