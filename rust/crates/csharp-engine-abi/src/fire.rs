@@ -191,7 +191,9 @@ pub struct NativeFirePlacesRequest {
 }
 
 /// Voxel bodies that can burn, beside those the fire has, and those it is to
-/// let go of. Their cells are as large as the session's voxels. Bodies detached
+/// let go of. Their cells are as large as the session's voxels, or smaller:
+/// then they burn by blocks about as large as those, which burn the shorter
+/// the less there is in them. Bodies detached
 /// from the fire's session, and the pieces of those it has, need not be named:
 /// they are in it, and go on burning as they were.
 #[repr(C)]
@@ -274,6 +276,9 @@ pub struct NativeFireChange {
     pub panel: NativeVoxelPlaceSolidReference,
     /// The middle of it now, in the session's frame.
     pub position: NativeVec3,
+    /// How many metres wide it is: a voxel, or a cell of a body. What catches
+    /// or goes out in a body of small cells is told once for a block of them.
+    pub size: f32,
     pub event: NativeFireEvent,
     pub material_slot: u32,
     /// Whether anything stands there after it.

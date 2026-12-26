@@ -172,14 +172,14 @@ public sealed class BlastPresentation : IDisposable
     }
 
     /// <summary>
-    /// What a fire's heat cracked (<see cref="FireEvent.Broke"/>) drops from where it was, of voxels so many metres wide.
+    /// What a fire's heat cracked (<see cref="FireEvent.Broke"/>) drops from where it was.
     /// </summary>
-    public void Crack(ReadOnlySpan<FireChange> changes, float voxelSize)
+    public void Crack(ReadOnlySpan<FireChange> changes)
     {
         cracks.Clear();
         foreach (FireChange change in changes)
             if (change.Event == FireEvent.Broke)
-                cracks.Add(new(BlastBreakKind.Voxel, change.MaterialSlot, change.Address, 0, change.Position, voxelSize, new(0, -Drops, 0)));
+                cracks.Add(new(BlastBreakKind.Voxel, change.MaterialSlot, change.Address, 0, change.Position, change.Size, new(0, -Drops, 0)));
         if (cracks.Count > 0) Break(CollectionsMarshal.AsSpan(cracks));
     }
 

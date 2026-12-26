@@ -196,14 +196,14 @@ public sealed class MatterTable
     }
 
     /// <summary>
-    /// The sound of what a fire's heat cracked (<see cref="FireEvent.Broke"/>), of voxels so many metres wide, where
-    /// <see cref="Sounds"/> says what they sound like: a blow for each half metre of it.
+    /// The sound of what a fire's heat cracked (<see cref="FireEvent.Broke"/>), where <see cref="Sounds"/> says what it sounds
+    /// like: a blow for each half metre of it.
     /// </summary>
-    public void Crack(IImpactsService impacts, ReadOnlyMemory<FireChange> changes, float voxelSize)
+    public void Crack(IImpactsService impacts, ReadOnlyMemory<FireChange> changes)
     {
         Dictionary<(uint, Vector3), (float, float)>? pieces = null;
         foreach (FireChange change in changes.Span)
-            if (change.Event == FireEvent.Broke) Gather(ref pieces, change.MaterialSlot, change.Position, voxelSize, CrackSpeed);
+            if (change.Event == FireEvent.Broke) Gather(ref pieces, change.MaterialSlot, change.Position, change.Size, CrackSpeed);
         Strike(impacts, pieces);
     }
 

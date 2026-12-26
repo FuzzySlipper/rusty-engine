@@ -436,6 +436,23 @@ pub struct NativeVoxelBodyBlowsResult {
     pub blows_len: usize,
 }
 
+/// A body that came to rest, or was stirred.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeVoxelBodyRest {
+    pub body: NativeVoxelBodyReference,
+    /// Whether it lies still now, asleep or held.
+    pub rests: bool,
+}
+
+/// Borrowed until the next VoxelBodies call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelBodyRestsResult {
+    pub rests: *const NativeVoxelBodyRest,
+    pub rests_len: usize,
+}
+
 /// Bodies that hang on a session's voxels by their support cells, and boxes in
 /// which those voxels changed.
 #[repr(C)]
@@ -848,6 +865,13 @@ pub type NativeListenForVoxelBodyBlows = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeReadVoxelBodyRests = unsafe extern "C" fn(
+    context: *mut c_void,
+    world: NativeDynamicsWorldHandle,
+    result: *mut NativeVoxelBodyRestsResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadVoxelBodyBlows = unsafe extern "C" fn(
     context: *mut c_void,
     world: NativeDynamicsWorldHandle,
@@ -920,6 +944,10 @@ pub struct NativeVoxelBodiesApi {
     /// falls or is run into.
     pub listen_for_blows: NativeListenForVoxelBodyBlows,
     pub read_blows: NativeReadVoxelBodyBlows,
+    /// The bodies bound in a Dynamics world that came to rest, and those that
+    /// were stirred, since this was last read; the first time all that rest. It
+    /// costs by what is awake.
+    pub read_rests: NativeReadVoxelBodyRests,
     pub read: NativeReadVoxelBody,
     pub read_cells: NativeReadVoxelBodyCells,
     /// What `read` and `read_cells` leave out of a piece of a smooth scene. With

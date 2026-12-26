@@ -846,6 +846,7 @@ impl Fire {
     fn use_up(&mut self, spot: Spot, matter: Matter, share: f32) {
         let index = usize::from(spot.index);
         let cell = self.chunks.cell(spot);
+        let filled = self.filled_at(spot);
         let plot = self.chunks.get_mut(spot.slot);
         plot.touched |= !plot.bodies.contains_key(&spot.index);
         let cover = plot.covers[index];
@@ -860,7 +861,7 @@ impl Fire {
             return;
         }
         let was = plot.left[index];
-        plot.left[index] = was - share;
+        plot.left[index] = was - share / filled;
         let left = plot.left[index];
         if let (Some(char), true) = (matter.chars, was > 0.5 && left <= 0.5) {
             plot.becomes(index, char);

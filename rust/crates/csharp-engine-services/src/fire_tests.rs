@@ -1115,8 +1115,21 @@ fn quick_timber() -> [NativeFireMatter; 2] {
 /// burns through and is two, and both go on burning where they are.
 #[test]
 fn a_body_burns_through_and_its_pieces_burn_on() {
+    burns_through(1);
+}
+
+/// It does so by blocks as large as the voxels where its cells are finer: each
+/// cell of a block chars and goes, and one of them stands for its flame.
+#[test]
+fn a_body_of_finer_cells_burns_through_as_well() {
+    burns_through(3);
+}
+
+fn burns_through(finer: u32) {
     let mut world = World::new(0.125, false, &quick_timber());
-    let beam = world.beam([24, 2, 2], 0.125, turned(at(5.0, 3.0, 5.0), 40.0));
+    let size = [24, 2, 2].map(|along| along * finer);
+    let edge = 0.125 / f64::from(finer);
+    let beam = world.beam(size, edge, turned(at(5.0, 3.0, 5.0), 40.0));
     assert_eq!(world.set_bodies(beam), ABI_OK);
     // The middle of it, from its corner.
     let middle = at(5.0 + 0.766 * 1.5, 3.0 + 0.643 * 1.5, 5.12);
@@ -1127,7 +1140,13 @@ fn a_body_burns_through_and_its_pieces_burn_on() {
             break;
         }
     }
-    assert!(world.count(NativeFireEvent::Charred) > 0);
+    let cells = finer.pow(3) as usize;
+    let charred = world.count(NativeFireEvent::Charred);
+    assert!(charred > 0 && charred % cells == 0, "{charred}");
+    assert!((world.changes.iter()).all(|change| match change.event {
+        NativeFireEvent::Charred | NativeFireEvent::Burnt => change.size == edge as f32,
+        _ => (change.size - 0.125).abs() < 1e-6,
+    }));
     let piece = *world.pieces.first().expect("it burns through");
     world.torch(middle, None);
     world.changes.clear();

@@ -121,8 +121,8 @@ internal sealed class Room : IDisposable
 
         // And what is seen of it all.
         bangs.Break(done.Broken.Span);
-        bangs.Crack(done.Burnt.Span, Voxel);
-        matters.Crack(engine.Impacts, done.Burnt, Voxel);
+        bangs.Crack(done.Burnt.Span);
+        matters.Crack(engine.Impacts, done.Burnt);
         matters.Crack(engine.Impacts, done.Pressed);
         bangs.Update(steps * seconds);
         flames.Update(steps * seconds);

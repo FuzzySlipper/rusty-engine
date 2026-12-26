@@ -966,6 +966,7 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelBodiesBridge) -> NativeVoxelBodiesApi
         let_go: scene::let_go,
         listen_for_blows: blows::listen_for_blows,
         read_blows: blows::read_blows,
+        read_rests: blows::read_rests,
         read,
         read_cells,
         read_surface,

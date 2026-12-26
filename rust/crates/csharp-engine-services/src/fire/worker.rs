@@ -15,7 +15,7 @@ use flow_fire::{
 use svc_volume::VoxelChunk;
 
 use super::{
-    ground::{self, Kinds, Land, Tile},
+    ground::{self, Kinds, Land, Tile, PLAIN},
     refused,
     skies::Skies,
 };
@@ -47,9 +47,46 @@ pub(super) struct Weather {
 /// What a body is of.
 #[derive(Debug, Clone)]
 pub(super) enum Cells {
-    Voxels(Arc<VoxelChunk>),
+    Voxels(Arc<VoxelChunk>, Blocks),
     /// A solid of a place: so many cells along its sides, all of one slot.
     Solid([u32; 3], u16),
+}
+
+/// How a body's cells stand for the fire's, where they are finer than those: by
+/// blocks of them about as large.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Blocks {
+    /// Cells along each side of one.
+    pub(super) side: u32,
+    /// Where in its block the body's first cell is: a piece's cells stay in the
+    /// blocks they were in.
+    pub(super) phase: [u32; 3],
+}
+
+impl Blocks {
+    /// The block of a cell, or of one that a piece starts with.
+    pub(super) fn of(&self, cell: [u32; 3]) -> [u32; 3] {
+        [0, 1, 2].map(|axis| (self.phase[axis] + cell[axis]) / self.side)
+    }
+
+    /// Those of a piece that starts at a cell.
+    pub(super) fn from(&self, first: [u32; 3]) -> Self {
+        let phase = [0, 1, 2].map(|axis| (self.phase[axis] + first[axis]) % self.side);
+        Self { phase, ..*self }
+    }
+
+    /// The cells of a block in a body so large, from the first to before the
+    /// last.
+    pub(super) fn cells(&self, block: [u32; 3], dims: [u32; 3]) -> [[u32; 3]; 2] {
+        let at = |axis: usize, along: u32| {
+            (along * self.side).clamp(self.phase[axis], self.phase[axis] + dims[axis])
+                - self.phase[axis]
+        };
+        [
+            [0, 1, 2].map(|axis| at(axis, block[axis])),
+            [0, 1, 2].map(|axis| at(axis, block[axis] + 1)),
+        ]
+    }
 }
 
 /// Set in the numbers that solids of places have among the bodies.
@@ -63,6 +100,47 @@ struct Harm {
     gone: usize,
     /// It was told that it is gone, and there is no more to tell.
     ended: bool,
+}
+
+/// The kind of each block, that of most of its cells that fire does something
+/// to, and how much of the block those are.
+fn blocked(kinds: &[u8], dims: [u32; 3], blocks: &Blocks, size: [u32; 3]) -> (Vec<u8>, Vec<f32>) {
+    let [wide, high, deep] = dims;
+    let count = size.iter().product::<u32>() as usize;
+    // Few kinds come together in one, and most have one.
+    let mut held: Vec<Vec<(u8, u32)>> = vec![Vec::new(); count];
+    let mut at = 0;
+    for z in 0..deep {
+        for y in 0..high {
+            for x in 0..wide {
+                let kind = kinds[at];
+                at += 1;
+                if kind == 0 {
+                    continue;
+                }
+                let [x, y, z] = blocks.of([x, y, z]);
+                let held = &mut held[(x + size[0] * (y + size[1] * z)) as usize];
+                match held.iter_mut().find(|(of, _)| *of == kind) {
+                    Some((_, count)) => *count += 1,
+                    None => held.push((kind, 1)),
+                }
+            }
+        }
+    }
+    let whole = blocks.side.pow(3) as f32;
+    held.iter()
+        .map(|held| {
+            let acts = held.iter().filter(|(kind, _)| *kind != PLAIN);
+            let most = acts
+                .clone()
+                .max_by_key(|(kind, count)| (*count, u8::MAX - kind));
+            let filled: u32 = acts.map(|(_, count)| count).sum();
+            match most {
+                Some((kind, _)) => (*kind, filled as f32 / whole),
+                None => (if held.is_empty() { 0 } else { PLAIN }, 1.0),
+            }
+        })
+        .unzip()
 }
 
 impl Harm {
@@ -503,8 +581,8 @@ impl Held {
     }
 
     fn set_body(&mut self, id: u64, cells: &Cells, origin: Origin) {
-        let cells = match cells {
-            Cells::Voxels(cells) => cells,
+        let (cells, blocks) = match cells {
+            Cells::Voxels(cells, blocks) => (cells, blocks),
             Cells::Solid(size, slot) => {
                 let kinds = vec![self.kinds.known(*slot); size.iter().product::<u32>() as usize];
                 self.fire.set_body(id, *size, kinds, origin);
@@ -519,7 +597,16 @@ impl Held {
             let kind = slot.map_or(0, |slot| self.kinds.known(slot));
             kinds.extend(std::iter::repeat_n(kind, count));
         }
-        self.fire.set_body(id, [wide, high, deep], kinds, origin);
+        if blocks.side == 1 {
+            self.fire.set_body(id, [wide, high, deep], kinds, origin);
+            return;
+        }
+        let size = blocks
+            .of([wide - 1, high - 1, deep - 1])
+            .map(|along| along + 1);
+        let (kinds, filled) = blocked(&kinds, [wide, high, deep], blocks, size);
+        self.fire.set_body(id, size, kinds, origin);
+        self.fire.fill_body(id, filled);
     }
 
     /// Passes on what happened. Returns how much of it caught and burnt out.

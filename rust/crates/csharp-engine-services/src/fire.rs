@@ -32,7 +32,7 @@ mod skies;
 mod worker;
 use ground::{Tile, Under};
 use worker::{
-    Cells, Changes, Event, Picture, Put, Snapshot, Spot, Weather, Worker, COLUMNS, SOLID,
+    Blocks, Cells, Changes, Event, Picture, Put, Snapshot, Spot, Weather, Worker, COLUMNS, SOLID,
 };
 
 /// Worker seconds a fire may owe before admitted time is dropped.
@@ -80,11 +80,16 @@ impl Frame {
         self.cells(point).map(|along| along.floor() as i32)
     }
 
-    /// Where a body of cells as large as these stands.
-    fn stance(&self, body: &VoxelBody) -> Stance {
+    /// Where a body stands by its blocks.
+    fn stance(&self, body: &VoxelBody, blocks: &Blocks) -> Stance {
         let pose = body.pose();
-        let from = pose.translation.to_array();
-        let way = |along: [f64; 3]| (pose.to_world(along) - pose.to_world([0.0; 3])).to_array();
+        let from = (blocks.phase).map(|along| -f64::from(along) * body.cell_size());
+        let from = pose.to_world(from).to_array();
+        let long = f64::from(blocks.side) * body.cell_size() / self.edge;
+        let way = |along: [f64; 3]| {
+            let along = along.map(|along| along * long);
+            (pose.to_world(along) - pose.to_world([0.0; 3])).to_array()
+        };
         Stance {
             corner: [0, 1, 2].map(|axis| (from[axis] - self.corner[axis]) / self.edge),
             axes: [
@@ -95,9 +100,13 @@ impl Frame {
         }
     }
 
-    /// Whether a body's cells are as large as these.
-    fn fits(&self, body: &VoxelBody) -> bool {
-        (body.cell_size() / self.edge - 1.0).abs() < 1e-6
+    /// How a body's cells stand for these, where they are no larger.
+    fn blocks(&self, body: &VoxelBody) -> Option<Blocks> {
+        let side = (self.edge / body.cell_size()).round() as u32;
+        (body.cell_size() <= self.edge * (1.0 + 1e-6)).then_some(Blocks {
+            side,
+            phase: [0; 3],
+        })
     }
 
     /// The cells whose middles a box holds, or the one its middle is in.
@@ -138,15 +147,57 @@ fn stance(solid: &Standing) -> Stance {
     }
 }
 
-/// The middle of a cell of a voxel body now.
-fn on_body(body: &VoxelBody, own: [u32; 3]) -> NativeVec3 {
-    let middle = own.map(|along| (f64::from(along) + 0.5) * body.cell_size());
+/// A body the fire has.
+struct Burnable {
+    blocks: Blocks,
+    revisions: VoxelBodyRevisions,
+    stance: Option<Stance>,
+}
+
+/// The middle of a block of a voxel body now.
+fn on_body(body: &VoxelBody, blocks: &Blocks, own: [u32; 3]) -> NativeVec3 {
+    let middle = [0, 1, 2].map(|axis| {
+        let along = (f64::from(own[axis]) + 0.5) * f64::from(blocks.side);
+        (along - f64::from(blocks.phase[axis])) * body.cell_size()
+    });
     let at = body.pose().to_world(middle);
     NativeVec3 {
         x: at.x as f32,
         y: at.y as f32,
         z: at.z as f32,
     }
+}
+
+/// The cells of a block of a body that burn, or that crack, as they stand now.
+fn burning_cells(
+    body: &VoxelBody,
+    blocks: &Blocks,
+    own: [u32; 3],
+    acts: impl Fn(u16) -> bool,
+) -> Vec<NativeFireChange> {
+    let [from, to] = blocks.cells(own, body.dims().to_array());
+    let rows = (from[2]..to[2]).flat_map(|z| (from[1]..to[1]).map(move |y| [y, z]));
+    let cells = rows.flat_map(|[y, z]| (from[0]..to[0]).map(move |x| [x, y, z]));
+    cells
+        .filter(|&[x, y, z]| {
+            let value = body.value(LocalVoxelCoord::new(x, y, z));
+            value.material().is_some_and(|slot| acts(slot.raw()))
+        })
+        .map(|[x, y, z]| {
+            let middle = body.cell_center(LocalVoxelCoord::new(x, y, z));
+            let at = body.pose().to_world(middle);
+            NativeFireChange {
+                body_cell: NativeVoxelBodyCell { x, y, z },
+                position: NativeVec3 {
+                    x: at.x as f32,
+                    y: at.y as f32,
+                    z: at.z as f32,
+                },
+                size: body.cell_size() as f32,
+                ..NativeFireChange::default()
+            }
+        })
+        .collect()
 }
 
 impl Picture {
@@ -234,7 +285,9 @@ struct Burns {
     own_weather: bool,
     /// The bodies in it as they were last told of, and where they stood; none
     /// before that is known.
-    bodies: BTreeMap<u64, (VoxelBodyRevisions, Option<Stance>)>,
+    bodies: BTreeMap<u64, Burnable>,
+    /// The slots that fire does something to, and whether it cracks them.
+    acts: BTreeMap<u16, bool>,
     /// The solids of its places by their numbers among the bodies, with the
     /// place of each, and how often those of each place had changed.
     solids: BTreeMap<u64, (u64, Standing)>,
@@ -378,15 +431,33 @@ impl Burns {
             origins.insert(*id, origin);
         }
         for (id, origin) in origins {
-            if let Some(body) = bodies.body(id).filter(|body| frame.fits(body)) {
-                self.join(id, body, origin);
+            let Some(body) = bodies.body(id) else {
+                continue;
+            };
+            // A piece's cells are as its parent's.
+            let from = match origin {
+                Origin::Body(parent, first) => (self.bodies.get(&parent)).map(|of| {
+                    (
+                        of.blocks.from(first),
+                        Origin::Body(parent, of.blocks.of(first)),
+                    )
+                }),
+                origin => frame.blocks(body).map(|blocks| (blocks, origin)),
+            };
+            if let Some((blocks, origin)) = from {
+                self.join(id, body, blocks, origin);
             }
         }
     }
 
-    fn join(&mut self, id: VoxelBodyId, body: &VoxelBody, origin: Origin) {
-        self.bodies.insert(id.0, (body.revisions(), None));
-        let cells = Cells::Voxels(body.cells().clone());
+    fn join(&mut self, id: VoxelBodyId, body: &VoxelBody, blocks: Blocks, origin: Origin) {
+        let has = Burnable {
+            blocks,
+            revisions: body.revisions(),
+            stance: None,
+        };
+        self.bodies.insert(id.0, has);
+        let cells = Cells::Voxels(body.cells().clone(), blocks);
         self.change(|changes| {
             changes.left.remove(&id.0);
             changes.bodies.push((id.0, cells, origin));
@@ -407,7 +478,7 @@ impl Burns {
             return;
         }
         let mut told = std::mem::take(&mut self.bodies);
-        told.retain(|id, (revisions, stance)| {
+        told.retain(|id, has| {
             let Some(body) = bodies.body_now(VoxelBodyId(*id)) else {
                 self.change(|changes| {
                     changes.left.insert(*id);
@@ -415,13 +486,13 @@ impl Burns {
                 return false;
             };
             let is = body.revisions();
-            if (is.occupancy, is.material) != (revisions.occupancy, revisions.material) {
-                let cells = Cells::Voxels(body.cells().clone());
+            let was = std::mem::replace(&mut has.revisions, is);
+            if (is.occupancy, is.material) != (was.occupancy, was.material) {
+                let cells = Cells::Voxels(body.cells().clone(), has.blocks);
                 self.change(|changes| changes.bodies.push((*id, cells, Origin::New)));
             }
-            *revisions = is;
-            let stands = frame.stance(body);
-            if stance.replace(stands) != Some(stands) {
+            let stands = frame.stance(body, &has.blocks);
+            if has.stance.replace(stands) != Some(stands) {
                 self.change(|changes| {
                     changes.stances.insert(*id, stands);
                 });
@@ -740,6 +811,7 @@ impl RuntimeFireBridge {
             weather: Weather::default(),
             own_weather: false,
             bodies: BTreeMap::new(),
+            acts: BTreeMap::new(),
             solids: BTreeMap::new(),
             solids_seen: Vec::new(),
             admitted: 0.0,
@@ -761,11 +833,18 @@ impl RuntimeFireBridge {
             unsafe { borrowed_slice(request.matters, request.matters_len, "fire matters")? };
         let removed =
             unsafe { borrowed_slice(request.removed, request.removed_len, "removed matters")? };
-        self.change(request.fire, |_, changes| {
+        let fire = self.change(request.fire, |_, changes| {
             let removed = removed.iter().map(|slot| (*slot as u16, None));
             let set = (matters.iter()).map(|matter| (matter.material_slot as u16, Some(*matter)));
             changes.matters.extend(removed.chain(set));
         })?;
+        for slot in removed {
+            fire.acts.remove(&(*slot as u16));
+        }
+        let acts = matters
+            .iter()
+            .map(|matter| (matter.material_slot as u16, matter.breaks));
+        fire.acts.extend(acts);
         Ok(())
     }
 
@@ -829,15 +908,15 @@ impl RuntimeFireBridge {
             // One that is gone burns no more.
             let id = VoxelBodyId(named.value);
             let Some(body) = all.body(id) else { continue };
-            if !frame.fits(body) {
+            let Some(blocks) = frame.blocks(body) else {
                 return Err(refused(format!(
                     "a body of {} m cells does not burn in a fire of {} m voxels",
                     body.cell_size(),
                     frame.edge
                 )));
-            }
+            };
             if !fire.bodies.contains_key(&id.0) {
-                fire.join(id, body, Origin::New);
+                fire.join(id, body, blocks, Origin::New);
             }
         }
         Ok(())
@@ -956,7 +1035,8 @@ impl RuntimeFireBridge {
         let events = std::mem::take(&mut fire.events);
         // Each is told of once. The product may have taken a voxel away since
         // it burnt, and it is not to come back charred.
-        let mut read = |event: Event| {
+        let mut read = |event: Event, told: &mut Vec<NativeFireChange>| -> Option<()> {
+            let mut burnt = Vec::new();
             let mut change = match event.body {
                 Some((id, _)) if id & SOLID != 0 => {
                     let (_, solid) = fire.solids.get(&id)?;
@@ -964,20 +1044,26 @@ impl RuntimeFireBridge {
                     NativeFireChange {
                         panel: fire.panel(id),
                         position: frame.point([x, y, z]),
+                        size: frame.edge as f32,
                         material_slot: solid.slot.into(),
                         ..NativeFireChange::default()
                     }
                 }
                 Some((id, own)) => {
                     let body = bodies.as_mut()?.body_now(VoxelBodyId(id))?;
-                    let [x, y, z] = own;
-                    let stands = body.solid().contains(LocalVoxelCoord::new(x, y, z));
-                    stands.then(|| NativeFireChange {
+                    let blocks = fire.bodies.get(&id)?.blocks;
+                    let cracks = event.what == What::Broke;
+                    burnt = burning_cells(body, &blocks, own, |slot| {
+                        blocks.side == 1 || fire.acts.get(&slot) == Some(&cracks)
+                    });
+                    let first = burnt.first()?;
+                    NativeFireChange {
                         body: NativeVoxelBodyReference { value: id },
-                        body_cell: NativeVoxelBodyCell { x, y, z },
-                        position: on_body(body, own),
+                        body_cell: first.body_cell,
+                        position: on_body(body, &blocks, own),
+                        size: blocks.side as f32 * body.cell_size() as f32,
                         ..NativeFireChange::default()
-                    })?
+                    }
                 }
                 None => {
                     let [x, y, z] = event.cell.map(i64::from);
@@ -988,6 +1074,7 @@ impl RuntimeFireBridge {
                     stands.then(|| NativeFireChange {
                         address: NativeVoxelAddress { x, y, z },
                         position: frame.point(event.cell.map(|along| along as f32 + 0.5)),
+                        size: frame.edge as f32,
                         ..NativeFireChange::default()
                     })?
                 }
@@ -1005,9 +1092,22 @@ impl RuntimeFireBridge {
                 change.material_slot = event.slot.unwrap_or_default().into();
             }
             (change.solid, change.ground) = (event.solid, event.ground);
-            Some(change)
+            if matches!(event.what, What::Charred | What::Burnt | What::Broke) && burnt.len() > 1 {
+                told.extend(burnt.into_iter().map(|cell| NativeFireChange {
+                    body_cell: cell.body_cell,
+                    position: cell.position,
+                    size: cell.size,
+                    ..change
+                }));
+            } else {
+                told.push(change);
+            }
+            Some(())
         };
-        let changes: Vec<_> = events.into_iter().filter_map(&mut read).collect();
+        let mut changes = Vec::with_capacity(events.len());
+        for event in events {
+            read(event, &mut changes);
+        }
         let result = NativeFireChangesResult {
             changes: changes.as_ptr(),
             changes_len: changes.len(),
@@ -1033,12 +1133,13 @@ impl RuntimeFireBridge {
                     (frame.point(at), 0, fire.panel(id))
                 }
                 Some((id, own)) => {
+                    let blocks = fire.bodies.get(&id)?.blocks;
                     let bodies = bodies.as_mut()?;
                     if followed.replace(id) != Some(id) {
                         bodies.body_now(VoxelBodyId(id));
                     }
                     let body = bodies.body(VoxelBodyId(id))?;
-                    (on_body(body, own), id, Default::default())
+                    (on_body(body, &blocks, own), id, Default::default())
                 }
                 None => (frame.point(spot.at), 0, Default::default()),
             };

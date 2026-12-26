@@ -19,13 +19,13 @@ internal static class Naming
 
         // Two pieces of a window crack, a metre apart, and a board burns away.
         matters[Glass] = Matters.Glass;
-        FireChange cracked = new() { MaterialSlot = Glass, Event = FireEvent.Broke };
+        FireChange cracked = new() { MaterialSlot = Glass, Size = 0.125f, Event = FireEvent.Broke };
         Ears ears = new();
         matters.Crack(ears, new[]
         {
             cracked, cracked with { Position = new(0.1f, 0, 0) }, cracked with { Position = Vector3.UnitX },
             new FireChange { MaterialSlot = Wood, Event = FireEvent.Burnt },
-        }, 0.125f);
+        });
         Check.That(ears.Heard.Select(strike => (strike.At, strike.Material)).SequenceEqual([(Vector3.Zero, Glass), (Vector3.UnitX, Glass)]), "each piece of glass is heard once");
 
         // Water takes two voxels of the window and a door out, and something of no matter.

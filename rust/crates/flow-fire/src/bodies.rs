@@ -97,6 +97,8 @@ pub(crate) struct Body {
     /// last taken up.
     given: Vec<u8>,
     skins: Vec<Skin>,
+    /// How much of each cell is there ([`Fire::fill_body`]).
+    filled: Vec<f32>,
     stance: Option<Stance>,
     /// Which of its cells stand, and where.
     stand: Vec<(u32, Spot)>,
@@ -224,6 +226,7 @@ impl Fire {
             size,
             given: kinds,
             skins,
+            filled: Vec::new(),
             stance: None,
             stand: Vec::new(),
             moved: true,
@@ -231,6 +234,21 @@ impl Fire {
             waits_hot: false,
         };
         self.bodies.insert(id, body);
+    }
+
+    /// Says how much of each of a body's cells there is, of 1: what is thin
+    /// burns out sooner. All of it before that is said.
+    pub fn fill_body(&mut self, id: u64, filled: Vec<f32>) {
+        if let Some(body) = self.bodies.get_mut(&id) {
+            body.filled = filled;
+        }
+    }
+
+    /// How much there is of what stands at a spot.
+    pub(crate) fn filled_at(&self, spot: Spot) -> f32 {
+        let body = self.chunks.get(spot.slot).bodies.get(&spot.index);
+        body.and_then(|(id, own)| self.bodies.get(id)?.filled.get(*own as usize))
+            .map_or(1.0, |filled| filled.max(f32::MIN_POSITIVE))
     }
 
     /// Says where a body stands now.

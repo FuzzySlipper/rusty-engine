@@ -99,8 +99,8 @@ internal static class Keeping
         LooseVoxelBody Plank(float z) => kept.Keep(real.VoxelBodies.Create(
             new VoxelBodyCreateRequest(new(Length, 1, 1), VoxelSize, new Vector3(0, 0, z), Enumerable.Repeat(Wood, (int)Length).ToArray())));
         LooseVoxelBody plank = Plank(3), other = Plank(4);
-        FireChange Burnt(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), default, default, FireEvent.Burnt, 0, false, false);
-        FireChange Charred(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), default, default, FireEvent.Charred, Char, true, false);
+        FireChange Burnt(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), default, default, VoxelSize, FireEvent.Burnt, 0, false, false);
+        FireChange Charred(LooseVoxelBody of, uint x) => new(default, of.Body, new(x, 0, 0), default, default, VoxelSize, FireEvent.Charred, Char, true, false);
         BlastBreak Broken(LooseVoxelBody of, int x) => new(BlastBreakKind.Body, Wood, default, of.Body.Handle.Value, gate.CellsOf(of.Body).ElementAt(x), VoxelSize, default);
 
         // The end breaks off what comes away as another body when the plank burns through.

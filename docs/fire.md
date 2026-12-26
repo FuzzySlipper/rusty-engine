@@ -95,8 +95,7 @@ flames, light and sound.
 
 ## Bodies
 
-A voxel body burns like the ground it came from, wherever it lies or falls, when
-its cells are as large as the session's voxels:
+A voxel body burns like the ground it came from, wherever it lies or falls:
 
 - one that is detached from the fire's session is in the fire by itself, as warm,
   wet and burnt as its voxels were, and so is every piece that comes off a body
@@ -123,6 +122,13 @@ is two, and what the blast broke of the second would be lost.
 
 Each cell of a body counts as the voxel its middle is in. Where two share one, or
 the ground is there, one of them waits its turn and does not burn meanwhile.
+
+A body of smaller cells, such as furniture, burns by blocks of them about as large as a
+voxel. A block is of what most of its cells that burn are, and lasts the shorter the less
+of it they fill: a table's thin legs are gone before its top. All of those cells char and
+go together, each with a change of its own; what catches or goes out is told once for the
+block. `Size` says how wide what a change tells of is. Cells larger than the voxels are
+refused.
 
 ## Doors and other solids of a place
 
