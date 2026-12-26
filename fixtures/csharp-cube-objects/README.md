@@ -51,5 +51,5 @@ Live-debug commands: `objects.play`, `objects.reset`,
 `objects.view <room|table|shelf|loft|corner|above|walker>`,
 `objects.stand <x> <z> <atX> <atY> <atZ>`, `objects.shoot <x> <y> <z>`,
 `objects.light <x> <y> <z>`, `objects.douse`, `objects.charge <kilograms> <x> <y> <z>`,
-`objects.awake <bool>`, `objects.save`, `objects.load` and the read-only `objects.inspect`,
+`objects.awake <bool>`, `objects.clear`, `objects.save`, `objects.load` and the read-only `objects.inspect`,
 which gives how many things are whole, what is awake, and what it costs.
