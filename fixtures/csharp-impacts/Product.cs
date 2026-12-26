@@ -58,6 +58,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         input = new(engine, FpsInputConfig.Standard with { FieldOfViewDegrees = FieldOfView, MovesCamera = true }, Player.Actions);
         options = new(engine, Player.ThrowSpeed, Player.Breaks);
         options.Use(PlayerOptionPart.InterfaceSize);
+        options.Use(PlayerOptionPart.TextSize);
+        options.Use(PlayerOptionPart.StrongerContrast);
         yard = new(engine);
         world = engine.Dynamics.CreateWorld(new DynamicsWorldConfig(Gravity));
         engine.Dynamics.BindWorldCollision(new(world, yard.Session));

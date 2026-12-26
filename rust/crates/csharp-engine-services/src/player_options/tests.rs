@@ -217,6 +217,20 @@ fn the_menu_has_the_engines_options_where_the_game_uses_their_part() {
     };
     other.bridge.use_part(&part).unwrap();
     assert_eq!(other.menu()[..2], ["soundVolume", "effectsVolume"]);
+    for part in [
+        NativePlayerOptionPart::TextSize,
+        NativePlayerOptionPart::StrongerContrast,
+    ] {
+        let request = NativePlayerOptionPartRequest {
+            set: other.set,
+            part,
+            start: 0.0,
+        };
+        other.bridge.use_part(&request).unwrap();
+    }
+    assert_eq!(other.menu()[2..4], ["textSize", "strongerContrast"]);
+    other.type_in("textSize", "150").unwrap();
+    other.type_in("strongerContrast", "on").unwrap();
     let api = api(&mut other.bridge);
     unsafe { (api.destroy_set)(api.context, other.set, &mut empty_receipt()) };
     assert!(other.menu().is_empty());

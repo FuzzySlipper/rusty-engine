@@ -2,21 +2,31 @@ import { mountDeveloperShell } from '@rusty-engine/live-debug';
 import { addOptionsMenu, readPlayerOptions } from '@rusty-engine/options-menu';
 
 const CONTRACT = 'impacts.hud.v1';
-const PANEL = 'white-space:pre;line-height:17px;padding:8px 10px;border-radius:6px;background:rgba(12,12,16,.55)';
+// Sizes in rem follow the interface size; the text its own size too, and the colours the contrast.
+const STYLE = `
+.impacts { position: absolute; inset: 0; pointer-events: none; color: #e9e4da; font-family: ui-monospace, monospace; font-size: calc(0.8125rem * var(--rusty-text-scale, 1)); }
+.impacts__panel { position: absolute; white-space: pre; line-height: 1.3; padding: 0.5rem 0.625rem; border-radius: 0.375rem; background: rgba(12, 12, 16, 0.55); }
+.impacts__keys { left: 0.75rem; bottom: 0.75rem; }
+.impacts__readout { right: 0.75rem; top: 0.75rem; text-align: right; }
+html[data-rusty-contrast=stronger] .impacts { color: #fff; }
+html[data-rusty-contrast=stronger] .impacts__panel { background: #000; outline: 1px solid #b8b8b8; }
+`;
 const ACTIONS = ['throw', 'nextThing', 'push', 'hammer', 'ironBalls', 'wallWhole'];
 const MATERIALS = ['wood', 'stone', 'brick', 'metal', 'glass', 'bone', 'earth', 'crystal'];
 
 export function mountProductUi(root, context) {
   const layer = document.createElement('div');
-  layer.style.cssText = 'position:absolute;inset:0;pointer-events:none;color:#e9e4da;font:13px ui-monospace,monospace';
+  layer.className = 'impacts';
+  const style = document.createElement('style');
+  style.textContent = STYLE;
   const reticle = document.createElement('div');
   reticle.style.cssText = 'position:absolute;left:50%;top:50%;width:6px;height:6px;margin:-3px 0 0 -3px;border-radius:3px;background:rgba(255,240,215,.85)';
   const keys = document.createElement('div');
-  keys.style.cssText = 'position:absolute;left:12px;bottom:12px;' + PANEL;
+  keys.className = 'impacts__panel impacts__keys';
   const readout = document.createElement('div');
   readout.dataset.fixtureHud = 'impacts';
-  readout.style.cssText = 'position:absolute;right:12px;top:12px;text-align:right;' + PANEL;
-  layer.append(reticle, keys, readout);
+  readout.className = 'impacts__panel impacts__readout';
+  layer.append(style, reticle, keys, readout);
   root.append(layer);
 
   const unsubscribe = context.projection?.subscribe((projection) => {

@@ -95,6 +95,12 @@ pub enum NativePlayerOptionPart {
     CameraMotion = 8,
     /// How large the interface is.
     InterfaceSize = 9,
+    /// How large the text is, for a game whose screens follow the page's
+    /// `--rusty-text-scale`.
+    TextSize = 10,
+    /// Text and lines that stand out more, for a game whose screens follow
+    /// the page's `data-rusty-contrast`.
+    StrongerContrast = 11,
 }
 
 /// The game uses `part` as long as the set lives.

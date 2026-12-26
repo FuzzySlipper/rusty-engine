@@ -45,9 +45,9 @@ export function buildRow(row: MenuRow, menu: RowMenu): RowView {
   return row.kind === 'option' ? optionRow(row, menu) : actionRow(row, menu);
 }
 
-/** An answer from the picture is worth a wait; everything else follows the hand. */
+/** An answer from the picture is worth a wait, and a size would move the slider under the hand; everything else follows it. */
 function followsTheHand(option: PlayerOption): boolean {
-  return option.requested === undefined && option.id !== 'interfaceSize';
+  return option.requested === undefined && option.id !== 'interfaceSize' && option.id !== 'textSize';
 }
 
 function optionRow(first: Extract<MenuRow, { kind: 'option' }>, menu: RowMenu): RowView {

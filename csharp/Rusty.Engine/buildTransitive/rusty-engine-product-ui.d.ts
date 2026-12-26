@@ -3420,9 +3420,14 @@ declare module "@rusty-engine/options-menu/internal/options-menu/src/page-option
     }
     /** The largest interface size in percent at which a screen still fits the window. */
     export function largestInterfaceSize(width: number, height: number): number;
+    /** The largest text size in percent at which a screen still fits the window, over the interface size `size`. */
+    export function largestTextSize(width: number, height: number, size: number): number;
+    /** What the text of the page is scaled by now, over the interface size. */
+    export function textScale(): number;
     /**
-     * Reads the player's options for this page. The interface has the size the
-     * player chose from then on, as far as the window has room for it.
+     * Reads the player's options for this page. From then on the interface and
+     * its text have the size the player chose, as far as the window has room for
+     * it, and the page says whether the player wants more contrast.
      */
     export function readPlayerOptions(context: Pick<RustyApplicationUiContext, 'ui'>, transport?: OptionsTransport): PageOptions;
 }

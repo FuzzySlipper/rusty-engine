@@ -33,6 +33,8 @@ window.engine = {
       choices: [['off', 'Off'], ['sharp', 'Sharp'], ['soft', 'Soft']].map(([value, label]) => ({ value, label })) },
     { ...about('rays', 'Traced light', 'video', 'Lighting', false), ...picture, requested: true, kind: 'toggle', refused: 'This device traces no rays.' },
     range('interfaceSize', 'Interface size', 'video', 'Interface', 100, 70, 160, 5, '%'),
+    range('textSize', 'Text size', 'video', 'Interface', 100, 100, 200, 10, '%'),
+    { ...about('strongerContrast', 'Stronger contrast', 'video', 'Interface', false), kind: 'toggle' },
     range('musicVolume', 'Music', 'sound', '', 100, 0, 100, 5, '%'),
     { ...about('subtitles', 'Subtitles', 'game', '', true), kind: 'toggle' },
     range('viewDistance', 'View distance', 'video', 'World', 1536, 768, 2000, 128, 'm'),
@@ -407,6 +409,51 @@ test('the interface has the size the player chose, as far as the window has room
   await page.setViewportSize({ width: 700, height: 500 });
   await page.waitForFunction('scale() < 1.1');
 }, { width: 860, height: 510 }));
+
+const fits = async (page: Page, width: number, height: number): Promise<void> => {
+  for (const button of await page.locator('.rusty-options__foot button:visible, [role=tab]').all()) {
+    const box = (await button.boundingBox())!;
+    assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, JSON.stringify(box));
+  }
+  // Nothing on the page is cut off at its side.
+  assert.equal(await page.evaluate(`(() => { const page = document.querySelector('.rusty-options__page'); return page.scrollWidth - page.clientWidth; })()`), 0);
+};
+const textPx = (page: Page, selector: string): Promise<number> => page.evaluate(`Number.parseFloat(getComputedStyle(document.querySelector('${selector}')).fontSize)`);
+const press = async (page: Page, id: string, key: string): Promise<void> => {
+  await page.locator(`[data-rusty-key="option-${id}"]`).focus();
+  await page.keyboard.press(key);
+};
+
+test('the text has the size the player chose, in the menu and for the game, and the boxes stay', () => onPage(async (page) => {
+  await open(page, 'video');
+  await page.addStyleTag({ content: ':root { --rusty-options-heading-font: 700 2rem serif; --rusty-options-font: 1.25rem serif }' });
+  await press(page, 'textSize', 'End');
+  await page.waitForFunction(`document.documentElement.style.getPropertyValue('--rusty-text-scale') === '2'`);
+  assert.equal(await page.evaluate('scale()'), 1);
+  assert.equal(await textPx(page, '.rusty-options__label'), 40);
+  assert.equal(await textPx(page, '.rusty-options__title-text'), 64);
+  await fits(page, 1920, 1080);
+  // The interface comes first, and the text has what room it leaves.
+  await press(page, 'interfaceSize', 'End');
+  await page.waitForFunction(`scale() === 1.6 && document.documentElement.style.getPropertyValue('--rusty-text-scale') === '1.75'`);
+  assert.equal(await page.locator('[data-rusty-key="option-textSize"]').getAttribute('aria-valuemax'), '170');
+  await fits(page, 1920, 1080);
+  await page.evaluate(`menu.open('controls')`);
+  await fits(page, 1920, 1080);
+}, { width: 1920, height: 1080 }));
+
+test('stronger contrast has the menu in colours of its own and tells the page, until it is off again', () => onPage(async (page) => {
+  await open(page, 'video');
+  await page.addStyleTag({ content: ':root { --rusty-options-text: #777; --rusty-options-background: #555 }' });
+  const colours = (): Promise<unknown> => page.evaluate(`(({ color, backgroundColor }) => [color, backgroundColor])(getComputedStyle(document.querySelector('.rusty-options')))`);
+  assert.deepEqual(await colours(), ['rgb(119, 119, 119)', 'rgb(85, 85, 85)']);
+  await press(page, 'strongerContrast', 'Enter');
+  await page.waitForFunction(`document.documentElement.dataset.rustyContrast === 'stronger'`);
+  assert.deepEqual(await colours(), ['rgb(255, 255, 255)', 'rgb(0, 0, 0)']);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(`document.documentElement.dataset.rustyContrast === undefined`);
+  assert.deepEqual(await colours(), ['rgb(119, 119, 119)', 'rgb(85, 85, 85)']);
+}));
 
 test('a game leaves things out, names them its own way, puts them elsewhere and has tabs of its own', () => onPage(async (page) => {
   await page.evaluate(`window.mods = [];

@@ -7,7 +7,7 @@ import {
   type Catalogue, type ControlClash, type OptionsChange, type OptionsTransport, type PlayerAction, type PlayerOption, type ResetClash,
 } from './catalogue.js';
 import { button, element } from './dom.js';
-import { largestInterfaceSize, readPlayerOptions, type PageOptions } from './page-options.js';
+import { largestInterfaceSize, largestTextSize, readPlayerOptions, textScale, type PageOptions } from './page-options.js';
 import { about, buildRow, EMPTY_EVENT, type RowMenu, type RowView } from './rows.js';
 import { installStyle } from './style.js';
 
@@ -89,7 +89,12 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
   const resetTab = button('reset-tab', 'Reset this tab', () => askToReset());
   resetTab.hidden = true;
   const head = element('header', 'head');
-  if (options.title !== '') head.append(element('h2', 'title', options.title ?? 'Options'));
+  if (options.title !== '') {
+    // The heading has a font of its own, of which the text size is a part.
+    const title = element('h2', 'title');
+    title.append(element('span', 'title-text', options.title ?? 'Options'));
+    head.append(title);
+  }
   head.append(tabs);
   const middle = element('div', 'body');
   middle.append(body, aside);
@@ -315,10 +320,13 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
     }));
   };
 
-  /** The interface size stops where the window has no more room. */
+  /** The interface and its text stop where the window has no more room. */
   const fitted = (option: PlayerOption): PlayerOption => {
-    if (option.id !== 'interfaceSize' || option.kind !== 'range') return option;
-    const room = largestInterfaceSize(window.innerWidth, window.innerHeight);
+    if (option.kind !== 'range' || (option.id !== 'interfaceSize' && option.id !== 'textSize')) return option;
+    const size = page.value('interfaceSize');
+    const room = option.id === 'interfaceSize'
+      ? largestInterfaceSize(window.innerWidth, window.innerHeight)
+      : largestTextSize(window.innerWidth, window.innerHeight, typeof size === 'number' ? size : 100);
     const steps = Math.floor((Math.min(option.max, room) - option.min) / option.step);
     return { ...option, max: option.min + Math.max(0, steps) * option.step };
   };
@@ -490,12 +498,14 @@ export function mountOptionsMenu(host: HTMLElement, options: OptionsMenuOptions)
     },
     start: firstRow,
   });
-  const measure = new ResizeObserver(() => {
+  const narrow = (): void => {
     const rem = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
-    root.classList.toggle('rusty-options--narrow', root.clientWidth < WIDE_REM * rem);
-  });
+    root.classList.toggle('rusty-options--narrow', root.clientWidth < WIDE_REM * rem * textScale());
+  };
+  const measure = new ResizeObserver(narrow);
   measure.observe(root);
   const unsubscribe = page.subscribe((catalogue) => {
+    narrow();
     if (stopListening === null) draw(catalogue);
   });
   const before = page.catalogue();

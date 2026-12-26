@@ -120,7 +120,7 @@ float distance = options.Get(My.ViewDistance);
 | Stick speed, Invert stick up and down, Swap sticks, Dead zone | `stickSpeed`, `stickInverted`, `sticksSwapped`, `stickDeadZone` | the game looks through `FpsInput` |
 | Field of view | `fieldOfView` | `FpsInputConfig.FieldOfViewDegrees` is set |
 | Camera motion | `cameraMotion` | `FpsInputConfig.MovesCamera` is set |
-| Interface size | `interfaceSize` | the game says so with `Use` |
+| Interface size, Text size, Stronger contrast | `interfaceSize`, `textSize`, `strongerContrast` | the game says so with `Use`, for [each its screens follow](#easier-to-read) |
 | The renderer's settings and presets, under Video | [by their own names](renderer-settings.md#video-options) | always; one about fog, clouds, voxel volumes, garments, scenes of cubes, height fields, a backdrop or splat characters once the game has drawn it |
 
 The Engine notices which sounds a game uses and what it draws, and remembers it,
@@ -130,6 +130,33 @@ options with `options.Use(PlayerOptionPart.MouseLook)` and reads them from
 `options.Look`.
 
 The levels lie over the volumes the game sets ([buses](recorded-audio.md#buses)).
+
+### Easier to read
+
+Three choices reach every screen of the page, the menu's and the game's, and are
+there once the game says that its own screens follow them:
+
+```csharp
+options.Use(PlayerOptionPart.InterfaceSize);
+options.Use(PlayerOptionPart.TextSize);
+options.Use(PlayerOptionPart.StrongerContrast);
+```
+
+```css
+.bag { width: 30rem; padding: 1rem; font-size: calc(1rem * var(--rusty-text-scale, 1)); }
+.bag h2 { font-size: 1.4em; }
+html[data-rusty-contrast="stronger"] .bag { color: #fff; background: #000; border-color: #b8b8b8; }
+```
+
+- **Interface size** scales the `rem`: sizes in `rem` follow, those in `px` do not.
+- **Text size** is `--rusty-text-scale` on the root, 1 to 2, over the interface
+  size. Set it once on a screen, have the text inside in `em`, and let a box that
+  holds text grow or wrap. Both sizes stop where the window has no more room for
+  a screen of 40 by 24 rem, the interface before its text.
+- **Stronger contrast** is `data-rusty-contrast="stronger"` on the root, and not
+  there without it. The menu then has colours of its own in place of the game's.
+
+A page has them from `readPlayerOptions(context)` or the menu, whichever is first.
 
 ## Keys the player can change
 

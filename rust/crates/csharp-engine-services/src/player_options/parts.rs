@@ -20,6 +20,8 @@ pub(crate) enum Part {
     FieldOfView,
     CameraMotion,
     InterfaceSize,
+    TextSize,
+    StrongerContrast,
 }
 
 impl From<NativePlayerOptionPart> for Part {
@@ -35,6 +37,8 @@ impl From<NativePlayerOptionPart> for Part {
             NativePlayerOptionPart::FieldOfView => Self::FieldOfView,
             NativePlayerOptionPart::CameraMotion => Self::CameraMotion,
             NativePlayerOptionPart::InterfaceSize => Self::InterfaceSize,
+            NativePlayerOptionPart::TextSize => Self::TextSize,
+            NativePlayerOptionPart::StrongerContrast => Self::StrongerContrast,
         }
     }
 }
@@ -53,6 +57,8 @@ pub(super) const STICKS_SWAPPED: &str = "sticksSwapped";
 pub(super) const FIELD_OF_VIEW: &str = "fieldOfView";
 pub(super) const CAMERA_MOTION: &str = "cameraMotion";
 pub(super) const INTERFACE_SIZE: &str = "interfaceSize";
+pub(super) const TEXT_SIZE: &str = "textSize";
+pub(super) const STRONGER_CONTRAST: &str = "strongerContrast";
 
 const SOUNDS: &[Part] = &[
     Part::Effects,
@@ -115,6 +121,26 @@ pub(super) static ENGINE_OPTIONS: LazyLock<Vec<(&[Part], Declared)>> = LazyLock:
                 tab: "video".to_owned(),
                 group: "Interface".to_owned(),
                 ..range(INTERFACE_SIZE, "Interface size", [70.0, 160.0, 5.0], "%")
+            },
+        ),
+        (
+            &[Part::TextSize],
+            Declared {
+                description: "Larger words, on top of the interface size.".to_owned(),
+                tab: "video".to_owned(),
+                group: "Interface".to_owned(),
+                ..range(TEXT_SIZE, "Text size", [100.0, 200.0, 10.0], "%")
+            },
+        ),
+        (
+            &[Part::StrongerContrast],
+            Declared {
+                description: "Brighter words and lines on darker grounds.".to_owned(),
+                tab: "video".to_owned(),
+                group: "Interface".to_owned(),
+                kind: Kind::Toggle,
+                start: 0.0,
+                ..range(STRONGER_CONTRAST, "Stronger contrast", [0.0; 3], "")
             },
         ),
         (
