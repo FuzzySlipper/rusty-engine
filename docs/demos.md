@@ -25,6 +25,7 @@ that has the command ([installing it](csharp-distribution.md)).
 | `corridor` | voxel bodies breaking and falling, as meshes or volumes | [csharp-voxel-bodies](../fixtures/csharp-voxel-bodies/README.md) |
 | `rockfall` | boulders blown out of a smooth voxel cliff: they fall, crack and settle with its surface | [csharp-rockfall](../fixtures/csharp-rockfall/README.md) |
 | `cubes` | detail in small cubes on textured surfaces, inside and in open country: faces by the million, memory over visits, pieces that break off | [csharp-cube-look](../fixtures/csharp-cube-look/README.md) |
+| `objects` | furniture of small cubes: a room of sixty-six things that are shot, kicked, tipped, burnt and dropped with the floor under them | [csharp-cube-objects](../fixtures/csharp-cube-objects/README.md) |
 | `impacts` | things of eight materials that sound as they hit, scrape, roll and break, a brick wall that comes down, a house that echoes, a panel to tune each material by ear, and the [options menu](player-options.md) with every part of it | [csharp-impacts](../fixtures/csharp-impacts/README.md) |
 | `board` | the Engine's tweens on a small board, and an [options menu](player-options.md) in a game's own look without the parts the game does not have | [csharp-tweens](../fixtures/csharp-tweens/README.md) |
 | `smoke` | smoke and heat that keep to rooms, doors and holes, drawn in fog; a wall warm on one half and cold on the other | [csharp-smoke-house](../fixtures/csharp-smoke-house/README.md) |

@@ -82,6 +82,12 @@ together costs less than one at a time, and gives the same result in any order:
 with slot 0. Resistance and protection have no say in it, and the batch's brushes
 leave those cells as said. [Fire](fire.md#bodies) burns bodies this way.
 
+**Coming apart.** `Shatters` names brittle materials. What is left of them within `Reach`
+of a brush cracks into shards some `Shard` metres wide, each a piece like others, and no
+cell is lost by it, whether or not the brush cuts. `Jolts` are blows to the glue of a
+[cube object](cube-objects.md): parts whose joint is weaker than what comes to it come off
+whole. `Burst` is how fast all of that leaves the blow.
+
 The result times the two parts of the work: `EditMicroseconds` for the cells and
 `PhysicsMicroseconds` for the bodies in a Dynamics world, zero for a body in none.
 
@@ -151,6 +157,14 @@ piece.
 **Pushing it.** `Impulses` go in once the cut is made. Each goes to the body or
 piece with a cell nearest its point, and between a stump and what was cut off it,
 to the loose one. Without a Dynamics world they do nothing.
+
+**Breaking as it falls.** `ListenForBlows` says how fast a blow each material stands, and
+`ReadBlows` tells those that were harder: where, on which cell, how fast and with how many
+joules. What only rests on a body, or meets it as it is put there, is no blow.
+[`VoxelUpkeepRules.Knocks`](cube-objects.md#breaking) turns them into edits.
+
+**At rest.** `ReadRests` tells which bodies came to rest and which were stirred since it was
+last read, at a cost by what is awake.
 
 **Aiming.** `Dynamics.CastRay` meets every enabled body as it is now, cuts since
 the last step included, and names the voxel body, the cell and the point in the
@@ -487,6 +501,9 @@ house.Edit(hole);
   a shot can push it. One post can go and another come in the same call: what hangs on what
   is set stays. **`Changed`** does the same after a change that was made in another way: a
   density edit, a brush, a body that `Settle` put back.
+- **`Strike`** is a shot or a kick at a body that a ray met, and `Rules.Knocks` breaks bodies
+  that [fall hard or are run into](cube-objects.md#breaking). `Rules.Obstructs` has what lies
+  still [in a crowd's way](cube-objects.md#who-walks-in-the-room).
 - **`Take`** has the pieces of a body the product cut with `VoxelBodies.Edit`.
 - **The result** has what burnt and broke, the bodies that `Came`, each with its
   `DynamicsBody` to push or to float, those that `Went`, and every voxel that is another now

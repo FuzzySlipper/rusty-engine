@@ -54,6 +54,8 @@ The root [README](../README.md) is the repository landing page and
   burns, flows and blows up in them, each of which has its page below.
 - [Voxel bodies](voxel-bodies.md): destructible objects made of voxels, cut by
   batches of hits and split into the pieces that come loose.
+- [Cube objects](cube-objects.md): tables, vases, barrels and lamps of small cubes from
+  the Voxel Lab's files, that lie asleep until they are pushed, broken or burnt.
 - [Heightfield terrain](heightfield-terrain.md): product-sampled ground in
   geomorphing clipmap rings about a focus, drawn and picked by the Engine.
 - [Vegetation fields](vegetation-fields.md): grass, plants and placed things
