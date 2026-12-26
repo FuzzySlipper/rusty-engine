@@ -1059,6 +1059,7 @@ impl Scene {
         if let Some(settings) = settings_set(changes) {
             self.renderer.set_settings(settings);
         }
+        self.renderer.expect_open_air(changes);
         self.renderer.name_world_targets();
         self.renderer.set_preparation_batch(state.preparation_batch);
         let late = self.renderer.take_late_issues();

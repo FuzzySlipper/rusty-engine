@@ -799,6 +799,7 @@ impl Renderer {
                 reference: false,
                 submerged: false,
                 fog_apart: false,
+                indoors: false,
             }
         };
         let output = self.view_output(view);
@@ -830,7 +831,7 @@ impl Renderer {
         let mut over_format = hdr_format;
         if distance_fog {
             let apart = hdr_format.fog_apart();
-            let set = self.pipeline_set(apart);
+            let set = self.pipeline_set(self.world_target(apart));
             let waits = self.names_targets
                 && !self.reading
                 && !self.still
@@ -877,7 +878,7 @@ impl Renderer {
             }
         }
         // Format and sample count: every pipeline drawing here must match.
-        let pipelines = self.pipeline_set(hdr_format);
+        let pipelines = self.pipeline_set(self.world_target(hdr_format));
         let background_pipelines = self.pipeline_set(view.target.key());
         // A target a layer first draws into, not named before
         // (`name_world_targets`), makes every known variant of the layer.
@@ -1020,7 +1021,7 @@ impl Renderer {
         }
         let mut over_pipelines = pipelines;
         if over_format.fog_apart {
-            over_pipelines = self.pipeline_set(over_format);
+            over_pipelines = self.pipeline_set(self.world_target(over_format));
             pipelines_created += self.layouts.draw_world_on(
                 &self.gpu.device,
                 &mut self.pipelines[over_pipelines],
@@ -1139,7 +1140,7 @@ impl Renderer {
         }
         Some(SubmergedPlan {
             format: sea.layer,
-            pipelines: self.pipeline_set(sea.layer),
+            pipelines: self.pipeline_set(self.world_target(sea.layer)),
             splats: order.iter().any(|draw| matches!(draw, Blended::Splats(_))),
             order,
         })

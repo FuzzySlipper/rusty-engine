@@ -111,6 +111,9 @@ fn cloud_detail(rise: f32) -> f32 {
     return smoothstep(0.04, 0.4, rise);
 }
 fn cloud_light(position: vec3<f32>, toward: vec3<f32>) -> f32 {
+#ifdef INDOORS
+    return 1.0;
+#else
     if frame.clouds.z == 0.0 || toward.y <= 0.0 {
         return 1.0;
     }
@@ -127,6 +130,7 @@ fn cloud_light(position: vec3<f32>, toward: vec3<f32>) -> f32 {
     let cover = cloud_cover(p, detail, coverage.x, CLOUD_SHADE_OCTAVES);
     // A storm's dark cloud lets less through.
     return mix(1.0, CLOUD_SHADE * (1.0 - 0.6 * coverage.y), cover);
+#endif
 }
 
 // The volumetric clouds' shade: made on the plane at the world's zero, along

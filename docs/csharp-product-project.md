@@ -901,8 +901,8 @@ bool drawn = engine.Graphics.ReadResourcePreparation().CompletedBatch >= batch;
 A batch is usually drawn one or two updates after it is opened, and seconds
 after where it brings pipelines the driver's shader cache does not hold: the
 first time the game runs on a machine, and the first after a new graphics
-driver. The small cubes demo's hall is whole 4.2 s after the process began on
-an RTX 3080 then, 6 to 8 s after on a GTX 1050 with a processor of four
+driver. The small cubes demo's hall is whole 3.2 s after the process began on
+an RTX 3080 then, 5 to 8 s after on a GTX 1050 with a processor of four
 threads and 1 s after on a Radeon 8060S, against 1.1, 2.3 and 0.4 s at every
 later start.
 Most of that is compiling, on up to eight threads, so a game with a title
@@ -913,6 +913,15 @@ batch: the frame that first shows the location then compiles none of the
 pipelines its objects draw with. A product that shows a location in the
 update that publishes it sees its objects appear as their pipelines are
 made, a few frames on, in short frames.
+
+Pipelines are made without what only an outdoor scene needs until there is
+some: the shadows of a directional light, the shade of clouds, wet and snowy
+surfaces. From the first of them on they have all three, for good, so a day of
+changing weather makes none. Where a sun or rain comes into a level already
+shown, the level stays as it is, without that light or wetness, until its
+pipelines are there: some frames, or seconds where the driver has not seen
+them. A level that will have a sun has it from the start if its light is there
+with it, `Enabled` or not.
 
 A place entered again, whose pipelines are there from the last visit, needs no
 second wait. In one update, open all it shows with `Deferred` and note

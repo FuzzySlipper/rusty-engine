@@ -29,9 +29,9 @@
 //! there covers the compile too.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::mpsc;
 #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::sync::{mpsc, Arc};
 
 use render_model::{AnimatedMeshAsset, StaticMeshAsset, TextureDescriptor};
 
@@ -114,6 +114,8 @@ struct Pending {
     generation: u64,
     batch: u64,
     definition: Definition,
+    /// Dropped with this: work no worker has begun by then is not done.
+    _wanted: Arc<()>,
     /// The work of a definition a browser is preparing
     /// ([`Preparation::start_later`]), to do in a call that waits for it.
     #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
@@ -230,18 +232,25 @@ impl Preparation {
         self.generation += 1;
         let generation = self.generation;
         let compiles = definition.compiles();
+        let wanted = Arc::new(());
+        let still = Arc::downgrade(&wanted);
         self.pending.insert(
             id.clone(),
             Pending {
                 generation,
                 batch: self.taking_in.unwrap_or(self.batch),
                 definition,
+                _wanted: wanted,
                 #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
                 at_once: None,
             },
         );
         let finished = self.finished_sender.clone();
-        let job = move || run(id, generation, work, &finished);
+        let job = move || {
+            if still.strong_count() > 0 {
+                run(id, generation, work, &finished);
+            }
+        };
         let workers = if compiles {
             self.compilers()
         } else {
@@ -286,6 +295,7 @@ impl Preparation {
                 generation,
                 batch: self.taking_in.unwrap_or(self.batch),
                 definition,
+                _wanted: Arc::default(),
                 at_once: Some(at_once),
             },
         );
@@ -330,6 +340,21 @@ impl Preparation {
             asked.1 = Some(context.waker().clone());
             std::task::Poll::Pending
         })
+    }
+
+    /// The shader variants being made are wanted no more, as they are. What is
+    /// asked for in their place belongs to the earliest of their batches,
+    /// until [`Self::taken_in`].
+    pub(crate) fn drop_variants(&mut self) {
+        let is_variant = |definition: &Definition| match definition {
+            Definition::Variant => Some(true),
+            Definition::Ahead => Some(false),
+            _ => None,
+        };
+        let dropped =
+            (self.pending.values()).filter(|one| is_variant(&one.definition) == Some(true));
+        self.taking_in = dropped.map(|one| one.batch).min();
+        (self.pending).retain(|_, one| is_variant(&one.definition).is_none());
     }
 
     /// `id` is defined at once, or released: whatever is being prepared

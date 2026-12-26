@@ -2418,6 +2418,7 @@ impl Renderer {
             self.install_finished(finished, &mut issues, &mut variants);
             self.define_ready_materials();
             self.advance_options();
+            self.advance_open_air();
             if variants && self.traced_waits {
                 // The world sun's shadows are traced once its target is
                 // filled (`traced_world_ready`).
@@ -2471,7 +2472,7 @@ impl Renderer {
         let gpu = self.gpu.clone();
         let layouts = self.powder_layouts();
         let world = |(_, layers): &(_, u8)| layers & crate::frame::ViewLayer::World.bit() != 0;
-        let targets = self.world_targets().into_iter().filter(world);
+        let targets = self.view_targets().into_iter().filter(world);
         let targets: Vec<_> = targets.map(|(target, _)| target).collect();
         self.preparation.start(
             ID.to_owned(),
@@ -2498,7 +2499,7 @@ impl Renderer {
         let gpu = self.gpu.clone();
         let layouts = self.eye_water_layouts();
         let world = |(_, layers): &(_, u8)| layers & crate::frame::ViewLayer::World.bit() != 0;
-        let targets = self.world_targets().into_iter().filter(world);
+        let targets = self.view_targets().into_iter().filter(world);
         let samples: Vec<_> = targets.map(|(target, _)| target.samples).collect();
         self.preparation.start(
             ID.to_owned(),
@@ -2864,6 +2865,17 @@ impl Renderer {
         shader.map(drop)
     }
 
+    /// Expect again what `make_ahead` makes of every material with a product
+    /// shader.
+    pub(crate) fn expect_shader_materials(&mut self) {
+        let materials = &self.tables.materials;
+        for id in materials.ids() {
+            if (materials.get(id)).is_some_and(|row| row.descriptor.shader.is_some()) {
+                self.preparation.expect(id);
+            }
+        }
+    }
+
     /// Ask for the variants of product shaders' materials that no object asks
     /// for, behind those their batches' own objects did
     /// (`Preparation::expect`): for a material nothing draws, what a mesh in
@@ -2926,14 +2938,8 @@ impl Renderer {
         layer: ViewLayer,
         casts: bool,
     ) -> bool {
-        let Some(work) = self.layouts.variant_work(
-            &self.pipelines,
-            features,
-            passes,
-            layer,
-            casts,
-            self.options.settings.shadows,
-        ) else {
+        let on = self.targets_to_come();
+        let Some(work) = self.variant_work(features, passes, layer, casts, on) else {
             return true;
         };
         let id = variant_id(features, passes, layer);
@@ -2948,16 +2954,29 @@ impl Renderer {
     /// it.
     fn request_ahead(&mut self, features: Features, passes: &[Pass]) {
         let layer = ViewLayer::World;
-        let shadows = self.options.settings.shadows;
-        let sets = &self.pipelines;
-        let Some(work) = (self.layouts).variant_work(sets, features, passes, layer, true, shadows)
-        else {
+        let on = self.targets_to_come();
+        let Some(work) = self.variant_work(features, passes, layer, true, on) else {
             return;
         };
         let id = variant_id(features, passes, layer);
         if !self.preparation.prepares(&id) {
             self.start_variant(id, crate::prepare::Definition::Ahead, work);
         }
+    }
+
+    /// `Layouts::variant_work` on the targets `on` accepts, with casters only
+    /// where shadows may draw, or have.
+    pub(crate) fn variant_work(
+        &self,
+        features: Features,
+        passes: &[Pass],
+        layer: ViewLayer,
+        casts: bool,
+        on: impl Fn(&crate::target::ColorTarget) -> bool,
+    ) -> Option<crate::variants::VariantWork> {
+        let casts = casts && (self.options.settings.shadows || self.layouts.variants.casters);
+        self.layouts
+            .variant_work(&self.pipelines, features, passes, layer, casts, on)
     }
 
     /// Have a worker do `work`, which `id` names.
@@ -2992,7 +3011,7 @@ impl Renderer {
     fn part_variant_ready(&mut self, class: PartClass, layer: ViewLayer, casts: bool) -> bool {
         let mut passes = vec![Pass::of(class, false), Pass::of(class, true)];
         passes.dedup();
-        self.request_variant(class.features, &passes, layer, casts)
+        self.variant_ready(class.features, &passes, layer, casts)
     }
 
     /// `params` with the maps whose textures are retained alone: another

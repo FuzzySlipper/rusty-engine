@@ -168,15 +168,7 @@ impl Renderer {
     fn debris_variant(&self, features: Features, pass: Pass) -> bool {
         self.debris.drawable.contains(&(features, pass))
             || self
-                .layouts
-                .variant_work(
-                    &self.pipelines,
-                    features,
-                    &[pass],
-                    ViewLayer::World,
-                    false,
-                    false,
-                )
+                .variant_work(features, &[pass], ViewLayer::World, false, |_| true)
                 .is_none()
     }
 
@@ -186,7 +178,7 @@ impl Renderer {
             if self.debris.drawable.contains(&(features, pass)) {
                 continue;
             }
-            if self.request_variant(features, &[pass], ViewLayer::World, false) {
+            if self.variant_ready(features, &[pass], ViewLayer::World, false) {
                 self.layouts.note_variant(
                     &self.gpu.device,
                     &mut self.pipelines,

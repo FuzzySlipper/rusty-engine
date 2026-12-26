@@ -301,7 +301,8 @@ fn horizon_visibility(first: u32, count: u32, position: vec3<f32>) -> f32 {
 // cascades were fitted to); `splits` holds each cascade's far depth. A sun of
 // squares held to the world has one more than their count in `forward.x`,
 // which no axis reaches, and `splits`, then `forward.y`, hold how far about
-// the camera each reaches.
+// the camera each reaches. None without what is outdoors: a sun that has just
+// come gives no light until what shades it is there.
 fn cascade_visibility(
     first: u32,
     position: vec3<f32>,
@@ -309,6 +310,9 @@ fn cascade_visibility(
     splits: vec4<f32>,
     forward: vec3<f32>,
 ) -> f32 {
+#ifdef INDOORS
+    return 0.0;
+#else
     let along = position - frame.camera.xyz;
     var depth = dot(along, forward);
     var count = CASCADES;
@@ -341,6 +345,7 @@ fn cascade_visibility(
         start = end;
     }
     return horizon_visibility(horizon.x, horizon.y, position);
+#endif
 }
 
 // `visibility` through a cascade, less what ground farther toward the light
@@ -1756,6 +1761,9 @@ fn snowed(surface: Surface) -> Surface {
 // way it faces, as open as `copy_open` (its `copy_open_sky`, not the
 // surface's own, which the copy's upper parts would shelter).
 fn weathered(surface: Surface, wets: bool, pales: bool, copy_open: f32) -> Surface {
+#ifdef INDOORS
+    return surface;
+#else
     let up = surface.normal.y;
     let wet = wets && frame.weather.x > 0.0 && up >= -0.3;
     let snow = frame.weather.z > 0.0 && (up > SNOW_STEEPEST || pales);
@@ -1778,4 +1786,5 @@ fn weathered(surface: Surface, wets: bool, pales: bool, copy_open: f32) -> Surfa
         result = snow_under(result, at, open, pale);
     }
     return result;
+#endif
 }

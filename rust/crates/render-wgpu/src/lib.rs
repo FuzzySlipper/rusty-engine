@@ -70,6 +70,7 @@ mod motion;
 mod not_run;
 mod occlusion;
 mod ocean;
+mod open_air;
 mod overlays;
 mod particles;
 mod parts_rigs;
@@ -480,6 +481,7 @@ pub struct Renderer {
     /// The world sun's shadows draw as cascades while its traced target
     /// lacks variants the workers are making (`Renderer::traced_world_ready`).
     traced_waits: bool,
+    open_air: open_air::OpenAir,
     product_settings: RendererSettingsDescriptor,
     player_settings: RendererSettingsOverrides,
     layouts: Layouts,
@@ -962,6 +964,7 @@ impl Renderer {
             pending_options: None,
             names_targets: false,
             traced_waits: false,
+            open_air: open_air::OpenAir::default(),
             layouts,
             pipelines: Vec::new(),
             tables: Tables::new(),
@@ -1306,15 +1309,18 @@ impl Renderer {
         if !std::mem::replace(&mut self.names_targets, true) {
             self.expect_particles();
         }
+        self.look_for_open_air();
         let named = self.world_targets();
         if self.name_targets(named) {
             self.fill_named_targets();
         }
+        self.advance_open_air();
     }
 
     /// The targets the options in effect draw into, and the layers that
-    /// draw into each (`name_world_targets`).
-    fn world_targets(&self) -> Vec<(target::ColorTarget, u8)> {
+    /// draw into each: what the world pipelines are made for of them, says
+    /// `world_targets`.
+    fn view_targets(&self) -> Vec<(target::ColorTarget, u8)> {
         let stage = UpscaleMethod::selected(
             &self.options,
             self.temporal_refusal().is_none(),
@@ -1399,7 +1405,7 @@ impl Renderer {
     /// capture waits, and the light is as it was.
     pub(crate) fn sky_capture_ready(&self) -> bool {
         let backdrop = frame::ViewLayer::Backdrop;
-        let key = self.sky_capture_target();
+        let key = self.world_target(self.sky_capture_target());
         !self.names_targets
             || self
                 .pipelines
@@ -1418,9 +1424,17 @@ impl Renderer {
             let index = match self.pipelines.iter().position(|set| set.target == key) {
                 Some(index) => index,
                 None => {
+                    // With what is outdoors or without: the same to effects.
+                    let effects = target::ColorTarget {
+                        indoors: false,
+                        ..key
+                    };
+                    let expected = (self.pipelines.iter()).any(|set| {
+                        set.target == effects || set.target == self.world_target(effects)
+                    });
                     self.pipelines.push(Pipelines::new(key));
-                    if layers & frame::ViewLayer::World.bit() != 0 {
-                        self.expect_effect_pipelines(key);
+                    if layers & frame::ViewLayer::World.bit() != 0 && !expected {
+                        self.expect_effect_pipelines(effects);
                     }
                     self.pipelines.len() - 1
                 }
@@ -1480,7 +1494,8 @@ impl Renderer {
     pub(crate) fn traced_world_ready(&mut self) -> bool {
         let world = frame::ViewLayer::World;
         let ready = !self.names_targets
-            || self.world_targets().into_iter().all(|(key, layers)| {
+            || self.view_targets().into_iter().all(|(key, layers)| {
+                let key = self.world_target(key);
                 // Until what blends has its own, it draws as in no fog
                 // (`plan_view`).
                 !key.binds_rays()

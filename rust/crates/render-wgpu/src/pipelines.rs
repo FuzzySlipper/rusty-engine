@@ -269,6 +269,24 @@ impl Variants {
     /// pass), so the pair has a caster pipeline once casters draw.
     pub(crate) const CASTS: u8 = 1 << 7;
 
+    /// What a part on `layer` that may cast or not (`casts`) notes with a
+    /// pair (`Layouts::note_variant`).
+    fn noting(layer: ViewLayer, casts: bool) -> u8 {
+        layer.bit() | if casts { Self::CASTS } else { 0 }
+    }
+
+    /// Whether such a part has drawn `features` in `pass`.
+    pub(crate) fn noted(
+        &self,
+        features: Features,
+        pass: Pass,
+        layer: ViewLayer,
+        casts: bool,
+    ) -> bool {
+        let noting = Self::noting(layer, casts);
+        (self.known.get(&(features, pass))).is_some_and(|noted| noted & noting == noting)
+    }
+
     /// Samples per pixel the depth of an opaque world part of `features` is
     /// drawn at: every such part's in the pre-passes, but for a volume's
     /// draws of its product shaders' cells, whose depth its own part has;
@@ -1428,7 +1446,7 @@ impl Layouts {
         layer: ViewLayer,
         casts: bool,
     ) -> u32 {
-        let noting = layer.bit() | if casts { Variants::CASTS } else { 0 };
+        let noting = Variants::noting(layer, casts);
         let noted = self.variants.known.entry((features, pass)).or_default();
         let before = *noted;
         if before & noting == noting {
@@ -1697,6 +1715,11 @@ pub(crate) fn compiled(
     )
     .with(Features::ONE_SAMPLE, reads_faces && target.samples == 1)
     .with(Features::REFLECTS_APART, apart)
+    // What is unlit, or no colour, has none of it to leave out.
+    .with(
+        Features::INDOORS,
+        target.indoors && drawn != Drawn::Faces && !features.contains(Features::UNLIT),
+    )
 }
 
 /// The pipeline layouts world, caster and pre-pass pipelines are made with,

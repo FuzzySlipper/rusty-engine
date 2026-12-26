@@ -89,10 +89,9 @@ pub(crate) struct MadeVariant {
 
 impl Layouts {
     /// What drawing `features` in `passes` on `layer` needs that is not made
-    /// yet (`Self::note_variant`): its pipelines on each target the layer
-    /// draws into, its casters only for what may cast a shadow (`casts`),
-    /// where shadows may draw (`shadows`, or they have), its pre-pass
-    /// pipelines only for the world, whose depth pre-pass is the only one
+    /// yet (`Self::note_variant`): its pipelines on each target `on` accepts
+    /// that the layer draws into, its casters only for what may cast a shadow
+    /// (`casts`), its pre-pass pipelines only for the world, whose depth pre-pass is the only one
     /// (`Renderer::encode_view`), and its occluder pipelines only for what
     /// occludes.
     pub(crate) fn variant_work(
@@ -102,13 +101,13 @@ impl Layouts {
         passes: &[Pass],
         layer: ViewLayer,
         casts: bool,
-        shadows: bool,
+        on: impl Fn(&ColorTarget) -> bool,
     ) -> Option<VariantWork> {
         let mut needs = Vec::new();
-        let casters = casts && (shadows || self.variants.casters);
         for &pass in passes {
             for (set, pipelines) in sets.iter().enumerate() {
                 if pipelines.layers & layer.bit() != 0
+                    && on(&pipelines.target)
                     && pipelines.takes(features, pass)
                     && !pipelines.world.contains_key(&(features, pass))
                 {
@@ -133,7 +132,7 @@ impl Layouts {
             let caster = features.map_caster();
             for cull in ShadowPipelines::culls(pass, caster) {
                 let asked = |need: &Need| matches!(need, Need::Caster { cull: asked, .. } if *asked == cull);
-                if casters
+                if casts
                     && !self.shadow.pipelines.contains_key(&(caster, cull))
                     && !needs.iter().any(asked)
                 {
@@ -720,6 +719,136 @@ mod tests {
                 effective != Antialiasing::Off,
                 "{case}: {effective:?} in effect"
             );
+        }
+    }
+
+    /// A level indoors draws with pipelines that leave out what is outdoors.
+    /// Its first sun, or rain, changes nothing it shows and makes nothing in
+    /// a frame until the workers have made those that have it; then it is
+    /// drawn as if it had been there from the start, and what comes after it
+    /// from outdoors makes no more.
+    #[test]
+    fn what_comes_from_outdoors_into_a_drawn_level_is_taken_in_whole() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let wet = || {
+            RenderDiff::Environment(EnvironmentOp::SetWetness {
+                wetness: Some(render_model::WetnessDescriptor {
+                    wetness: 1.0,
+                    puddles: 0.0,
+                    frozen: 0.0,
+                }),
+            })
+        };
+        // A lit card in a room with a dim lamp.
+        let level = || {
+            vec![
+                RenderDiff::DefineMaterial {
+                    material: material(render_model::MaterialAlphaModeDescriptor::Opaque),
+                },
+                static_mesh("card", card(false), "material", false),
+                instance(1, "card"),
+                RenderDiff::CreateLight {
+                    handle: RenderHandle::new(101),
+                    parent: None,
+                    light: render_model::LightDescriptor::Point {
+                        color: [0.6; 3],
+                        intensity: 2.0,
+                        enabled: true,
+                        position: [0.5, 1.0, 2.0],
+                        range: Some(8.0),
+                        decay: 2.0,
+                        shadow_intent: render_model::LightShadowIntent::Disabled,
+                        shadow: Default::default(),
+                    },
+                },
+            ]
+        };
+        // It shines on what the camera sees of the card.
+        let mut sun = sun();
+        if let RenderDiff::CreateLight {
+            light: render_model::LightDescriptor::Directional { direction, .. },
+            ..
+        } = &mut sun
+        {
+            *direction = [0.4, -0.5, -1.0];
+        }
+        // What comes with it, drawn with a variant of its own.
+        let mut other = instance(2, "other");
+        if let RenderDiff::CreateStaticMeshInstance { instance, .. } = &mut other {
+            instance.transform.translation = [0.6, 0.0, 0.5];
+        }
+        let meanwhile = [static_mesh("other", card(true), "material", false), other];
+        let apply = |renderer: &mut Renderer, batch: u64, ops: Vec<RenderDiff>| {
+            renderer.name_world_targets();
+            renderer.set_preparation_batch(batch);
+            let frame = RenderFrameDiff { ops };
+            assert!(renderer.apply(&frame, &NoResources).is_empty());
+            renderer.name_world_targets();
+        };
+        let indoors = |renderer: &Renderer| {
+            let count = |indoors: bool| {
+                (renderer.pipelines.iter())
+                    .filter(|set| set.target.indoors == indoors)
+                    .map(|set| set.world.len())
+                    .sum::<usize>()
+            };
+            (count(true), count(false))
+        };
+        let options = RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+            ..RendererOptions::default()
+        };
+        let samples = Renderer::new(&gpu, options).samples();
+        let target = OffscreenTarget::new(&gpu, 128, 72, samples);
+        let frame = |renderer: &mut Renderer| {
+            let drawn = renderer.render_offscreen(&camera(), &target);
+            assert!(drawn.instances > 0, "the level draws");
+            assert_eq!(drawn.pipelines_created, 0, "none made in a frame");
+            target.read_rgba(&gpu)
+        };
+        for (case, brings, then) in [("a sun", sun.clone(), wet()), ("rain", wet(), sun)] {
+            let mut renderer = Renderer::new(&gpu, options);
+            apply(&mut renderer, 1, level());
+            assert!(renderer.settle_prepared().is_empty());
+            let before = frame(&mut renderer);
+            let (made, none) = indoors(&renderer);
+            assert!(made > 0 && none == 0, "{case}: nothing outdoors is made");
+
+            let coming = [vec![brings.clone()], meanwhile.to_vec()].concat();
+            apply(&mut renderer, 2, coming.clone());
+            assert_eq!(renderer.preparation_readout().completed_batch, 1, "{case}");
+            // Debris thrown meanwhile waits too (`flush_debris`), also where
+            // the workers have already made what it draws with afterwards.
+            let debris = (
+                crate::shaders::Features::CUBE_FACES | crate::shaders::Features::VERTEX_OCCLUSION,
+                crate::batch::Pass::Opaque,
+            );
+            for set in (renderer.pipelines.iter_mut()).filter(|set| !set.target.indoors) {
+                (renderer.layouts).prepare(&gpu.device, set, debris.0, debris.1);
+            }
+            renderer.debris.wanted.insert(debris);
+            let to_come = indoors(&renderer).1;
+            assert!(frame(&mut renderer) == before, "{case}: as it was");
+            assert_eq!(indoors(&renderer), (made, to_come), "{case}: none made");
+
+            assert!(renderer.settle_prepared().is_empty());
+            let after = frame(&mut renderer);
+            assert!(after != before, "{case}: it shows");
+            assert_eq!(indoors(&renderer).0, made, "{case}: nor for what came");
+            assert!(renderer.debris.drawable.contains(&debris), "{case}");
+            let mut always = Renderer::new(&gpu, options);
+            apply(&mut always, 1, [level(), coming].concat());
+            assert!(always.settle_prepared().is_empty());
+            assert!(frame(&mut always) == after, "{case}: as if always there");
+
+            apply(&mut renderer, 3, vec![then]);
+            let readout = renderer.preparation_readout();
+            assert_eq!((readout.completed_batch, readout.pending), (3, 0), "{case}");
+            frame(&mut renderer);
         }
     }
 

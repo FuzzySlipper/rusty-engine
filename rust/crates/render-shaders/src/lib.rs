@@ -286,14 +286,19 @@ impl Features {
     /// indirect light of the camera's place (`rusty::lighting`
     /// `standard_radiance`). No other pass asks.
     pub const HELD: Self = Self::bit(1 << 51);
+    /// The scene has nothing outdoors: no sun that casts, no clouds, no rain
+    /// or snow (render-wgpu `open_air.rs`). What shades those is left out, and
+    /// a sun that is there all the same gives no light. A target's feature, as
+    /// MOTION, on what is lit.
+    pub const INDOORS: Self = Self::bit(1 << 52);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
     /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART, PRODUCT_CELLS,
-    /// BLENDED_GROUND, FOG_APART and HELD.
+    /// BLENDED_GROUND, FOG_APART, HELD and INDOORS.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 52] = [
+    const DEFS: [(Self, &'static str); 53] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -346,6 +351,7 @@ impl Features {
         (Self::FOG_APART, "FOG_APART"),
         (Self::CUBE_FACES, "CUBE_FACES"),
         (Self::HELD, "HELD"),
+        (Self::INDOORS, "INDOORS"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -2031,6 +2037,17 @@ mod tests {
                     | Features::RAY_GI
                     | Features::RAY_DIRECT,
             );
+            for target in [
+                Features::default(),
+                Features::HELD | Features::MOTION,
+                Features::MOTION | Features::GUIDES | Features::RAY_GI | Features::RAY_DIRECT,
+            ] {
+                compose_case(
+                    &mut shaders,
+                    Entry::World,
+                    features | target | Features::INDOORS,
+                );
+            }
             compose_case(&mut shaders, Entry::Shadow, features.caster());
             compose_case(&mut shaders, Entry::Shadow, features.map_caster());
         }

@@ -48,6 +48,9 @@ pub(crate) struct ColorTarget {
     /// colour it leaves the finish its light, its cover and what the fog in
     /// front of it hides of both, in targets of their own.
     pub fog_apart: bool,
+    /// World pipelines leave out what a scene with nothing outdoors has no
+    /// use for (`INDOORS`, `open_air.rs`): of the sets of those alone.
+    pub indoors: bool,
 }
 
 /// Those: the light, what the fog hides of it, and the cover with what the
@@ -79,6 +82,7 @@ impl ColorTarget {
             reference: false,
             submerged: false,
             fog_apart: false,
+            indoors: false,
         }
     }
 

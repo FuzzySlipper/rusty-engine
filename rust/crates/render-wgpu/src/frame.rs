@@ -773,6 +773,7 @@ impl Renderer {
     /// Bring GPU rows up to date with the tables. Returns rows uploaded.
     pub(crate) fn prepare(&mut self) -> u32 {
         self.gpu.begin_frame();
+        self.look_for_open_air();
         self.advance_impostors(false);
         if let Some(args) = &mut self.draw_args {
             args.get_mut()
@@ -1447,7 +1448,9 @@ impl Renderer {
                 && self.traced_world_ready();
         self.traces_direct = traces && self.ray_direct_drawn();
         self.traces_reflections = traces && self.ray_reflections_drawn();
-        if traces && self.ray_shadows_drawn() {
+        // Nothing drawn without what is outdoors traces a sun (`open_air.rs`).
+        let outdoors = self.open_air == crate::open_air::OpenAir::Drawn;
+        if traces && self.ray_shadows_drawn() && outdoors {
             // Rays trace the brightest casting sun's shadows in the world
             // in place of its cascades; its backdrop cascades stay.
             let brightness = |candidate: &shadows::ShadowCandidate| {
