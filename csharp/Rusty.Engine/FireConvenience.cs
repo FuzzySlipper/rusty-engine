@@ -138,7 +138,7 @@ public static class FireConvenience
     /// each that changed, which breaks it where it burnt through. <paramref name="then"/> is shown what each edit did, to
     /// take and draw the pieces, which burn on by themselves; pieces of fewer than <paramref name="rubbleBelow"/> cells
     /// are gone. Bodies that went before are passed over. Where a blast breaks bodies too, make both so in one with
-    /// <see cref="BlastConvenience.BreakBodies(ReadOnlyMemory{BlastBreak}, IVoxelBodiesService, ReadOnlyMemory{FireChange}, Action{VoxelBodyEditResult}, uint)"/>.
+    /// <see cref="BlastConvenience.BreakBodies(ReadOnlyMemory{BlastBreak}, IVoxelBodiesService, ReadOnlyMemory{FireChange}, Action{VoxelBodyEditResult}, uint, ReadOnlyMemory{VoxelBodyShatter})"/>.
     /// </summary>
     public static void BurnBodies(this ReadOnlyMemory<FireChange> changes, IVoxelBodiesService bodies, Action<VoxelBodyEditResult>? then = null, uint rubbleBelow = 0) =>
         default(ReadOnlyMemory<BlastBreak>).BreakBodies(bodies, changes, then, rubbleBelow);

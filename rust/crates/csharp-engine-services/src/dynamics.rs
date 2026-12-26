@@ -160,6 +160,9 @@ struct DynamicsWorld {
     session: u64,
     /// What touches, while the Impacts bridge listens.
     heard: Option<heard::Heard>,
+    /// The blows that may break its voxel bodies, while the product asks.
+    knocks: Option<heard::Knocks>,
+    ear: Option<heard::Ear>,
     /// The bodies with a sound of their own, by the product's number for it.
     sounds: BTreeMap<u64, u32>,
 }
@@ -421,6 +424,8 @@ impl RuntimeDynamicsBridge {
                 water_clock: Default::default(),
                 session: 0,
                 heard: None,
+                knocks: None,
+                ear: None,
                 sounds: BTreeMap::new(),
             },
         );
@@ -496,6 +501,12 @@ impl RuntimeDynamicsBridge {
         world.solver.translate(delta);
         if let Some(heard) = &mut world.heard {
             heard.moved = true;
+        }
+        if let Some(knocks) = &mut world.knocks {
+            let [x, y, z] = delta.map(|part| part as f32);
+            for blow in &mut knocks.blows {
+                blow.point = [blow.point[0] + x, blow.point[1] + y, blow.point[2] + z];
+            }
         }
         world.bind_scene(identity, &scene);
         Ok(())

@@ -143,7 +143,9 @@ impl Default for Presentations {
 }
 
 impl Presentations {
-    fn appearance<'a>(&self) -> Result<&'a mut RuntimeAppearanceBridge, CsharpEngineServicesError> {
+    pub(super) fn appearance<'a>(
+        &self,
+    ) -> Result<&'a mut RuntimeAppearanceBridge, CsharpEngineServicesError> {
         sibling(self.appearance).ok_or_else(|| refused("the host has no Graphics"))
     }
 
