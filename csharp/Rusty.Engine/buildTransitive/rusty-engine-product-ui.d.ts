@@ -1510,11 +1510,14 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
      * before until the next refresh is near (the window's UI works meanwhile),
      * waiting for the swapchain image, the UI's own work before drawing,
      * waiting for the scene, encoding and submitting the frame, and presenting
-     * it. They add up to the time since the frame before.
+     * it. They add up to the time since the frame before, but for
+     * `acquire_gpu`: the part of `acquire` that waited for the GPU to finish the
+     * frame before the last.
      */
     export type ProductHostWindowStages = {
         wait: number;
         acquire: number;
+        acquireGpu: number;
         ui: number;
         lock: number;
         draw: number;
