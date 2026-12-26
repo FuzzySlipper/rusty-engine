@@ -141,6 +141,7 @@ impl Desktop {
             timing,
             window_input,
             drawn_seconds: AtomicU64::new(0),
+            drawn_update: AtomicU64::new(0),
             cadence: self.cadence,
             stopping,
             closed,
@@ -233,6 +234,8 @@ struct WindowScene {
     window_input: ProductHostWindowInput,
     /// The presentation time the frame being presented drew at, as f64 bits.
     drawn_seconds: AtomicU64,
+    /// The latest product call the frame being presented shows.
+    drawn_update: AtomicU64,
     cadence: csharp_product_runtime::PresentationCadence,
     stopping: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
@@ -247,6 +250,7 @@ impl DesktopScene for WindowScene {
         let ((), shown) = self.driver.draw(|renderer, now| draw(renderer, now));
         self.drawn_seconds
             .store(shown.presentation_seconds.to_bits(), Ordering::Relaxed);
+        self.drawn_update.store(shown.update, Ordering::Relaxed);
         shown.step
     }
 
@@ -257,6 +261,7 @@ impl DesktopScene for WindowScene {
     fn presented(&self, frame: PresentedFrame) {
         self.timing.presented(WindowFrame {
             step: frame.step,
+            update: self.drawn_update.load(Ordering::Relaxed),
             presentation_seconds: f64::from_bits(self.drawn_seconds.load(Ordering::Relaxed)),
             presented_at: frame.presented_at,
             wait: frame.wait,

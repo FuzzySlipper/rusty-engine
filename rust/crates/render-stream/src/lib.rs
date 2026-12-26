@@ -382,6 +382,7 @@ fn render_loop(driver: &SceneDriver, shared: &Shared, frames: &ProductHostFrameS
             held: shown.held,
             video,
             step: shown.step,
+            update: shown.update,
             payload,
         });
         cost.published_at = SystemTime::now();

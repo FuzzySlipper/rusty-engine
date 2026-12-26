@@ -933,6 +933,30 @@ some microseconds for each, and opens nothing. The
 [townsfolk demo](../fixtures/csharp-townsfolk/README.md) enters its town so
 (`Product.Enter`, `Product.Show`).
 
+A loading screen in the page goes when the picture beneath it is there, not
+when the fact arrives: facts reach the page some pictures before the picture of
+the same update does. The product publishes that it has loaded, and the page waits for
+that value's picture:
+
+```js
+context.projection.subscribe(async (projection) => {
+  if (projection === null) return;
+  if (projection.value.loading) { cover.hidden = false; return; }
+  await context.projection.shown(projection);
+  // Loading may have begun again meanwhile.
+  if (context.projection.current()?.value.loading === false) cover.hidden = true;
+});
+```
+
+`shown(projection)` resolves once the player sees a picture of the world as the
+update that published `projection` left it, or a later one. It works in the
+browser, in the desktop window and in a web build, in a held world too, and
+costs nothing while no page waits. It says that the update was drawn, not that
+everything in it was: a deferred resource or a new object may still be on its
+way, so publish the fact once `CompletedBatch` is there. While
+nothing is drawn (a minimized window, drawing on demand) it waits. When no
+picture will follow any more, because the graphics card is gone, it resolves.
+
 Read `LastBatch` once, when the wait starts, after everything the location
 shows has been published and its terrain and vegetation report nothing
 pending. A game that creates something every update raises `LastBatch`

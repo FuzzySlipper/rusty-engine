@@ -1645,7 +1645,7 @@ mod tests {
             RuntimeControlRevision::new(1),
         );
         ProductHostRuntimeOutput::ui_projection(&runtime_ui::RuntimeUiProjectionEnvelope::new(
-            binding, 1, "test", "test", value,
+            binding, 1, 1, "test", "test", value,
         ))
     }
 
@@ -1770,6 +1770,7 @@ mod tests {
                 RuntimeControlRevision::new(5),
             ),
             1,
+            2,
             "hud",
             "fixture",
             serde_json::json!({ "visible": true }),

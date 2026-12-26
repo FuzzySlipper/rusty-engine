@@ -58,6 +58,7 @@ fn pane(gpu: &Gpu, antialiasing: Antialiasing, foggy: bool) -> Vec<u8> {
                 held: true,
                 lead: None,
                 preparation_batch: 0,
+                update: 0,
             },
         },
         NoResources,

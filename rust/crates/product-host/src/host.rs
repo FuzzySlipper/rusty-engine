@@ -1327,6 +1327,17 @@ fn handle_connection<R: ProductHostRuntime>(mut stream: TcpStream, state: Arc<Ho
         let _ = write_response(&mut stream, response);
         return;
     }
+    if request.method == "GET"
+        && request
+            .path
+            .split('?')
+            .next()
+            .is_some_and(|route| route == crate::frames::PRODUCT_HOST_FRAME_SHOWN_PATH)
+    {
+        let response = shown_response(&state, &request);
+        let _ = write_response(&mut stream, response);
+        return;
+    }
     // Preserve the browser attachment correlation before dispatch consumes the
     // request. A response write may fail only after a route has admitted work.
     let request_path = request.path.clone();
@@ -2205,6 +2216,27 @@ fn handle_frames<R: ProductHostRuntime>(
     };
     let _ = stream.set_nodelay(true);
     let _ = write_response(&mut stream, response);
+}
+
+/// Whether the desktop window shows a picture of the call the page names.
+fn shown_response<R: ProductHostRuntime>(
+    state: &HostState<R>,
+    request: &HttpRequest,
+) -> HttpResponse {
+    let Some(window) = &state.window_page else {
+        return HttpResponse::error(
+            404,
+            "PRODUCT_HOST_FRAME_SHOWN",
+            "this runtime does not draw to a window",
+        );
+    };
+    match crate::frames::shown_request(&request.path) {
+        Ok(update) => json_response(
+            200,
+            &window.shows(update, crate::frames::FRAME_REQUEST_WAIT),
+        ),
+        Err(detail) => HttpResponse::error(400, "PRODUCT_HOST_FRAME_SHOWN_REQUEST", detail),
+    }
 }
 
 /// One watching page's audio: the mixed blocks from now on, until the page
@@ -3269,6 +3301,7 @@ mod tests {
         "control/replace",
         "frames",
         "frames/capture",
+        "frames/shown",
         "input",
         "lifecycle/pause",
         "lifecycle/pause-for-menu",
@@ -3293,7 +3326,7 @@ mod tests {
             runtime_lifecycle::RuntimeControlRevision::new(1),
         );
         ProductHostRuntimeOutput::ui_projection(&runtime_ui::RuntimeUiProjectionEnvelope::new(
-            binding, 1, "test", "test", value,
+            binding, 1, 1, "test", "test", value,
         ))
     }
 
@@ -4352,6 +4385,7 @@ mod tests {
         );
         let ui_projection = runtime_ui::RuntimeUiProjectionEnvelope::new(
             ui_runtime,
+            tick,
             tick,
             "product.ui",
             "runtime.tick.v1",

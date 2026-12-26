@@ -4,6 +4,8 @@
 declare module "@rusty-engine/product-ui/internal/application-host/src/generated/contracts" {
     /** Where the page pulls the frames the runtime renders. */
     export const FRAME_STREAM_PATH = "/__rusty/product/runtime/frames";
+    /** Where the desktop window's page asks whether the window shows a picture of an update (`?update=N`). */
+    export const FRAME_SHOWN_PATH = "/__rusty/product/runtime/frames/shown";
     /** The little-endian `RSF1` frame header: its magic, field offsets, formats and flags. */
     export const FRAME_STREAM_HEADER: {
         readonly magic: 826692434;
@@ -16,8 +18,9 @@ declare module "@rusty-engine/product-ui/internal/application-host/src/generated
             readonly format: 32;
             readonly flags: 33;
             readonly payloadBytes: 36;
+            readonly update: 40;
         };
-        readonly bytes: 40;
+        readonly bytes: 48;
         readonly formats: {
             readonly jpeg: 1;
             readonly rgba8: 2;
@@ -194,6 +197,11 @@ declare module "@rusty-engine/product-ui/internal/application-host/src/generated
          * published on the stream.
          */
         sequence: string;
+        /**
+         * Canonical decimal u64: the update that published this value. The
+         * projection's `shown` tells when a picture of it is on screen.
+         */
+        update: string;
         stream: string;
         /**
          * The product's projection contract identity.
@@ -367,6 +375,15 @@ declare module "@rusty-engine/product-ui" {
         readonly current: () => RuntimeUiProjectionEnvelope | null;
         /** Subscribe to the current value. Rebinding publishes null before later values. */
         readonly subscribe: (listener: (value: RuntimeUiProjectionEnvelope | null) => void) => () => void;
+        /**
+         * Resolves once the player sees a picture of the world as the update that
+         * published `value` left it, or a later one. Facts reach the page before
+         * their picture does, so UI that covers the world, such as a loading
+         * screen, goes when this resolves and not when the facts arrive. It works
+         * in a held world too. While nothing is drawn (a minimized window) it
+         * waits; where no picture will follow any more it resolves.
+         */
+        readonly shown: (value: RuntimeUiProjectionEnvelope) => Promise<void>;
     }
 }
 declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generated/contracts" {
@@ -2287,6 +2304,8 @@ declare module "@rusty-engine/live-debug" {
 declare module "@rusty-engine/screen-navigation/internal/application-host/src/generated/contracts" {
     /** Where the page pulls the frames the runtime renders. */
     export const FRAME_STREAM_PATH = "/__rusty/product/runtime/frames";
+    /** Where the desktop window's page asks whether the window shows a picture of an update (`?update=N`). */
+    export const FRAME_SHOWN_PATH = "/__rusty/product/runtime/frames/shown";
     /** The little-endian `RSF1` frame header: its magic, field offsets, formats and flags. */
     export const FRAME_STREAM_HEADER: {
         readonly magic: 826692434;
@@ -2299,8 +2318,9 @@ declare module "@rusty-engine/screen-navigation/internal/application-host/src/ge
             readonly format: 32;
             readonly flags: 33;
             readonly payloadBytes: 36;
+            readonly update: 40;
         };
-        readonly bytes: 40;
+        readonly bytes: 48;
         readonly formats: {
             readonly jpeg: 1;
             readonly rgba8: 2;
@@ -2477,6 +2497,11 @@ declare module "@rusty-engine/screen-navigation/internal/application-host/src/ge
          * published on the stream.
          */
         sequence: string;
+        /**
+         * Canonical decimal u64: the update that published this value. The
+         * projection's `shown` tells when a picture of it is on screen.
+         */
+        update: string;
         stream: string;
         /**
          * The product's projection contract identity.
@@ -2650,6 +2675,15 @@ declare module "@rusty-engine/screen-navigation/internal/application-host/src/pr
         readonly current: () => RuntimeUiProjectionEnvelope | null;
         /** Subscribe to the current value. Rebinding publishes null before later values. */
         readonly subscribe: (listener: (value: RuntimeUiProjectionEnvelope | null) => void) => () => void;
+        /**
+         * Resolves once the player sees a picture of the world as the update that
+         * published `value` left it, or a later one. Facts reach the page before
+         * their picture does, so UI that covers the world, such as a loading
+         * screen, goes when this resolves and not when the facts arrive. It works
+         * in a held world too. While nothing is drawn (a minimized window) it
+         * waits; where no picture will follow any more it resolves.
+         */
+        readonly shown: (value: RuntimeUiProjectionEnvelope) => Promise<void>;
     }
 }
 declare module "@rusty-engine/screen-navigation/internal/screen-navigation/src/places" {
@@ -2755,6 +2789,8 @@ declare module "@rusty-engine/screen-navigation" {
 declare module "@rusty-engine/options-menu/internal/application-host/src/generated/contracts" {
     /** Where the page pulls the frames the runtime renders. */
     export const FRAME_STREAM_PATH = "/__rusty/product/runtime/frames";
+    /** Where the desktop window's page asks whether the window shows a picture of an update (`?update=N`). */
+    export const FRAME_SHOWN_PATH = "/__rusty/product/runtime/frames/shown";
     /** The little-endian `RSF1` frame header: its magic, field offsets, formats and flags. */
     export const FRAME_STREAM_HEADER: {
         readonly magic: 826692434;
@@ -2767,8 +2803,9 @@ declare module "@rusty-engine/options-menu/internal/application-host/src/generat
             readonly format: 32;
             readonly flags: 33;
             readonly payloadBytes: 36;
+            readonly update: 40;
         };
-        readonly bytes: 40;
+        readonly bytes: 48;
         readonly formats: {
             readonly jpeg: 1;
             readonly rgba8: 2;
@@ -2945,6 +2982,11 @@ declare module "@rusty-engine/options-menu/internal/application-host/src/generat
          * published on the stream.
          */
         sequence: string;
+        /**
+         * Canonical decimal u64: the update that published this value. The
+         * projection's `shown` tells when a picture of it is on screen.
+         */
+        update: string;
         stream: string;
         /**
          * The product's projection contract identity.
@@ -3118,6 +3160,15 @@ declare module "@rusty-engine/options-menu/internal/application-host/src/product
         readonly current: () => RuntimeUiProjectionEnvelope | null;
         /** Subscribe to the current value. Rebinding publishes null before later values. */
         readonly subscribe: (listener: (value: RuntimeUiProjectionEnvelope | null) => void) => () => void;
+        /**
+         * Resolves once the player sees a picture of the world as the update that
+         * published `value` left it, or a later one. Facts reach the page before
+         * their picture does, so UI that covers the world, such as a loading
+         * screen, goes when this resolves and not when the facts arrive. It works
+         * in a held world too. While nothing is drawn (a minimized window) it
+         * waits; where no picture will follow any more it resolves.
+         */
+        readonly shown: (value: RuntimeUiProjectionEnvelope) => Promise<void>;
     }
 }
 declare module "@rusty-engine/options-menu/internal/screen-navigation/src/places" {

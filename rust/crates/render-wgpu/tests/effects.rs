@@ -917,6 +917,7 @@ fn a_rebaseline_keeps_the_living_particles() {
             held: false,
             lead: None,
             preparation_batch: 0,
+            update: 0,
         },
     };
     let target = OffscreenTarget::new(&gpu, WIDTH, HEIGHT, 1);

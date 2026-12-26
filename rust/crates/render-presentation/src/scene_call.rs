@@ -56,4 +56,8 @@ pub struct SceneState {
     /// The batch the call's deferred textures and meshes belong to
     /// (`Renderer::set_preparation_batch`).
     pub preparation_batch: u64,
+    /// The product call's number. The page's facts carry it too, so a page
+    /// can tell when a picture of theirs is on screen.
+    #[serde(default)]
+    pub update: u64,
 }

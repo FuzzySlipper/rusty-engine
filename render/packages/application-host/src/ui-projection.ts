@@ -20,7 +20,7 @@ export interface RustyApplicationUiProjectionReadout {
 import type { RustyApplicationUiProjectionView } from './product-ui.js';
 export type { RustyApplicationUiProjectionView } from './product-ui.js';
 
-export interface RustyApplicationUiProjectionPort extends RustyApplicationUiProjectionView {
+export interface RustyApplicationUiProjectionPort extends Omit<RustyApplicationUiProjectionView, 'shown'> {
   /** Rebind the projection epoch and clear the current snapshot. */
   readonly bindRuntime: (runtime: RustyApplicationRuntimeIdentity) => boolean;
   /** Admit one Rust envelope into the current bound epoch. */

@@ -37,6 +37,7 @@ fn state(step: u64, held: bool) -> SceneState {
         held,
         lead: None,
         preparation_batch: 0,
+        update: 0,
     }
 }
 
@@ -60,6 +61,7 @@ impl ResourceSource for NoResources {
 struct Header {
     sequence: u64,
     step: u64,
+    update: u64,
     width: u32,
     height: u32,
     format: u8,
@@ -74,6 +76,7 @@ fn header(frame: &[u8]) -> Header {
     Header {
         sequence: u64_at(8),
         step: u64_at(16),
+        update: u64_at(40),
         width: u32_at(24),
         height: u32_at(28),
         format: frame[32],
@@ -93,7 +96,7 @@ fn frames_follow_viewers_and_simulation_time() {
     let first = frames.next_after(0, Some((64, 32)), wait).unwrap();
     let head = header(&first);
     assert_eq!((head.width, head.height, head.format), (64, 32, 1));
-    assert_eq!(&first[40..42], &[0xFF, 0xD8], "a JPEG payload");
+    assert_eq!(&first[48..50], &[0xFF, 0xD8], "a JPEG payload");
     assert!(head.held);
 
     // Running: each applied step draws a frame that shows that step.
@@ -144,7 +147,17 @@ fn frames_follow_viewers_and_simulation_time() {
     assert!(frames
         .next_after(stepped.sequence, None, Duration::from_millis(300))
         .is_none());
-    let held = stepped;
+
+    // A held call that changes nothing is drawn too: a page waits for a
+    // picture of the call that published its facts.
+    let told = SceneState {
+        update: 21,
+        ..state(9, true)
+    };
+    scene.apply(call(Vec::new(), told), NoResources);
+    let told = header(&frames.next_after(stepped.sequence, None, wait).unwrap());
+    assert_eq!((told.step, told.held, told.update), (9, true, 21));
+    let held = told;
 
     // On demand: a change waits for a request, which draws exactly one frame.
     streamer.set_on_demand(true);

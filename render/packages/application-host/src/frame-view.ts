@@ -22,7 +22,12 @@
  * layout is emitted as `FRAME_STREAM_HEADER`.
  */
 import { mountRustyApplicationAudioStream } from './audio-stream.js';
-import { FRAME_STREAM_HEADER, FRAME_STREAM_PATH, type ProductHostRenderOutput } from './generated/contracts.js';
+import {
+  FRAME_SHOWN_PATH,
+  FRAME_STREAM_HEADER,
+  FRAME_STREAM_PATH,
+  type ProductHostRenderOutput,
+} from './generated/contracts.js';
 
 /** Above the product UI while a video clip covers the frame. */
 const VIDEO_Z_INDEX = '1000';
@@ -33,6 +38,8 @@ const FRAMES_ENDED = 410;
 export interface RustyApplicationStreamedFrame {
   readonly sequence: number;
   readonly step: number;
+  /** The latest update the frame shows, numbered as in the projections. */
+  readonly update: number;
   readonly width: number;
   readonly height: number;
   readonly format: number;
@@ -53,6 +60,7 @@ export function parseRustyApplicationStreamedFrame(bytes: Uint8Array): RustyAppl
   return {
     sequence: Number(header.getBigUint64(offsets.sequence, true)),
     step: Number(header.getBigUint64(offsets.step, true)),
+    update: Number(header.getBigUint64(offsets.update, true)),
     width: header.getUint32(offsets.width, true),
     height: header.getUint32(offsets.height, true),
     format: header.getUint8(offsets.format),
@@ -98,7 +106,59 @@ export function advanceRustyApplicationFrameCursor(
   return { show, newest: shown, nextAfter: Math.max(nextAfter + 1, shown) };
 }
 
+/** Who waits for a picture of which update. */
+export interface RustyApplicationPictureWaits {
+  /** Resolves once a picture of `update`, or a later one, is on screen. */
+  readonly shown: (update: number) => Promise<void>;
+  /** A picture that shows everything up to `update` is on screen; `Infinity` when none will follow. */
+  readonly show: (update: number) => void;
+}
+
+/**
+ * The pictures of a page, by update. With `ask`, no picture reaches the page
+ * itself and it asks for the updates waited for, one at a time and lowest
+ * first: `ask` answers whether a picture of one is on screen, after waiting
+ * a while for it.
+ */
+export function createRustyApplicationPictureWaits(
+  ask?: (update: number) => Promise<boolean>,
+): RustyApplicationPictureWaits {
+  let latest = 0;
+  let asking = false;
+  const waiting = new Set<{ readonly update: number; readonly resolve: () => void }>();
+  const show = (update: number): void => {
+    latest = update;
+    for (const wait of [...waiting]) {
+      if (wait.update > update) continue;
+      waiting.delete(wait);
+      wait.resolve();
+    }
+  };
+  const askOn = async (answer: (update: number) => Promise<boolean>): Promise<void> => {
+    if (asking) return;
+    asking = true;
+    while (waiting.size > 0) {
+      const next = Math.min(...[...waiting].map((wait) => wait.update));
+      if (await answer(next)) show(Math.max(latest, next));
+    }
+    asking = false;
+  };
+  return {
+    show,
+    shown: (update) => new Promise<void>((resolve) => {
+      if (update <= latest) {
+        resolve();
+        return;
+      }
+      waiting.add({ update, resolve });
+      if (ask !== undefined) void askOn(ask);
+    }),
+  };
+}
+
 export interface RustyApplicationFrameView {
+  /** Resolves once a picture of `update`, or a later one, is on screen. */
+  readonly shown: (update: number) => Promise<void>;
   readonly dispose: () => void;
 }
 
@@ -124,6 +184,23 @@ export function mountRustyApplicationFrameView(
   let animationFrame: number | null = null;
   let disposed = false;
   const pulling = new AbortController();
+  // The desktop window draws under this page, so the page asks the host what
+  // the window shows, only while its UI waits for a picture.
+  const pictures = createRustyApplicationPictureWaits(streamed ? undefined : async (update) => {
+    try {
+      const response = await fetch(`${FRAME_SHOWN_PATH}?update=${update}`, {
+        cache: 'no-store',
+        signal: pulling.signal,
+      });
+      if (!response.ok) throw new Error(`picture request refused: HTTP ${response.status}`);
+      return await response.json() as boolean;
+    } catch {
+      // A page that is going waits for no picture.
+      if (pulling.signal.aborted) return new Promise<boolean>(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, RETRY_DELAY_MS));
+      return false;
+    }
+  });
   // The size query this page last stated; null states it on the next request.
   let stated: string | null = null;
   const claimSize = (): void => {
@@ -150,6 +227,7 @@ export function mountRustyApplicationFrameView(
     canvas.dataset['rustyFrameVideo'] = frame.video ? 'true' : 'false';
     canvas.style.zIndex = frame.video ? VIDEO_Z_INDEX : restingZIndex;
     context?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    pictures.show(frame.update);
   };
 
   // Over the last picture and the product UI: the game goes on, unseen.
@@ -163,6 +241,7 @@ export function mountRustyApplicationFrameView(
       `background:#1b0b0d;color:#ffe8e8;font:16px system-ui;left:0;margin:0;padding:1.5rem 2rem;position:absolute;right:0;top:0;z-index:${VIDEO_Z_INDEX};`;
     ended.textContent = `The picture has stopped: ${why}`;
     canvas.after(ended);
+    pictures.show(Infinity);
   };
 
   // Decode only the newest frame; frames that arrive meanwhile replace it.
@@ -263,6 +342,7 @@ export function mountRustyApplicationFrameView(
   animationFrame = window.requestAnimationFrame(onAnimationFrame);
 
   return Object.freeze({
+    shown: pictures.shown,
     dispose: () => {
       if (disposed) return;
       disposed = true;

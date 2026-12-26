@@ -10,7 +10,7 @@ fn binding(instance: u64) -> RuntimeUiRuntimeBinding {
 }
 
 fn envelope(stream: &str, value: serde_json::Value) -> RuntimeUiProjectionEnvelope {
-    RuntimeUiProjectionEnvelope::new(binding(33), 0, stream, "stealth.ui.snapshot.v1", value)
+    RuntimeUiProjectionEnvelope::new(binding(33), 0, 5, stream, "stealth.ui.snapshot.v1", value)
 }
 
 #[test]
@@ -32,7 +32,7 @@ fn envelope_encodes_the_fixture_wire_shape() {
 #[test]
 fn deserialize_rejects_unknown_fields_and_integers_it_cannot_read() {
     let decode = |text: &str| serde_json::from_str::<RuntimeUiProjectionEnvelope>(text);
-    let valid = r#"{"runtime":{"instanceId":"33","generation":"1","controlRevision":"1"},"sequence":"0","stream":"stealth.hud","contract":"stealth.ui.snapshot.v1","value":{}}"#;
+    let valid = r#"{"runtime":{"instanceId":"33","generation":"1","controlRevision":"1"},"sequence":"0","update":"5","stream":"stealth.hud","contract":"stealth.ui.snapshot.v1","value":{}}"#;
     assert!(decode(valid).is_ok());
     assert!(decode(&valid.replace(r#""value":{}"#, r#""value":{},"extra":true"#)).is_err());
     assert!(decode(&valid.replace(r#""instanceId":"33""#, r#""instanceId":"x33""#)).is_err());

@@ -128,6 +128,7 @@ fn scene_call(services: &EngineServiceSet, output: CsharpEngineCallOutput, step:
             held: false,
             lead: None,
             preparation_batch: services.preparation_batch(),
+            update: 0,
         },
     }
 }

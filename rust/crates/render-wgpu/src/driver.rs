@@ -57,6 +57,8 @@ enum Edit {
 #[derive(Debug, Clone)]
 pub struct SceneFrame {
     pub step: u64,
+    /// The latest product call the frame shows (`SceneState::update`).
+    pub update: u64,
     pub held: bool,
     /// The presentation time it drew at (see [`PresentationLead`]).
     pub presentation_seconds: f64,
@@ -103,6 +105,8 @@ pub struct Capture {
     /// Counts captures, apart from any output's frames.
     pub sequence: u64,
     pub step: u64,
+    /// The latest product call it shows (`SceneState::update`).
+    pub update: u64,
     pub held: bool,
     pub width: u32,
     pub height: u32,
@@ -184,6 +188,8 @@ struct Scene {
     changed: bool,
     held: bool,
     step: u64,
+    /// The latest product call taken up.
+    update: u64,
     /// Engine presentation time the last applied call reached.
     elapsed_seconds: f64,
     /// Engine presentation time the renderer last advanced to, drawn or not.
@@ -254,6 +260,7 @@ impl SceneDriver {
                 changed: true,
                 held: true,
                 step: 0,
+                update: 0,
                 elapsed_seconds: 0.0,
                 to_settle: 0,
                 realized_seconds: 0.0,
@@ -542,6 +549,7 @@ impl SceneDriver {
         let capture = Capture {
             sequence: scene.captures,
             step: scene.step,
+            update: scene.update,
             held: scene.held,
             width,
             height,
@@ -646,6 +654,7 @@ impl SceneDriver {
         scene.collect_facts();
         let shown = SceneFrame {
             step: scene.step,
+            update: scene.update,
             held: scene.held,
             presentation_seconds: scene.drawn_seconds,
             renderer_id: scene.renderer_id,
@@ -775,6 +784,7 @@ impl SceneDriver {
         let capture = Capture {
             sequence: scene.captures,
             step: scene.step,
+            update: scene.update,
             held: scene.held,
             width,
             height,
@@ -1110,6 +1120,7 @@ impl Scene {
                 _ => (lead, now),
             });
         self.world_revision = state.world_revision;
+        self.update = state.update;
         if (self.step, self.held) != (state.step, state.held) {
             (self.step, self.held) = (state.step, state.held);
             applied = true;

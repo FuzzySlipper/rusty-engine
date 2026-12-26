@@ -113,6 +113,7 @@ mod tests {
                 held: true,
                 lead: None,
                 preparation_batch: 1,
+                update: 0,
             },
         }
     }

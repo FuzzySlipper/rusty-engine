@@ -325,6 +325,7 @@ mod tests {
                     observed_ns: 9,
                 }),
                 preparation_batch: 3,
+                update: 0,
             },
         }
     }

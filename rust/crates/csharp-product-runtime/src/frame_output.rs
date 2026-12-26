@@ -26,7 +26,7 @@
 
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::sync::{mpsc, Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use csharp_engine_abi::{NativeRendererSettingsReadout, NativeVideoFailureCode};
@@ -104,7 +104,11 @@ pub(crate) struct FrameOutput {
 /// input it receives, for the renderer statistics (`engine.renderer`), and
 /// the scripts live-debug asks its UI page to evaluate (`engine.ui.eval`).
 #[derive(Default)]
-pub struct WindowTiming(Mutex<WindowRecord>);
+pub struct WindowTiming {
+    record: Mutex<WindowRecord>,
+    /// Woken by each presented frame.
+    presented: Condvar,
+}
 
 /// A script for the window's UI page and the way back to whoever asked.
 type PageReply = mpsc::Sender<Result<String, String>>;
@@ -112,6 +116,8 @@ type PageReply = mpsc::Sender<Result<String, String>>;
 #[derive(Default)]
 struct WindowRecord {
     frames: VecDeque<WindowFrame>,
+    /// The latest product call a presented frame showed.
+    update: u64,
     inputs: VecDeque<SystemTime>,
     /// The web engine drawing the UI page.
     ui: Option<String>,
@@ -132,6 +138,8 @@ struct WindowRecord {
 #[derive(Debug, Clone, Copy)]
 pub struct WindowFrame {
     pub step: u64,
+    /// The latest product call it showed.
+    pub update: u64,
     /// The presentation time it drew at.
     pub presentation_seconds: f64,
     pub presented_at: SystemTime,
@@ -154,7 +162,10 @@ impl WindowTiming {
         if record.frames.len() == WINDOW_FRAMES {
             record.frames.pop_front();
         }
+        record.update = frame.update;
         record.frames.push_back(frame);
+        drop(record);
+        self.presented.notify_all();
     }
 
     /// The UI page opened in `engine`.
@@ -299,7 +310,7 @@ impl WindowTiming {
     }
 
     fn record(&self) -> std::sync::MutexGuard<'_, WindowRecord> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.record.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -310,6 +321,14 @@ impl product_host::ProductHostWindowPage for WindowTiming {
 
     fn engine(&self) -> Option<String> {
         self.record().ui.clone()
+    }
+
+    fn shows(&self, update: u64, timeout: Duration) -> bool {
+        let (record, _) = self
+            .presented
+            .wait_timeout_while(self.record(), timeout, |record| record.update < update)
+            .unwrap_or_else(PoisonError::into_inner);
+        record.update >= update
     }
 }
 
@@ -423,6 +442,7 @@ impl FrameOutput {
                     held: captured.held,
                     video: captured.video,
                     step: captured.step,
+                    update: captured.update,
                     payload,
                 },
                 cameras: Value::Array(cameras),
@@ -1376,6 +1396,33 @@ mod tests {
     /// Collision wires follow the observer (#10288): what follows it runs
     /// once the new observer is set, and the command's frame draws after
     /// it, even held and drawing on demand, where nothing else would draw.
+    #[test]
+    fn the_window_shows_an_update_once_a_frame_of_it_is_presented() {
+        use product_host::ProductHostWindowPage;
+        let window = WindowTiming::default();
+        let frame = |update| WindowFrame {
+            step: 4,
+            update,
+            presentation_seconds: 0.0,
+            presented_at: SystemTime::now(),
+            wait: Duration::ZERO,
+            acquire: Duration::ZERO,
+            ui: Duration::ZERO,
+            lock: Duration::ZERO,
+            draw: Duration::ZERO,
+            present: Duration::ZERO,
+        };
+        window.presented(frame(2));
+        assert!(window.shows(2, Duration::ZERO));
+        assert!(!window.shows(3, Duration::ZERO), "facts came first");
+        // The same step in a held world, a later call.
+        std::thread::scope(|scope| {
+            let waits = scope.spawn(|| window.shows(3, Duration::from_secs(20)));
+            window.presented(frame(3));
+            assert!(waits.join().unwrap());
+        });
+    }
+
     #[test]
     fn an_observer_command_draws_its_frame_after_what_follows_the_observer() {
         let frames = FrameOutput::start(

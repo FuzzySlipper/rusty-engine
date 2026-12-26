@@ -1305,6 +1305,7 @@ mod tests {
                 held: true,
                 lead: None,
                 preparation_batch: 0,
+                update: 0,
             },
         };
         let metadata = SceneSnapshotMetadata {

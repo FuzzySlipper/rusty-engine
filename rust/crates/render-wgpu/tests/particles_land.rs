@@ -374,6 +374,7 @@ fn a_burst_at_an_entity_is_moved_once_by_the_call_that_moves_the_origin() {
                         held: false,
                         lead: None,
                         preparation_batch: 0,
+                        update: 0,
                     },
                 },
                 NoResources,

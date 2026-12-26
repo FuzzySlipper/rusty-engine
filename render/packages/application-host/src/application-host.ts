@@ -6,6 +6,7 @@ import type {
   ProductHostCursorMode,
   ProductHostRenderOutput,
   RuntimeInputWireIntentValue,
+  RuntimeUiProjectionEnvelope,
 } from './generated/contracts.js';
 import { createGameplayCursor, type CursorPoint } from './gameplay-cursor.js';
 import {
@@ -86,6 +87,8 @@ export interface RustyApplicationHostOptions {
   readonly lifecycle?: RustyApplicationUiLifecyclePort;
   /** Where the presentation report goes; the local host's route when absent. */
   readonly reportPresentation?: RustyApplicationPresentationPost;
+  /** Resolves once a picture of an update is on screen; read from the frames, or asked of the local host, when absent. */
+  readonly pictureShown?: (update: number) => Promise<void>;
 }
 
 export interface RustyApplicationHostReadout {
@@ -163,6 +166,9 @@ export async function mountRustyApplication(
     : Object.freeze({
       current: uiProjection.current,
       subscribe: uiProjection.subscribe,
+      shown: async (value: RuntimeUiProjectionEnvelope) => {
+        await (options.pictureShown ?? frames?.shown)?.(Number(value.update));
+      },
     });
 
   const document = root.ownerDocument;

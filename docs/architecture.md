@@ -270,6 +270,14 @@ renderer, shell and CLI crates beyond the platform's own (`PATH`, `HOME`,
   product UI and marks the canvas with `data-rusty-frame-sequence`, `-step`,
   `-held` and `-video`; with `window` it leaves the page transparent over the
   native window. The canvas stays the focus, pointer-lock and input target.
+- **Facts and their picture.** The Engine counts the product calls. The
+  projections a call publishes carry its number (`update`), and so do the
+  scene state it hands the renderer and each picture drawn from that. The
+  page's `projection.shown` compares them: a streamed page with the number in
+  the frame it shows, the desktop window's page by asking
+  `GET frames/shown?update=N`, which waits up to a second for the window to
+  present such a picture, and only while UI waits. A web build's page gets an
+  update's facts with the frame that drew it.
 - **Video.** The runtime renderer plays video clips into the frames and the
   window. A streamed frame a clip covers carries the video flag, and the page
   shows it above the product UI (z-index 1000) until a frame without it

@@ -2606,6 +2606,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     held: true,
                     lead: None,
                     preparation_batch: 1,
+                    update: 0,
                 },
             };
             let draw = || {
@@ -2673,6 +2674,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 held: false,
                 lead: None,
                 preparation_batch: 1,
+                update: 0,
             },
         };
         let choose = |antialiasing| {
@@ -2747,6 +2749,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                 held: true,
                 lead: None,
                 preparation_batch: 1,
+                update: 0,
             },
         };
         let draw = || {

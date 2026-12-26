@@ -39,6 +39,8 @@ async function mount(root, game) {
         root,
         transport: game.adapter,
         reportPresentation: game.reportPresentation,
+        // An update's facts come with the frame that drew it.
+        pictureShown: async () => {},
     });
 }
 

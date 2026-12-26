@@ -22,7 +22,7 @@ export async function startProductBrowserShell(root: HTMLElement): Promise<void>
 }
 
 /** Where a page's product runs, and where the page shows it. */
-export type ProductPageHost = Pick<ProductBrowserHostOptions, 'root' | 'transport' | 'reportPresentation'>;
+export type ProductPageHost = Pick<ProductBrowserHostOptions, 'root' | 'transport' | 'reportPresentation' | 'pictureShown'>;
 
 /**
  * Imports the product UI the bootstrap names and mounts it as every page of

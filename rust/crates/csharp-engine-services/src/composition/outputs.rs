@@ -28,6 +28,12 @@ impl EngineServiceSet {
         self.presentation_world.revision()
     }
 
+    /// The number of the latest product call, which the facts it published
+    /// for the page carry too.
+    pub fn call_number(&self) -> u64 {
+        self.ui.call_number()
+    }
+
     /// Committed retained-audio baseline (voices at their Engine cursors and
     /// bus state) for an in-process audio realization.
     pub fn audio_snapshot_frame(&self) -> render_presentation::PresentationFrameDiff {

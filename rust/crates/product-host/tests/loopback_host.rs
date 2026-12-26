@@ -102,6 +102,7 @@ impl ReconnectRuntime {
                         RuntimeControlRevision::new(2),
                     ),
                     1,
+                    1,
                     "hud",
                     "fixture",
                     serde_json::json!({ "tick": true }),
@@ -791,6 +792,49 @@ fn serves_only_admitted_bundle_and_fixed_runtime_routes() {
     host.shutdown().unwrap();
 }
 
+/// A window whose latest picture shows call 7.
+struct Window;
+
+impl product_host::ProductHostWindowPage for Window {
+    fn evaluate(&self, _: String, _: Duration) -> Result<String, String> {
+        Err("no page".to_owned())
+    }
+
+    fn engine(&self) -> Option<String> {
+        None
+    }
+
+    fn shows(&self, update: u64, _: Duration) -> bool {
+        update <= 7
+    }
+}
+
+#[test]
+fn a_page_asks_whether_the_window_shows_a_picture_of_an_update() {
+    let bundle = ProductHostBundle::new(vec![ProductHostBundleEntry::new(
+        "index.html",
+        "text/html; charset=utf-8",
+        b"<!doctype html>".to_vec(),
+    )
+    .unwrap()])
+    .unwrap();
+    let host = ProductHost::start(
+        FixtureRuntime::default(),
+        ProductHostConfig::new(0, bundle).with_window_page(Arc::new(Window)),
+    )
+    .unwrap();
+    let ask = |query: &str| {
+        request(
+            &host.origin(),
+            &format!("GET /__rusty/product/runtime/frames/shown{query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"),
+        )
+    };
+    assert!(ask("?update=7").ends_with("\r\n\r\ntrue"));
+    assert!(ask("?update=8").ends_with("\r\n\r\nfalse"));
+    assert!(ask("").starts_with("HTTP/1.1 400 "));
+    host.shutdown().unwrap();
+}
+
 #[test]
 fn a_capture_draws_through_the_runtime_hook_and_is_never_a_viewer() {
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -807,6 +851,7 @@ fn a_capture_draws_through_the_runtime_hook_and_is_never_a_viewer() {
                 held: true,
                 video: false,
                 step: 41,
+                update: 6,
                 payload: b"rgbargba".to_vec(),
             },
             cameras: serde_json::json!([{ "id": "main", "observer": false }]),
@@ -851,7 +896,7 @@ fn a_capture_draws_through_the_runtime_hook_and_is_never_a_viewer() {
     );
     assert_eq!(body[32], 2, "raw RGBA");
     assert_eq!(body[33] & 1, 1, "held");
-    assert_eq!(&body[40..], b"rgbargba");
+    assert_eq!(&body[48..], b"rgbargba");
 
     // PNG is the default format; no size asks for the output's.
     request(

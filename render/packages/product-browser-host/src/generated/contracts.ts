@@ -369,7 +369,12 @@ export type RuntimeUiProjectionEnvelope = { runtime: RuntimeUiRuntimeWire,
  * Canonical decimal u64 the Engine assigns, advancing with each change
  * published on the stream.
  */
-sequence: string, stream: string, 
+sequence: string, 
+/**
+ * Canonical decimal u64: the update that published this value. The
+ * projection's `shown` tells when a picture of it is on screen.
+ */
+update: string, stream: string, 
 /**
  * The product's projection contract identity.
  */

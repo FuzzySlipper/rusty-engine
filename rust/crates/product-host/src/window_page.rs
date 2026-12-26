@@ -20,6 +20,9 @@ pub trait ProductHostWindowPage: Send + Sync {
     fn evaluate(&self, source: String, timeout: Duration) -> Result<String, String>;
     /// The web engine drawing the page, once it opened.
     fn engine(&self) -> Option<String>;
+    /// Whether the window shows a picture of product call `update` or a later
+    /// one, waiting up to `timeout` for it.
+    fn shows(&self, update: u64, timeout: Duration) -> bool;
 }
 
 #[derive(serde::Serialize)]
@@ -128,6 +131,10 @@ mod tests {
 
         fn engine(&self) -> Option<String> {
             Some("servo 0.7.0".to_owned())
+        }
+
+        fn shows(&self, _: u64, _: Duration) -> bool {
+            true
         }
     }
 

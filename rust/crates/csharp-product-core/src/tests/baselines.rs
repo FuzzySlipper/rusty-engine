@@ -218,6 +218,8 @@ fn configured_runtime_incarnation_reaches_readout_and_binding() {
 struct Handed {
     order: Vec<&'static str>,
     held: std::cell::Cell<bool>,
+    /// The numbers of the calls it was handed.
+    updates: Vec<u64>,
 }
 
 impl RuntimeOutputs for Handed {
@@ -227,6 +229,7 @@ impl RuntimeOutputs for Handed {
 
     fn realize_frames(&mut self, _services: &EngineServiceSet, call: SceneCall) {
         self.order.push("call");
+        self.updates.push(call.state.update);
         self.held.set(call.state.held);
     }
 
@@ -277,6 +280,7 @@ fn one_renderer_goes_from_create_into_start() {
         .lifecycle(ProductHostLifecycleOperation::Restart)
         .unwrap();
     assert_eq!(runtime.outputs().order[3..], ["call", "sound", "world"]);
+    assert_eq!(runtime.outputs().updates, [1, 2, 3], "a restart counts on");
     drop(runtime);
     fs::remove_dir_all(root).unwrap();
 }

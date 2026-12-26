@@ -188,4 +188,13 @@ export interface RustyApplicationUiProjectionView {
   readonly subscribe: (
     listener: (value: RuntimeUiProjectionEnvelope | null) => void,
   ) => () => void;
+  /**
+   * Resolves once the player sees a picture of the world as the update that
+   * published `value` left it, or a later one. Facts reach the page before
+   * their picture does, so UI that covers the world, such as a loading
+   * screen, goes when this resolves and not when the facts arrive. It works
+   * in a held world too. While nothing is drawn (a minimized window) it
+   * waits; where no picture will follow any more it resolves.
+   */
+  readonly shown: (value: RuntimeUiProjectionEnvelope) => Promise<void>;
 }

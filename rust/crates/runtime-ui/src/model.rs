@@ -59,6 +59,7 @@ impl From<&RuntimeLifecycle> for RuntimeUiRuntimeBinding {
 pub struct RuntimeUiProjectionEnvelope {
     runtime: RuntimeUiRuntimeBinding,
     sequence: u64,
+    update: u64,
     stream: String,
     contract: String,
     value: Value,
@@ -66,10 +67,13 @@ pub struct RuntimeUiProjectionEnvelope {
 
 impl RuntimeUiProjectionEnvelope {
     /// Creates one envelope from typed runtime facts and an owned JSON value,
-    /// taken as given. The sequence numbers the change on its stream.
+    /// taken as given. The sequence numbers the change on its stream, and
+    /// `update` the product call that published it, as the pictures drawn
+    /// after that call are numbered.
     pub fn new(
         runtime: RuntimeUiRuntimeBinding,
         sequence: u64,
+        update: u64,
         stream: impl Into<String>,
         contract: impl Into<String>,
         value: Value,
@@ -77,6 +81,7 @@ impl RuntimeUiProjectionEnvelope {
         Self {
             runtime,
             sequence,
+            update,
             stream: stream.into(),
             contract: contract.into(),
             value,
@@ -161,6 +166,9 @@ pub struct RuntimeUiProjectionWire {
     /// Canonical decimal u64 the Engine assigns, advancing with each change
     /// published on the stream.
     sequence: String,
+    /// Canonical decimal u64: the update that published this value. The
+    /// projection's `shown` tells when a picture of it is on screen.
+    update: String,
     stream: String,
     /// The product's projection contract identity.
     contract: String,
@@ -180,7 +188,7 @@ pub struct RuntimeUiRuntimeWire {
 impl Serialize for RuntimeUiProjectionEnvelope {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut wire = serializer.serialize_struct("RuntimeUiProjectionWire", 5)?;
+        let mut wire = serializer.serialize_struct("RuntimeUiProjectionWire", 6)?;
         wire.serialize_field(
             "runtime",
             &RuntimeUiRuntimeWire {
@@ -190,6 +198,7 @@ impl Serialize for RuntimeUiProjectionEnvelope {
             },
         )?;
         wire.serialize_field("sequence", &self.sequence.to_string())?;
+        wire.serialize_field("update", &self.update.to_string())?;
         wire.serialize_field("stream", &self.stream)?;
         wire.serialize_field("contract", &self.contract)?;
         wire.serialize_field("value", &self.value)?;
@@ -216,9 +225,11 @@ impl RuntimeUiProjectionWire {
             )?),
         );
         let sequence = parse_u64("sequence", &self.sequence)?;
+        let update = parse_u64("update", &self.update)?;
         Ok(RuntimeUiProjectionEnvelope::new(
             runtime,
             sequence,
+            update,
             self.stream,
             self.contract,
             self.value,

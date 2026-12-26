@@ -68,6 +68,9 @@ pub(crate) struct RuntimeUiBridge {
     /// Projections published by the current call, in order.
     published: Vec<RuntimeUiProjectionEnvelope>,
     binding: Option<RuntimeUiRuntimeBinding>,
+    /// Counts the product calls: what a call publishes and the pictures drawn
+    /// from what it left carry its number.
+    call: u64,
     streams: BTreeMap<u64, RuntimeUiStream>,
     next_stream: u64,
     files: Arc<UiFiles>,
@@ -93,6 +96,7 @@ impl RuntimeUiBridge {
         Self {
             published: Vec::new(),
             binding: None,
+            call: 0,
             streams: BTreeMap::new(),
             next_stream: 1,
             files: Arc::default(),
@@ -211,6 +215,12 @@ impl RuntimeUiBridge {
         self.published.clear();
         self.published.clear();
         self.binding = Some(binding);
+        self.call += 1;
+    }
+
+    /// The number of the latest product call.
+    pub(crate) fn call_number(&self) -> u64 {
+        self.call
     }
 
     /// Ends the call and returns the projections it published.
@@ -311,6 +321,7 @@ impl RuntimeUiBridge {
         let envelope = RuntimeUiProjectionEnvelope::new(
             binding,
             stream.sequence + 1,
+            self.call,
             &stream.stream,
             &stream.contract,
             value,
@@ -763,6 +774,12 @@ mod tests {
         );
     }
 
+    fn update(envelope: &RuntimeUiProjectionEnvelope) -> u64 {
+        let wire: serde_json::Value =
+            serde_json::from_slice(&envelope.encode_json().unwrap()).unwrap();
+        wire["update"].as_str().unwrap().parse().unwrap()
+    }
+
     #[test]
     fn publication_carries_the_call_binding_and_close_is_final() {
         let mut bridge = RuntimeUiBridge::new();
@@ -821,6 +838,7 @@ mod tests {
             1,
             "the Engine numbers a stream from 1"
         );
+        assert_eq!(update(&published[0]), 2, "the second call published it");
 
         bridge.begin_call(binding(14));
         assert_eq!(
@@ -863,6 +881,8 @@ mod tests {
             3,
             "only published changes advance the stream sequence"
         );
+        assert_eq!(update(&published[0]), 6, "every call counts");
+        assert_eq!(bridge.call_number(), 6);
         projection.value.nodes = nodes.as_ptr();
 
         bridge.begin_call(binding(14));

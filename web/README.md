@@ -150,7 +150,8 @@ renderer its messages and draws. Four rules keep a page honest:
   for a wait like that; the page keeps the frame and outputs it has, and
   the next frame drawn brings every step since at once. The loop cannot see
   when a frame reaches the screen: a frame the GPU is slow over shows that
-  much after its outputs reach the page. A level a product loads later is
+  much after its outputs reach the page. So `projection.shown` resolves at
+  once here. A level a product loads later is
   the product's to cover, with a loading screen that lifts on
   `ReadResourcePreparation().CompletedBatch` as on a desktop. A browser
   is asked for a batch's shader variant pipelines as its call is applied,

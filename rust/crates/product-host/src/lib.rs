@@ -10,6 +10,7 @@
 //! - asset reload (`ProductHostAssetReload`): only under the `rusty dev`
 //!   supervisor;
 //! - the `frames` route: stream output only; the window streams nothing;
+//! - `frames/shown`: window output only, for the window's page;
 //! - `frames/capture`, `control/claim` and `control/release`: tools and
 //!   harnesses, answered in every output;
 //! - a LAN bind: an explicit `bindHost`.
@@ -61,7 +62,7 @@ pub use bundle::{
 pub use frames::{
     ProductHostCapture, ProductHostCaptureRequest, ProductHostFrame, ProductHostFrameCapture,
     ProductHostFrameFormat, ProductHostFrameStream, FRAME_REQUEST_WAIT, PRODUCT_HOST_FRAMES_PATH,
-    PRODUCT_HOST_FRAME_CAPTURE_PATH,
+    PRODUCT_HOST_FRAME_CAPTURE_PATH, PRODUCT_HOST_FRAME_SHOWN_PATH,
 };
 pub use host::{
     ProductHost, ProductHostAssetReload, ProductHostConfig, ProductHostWindowInput,

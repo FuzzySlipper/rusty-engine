@@ -86,15 +86,19 @@ fn frame_stream_constants() -> String {
         "/** Where the page pulls the frames the runtime renders. */
 export const FRAME_STREAM_PATH = {path:?};
 
+/** Where the desktop window's page asks whether the window shows a picture of an update (`?update=N`). */
+export const FRAME_SHOWN_PATH = {shown:?};
+
 /** The little-endian `RSF1` frame header: its magic, field offsets, formats and flags. */
 export const FRAME_STREAM_HEADER = {{
   magic: {magic:#010x},
-  offsets: {{ headerBytes: {header_bytes}, sequence: {sequence}, step: {step}, width: {width}, height: {height}, format: {format}, flags: {flags}, payloadBytes: {payload_bytes} }},
+  offsets: {{ headerBytes: {header_bytes}, sequence: {sequence}, step: {step}, width: {width}, height: {height}, format: {format}, flags: {flags}, payloadBytes: {payload_bytes}, update: {update} }},
   bytes: {len},
   formats: {{ jpeg: {jpeg}, rgba8: {rgba8} }},
   flags: {{ held: {held}, video: {video} }},
 }} as const;",
         path = PRODUCT_HOST_FRAMES_PATH,
+        shown = crate::PRODUCT_HOST_FRAME_SHOWN_PATH,
         magic = u32::from_le_bytes(*FRAME_MAGIC),
         header_bytes = header::HEADER_BYTES,
         sequence = header::SEQUENCE,
@@ -104,6 +108,7 @@ export const FRAME_STREAM_HEADER = {{
         format = header::FORMAT,
         flags = header::FLAGS,
         payload_bytes = header::PAYLOAD_BYTES,
+        update = header::UPDATE,
         len = header::LEN,
         jpeg = ProductHostFrameFormat::Jpeg as u8,
         rgba8 = ProductHostFrameFormat::Rgba8 as u8,

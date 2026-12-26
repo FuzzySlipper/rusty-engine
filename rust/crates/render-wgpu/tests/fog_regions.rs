@@ -459,6 +459,7 @@ fn a_rebaseline_keeps_the_regions_cells() {
         held: false,
         lead: None,
         preparation_batch: 0,
+        update: 0,
     };
     let call = |ops: Vec<RenderDiff>, step| SceneCall {
         changes: vec![

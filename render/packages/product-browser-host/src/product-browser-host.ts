@@ -150,6 +150,8 @@ export interface ProductBrowserHostOptions {
   readonly autoStart?: boolean;
   /** Where the presentation report goes; the local host's route when absent. */
   readonly reportPresentation?: RustyApplicationPresentationPost;
+  /** Resolves once a picture of an update is on screen, where the page neither gets the frames nor has a local host. */
+  readonly pictureShown?: (update: number) => Promise<void>;
 }
 
 export interface ProductBrowserUiProjectionOptions {
@@ -928,6 +930,7 @@ export async function mountProductBrowserHostWithApplication(
       ...(options.reportPresentation === undefined
         ? {}
         : { reportPresentation: options.reportPresentation }),
+      ...(options.pictureShown === undefined ? {} : { pictureShown: options.pictureShown }),
       ...(runtimeInput === undefined ? {} : { runtimeInput }),
       ...(projection === undefined ? {} : { uiProjection: projection }),
     });

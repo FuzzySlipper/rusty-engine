@@ -24,7 +24,7 @@
 //! | offset | size | field |
 //! |---|---|---|
 //! | 0 | 4 | magic `RSF1` |
-//! | 4 | 4 | header length in bytes (40) |
+//! | 4 | 4 | header length in bytes (48) |
 //! | 8 | 8 | sequence, from 1, increasing per published frame |
 //! | 16 | 8 | Engine simulation step the frame shows |
 //! | 24 | 4 | width in pixels |
@@ -33,6 +33,7 @@
 //! | 33 | 1 | flags: bit 0 set while the simulation is held; bit 1 set while a video clip covers the frame |
 //! | 34 | 2 | reserved, zero |
 //! | 36 | 4 | payload length in bytes |
+//! | 40 | 8 | the latest product call the frame shows, numbered as in the page's facts |
 //!
 //! A reader skips header bytes past the fields it knows, so later fields
 //! extend the header without a new magic.
@@ -44,6 +45,11 @@ pub const PRODUCT_HOST_FRAMES_PATH: &str = "/__rusty/product/runtime/frames";
 /// A tool's capture: `?format=png|rgba[&width=W&height=H]`. It draws one
 /// frame at its own size and never counts as a viewer.
 pub const PRODUCT_HOST_FRAME_CAPTURE_PATH: &str = "/__rusty/product/runtime/frames/capture";
+/// `?update=N`: whether the desktop window shows a picture of product call
+/// `N` or a later one, `true` or `false` in JSON, waiting for one when there
+/// is none yet. The window's page asks while its UI waits for a picture; a
+/// streamed page reads the number in the frame it shows.
+pub const PRODUCT_HOST_FRAME_SHOWN_PATH: &str = "/__rusty/product/runtime/frames/shown";
 /// How long one request waits for a newer frame before answering 204.
 pub const FRAME_REQUEST_WAIT: Duration = Duration::from_secs(1);
 pub(crate) const FRAME_MAGIC: &[u8; 4] = b"RSF1";
@@ -68,7 +74,9 @@ pub(crate) mod header {
     pub const FLAGS: usize = 33;
     /// u32
     pub const PAYLOAD_BYTES: usize = 36;
-    pub const LEN: usize = 40;
+    /// u64
+    pub const UPDATE: usize = 40;
+    pub const LEN: usize = 48;
 }
 pub(crate) const FLAG_HELD: u8 = 1;
 /// A frame showing a playing video: the page shows it above its UI.
@@ -99,6 +107,8 @@ pub struct ProductHostFrame {
     /// A playing video clip covers the frame.
     pub video: bool,
     pub step: u64,
+    /// The latest product call it shows, numbered as in the page's facts.
+    pub update: u64,
     pub payload: Vec<u8>,
 }
 
@@ -261,6 +271,7 @@ fn encode_frame(sequence: u64, frame: &ProductHostFrame) -> Arc<[u8]> {
         header::PAYLOAD_BYTES,
         &(frame.payload.len() as u32).to_le_bytes(),
     );
+    put(header::UPDATE, &frame.update.to_le_bytes());
     put(header::LEN, &frame.payload);
     bytes.into()
 }
@@ -366,6 +377,13 @@ pub(crate) fn capture_request(path: &str) -> Result<ProductHostCaptureRequest, &
         overlays: overlays.unwrap_or(false),
         view,
     })
+}
+
+/// The product call a page waits to see: `?update=N`.
+pub(crate) fn shown_request(path: &str) -> Result<u64, &'static str> {
+    path.split_once("?update=")
+        .and_then(|(_, update)| update.parse().ok())
+        .ok_or("expected ?update=N")
 }
 
 /// A viewer's frame request: `?after=N[&width=W&height=H[&cssWidth=C]]`.
@@ -478,6 +496,7 @@ mod tests {
             held: step.is_multiple_of(2),
             video: step.is_multiple_of(3),
             step,
+            update: step + 10,
             payload: vec![step as u8; 8],
         }
     }
@@ -490,7 +509,7 @@ mod tests {
     fn a_frame_is_its_header_then_its_payload() {
         let bytes = encode_frame(7, &frame(4));
         assert_eq!(&bytes[..4], b"RSF1");
-        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 40);
+        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 48);
         assert_eq!(sequence(&bytes), 7);
         assert_eq!(u64::from_le_bytes(bytes[16..24].try_into().unwrap()), 4);
         assert_eq!(u32::from_le_bytes(bytes[24..28].try_into().unwrap()), 2);
@@ -499,7 +518,8 @@ mod tests {
         assert_eq!(bytes[33], FLAG_HELD);
         assert_eq!(encode_frame(8, &frame(3))[33], FLAG_VIDEO);
         assert_eq!(u32::from_le_bytes(bytes[36..40].try_into().unwrap()), 8);
-        assert_eq!(&bytes[40..], &[4; 8]);
+        assert_eq!(u64::from_le_bytes(bytes[40..48].try_into().unwrap()), 14);
+        assert_eq!(&bytes[48..], &[4; 8]);
     }
 
     #[test]

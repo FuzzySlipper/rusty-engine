@@ -48,6 +48,7 @@ fn state(step: u64, held: bool) -> SceneState {
         held,
         lead: None,
         preparation_batch: 0,
+        update: 0,
     }
 }
 

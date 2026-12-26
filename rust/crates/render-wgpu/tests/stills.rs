@@ -159,6 +159,7 @@ impl Stage {
             held: self.held,
             lead: None,
             preparation_batch: 0,
+            update: 0,
         };
         self.driver.apply(
             SceneCall {

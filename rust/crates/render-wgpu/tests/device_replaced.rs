@@ -30,6 +30,7 @@ fn state(step: u64) -> SceneState {
         held: true,
         lead: None,
         preparation_batch: 0,
+        update: 0,
     }
 }
 

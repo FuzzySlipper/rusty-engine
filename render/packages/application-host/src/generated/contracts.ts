@@ -5,11 +5,14 @@
 /** Where the page pulls the frames the runtime renders. */
 export const FRAME_STREAM_PATH = "/__rusty/product/runtime/frames";
 
+/** Where the desktop window's page asks whether the window shows a picture of an update (`?update=N`). */
+export const FRAME_SHOWN_PATH = "/__rusty/product/runtime/frames/shown";
+
 /** The little-endian `RSF1` frame header: its magic, field offsets, formats and flags. */
 export const FRAME_STREAM_HEADER = {
   magic: 0x31465352,
-  offsets: { headerBytes: 4, sequence: 8, step: 16, width: 24, height: 28, format: 32, flags: 33, payloadBytes: 36 },
-  bytes: 40,
+  offsets: { headerBytes: 4, sequence: 8, step: 16, width: 24, height: 28, format: 32, flags: 33, payloadBytes: 36, update: 40 },
+  bytes: 48,
   formats: { jpeg: 1, rgba8: 2 },
   flags: { held: 1, video: 2 },
 } as const;
@@ -124,7 +127,12 @@ export type RuntimeUiProjectionEnvelope = { runtime: RuntimeUiRuntimeWire,
  * Canonical decimal u64 the Engine assigns, advancing with each change
  * published on the stream.
  */
-sequence: string, stream: string, 
+sequence: string, 
+/**
+ * Canonical decimal u64: the update that published this value. The
+ * projection's `shown` tells when a picture of it is on screen.
+ */
+update: string, stream: string, 
 /**
  * The product's projection contract identity.
  */

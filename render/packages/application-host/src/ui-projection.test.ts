@@ -29,6 +29,7 @@ function envelope(sequence: string, value: unknown = { health: 72 }): RuntimeUiP
   return {
     runtime: { ...RUNTIME },
     sequence,
+    update: '1',
     stream: 'product.hud',
     contract: 'product.hud.v1',
     value: value as RuntimeUiProjectionEnvelope['value'],

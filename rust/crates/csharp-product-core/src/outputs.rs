@@ -179,6 +179,7 @@ pub(crate) fn take_scene_call(
             held: simulation.held,
             lead: simulation.lead,
             preparation_batch: services.preparation_batch(),
+            update: services.call_number(),
         },
     }
 }

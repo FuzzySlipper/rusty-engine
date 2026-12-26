@@ -244,6 +244,7 @@ fn two_settled_views(ops: Vec<RenderDiff>, eyes: [[f64; 3]; 2]) -> Vec<u8> {
                 held: true,
                 lead: None,
                 preparation_batch: 0,
+                update: 0,
             },
         },
         NoResources,
