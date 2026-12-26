@@ -901,9 +901,10 @@ bool drawn = engine.Graphics.ReadResourcePreparation().CompletedBatch >= batch;
 A batch is usually drawn one or two updates after it is opened, and seconds
 after where it brings pipelines the driver's shader cache does not hold: the
 first time the game runs on a machine, and the first after a new graphics
-driver. The small cubes demo's hall is whole 4.5 s after the renderer began on
-an RTX 3080 then, 6 s after on a GTX 1050 with a processor of four threads and
-1 s after on a Radeon 8060S, against 1.3, 2 and 0.5 s at every later start.
+driver. The small cubes demo's hall is whole 4.2 s after the process began on
+an RTX 3080 then, 6 to 8 s after on a GTX 1050 with a processor of four
+threads and 1 s after on a Radeon 8060S, against 1.1, 2.3 and 0.4 s at every
+later start.
 Most of that is compiling, on up to eight threads, so a game with a title
 screen or a menu publishes its first level behind it. A
 product that needs a location visible before the player reaches it publishes

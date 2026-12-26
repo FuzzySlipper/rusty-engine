@@ -556,6 +556,9 @@ draws exactly as before.
   changes just as a bake starts, that bake still sees the last sky, and the
   volume bakes again once the new one's light is built. It also bakes again
   when the light first takes in clouds or a backdrop, or loses them.
+  A first bake starts over when what it reads changes before any of its light
+  is there, for two seconds at most: a level that comes in several calls is
+  then not lit by its first walls alone.
 - How true the light is, against the [reference](#a-reference-to-judge-by) in a
   roofed hall of `valley_light` by day without its fill: at 2 m spacing two
   bounces give 0.6 to 1.0 of the true light on walls and 0.8 to 1.1 on floors,
