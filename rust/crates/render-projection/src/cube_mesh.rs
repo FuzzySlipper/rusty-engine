@@ -8,7 +8,10 @@ use std::collections::BTreeSet;
 use core_space::ChunkDims;
 use core_voxel::VoxelValue;
 use render_model::{MeshMaterialSlot, MeshPayloadDescriptor};
-use svc_mesh::{coarser_grid, mesh_cube_grid, MeshError, MeshGroup, SurfaceMeshOptions, VoxelMesh};
+use svc_mesh::{
+    coarser_grid, mesh_cube_grid, mesh_relief_grid, MeshError, MeshGroup, SurfaceMeshOptions,
+    VoxelMesh, RELIEF_GRID_MAX_EDGE,
+};
 use svc_volume::VoxelChunk;
 
 use crate::voxel_body_mesh::{voxel_payload, Periods};
@@ -88,8 +91,9 @@ pub fn cube_mesh_slots(look: &VoxelBodyLook) -> Vec<MeshMaterialSlot> {
 }
 
 /// The mesh of `cells` with a look's materials, corner shade and see-through
-/// slots; `None` when no cell shows a face. Its slots are those of
-/// [`cube_mesh_slots`] it shows. `period` is how many cells a material's
+/// slots, and its relief, which wider cells and grids past
+/// [`RELIEF_GRID_MAX_EDGE`] have none of; `None` when no cell shows a face. Its
+/// slots are those of [`cube_mesh_slots`] it shows. `period` is how many cells a material's
 /// pictures repeat after (`RenderMaterialDescriptor::voxel_tile_period`).
 pub fn cube_mesh(
     cells: CubeMeshCells<'_>,
@@ -115,11 +119,22 @@ pub fn cube_mesh(
     let wide = 1_u32 << cells.doublings;
     let cell_size = cells.cell_size * f64::from(wide);
     let foot = foot.map(|at| at as i32);
-    let Some(mut mesh) = mesh_cube_grid(grid, foot, cell_size, &options)? else {
+    let fits = |edge: &u32| *edge <= RELIEF_GRID_MAX_EDGE;
+    let relief = (look.relief.as_deref())
+        .filter(|_| cells.doublings == 0 && grid.dims().to_array().iter().all(fits));
+    let mesh = match relief {
+        Some(reliefs) => {
+            mesh_relief_grid(grid, foot, cell_size, texture_origin, reliefs, &options)?
+        }
+        // Pictures are as large on wide cubes as on narrow ones.
+        None => mesh_cube_grid(grid, foot, cell_size, &options)?.map(|mut mesh| {
+            mesh.shape.tile_scale = f64::from(wide);
+            mesh
+        }),
+    };
+    let Some(mesh) = mesh else {
         return Ok(None);
     };
-    // Pictures are as large on wide cubes as on narrow ones.
-    mesh.shape.tile_scale = f64::from(wide);
     let origin =
         std::array::from_fn(|axis| texture_origin[axis] + mesh.origin[axis] * i64::from(wide));
     let slots = cube_mesh_slots(look);
