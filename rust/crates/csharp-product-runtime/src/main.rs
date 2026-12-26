@@ -54,6 +54,8 @@ use product_bundle::{ProductBundle, WindowUi};
 /// that built it, so the process grew with each scene shown. mimalloc gives it
 /// back. A program can name only one allocator, and Servo's crate names one:
 /// in a build with Servo, `rust/vendor/servo-allocator` names this same one.
+/// Windows' own heap gives the memory back, and there mimalloc holds more of it
+/// than the frames it saves are worth.
 #[cfg(all(target_os = "linux", not(feature = "servo")))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
