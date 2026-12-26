@@ -1,9 +1,11 @@
 //! The voxel-volume content format: one JSON artifact of sparse runs, their
 //! materials and where they came from. Content is trusted: it is decoded as
 //! written, with the identities it states, and nothing here checks or hashes
-//! it.
+//! it. [`cube_object`] is another format, of furniture.
 
 #![forbid(unsafe_code)]
+
+pub mod cube_object;
 
 use serde::{Deserialize, Serialize};
 

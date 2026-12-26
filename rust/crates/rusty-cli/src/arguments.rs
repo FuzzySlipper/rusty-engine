@@ -46,6 +46,7 @@ pub enum CommandName {
     },
     AssetCheck(PathBuf),
     AssetLighten(LightenOptions),
+    AssetCubeObjects(CubeObjectsOptions),
     CheckProduct(PathBuf),
 }
 
@@ -58,6 +59,14 @@ pub struct DemoOptions {
     pub here: bool,
     /// Passed on to the pair's `rusty dev`.
     pub dev: Vec<String>,
+}
+
+/// `rusty asset cube-objects`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CubeObjectsOptions {
+    pub files: Vec<PathBuf>,
+    /// Where the packed files go; none only checks.
+    pub out: Option<PathBuf>,
 }
 
 /// `rusty asset lighten`: what `FoliageMeshRequest` asks, of a file.
@@ -278,9 +287,12 @@ impl Arguments {
                     [lighten, rest @ ..] if lighten == "lighten" => {
                         CommandName::AssetLighten(parse_lighten(rest.to_vec())?)
                     }
+                    [objects, rest @ ..] if objects == "cube-objects" => {
+                        CommandName::AssetCubeObjects(parse_cube_objects(rest.to_vec())?)
+                    }
                     _ => {
                         return Err(format!(
-                            "RUSTY_ARGUMENT: rusty asset needs `check <file.glb>` or `lighten <mesh>`\n\n{}",
+                            "RUSTY_ARGUMENT: rusty asset needs `check <file.glb>`, `lighten <mesh>` or `cube-objects <file.json>`\n\n{}",
                             asset_usage()
                         ))
                     }
@@ -715,6 +727,24 @@ fn parse_lighten(values: Vec<String>) -> Result<LightenOptions, String> {
         branches,
         cover,
     })
+}
+
+fn parse_cube_objects(values: Vec<String>) -> Result<CubeObjectsOptions, String> {
+    let mut values = values.into_iter();
+    let mut options = CubeObjectsOptions::default();
+    while let Some(value) = values.next() {
+        match value.as_str() {
+            "--output" => {
+                options.out = Some(PathBuf::from(required_value(&mut values, "--output")?))
+            }
+            _ if !value.starts_with('-') => options.files.push(PathBuf::from(value)),
+            _ => return Err(unknown_argument("asset cube-objects", &value, asset_usage)),
+        }
+    }
+    if options.files.is_empty() {
+        return Err("RUSTY_ARGUMENT: rusty asset cube-objects needs a model's file".to_owned());
+    }
+    Ok(options)
 }
 
 fn parse_pack_content(values: Vec<String>) -> Result<PackContentOptions, String> {
@@ -1185,6 +1215,7 @@ fn asset_usage() -> String {
     "usage: rusty asset check <file.glb>
        rusty asset lighten <mesh> --output <file.rstatmsh> [--leaf-slot <number>]...
                            [--leaves <share>] [--branches <share>] [--cover <share>]
+       rusty asset cube-objects <file.json>... [--output <folder>]
 
 `check` checks a standalone GLB: it decodes and measures it as Animation.OpenAnimatedMeshFromContent does,
 and adds the checks a running product, which trusts its content, does not make (supported
@@ -1208,10 +1239,19 @@ group, to cast the plant's shadow. A lighter mesh is made several times as fast 
 than from the plant. It prints the triangles it read and wrote as one JSON object. Load the file with
 Graphics.CreateStaticMeshFromContentReference.
 
+`cube-objects` checks every `voxel_model` in files of the Voxel Lab and writes each as
+<folder>/<id>.cubeobject, which VoxelBodies.OpenModel opens. It prints one JSON object:
+
+  {\"models\": [{\"id\", \"path\", \"packed\", \"bodies\", \"cells\", \"errors\", \"warnings\"}, ...]}
+
+A warning is about what a game can show but hardly means, such as a table that would tip over. With
+an error in any model it writes none and exits 1. Without --output it only checks.
+
 Examples:
   rusty asset check exports/knight.glb
   rusty asset lighten trees/oak.rstatmsh --leaf-slot 1 --output content/oak-middle.rstatmsh
-  rusty asset lighten trees/oak.rstatmsh --leaf-slot 1 --leaves 0.25 --cover 0.4 --output content/oak-shadow.rstatmsh"
+  rusty asset lighten trees/oak.rstatmsh --leaf-slot 1 --leaves 0.25 --cover 0.4 --output content/oak-shadow.rstatmsh
+  rusty asset cube-objects models/furniture.json --output content/objects"
         .to_owned()
 }
 
