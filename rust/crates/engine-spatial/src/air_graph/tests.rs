@@ -527,3 +527,24 @@ fn a_way_is_the_same_whoever_else_is_asked_about() {
     }
     assert!(near > 40 && far > 40, "{near} near, {far} far");
 }
+
+/// Wherever in its chunk a way starts, it is the same: here from every cell
+/// along x, with the air built well past what a way between near points reads.
+#[test]
+fn a_near_way_is_the_same_from_every_place_in_a_chunk() {
+    let mut lengths = Vec::new();
+    for cell in 0..N {
+        let east = cell as f64 * AIR_CELL_METRES;
+        let wall = [[east - 3.0, 0.0, 2.0], [east + 3.0, 6.0, 2.3]];
+        let scene = standing([0.0; 3], &[wall]);
+        let walls = SoundWalls::of(&scene);
+        let from = [east + 0.25, 1.25, 0.25];
+        let graph = AirGraph::around(walls, &[from], 45.0);
+        let routes = graph.route(walls, from, &[[east + 0.25, 1.25, 4.25]], 50.0);
+        lengths.push(found(&routes, 0).metres);
+    }
+    let (least, most) = (lengths.iter()).fold((f64::INFINITY, 0.0_f64), |(least, most), one| {
+        (least.min(*one), most.max(*one))
+    });
+    assert!(least > 6.0 && most - least < 0.01, "{lengths:?}");
+}

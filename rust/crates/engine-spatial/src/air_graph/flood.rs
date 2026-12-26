@@ -127,8 +127,10 @@ impl<'a> Flood<'a> {
         let n = N as i64;
         let reach = [ROW / 2, HALF, HALF];
         let low = [0, 1, 2].map(|axis| (start[axis] - reach[axis]).div_euclid(n));
-        // One beyond along each axis, whose faces are asked.
-        let many = [0, 1, 2].map(|axis| (start[axis] + reach[axis]).div_euclid(n) + 2 - low[axis]);
+        // A row's last cell is one short of its reach. One chunk beyond along
+        // each axis, whose faces are asked.
+        let last = [ROW / 2 - 1, HALF, HALF];
+        let many = [0, 1, 2].map(|axis| (start[axis] + last[axis]).div_euclid(n) + 2 - low[axis]);
         let mut chunks = Vec::with_capacity(many.iter().product::<i64>() as usize);
         for z in 0..many[2] {
             for y in 0..many[1] {
