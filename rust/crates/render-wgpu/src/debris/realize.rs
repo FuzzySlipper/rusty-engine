@@ -174,8 +174,9 @@ impl Renderer {
                 .is_none()
     }
 
-    /// Move the debris to where this frame shows it.
-    pub(crate) fn flush_debris(&mut self) {
+    /// Have the looks that wait for their pipelines draw where those are
+    /// made, and ask for the others'.
+    pub(crate) fn ready_debris_looks(&mut self) {
         for (features, pass) in std::mem::take(&mut self.debris.wanted) {
             if self.debris.drawable.contains(&(features, pass)) {
                 continue;
@@ -194,6 +195,11 @@ impl Renderer {
                 self.debris.wanted.insert((features, pass));
             }
         }
+    }
+
+    /// Move the debris to where this frame shows it.
+    pub(crate) fn flush_debris(&mut self) {
+        self.ready_debris_looks();
         if let Some(particles) = &self.particles.card {
             self.debris.flush(&self.gpu, particles, &self.particles.air);
         }

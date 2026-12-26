@@ -330,9 +330,6 @@ fn glass_flies_in_front_of_water_and_panes() {
                     .pack()],
                 })],
             );
-            // What draws them is made beside the first frame that has them.
-            harness.render(&eye());
-            harness.renderer.settle_prepared();
             let after = harness.render(&eye()).1;
             let shows = differing_pixels(&before, &after);
             assert!(shows > 1_000, "{shows} pixels: {flies} over {behind:?}");

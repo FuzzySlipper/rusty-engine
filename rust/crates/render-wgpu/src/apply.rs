@@ -2419,6 +2419,7 @@ impl Renderer {
             self.define_ready_materials();
             self.advance_options();
             self.advance_open_air();
+            self.ready_debris_looks();
             if variants && self.traced_waits {
                 // The world sun's shadows are traced once its target is
                 // filled (`traced_world_ready`).
