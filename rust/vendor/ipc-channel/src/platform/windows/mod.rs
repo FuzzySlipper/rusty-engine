@@ -680,6 +680,13 @@ impl MessageReader {
                 // and the caller should not attempt to wait for completion.
                 assert!(error.code() == ERROR_NOT_FOUND.to_hresult());
 
+                // Rusty Engine: a reader in a receiver set is different. Its read is
+                // done, but the completion packet still waits in the set's IOCP,
+                // and the set has to fetch it like any other.
+                if self.entry_id.is_some() {
+                    return;
+                }
+
                 let async_data = self.r#async.take().unwrap().into_inner();
                 self.handle = async_data.handle;
                 self.read_buf = async_data.buf;
