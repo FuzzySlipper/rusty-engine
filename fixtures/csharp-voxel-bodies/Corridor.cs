@@ -10,9 +10,16 @@ namespace CsharpVoxelBodies;
 internal readonly record struct Round(Vector3 Origin, Vector3 Direction, float Radius, float Bite, float Power, float Push);
 
 /// <summary>What one body takes in one step: every hole, and every push.</summary>
-internal sealed record Blow(List<VoxelBodyBrush> Brushes, List<VoxelBodyImpulse> Impulses)
+/// <param name="Flies">How what each hole was flies off.</param>
+internal sealed record Blow(List<VoxelBodyBrush> Brushes, List<VoxelBodyImpulse> Impulses, List<VoxelDebrisHit> Flies)
 {
-    public static Blow New => new([], []);
+    public static Blow New => new([], [], []);
+
+    public void Cut(VoxelBodyBrush brush, VoxelDebrisHit flies)
+    {
+        Brushes.Add(brush);
+        Flies.Add(flies);
+    }
 }
 
 /// <summary>What the last step's hits did, over all the bodies they met.</summary>
@@ -31,8 +38,11 @@ internal sealed class Corridor : IDisposable
     private const float PropFriction = 0.5f;
     /// <summary>How far ahead of its middle the drone looks for a wall, in metres.</summary>
     private const float DroneClearance = 0.6f;
-    /// <summary>The edge of a crumbled block, in cells.</summary>
-    private const float CrumbSize = 3;
+    /// <summary>What a charge breaks flies this many times as fast as what a round does.</summary>
+    private static readonly VoxelDebrisHit Blasted = new(default, 1, 2.4f);
+    /// <summary>The dust where a round strikes, in metres.</summary>
+    private const float DustSize = 0.22f;
+    private static readonly Color Dust = new(0.30f, 0.27f, 0.24f, 0.22f);
 
     private sealed class Actor(string name, VoxelBody body, DynamicsBody dynamics, bool carried)
     {
@@ -47,32 +57,39 @@ internal sealed class Corridor : IDisposable
     private readonly IEngineContext engine;
     private readonly SceneFile scene;
     private readonly SceneLook look;
-    private readonly Chips chips;
     private readonly List<Actor> actors = [];
     private readonly VoxelBodyResistance[] resistances;
     private readonly VoxelBodyScorch[] scorches;
+    private readonly VoxelDebrisMatter[] debris;
     private readonly DynamicsBody crate, drone;
     private DrawingChoice drawing;
     private int droneAt, droneWay;
     private uint tick;
 
-    public Corridor(IEngineContext engine, SceneFile scene, CellFiles cells, SceneLook look, Chips chips, DrawingChoice drawing)
+    public Corridor(IEngineContext engine, SceneFile scene, CellFiles cells, SceneLook look, DrawingChoice drawing)
     {
         this.engine = engine;
         this.scene = scene;
         this.look = look;
-        this.chips = chips;
         this.drawing = drawing;
         resistances = [.. from entry in scene.Materials select new VoxelBodyResistance(entry.Slot, entry.Resistance)];
         scorches = [.. from entry in scene.Materials
                        where entry.Scorched != entry.Slot
                        select new VoxelBodyScorch(entry.Slot, 0, entry.Scorched, 0)];
+        debris = [.. from entry in scene.Materials select Sounds.Matter(entry).Debris with { MaterialSlot = entry.Slot }];
+        RubbleBelow = scene.RubbleBelow;
         World = engine.Dynamics.CreateWorld(new(new Vector3(0, Gravity, 0)));
         foreach (BodyFile file in scene.Bodies) Stand(file, cells[file]);
         crate = Prop(CrateName);
         drone = Prop(DroneName);
         engine.Dynamics.MoveBodyKinematic(new(drone, scene.DroneWay[0].Transform));
     }
+
+    /// <summary>What goes flies off as the cubes it was, up to so many of a body in a step.</summary>
+    public VoxelDebris Debris { get; set; } = new(1_500);
+
+    /// <summary>A piece of fewer voxels than this flies off as they are instead of falling as a body.</summary>
+    public uint RubbleBelow { get; set; }
 
     public DynamicsWorld World { get; }
     public DynamicsBodyReference Drone => drone;
@@ -105,7 +122,6 @@ internal sealed class Corridor : IDisposable
     public void Strike(IEnumerable<Round> rounds, IEnumerable<ChargeFile> charges, DynamicsBodyReference shooter)
     {
         Dictionary<VoxelBodyReference, Blow> blows = [];
-        List<Vector3> impacts = [];
         foreach (Round round in rounds)
         {
             DynamicsRayHit hit = engine.Dynamics.CastRay(
@@ -118,10 +134,10 @@ internal sealed class Corridor : IDisposable
                 continue;
             }
             Blow blow = At(blows, hit.VoxelBody);
-            blow.Brushes.Add(VoxelBodyBrush.Sphere(
-                hit.Point + round.Direction * round.Bite, round.Radius, round.Power, scene.Scorch));
+            blow.Cut(VoxelBodyBrush.Sphere(
+                hit.Point + round.Direction * round.Bite, round.Radius, round.Power, scene.Scorch), new(default(Vector3)));
             if (round.Push > 0) blow.Impulses.Add(new(hit.Point, push));
-            impacts.Add(hit.Point - round.Direction * round.Bite);
+            engine.Presentation.EmitParticles(ParticleEffects.Impact(hit.Point, hit.Normal, tick + (ulong)blow.Brushes.Count, DustSize, Dust));
         }
         foreach (ChargeFile charge in charges)
         {
@@ -131,11 +147,11 @@ internal sealed class Corridor : IDisposable
         foreach ((VoxelBodyReference body, Blow blow) in blows) damage = Land(body, blow, damage);
         if (blows.Count > 0) LastDamage = damage;
         Destroyed += damage.Destroyed;
-        chips.Puff(CollectionsMarshal.AsSpan(impacts));
     }
 
     /// <summary>Cuts a body into blocks, a cell apart, in one edit: as many pieces at once as it will give.</summary>
-    public Damage? Crumble(string name)
+    /// <param name="edge">Of a block, in cells.</param>
+    public Damage? Crumble(string name, uint edge)
     {
         if (actors.Find(actor => actor.Name == name) is not { } actor) return null;
         VoxelBodyRegion occupied = engine.VoxelBodies.Read(actor.Body).State.Occupied;
@@ -144,12 +160,12 @@ internal sealed class Corridor : IDisposable
         Blow blow = Blow.New;
         for (int axis = 0; axis < 3; axis++)
         {
-            for (float at = low[axis] + CrumbSize; at < high[axis]; at += CrumbSize + 1)
+            for (float at = low[axis] + edge; at < high[axis]; at += edge + 1)
             {
                 Vector3 center = (low + high) / 2, half = (high - low) / 2;
                 center[axis] = at + 0.5f;
                 half[axis] = 0.5f;
-                blow.Brushes.Add(VoxelBodyBrush.Box(center * cell, half * cell, Quaternion.Identity, float.MaxValue).InBody());
+                blow.Cut(VoxelBodyBrush.Box(center * cell, half * cell, Quaternion.Identity, float.MaxValue).InBody(), VoxelDebrisHit.Drops);
             }
         }
         LastDamage = Land(actor.Body, blow, default);
@@ -216,9 +232,9 @@ internal sealed class Corridor : IDisposable
     {
         float cell = (float)scene.CellSize;
         if (charge.Cut is { } cut)
-            blow.Brushes.Add(VoxelBodyBrush.Sphere(cut.Center.Vector(), cut.Radius, scene.BlastPower, scene.Scorch).InBody());
+            blow.Cut(VoxelBodyBrush.Sphere(cut.Center.Vector(), cut.Radius, scene.BlastPower, scene.Scorch).InBody(), Blasted);
         foreach (RegionFile box in charge.Boxes)
-            blow.Brushes.Add(VoxelBodyBrush.Box(box.Center * cell, box.HalfExtents * cell, Quaternion.Identity, float.MaxValue).InBody());
+            blow.Cut(VoxelBodyBrush.Box(box.Center * cell, box.HalfExtents * cell, Quaternion.Identity, float.MaxValue).InBody(), Blasted);
         if (charge.Impulse is not { } impulse) return;
         Transform at = engine.VoxelBodies.Read(actor.Body).Transform;
         blow.Impulses.Add(new(at.Translation + Vector3.Transform(impulse.Point.Vector(), at.Rotation), impulse.NewtonSeconds.Vector()));
@@ -231,9 +247,11 @@ internal sealed class Corridor : IDisposable
             Resistances = resistances,
             Scorches = scorches,
             Impulses = blow.Impulses.ToArray(),
-            RubbleBelow = scene.RubbleBelow,
+            RubbleBelow = RubbleBelow,
+            Debris = Debris,
+            DebrisMatters = debris,
+            DebrisHits = blow.Flies.ToArray(),
         });
-        chips.Scatter(result);
         int at = actors.FindIndex(actor => body == actor.Body);
         Actor parent = actors[at];
         foreach (VoxelBodyPiece piece in result.Pieces.Span)

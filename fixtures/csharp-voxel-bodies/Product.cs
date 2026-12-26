@@ -29,7 +29,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly SceneFile scene;
     private readonly CellFiles cells;
     private readonly SceneLook look;
-    private readonly Chips chips;
     private readonly Guns guns;
     private readonly Appearance crateLook, droneLook;
     private readonly Light flash;
@@ -58,7 +57,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         scene = SceneFile.Load(context.Content);
         cells = new(context.Content);
         look = new(engine, scene);
-        chips = new(engine, scene, look);
         guns = new(scene);
         crateLook = look.Prop(scene.Props.Single(prop => prop.Name == Corridor.CrateName));
         droneLook = look.Prop(scene.Props.Single(prop => prop.Name == Corridor.DroneName));
@@ -96,7 +94,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     public string Reset()
     {
         guns.Reset();
-        chips.Reset();
         walker.Dispose();
         corridor.Dispose();
         (corridor, walker) = Build();
@@ -153,10 +150,18 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return $"{damage.Destroyed} cells gone, {damage.Scorched} scorched, {damage.Pieces} pieces, {damage.Rubble} rubble";
     }
 
-    [DebugCommand("bodies.crumble", Description = "Cuts a body into blocks of three cells in one edit, by its name in bodies.inspect.")]
-    public string Crumble(string name) => corridor.Crumble(name) is { } damage
+    [DebugCommand("bodies.crumble", Description = "Cuts a body, by its name in bodies.inspect, into blocks of so many cells an edge in one edit.")]
+    public string Crumble(string name, uint edge) => corridor.Crumble(name, edge) is { } damage
         ? $"{damage.Destroyed} cells gone, {damage.Pieces} pieces, {damage.Rubble} rubble"
         : $"no body {name}";
+
+    [DebugCommand("bodies.debris", Description = "How many cubes fly off of a body that is hit, 1500 after a reset and 0 for none, and of how many voxels a loose piece falls as a body, 8 after a reset.")]
+    public string Debris(uint most, uint smallestBody)
+    {
+        corridor.Debris = corridor.Debris with { Most = most };
+        corridor.RubbleBelow = smallestBody;
+        return $"up to {most} cubes fly, bodies from {smallestBody} voxels";
+    }
 
     [DebugCommand("bodies.drone", Description = "Sends the drone along the hall, or back.")]
     public string Drone()
@@ -198,7 +203,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private (Corridor, Walker) Build()
     {
-        Corridor built = new(engine, scene, cells, look, chips, DrawingChoice.All[drawing]);
+        Corridor built = new(engine, scene, cells, look, DrawingChoice.All[drawing]);
         CameraFile entrance = scene.Cameras[0];
         aim = new(float.DegreesToRadians(entrance.Yaw), float.DegreesToRadians(entrance.Pitch));
         Walker entering = new(engine.Dynamics, built.World, entrance.Position.Vector());

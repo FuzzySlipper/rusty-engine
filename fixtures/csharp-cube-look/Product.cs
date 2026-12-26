@@ -23,7 +23,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private readonly IEngineContext engine;
     private readonly Paints paints;
-    private readonly Dust dust;
     private readonly Camera camera;
     private readonly UiStream hud;
     private readonly UiProjectionPublisher hudPublisher;
@@ -45,7 +44,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         engine = context.Engine;
         paints = new(engine);
-        dust = new(engine);
         engine.RendererSettings.Set(engine.RendererSettings.Read().Requested with
         {
             Antialiasing = Antialiasing.Temporal,
@@ -112,6 +110,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         engine.RendererSettings.Set(engine.RendererSettings.Read().Requested with { SurfaceRelief = cut });
         return cut ? "cut in half cubes" : "whole cubes";
+    }
+
+    [DebugCommand("cubes.debris", Description = "How many cubes fly off of a hit, 1000 at the start and 0 for none, and from how many cubes a loose piece is a body, 14 at the start.")]
+    public string Debris(uint most, uint smallestBody)
+    {
+        stage.World.Fly(most, smallestBody);
+        return $"up to {most} cubes fly, bodies from {smallestBody} cubes";
     }
 
     [DebugCommand("cubes.planted", Description = "Builds the cottage anew with the trees round it planted from a few kinds (true), or as cubes of the ground's own (false).")]
@@ -196,9 +201,9 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         Stage raised = name switch
         {
-            "cave" => new CaveStage(engine, paints, dust),
-            "cottage" => new CottageStage(engine, paints, dust, planted, sway),
-            _ => new HallStage(engine, paints, dust, relief),
+            "cave" => new CaveStage(engine, paints),
+            "cottage" => new CottageStage(engine, paints, planted, sway),
+            _ => new HallStage(engine, paints, relief),
         };
         View first = raised.Views[0];
         aim = new(float.DegreesToRadians(first.Yaw), float.DegreesToRadians(first.Pitch));

@@ -36,6 +36,8 @@ Live debug commands:
   `cubes.view` with any other word lists the scene's views.
 - `cubes.cuts <true|false>`: as C.
 - `cubes.place <x> <y> <z> <yaw> <pitch>`: put the walker's eye somewhere.
+- `cubes.debris <most> <smallest body>`: how many cubes fly off of a hit, 0 for none, and
+  from how many cubes a loose piece falls as a body instead.
 - `cubes.hidden <true|false>`: draw what other cubes hide too, to see what leaving it out saves.
 - `cubes.planted <true|false>`: the cottage with its woods planted from 24 kinds of tree, as
   it opens, or with every tree made of the ground's cubes, to compare.
@@ -54,7 +56,8 @@ Live debug commands:
 - `Cuts.cs` is the [relief](../../docs/smooth-voxel-surfaces.md#relief-of-half-cubes) of the hall's
   materials, drawn as text: rivets, seams and grooves of 3 cm on cubes of 6.25 cm.
 - `CubeWorld.cs` shows a field as chunks, takes cubes away, and has the SDK's
-  [`VoxelUpkeep`](../../docs/voxel-bodies.md#kept-up-with-fire-blasts-and-edits) let fall what hung on them.
+  [`VoxelUpkeep`](../../docs/voxel-bodies.md#kept-up-with-fire-blasts-and-edits) let fall what hung on them and
+  what went [fly off](../../docs/voxel-bodies.md#what-goes-flies-off) as the cubes it was.
 - What is far is made of larger cubes: the woods' ground lies in four rings of 1/8, 1/4, 1/2
   and 1 m, the valley in two.
 - `Grove.cs` plants the woods from 24 kinds of tree, each a

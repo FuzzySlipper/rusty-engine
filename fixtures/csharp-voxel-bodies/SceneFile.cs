@@ -36,10 +36,9 @@ internal sealed record SceneFile(
 /// <param name="TileCells">The cells its picture spans, across and down.</param>
 /// <param name="TileTop">The height, in cells, of the top edge of a picture on a side face.</param>
 /// <param name="Scorched">The slot a cell of it turns to at the rim of a hit.</param>
-/// <param name="Chip">What a splinter of it looks like: a linear colour.</param>
 internal sealed record MaterialFile(
     uint Slot, string Name, string Picture, float[] TileCells, float TileTop, float Roughness, float Metalness,
-    float[] Emission, float EmissionIntensity, float Resistance, uint Scorched, float[] Chip);
+    float[] Emission, float EmissionIntensity, float Resistance, uint Scorched);
 
 internal sealed record BodyFile(string Name, uint[] Size, string Cells, RegionFile[] Anchors, PoseFile Pose, bool Carried);
 

@@ -50,13 +50,10 @@ internal sealed class SceneLook : IDisposable
                 new VoxelBodyPresentationCreateRequest(bindings) with { Drawing = drawing, CornerOcclusion = scene.CornerOcclusion }));
         for (int index = 0; index < scene.Lights.Length; index++)
             Keep(engine.Graphics.CreateLight(new(FirstLight + (ulong)index, false, 0, Light(scene.Lights[index]))));
-        Dust = Keep(Picture("textures/dust.png", TextureWrap.Clamp));
         engine.CameraView.SetSkyBackground(Keep(Picture("textures/sky.png", TextureWrap.Repeat)));
         engine.CameraView.SetToneMapping(new(ToneMappingOperator.AcesFilmic, scene.Exposure));
         engine.CameraView.SetBloom(new(scene.Bloom[0], scene.Bloom[1]));
     }
-
-    public RenderResource Dust { get; }
 
     public VoxelBodyPresentation Presentation(VoxelBodyDrawing drawing) => presentations[drawing];
 

@@ -7,6 +7,8 @@ in one Dynamics world with an ordinary crate, a drone and the walker. Every way
 the Engine has to draw voxel bodies is behind the same gameplay calls and can be
 changed while pieces fall.
 
+What a hit takes away flies off as the cubes it was, with
+[one option](../../docs/voxel-bodies.md#what-goes-flies-off) on the edit.
 What falls, breaks and scrapes is heard by the material of its cells
 (`Sounds.cs`, [impact sounds](../../docs/impact-sounds.md)); the shots themselves
 are silent.
@@ -36,8 +38,10 @@ Live debug commands:
 - `bodies.place <x> <y> <z> <targetX> <targetY> <targetZ>`: put the walker's eye
   somewhere, looking at a point.
 - `bodies.fire <round|spread|blast>`: fire from the walker's eyes.
-- `bodies.crumble <body>`: cut a body into blocks of three cells in one edit, for many
+- `bodies.crumble <body> <edge>`: cut a body into blocks of so many cells an edge, for many
   pieces at once.
+- `bodies.debris <most> <smallest body>`: how many cubes fly off of a body that is hit, 0
+  for none, and from how many voxels a loose piece falls as a body instead.
 - `bodies.drawing <name|next>`: another way of drawing.
 - `bodies.inspect`: every body with its cells, place and motion, the ways of
   drawing, and how many bodies are drawn each way just now.

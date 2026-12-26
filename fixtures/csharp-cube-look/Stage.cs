@@ -108,10 +108,10 @@ internal sealed class HallStage : Stage
 {
     private const int M = CubeWorld.PerMetre;
 
-    public HallStage(IEngineContext engine, Paints paints, Dust dust, Relief relief) : base(engine)
+    public HallStage(IEngineContext engine, Paints paints, Relief relief) : base(engine)
     {
         Relief = relief;
-        World = new(engine, Built(cubes => new Hall(cubes, relief).Build()), paints, dust, foundation: -1);
+        World = new(engine, Built(cubes => new Hall(cubes, relief).Build()), paints, foundation: -1);
         if (relief == Relief.Rich) Debris();
 
         Fill(0xB4C2DC, 0.45f);
@@ -185,9 +185,9 @@ internal sealed class HallStage : Stage
 /// <summary>The pillar cave in the morning, with the sun under its roof.</summary>
 internal sealed class CaveStage : Stage
 {
-    public CaveStage(IEngineContext engine, Paints paints, Dust dust) : base(engine)
+    public CaveStage(IEngineContext engine, Paints paints) : base(engine)
     {
-        World = new(engine, Built(cubes => new Cave(cubes).Build()), paints, dust, Cave.Foundation);
+        World = new(engine, Built(cubes => new Cave(cubes).Build()), paints, Cave.Foundation);
         Valley near = null!, far = null!;
         Parallel.Invoke(() => near = Valley.Near(), () => far = Valley.Far());
         Backdrop(near, paints);
@@ -240,7 +240,7 @@ internal sealed class CottageStage : Stage
     private readonly Vector3 chimney;
     private int steps;
 
-    public CottageStage(IEngineContext engine, Paints paints, Dust dust, bool planted, Sway sway) : base(engine)
+    public CottageStage(IEngineContext engine, Paints paints, bool planted, Sway sway) : base(engine)
     {
         House house = null!;
         World = new(engine, Built(cubes =>
@@ -248,7 +248,7 @@ internal sealed class CottageStage : Stage
             Cottage cottage = new(cubes);
             cottage.Build();
             house = cottage.House;
-        }), paints, dust, Cottage.Foundation);
+        }), paints, Cottage.Foundation);
         chimney = house.Smoke * CubeWorld.Size;
         long started = Stopwatch.GetTimestamp();
         IReadOnlyList<Woods> woods = Woods.All(planted);

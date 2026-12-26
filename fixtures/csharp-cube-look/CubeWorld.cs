@@ -20,30 +20,35 @@ internal sealed class CubeWorld : IDisposable
     private const int ChunksAtOnce = 128;
     /// <summary>A lump of more cubes than this counts as part of the building.</summary>
     private const int HeldFrom = 300_000;
-    private const uint DustBelow = 14;
+    public const uint SmallestBody = 14;
     private const uint RubbleBelow = 10;
     private const float Push = 5;
+    /// <summary>What goes flies off as the cubes it was, up to so many of a hit.</summary>
+    public const uint MostDebris = 1_000;
+    /// <summary>Metres per second that a hit throws them back with, for each cube of its radius.</summary>
+    private const float ThrownBack = 0.2f;
+    private static readonly Color Haze = new(0.52f, 0.49f, 0.45f, 0.14f);
 
     private static readonly VoxelBodyResistance[] Resistances =
         [.. Palette.All.Select(entry => new VoxelBodyResistance((uint)entry.Key, entry.Value.Strength))];
 
     private readonly IEngineContext engine;
     private readonly Cubes cubes;
-    private readonly Dust dust;
     private readonly int foundation;
     private readonly SpatialSession session;
     private readonly VoxelScenePresentation presentation;
     private readonly VoxelBodyPresentation loose;
     private readonly DynamicsWorld world;
     private readonly VoxelUpkeep kept;
+    private ulong hits;
     private readonly List<VoxelBody> still = [];
     /// <summary>Unseen ground under the trees that were felled, by its handle.</summary>
     private readonly Dictionary<ulong, VoxelBody> grounds = [];
 
     /// <param name="foundation">Cubes below this height hold up everything that reaches them.</param>
-    public CubeWorld(IEngineContext engine, Cubes cubes, Paints paints, Dust dust, int foundation)
+    public CubeWorld(IEngineContext engine, Cubes cubes, Paints paints, int foundation)
     {
-        (this.engine, this.cubes, this.dust, this.foundation) = (engine, cubes, dust, foundation);
+        (this.engine, this.cubes, this.foundation) = (engine, cubes, foundation);
         long started = Stopwatch.GetTimestamp();
         session = Admit(engine, cubes, Size, collides: true);
         presentation = engine.VoxelScenePresentation.ProjectScene(new(session, paints.Bindings));
@@ -57,7 +62,11 @@ internal sealed class CubeWorld : IDisposable
         kept = new(engine, session, world)
         {
             Scene = presentation, Drawn = loose,
-            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(foundation) }, SmallestBody = DustBelow, MostVoxels = HeldFrom, Weights = Palette.Weights },
+            Rules = new()
+            {
+                Ground = new[] { VoxelBodySceneRegion.Below(foundation) }, SmallestBody = SmallestBody, MostVoxels = HeldFrom, Weights = Palette.Weights,
+                Debris = new(MostDebris), DebrisMatters = Palette.Debris,
+            },
         };
         LoadMilliseconds = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
     }
@@ -69,6 +78,10 @@ internal sealed class CubeWorld : IDisposable
     public Grove? Grove { get; set; }
     public int PieceCount => kept.Bodies.Count;
     public Damage Last { get; private set; }
+
+    /// <summary>How many cubes fly off of a hit, and from how many a piece that comes loose is a body instead of flying off as well.</summary>
+    public void Fly(uint most, uint smallestBody) =>
+        kept.Rules = kept.Rules with { Debris = kept.Rules.Debris with { Most = most }, SmallestBody = smallestBody };
 
     /// <summary>Gives the Engine every chunk that holds a cube.</summary>
     public static SpatialSession Admit(IEngineContext engine, Cubes cubes, float size, bool collides)
@@ -174,7 +187,6 @@ internal sealed class CubeWorld : IDisposable
     {
         Vector3 center = at / Size;
         List<VoxelAddress> gone = [];
-        List<ushort> stuff = [];
         int reach = (int)MathF.Ceiling(radius) + 1;
         (int cx, int cy, int cz) = ((int)MathF.Floor(center.X), (int)MathF.Floor(center.Y), (int)MathF.Floor(center.Z));
         for (int z = cz - reach; z <= cz + reach; z++)
@@ -187,12 +199,11 @@ internal sealed class CubeWorld : IDisposable
             // The edge is ragged, and what is harder gives way only near the middle.
             if (off + 0.35f * Chance.Of(x, y, z, 77) > 1 || Palette.All[(Stuff)slot].Strength > power * (1.25f - off)) continue;
             gone.Add(new(x, y, z));
-            stuff.Add(slot);
             cubes[x, y, z] = 0;
         }
         if (gone.Count == 0) return default;
-        dust.Burst(at, -forward, stuff, radius * Size);
-        VoxelUpkeepResult done = kept.Edit(gone.Select(cube => new VoxelEdit(VoxelEditKind.Clear, cube, 0)));
+        Puff(at, -forward, radius * Size);
+        VoxelUpkeepResult done = kept.Edit(gone.Select(cube => new VoxelEdit(VoxelEditKind.Clear, cube, 0)), new(-forward * (radius * ThrownBack)));
         foreach (VoxelEdit edit in done.Edits.Span) cubes[(int)edit.Address.X, (int)edit.Address.Y, (int)edit.Address.Z] = 0;
         foreach (LooseVoxelBody lump in done.Came) Shove(lump, at, forward);
         return new(gone.Count + done.Crumbs, done.Came.Count, done.Crumbs, 0, done.Times.Loosen.TotalMilliseconds);
@@ -225,13 +236,18 @@ internal sealed class CubeWorld : IDisposable
             {
                 Resistances = Resistances,
                 RubbleBelow = RubbleBelow,
+                Debris = kept.Rules.Debris with { Push = -forward * (radius * ThrownBack) },
+                DebrisMatters = Palette.Debris,
             });
-        if (!cut.Destroyed.IsEmpty)
-            dust.Burst(hit.Point, -forward, [.. cut.Destroyed.Span.ToArray().Select(lost => (ushort)lost.Value.MaterialSlot)], radius * Size);
+        if (!cut.Destroyed.IsEmpty) Puff(hit.Point, -forward, radius * Size);
         foreach (LooseVoxelBody piece in kept.Take(cut)) Shove(piece, hit.Point, forward);
         if (kept.Find(hit.VoxelBody) is { } left) Shove(left, hit.Point, forward);
         return new((int)cut.DestroyedCount, cut.Pieces.Length, cut.Rubble.Length, 0, 0);
     }
+
+    /// <summary>A breath of dust over what broke.</summary>
+    private void Puff(Vector3 at, Vector3 outward, float size) =>
+        engine.Presentation.EmitParticles(ParticleEffects.Impact(at, outward, hits++, size, Haze));
 
     private void Bind(VoxelBody body) =>
         engine.VoxelBodies.Bind(new VoxelBodyBindRequest(body, world, Look.Stone) with { Weights = Palette.Weights });

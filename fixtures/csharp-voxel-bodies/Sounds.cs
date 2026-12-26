@@ -2,7 +2,7 @@ using Rusty.Engine;
 
 namespace CsharpVoxelBodies;
 
-/// <summary>What the hall sounds like as it breaks and falls: its cells say what they are, and so do the pieces of it.</summary>
+/// <summary>What the hall sounds like as it breaks and falls, and how that flies: its cells say what they are, and so do the pieces of it.</summary>
 internal static class Sounds
 {
     private const uint Concrete = 1, Steel = 2, Panel = 3, Glass = 4;
@@ -26,6 +26,15 @@ internal static class Sounds
         impacts.Silence(walker);
         impacts.Silence(drone);
     }
+
+    /// <summary>What a material breaks as.</summary>
+    public static Matter Matter(MaterialFile material) => Of(material) switch
+    {
+        Steel => Matters.Iron,
+        Panel => Matters.Boards(material.Slot),
+        Glass => Matters.Glass,
+        _ => Matters.Stone,
+    };
 
     private static uint Of(MaterialFile material) => material switch
     {
