@@ -11,7 +11,7 @@ internal sealed class House : IDisposable
 {
     private const ulong Door = 1, FirstTorch = 1;
     private const int Alight = 12;
-    private const uint FogRegion = 1, FewestToFall = 12, MostToFall = 20_000;
+    private const uint FogRegion = 1, FewestToFall = 12, MostToFall = 20_000, MostDebris = 1_500;
     private const float TorchWatts = 90_000, Reach = 60;
     /// <summary>Loose things fly this many times as far as they would: as one is used to from films.</summary>
     private const float Throws = 3;
@@ -56,7 +56,12 @@ internal sealed class House : IDisposable
         kept = new(engine, Session, World)
         {
             Scene = scene, Drawn = debris, Place = Place, Fire = Fire, Blast = Blast,
-            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Plan.Floor) }, IgnoredSlots = new[] { (uint)Stuff.Front }, SmallestBody = FewestToFall, MostVoxels = MostToFall, Weights = Plan.Materials.Weights },
+            Rules = new()
+            {
+                Ground = new[] { VoxelBodySceneRegion.Below(Plan.Floor) }, IgnoredSlots = new[] { (uint)Stuff.Front },
+                SmallestBody = FewestToFall, MostVoxels = MostToFall, Weights = Plan.Materials.Weights,
+                Debris = new(MostDebris), DebrisMatters = Plan.Materials.Debris,
+            },
         };
     }
 

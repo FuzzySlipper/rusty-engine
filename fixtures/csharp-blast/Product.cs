@@ -66,7 +66,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         engine = context.Engine;
         look = new(engine);
-        blasts = new(engine, new BlastLook { Splinters = Plan.Materials.Splinters });
+        blasts = new(engine, new BlastLook { Splinters = Plan.Materials.Splinters, MostSplinters = 0 });
         map = new(engine);
         (house, things, person) = Build();
         camera = engine.CameraView.CreateCamera(Camera());

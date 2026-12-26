@@ -28,9 +28,10 @@ how it runs from room to room, what gives way and how fast that flies, and what 
 by itself to the loose things, to the smoke and to the burning straw. The bang is the
 Engine's too, muffled behind walls and slowed down with the world's time. The product
 says what glass, boards and brick stand, and does with what broke what a game would:
-throws planks and bricks as bodies, and has splinters fly (`BlastPresentation`). The SDK's
+throws planks and bricks as bodies. The SDK's
 [`VoxelUpkeep`](../../docs/voxel-bodies.md#kept-up-with-fire-blasts-and-edits) takes it
-out of the walls and lets fall what hangs on nothing any more. `Throws` is 3, so that
+out of the walls, has the voxels fly off as cubes (`Debris`), in the dust of a
+`BlastPresentation`, and lets fall what hangs on nothing any more. `Throws` is 3, so that
 things fly as one is used to from films; at 1 they go as they really would. A house
 built while the pressure is shown has its air in cells of 0.25 m, half the Engine's:
 they show the front better, and keep up only when time goes slowly.

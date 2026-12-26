@@ -11,7 +11,7 @@ namespace CsharpQuarter;
 /// </summary>
 internal sealed class Quarter : IDisposable
 {
-    private const uint FogRegion = 1, FewestToFall = 10, MostToFall = 60_000;
+    private const uint FogRegion = 1, FewestToFall = 10, MostToFall = 60_000, MostDebris = 2_000;
     private const int ChunksAtOnce = 128;
     private const float Reach = 80, Shade = 0.7f;
     private const ulong FirstDoor = 1, GateSolid = 50;
@@ -65,7 +65,11 @@ internal sealed class Quarter : IDisposable
         kept = new(engine, Session, World)
         {
             Scene = scene, Drawn = debris, Place = Place, Fire = Fire, Blast = Blast,
-            Rules = new() { Ground = new[] { VoxelBodySceneRegion.Below(Plan.Foundation) }, SmallestBody = FewestToFall, MostVoxels = MostToFall, Weights = Materials.Table.Weights },
+            Rules = new()
+            {
+                Ground = new[] { VoxelBodySceneRegion.Below(Plan.Foundation) }, SmallestBody = FewestToFall, MostVoxels = MostToFall, Weights = Materials.Table.Weights,
+                Debris = new(MostDebris), DebrisMatters = Materials.Table.Debris,
+            },
         };
     }
 
@@ -167,7 +171,7 @@ internal sealed class Quarter : IDisposable
     }
 
     /// <summary>Breaks a hole about a point into whatever a shot goes through, and says what it was of.</summary>
-    public (int Count, Stuff Of) Shoot(Vector3 at, float radius)
+    public (int Count, Stuff Of) Shoot(Vector3 at, float radius, Vector3 push)
     {
         List<VoxelEdit> edits = [];
         Vector3 middle = at / Plan.Voxel;
@@ -182,7 +186,7 @@ internal sealed class Quarter : IDisposable
                     if (stuff is Stuff.None or Stuff.Earth || voxel.Y < Plan.Foundation) continue;
                     if (Vector3.Distance(new Vector3(voxel.X, voxel.Y, voxel.Z) + new Vector3(0.5f), middle) * Plan.Voxel <= radius) edits.Add(new(0, VoxelEditKind.Clear, voxel, 0));
                 }
-        Note(kept.Edit(edits));
+        Note(kept.Edit(edits, new(push)));
         return (edits.Count, of);
     }
 

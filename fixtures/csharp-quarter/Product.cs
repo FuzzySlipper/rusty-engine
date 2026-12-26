@@ -13,7 +13,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 {
     private const string Stream = "quarter", Contract = "quarter.hud.v1";
     private const double FieldOfView = 62, Near = 0.06, Far = 400;
-    private const float FlySpeed = 6, FastSpeed = 18, HudSeconds = 0.2f, SmokePerKilogram = 50, TorchReach = 3, TorchWatts = 25_000, HoleRadius = 0.2f, OilAmount = 1, BoltJoules = 6_000_000, LampJoules = 3_000_000, BoltKilograms = 0.12f, ShockReach = 9, FlamePerKilogram = 400_000;
+    private const float FlySpeed = 6, FastSpeed = 18, HudSeconds = 0.2f, SmokePerKilogram = 50, TorchReach = 3, TorchWatts = 25_000, HoleRadius = 0.2f, ThrownBack = 1.5f, OilAmount = 1, BoltJoules = 6_000_000, LampJoules = 3_000_000, BoltKilograms = 0.12f, ShockReach = 9, FlamePerKilogram = 400_000;
     private const float Breeze = 4, Gale = 11, Shower = 25, Cloudburst = 90;
     private const int Population = 100;
     private const ulong HeldTorch = 1, FallenLamp = 2, FirstFixed = 1, FirstDoorFact = 20, LampFact = 100, FuseFact = 200, BoltFact = 300;
@@ -74,7 +74,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         look = new(engine);
         shown = new(engine);
         sky = new(engine, look);
-        blasts = new(engine, new BlastLook { Splinters = Materials.Table.Splinters });
+        blasts = new(engine, new BlastLook { Splinters = Materials.Table.Splinters, MostSplinters = 0 });
         sounds = new(engine);
         waterBeyond = look.WaterBeyond();
         (quarter, things, folk, visitor) = Build();
@@ -461,7 +461,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         float reach = hit.Present ? (float)hit.Distance : 60;
         if (things.Knock(EyeAt, Forward, reach) || !hit.Present) return;
         Vector3 at = EyeAt + Forward * (reach + Plan.Voxel / 2);
-        (int count, Stuff of) = quarter.Shoot(at, HoleRadius);
+        (int count, Stuff of) = quarter.Shoot(at, HoleRadius, -Forward * ThrownBack);
         if (count > 0) blasts.Break(at - Forward * Plan.Voxel, -Forward * 4, (uint)of, count, new(0.1f));
     }
 
