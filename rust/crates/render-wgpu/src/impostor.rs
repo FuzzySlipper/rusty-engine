@@ -374,6 +374,8 @@ pub(crate) struct Impostors {
     view_ms: Option<f64>,
     /// The triangles drawn in the place of cards yet to bake.
     standing_in: u64,
+    /// And the most of them on this adapter.
+    most_standing_in: u64,
     readout: ImpostorReadout,
 }
 
@@ -381,6 +383,10 @@ pub(crate) struct Impostors {
 /// to bake: a wood of heavy trees drawn whole outlasts the driver's patience,
 /// and the first cards are a few frames away.
 const MOST_STANDING_IN: u64 = 100_000_000;
+/// The same on a software adapter, which draws some hundred thousand
+/// triangles a second: at the limit above one frame took it minutes, and
+/// nothing else was drawn or taken up until it ended (#12874).
+const MOST_STANDING_IN_SOFTWARE: u64 = 250_000;
 
 impl Impostors {
     pub fn new(gpu: &crate::Gpu) -> Self {
@@ -430,6 +436,11 @@ impl Impostors {
             timed: None,
             view_ms: None,
             standing_in: 0,
+            most_standing_in: if gpu.is_software() {
+                MOST_STANDING_IN_SOFTWARE
+            } else {
+                MOST_STANDING_IN
+            },
             readout: ImpostorReadout::default(),
         }
     }
@@ -460,7 +471,7 @@ impl Impostors {
     /// place of cards yet to bake. The count starts again with the next bakes.
     pub(crate) fn stand_in(&mut self, triangles: u64) -> bool {
         let standing = self.standing_in.saturating_add(triangles);
-        let room = standing <= MOST_STANDING_IN;
+        let room = standing <= self.most_standing_in;
         if room && self.pending() > 0 {
             self.standing_in = standing;
         }
