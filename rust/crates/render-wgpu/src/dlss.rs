@@ -793,6 +793,7 @@ mod built {
                     &[work.inputs.motion],
                 );
             let made = self.reconstructor.as_mut().expect("made above");
+            let _slow = wgpu::hal::vulkan::SlowCall::new("DLSS");
             let rendered = made.feature.render(
                 DlssRayReconstructionRenderParameters {
                     diffuse_albedo: guides[0],
@@ -1014,6 +1015,7 @@ mod built {
                 .bias
                 .get_or_insert_with(|| Input::bias(&gpu.device))
                 .draw(&gpu.device, &mut encoder, render, &[inputs.motion]);
+            let _slow = wgpu::hal::vulkan::SlowCall::new("DLSS");
             let commands = feature
                 .dlss
                 .render(

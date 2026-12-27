@@ -47,6 +47,15 @@ pub struct AdapterSummary {
 /// let go, and small things that stay keep little beside them.
 const DEVICE_BLOCK_BYTES: u64 = 16 << 20;
 
+/// What was asked of the Vulkan driver since this was last read that held its
+/// thread for 50 ms or more, on whichever thread, and for how long.
+pub fn take_slow_calls() -> Vec<(&'static str, std::time::Duration)> {
+    #[cfg(any(windows, target_os = "linux"))]
+    return wgpu::hal::vulkan::take_slow_calls();
+    #[cfg(not(any(windows, target_os = "linux")))]
+    Vec::new()
+}
+
 /// What a device's memory holds ([`Gpu::memory`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GpuMemory {

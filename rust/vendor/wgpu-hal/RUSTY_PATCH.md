@@ -30,6 +30,12 @@ can fall back to DX12.
   answer of Vulkan's that it does not expect, and says neither which it was nor
   what was asked. Both are kept, and the loss names them (`gpu.rs`). The
   mapping functions are `#[track_caller]` and called from closures for that.
+- `src/vulkan/swapchain/native.rs`: on Windows an image that is taken is waited
+  for until the display lets go of it, a second at a time as above. Upstream
+  gives the device up after one second, for a timeout it does not expect.
+- `src/vulkan/mod.rs` (`SlowCall`): calls of the driver's that take 50 ms or
+  more are kept with their time, and the window names them beside a frame that
+  was held up (`desktop-shell`).
 - `Cargo.toml`: without the examples and the dev-dependencies.
 
 Nothing else is changed. The changes are marked "Rusty Engine". The first goes

@@ -78,6 +78,10 @@ it; for Servo painting it too) and when the frames first drawing recent ones
 were presented. Against `inputsReceivedAtUnixMs`, those times give input to
 the frame showing the page's response. A repaint of 100 ms or more also
 writes a line to the host's log with the time of each of its steps.
+So does a frame with a stage that long: its stages, and the calls of the
+Vulkan driver that took 50 ms or more meanwhile on any thread (submitting
+work, taking or giving back memory, making a pipeline, DLSS). With none, the
+time went into the host's own work.
 `settings` gives the renderer settings in effect: what the product or its
 manifest requested, what draws, and why each refused setting differs
 ([renderer settings](renderer-settings.md#renderer-settings)). Of its two

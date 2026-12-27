@@ -1499,6 +1499,7 @@ impl crate::Queue for Queue {
         if self.device.is_lost() {
             return Err(crate::DeviceError::Lost);
         }
+        let _slow = SlowCall::new("submitting work");
         unsafe {
             self.device
                 .raw
@@ -1697,6 +1698,42 @@ static UNEXPECTED: Mutex<Option<(vk::Result, &core::panic::Location<'static>)>> 
 pub fn take_unexpected() -> Option<alloc::string::String> {
     let (error, at) = UNEXPECTED.lock().take()?;
     Some(alloc::format!("{error:?} at {}:{}", at.file(), at.line()))
+}
+
+/// The calls that held their thread for [`SlowCall::SLOW`] or more, until
+/// someone takes them (Rusty Engine).
+static SLOW_CALLS: Mutex<Vec<(&'static str, core::time::Duration)>> = Mutex::new(Vec::new());
+
+/// Those since they were last taken: what was called, and for how long
+/// (Rusty Engine).
+pub fn take_slow_calls() -> Vec<(&'static str, core::time::Duration)> {
+    mem::take(&mut *SLOW_CALLS.lock())
+}
+
+/// Times a call of the driver's until it is dropped (Rusty Engine).
+#[derive(Debug)]
+pub struct SlowCall(&'static str, std::time::Instant);
+
+impl SlowCall {
+    const SLOW: core::time::Duration = core::time::Duration::from_millis(50);
+    /// More that nobody takes are left out.
+    const KEPT: usize = 32;
+
+    pub fn new(name: &'static str) -> Self {
+        Self(name, std::time::Instant::now())
+    }
+}
+
+impl Drop for SlowCall {
+    fn drop(&mut self) {
+        let took = self.1.elapsed();
+        if took >= Self::SLOW {
+            let mut calls = SLOW_CALLS.lock();
+            if calls.len() < Self::KEPT {
+                calls.push((self.0, took));
+            }
+        }
+    }
 }
 
 /// Returns [`crate::DeviceError::Unexpected`] or panics if the `internal_error_panic`

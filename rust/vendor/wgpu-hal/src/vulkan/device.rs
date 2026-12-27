@@ -1045,6 +1045,7 @@ impl crate::Device for super::Device {
                 .max(self.shared.private_caps.scratch_buffer_alignment as u64);
         }
 
+        let slow = super::SlowCall::new("taking memory");
         let allocation = self
             .mem_allocator
             .lock()
@@ -1061,6 +1062,7 @@ impl crate::Device for super::Device {
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_buffer(raw, None) };
             })?;
+        drop(slow);
 
         unsafe {
             self.shared
@@ -1087,6 +1089,7 @@ impl crate::Device for super::Device {
         })
     }
     unsafe fn destroy_buffer(&self, buffer: super::Buffer) {
+        let _slow = super::SlowCall::new("giving memory back");
         match buffer.ownership {
             super::BufferOwnership::Managed(allocation) => {
                 unsafe { self.shared.raw.destroy_buffer(buffer.raw, None) };
@@ -1205,6 +1208,7 @@ impl crate::Device for super::Device {
 
         let name = desc.label.unwrap_or("Unlabeled texture");
 
+        let slow = super::SlowCall::new("taking memory");
         let allocation = self
             .mem_allocator
             .lock()
@@ -1222,6 +1226,8 @@ impl crate::Device for super::Device {
             .inspect_err(|_| {
                 unsafe { self.shared.raw.destroy_image(image.raw, None) };
             })?;
+
+        drop(slow);
 
         self.counters.texture_memory.add(allocation.size() as isize);
 
@@ -1246,6 +1252,7 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn destroy_texture(&self, texture: super::Texture) {
+        let _slow = super::SlowCall::new("giving memory back");
         if texture.drop_guard.is_none() {
             unsafe { self.shared.raw.destroy_image(texture.raw, None) };
         }
@@ -2184,6 +2191,7 @@ impl crate::Device for super::Device {
 
         let mut raw_vec = {
             profiling::scope!("vkCreateGraphicsPipelines");
+            let _slow = super::SlowCall::new("making a draw pipeline");
             unsafe {
                 self.shared
                     .raw
@@ -2267,6 +2275,7 @@ impl crate::Device for super::Device {
 
         let mut raw_vec = {
             profiling::scope!("vkCreateComputePipelines");
+            let _slow = super::SlowCall::new("making a compute pipeline");
             unsafe {
                 self.shared
                     .raw
@@ -2858,6 +2867,7 @@ impl crate::Device for super::Device {
                 .label
                 .unwrap_or("Unlabeled acceleration structure buffer");
 
+            let slow = super::SlowCall::new("taking memory");
             let allocation = self
                 .mem_allocator
                 .lock()
@@ -2871,6 +2881,7 @@ impl crate::Device for super::Device {
                 .inspect_err(|_| {
                     self.shared.raw.destroy_buffer(raw_buffer, None);
                 })?;
+            drop(slow);
 
             self.shared
                 .raw
@@ -2937,6 +2948,7 @@ impl crate::Device for super::Device {
         &self,
         acceleration_structure: super::AccelerationStructure,
     ) {
+        let _slow = super::SlowCall::new("giving memory back");
         let ray_tracing_functions = self
             .shared
             .extension_fns
@@ -3058,7 +3070,7 @@ impl super::DeviceShared {
     /// under way when the device is lost run on without an answer, and says
     /// so only to a submit: so after a silent second one of nothing asks it.
     /// Whoever holds the queue meanwhile is told by the driver themselves.
-    fn wait_asking(
+    pub(super) fn wait_asking(
         &self,
         mut timeout_ns: u64,
         wait: impl Fn(u64) -> Result<(), vk::Result>,

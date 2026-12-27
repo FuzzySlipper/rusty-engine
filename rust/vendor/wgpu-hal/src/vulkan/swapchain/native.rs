@@ -507,13 +507,16 @@ impl Swapchain for NativeSwapchain {
         };
 
         if let Some(fence) = self.fence {
-            unsafe {
+            // Rusty Engine: the image is taken, so a timeout can't be answered
+            // as one, and upstream gives the device up for it. A display or a
+            // driver that stands still for a second goes on again.
+            self.device.wait_asking(u64::MAX, |timeout_ns| unsafe {
                 // The `wait_all` argument must be `true` to avoid crash on some Android devices. See https://github.com/gfx-rs/wgpu/pull/8769
                 self.device
                     .raw
                     .wait_for_fences(&[fence], true, timeout_ns)
-                    .map_err(|error| self.device.map_lost_err(error))?;
-
+            })?;
+            unsafe {
                 self.device
                     .raw
                     .reset_fences(&[fence])

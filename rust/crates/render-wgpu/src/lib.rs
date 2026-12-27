@@ -212,7 +212,8 @@ pub use debris::LivingDebris;
 pub use fog_regions::{FogField, FogFieldRegion};
 pub use garments::{GarmentReadout, GarmentsDrawn};
 pub use gpu::{
-    AdapterSummary, ComputeLimits, Gpu, GpuError, GpuMemory, GpuMemoryBlock, GpuMemoryLabel,
+    take_slow_calls, AdapterSummary, ComputeLimits, Gpu, GpuError, GpuMemory, GpuMemoryBlock,
+    GpuMemoryLabel,
 };
 pub use inspection::InspectionView;
 pub use light_clusters::LightClusterReadout;

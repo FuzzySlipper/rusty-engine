@@ -146,6 +146,35 @@ pub struct PresentedFrame {
     pub present: Duration,
 }
 
+impl PresentedFrame {
+    /// A stage this long holds the picture up.
+    const HELD_UP: Duration = Duration::from_millis(100);
+
+    /// A frame with a stage that long in words: its stages, and `slow`, the
+    /// calls of the graphics driver that took long meanwhile, on any thread.
+    fn held_up(&self, slow: &[(&str, Duration)]) -> Option<String> {
+        let stages = [self.acquire, self.ui, self.lock, self.draw, self.present];
+        if stages.iter().all(|stage| *stage < Self::HELD_UP) {
+            return None;
+        }
+        let [acquire, ui, lock, draw, present] = stages.map(|stage| stage.as_millis());
+        let calls: Vec<String> = slow
+            .iter()
+            .map(|(call, took)| format!("{call} {} ms", took.as_millis()))
+            .collect();
+        let calls = match calls.is_empty() {
+            true => "none".to_owned(),
+            false => calls.join(", "),
+        };
+        Some(format!(
+            "the frame of step {} was held up: acquire {acquire} ms ({} of it for the GPU), \
+             ui {ui}, lock {lock}, draw {draw}, present {present}; slow driver calls: {calls}",
+            self.step,
+            self.gpu.as_millis()
+        ))
+    }
+}
+
 /// The UI page's repaints the window has imported: how many, how many imports
 /// failed, the host-thread cost of the last one (for Chromium importing it;
 /// for Servo painting it too) and when the frame drawing it was presented.
@@ -654,7 +683,7 @@ impl Shell {
             placement::show(&open.window, mode, open.windowed);
         }
         self.report.frames_presented += 1;
-        self.scene.presented(PresentedFrame {
+        let frame = PresentedFrame {
             step,
             presented_at,
             wait,
@@ -664,7 +693,12 @@ impl Shell {
             lock: drawing - locking,
             draw: presenting - drawing,
             present: presented - presenting,
-        });
+        };
+        let slow = render_wgpu::take_slow_calls();
+        if let Some(line) = frame.held_up(&slow) {
+            eprintln!("desktop-shell: {line}");
+        }
+        self.scene.presented(frame);
         #[cfg(feature = "ui-overlay")]
         if let Some(ui) = &mut open.ui {
             let stats = ui.stats();
@@ -898,5 +932,33 @@ impl ApplicationHandler for Shell {
         #[cfg(not(feature = "ui-overlay"))]
         let wake = frame;
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+#[cfg(test)]
+mod held_up_tests {
+    use super::{Duration, PresentedFrame, SystemTime};
+
+    #[test]
+    fn a_held_up_frame_names_its_stages_and_the_drivers_slow_calls() {
+        let ms = Duration::from_millis;
+        let mut frame = PresentedFrame {
+            step: 7,
+            presented_at: SystemTime::UNIX_EPOCH,
+            wait: ms(300),
+            acquire: ms(3),
+            gpu: ms(2),
+            ui: ms(0),
+            lock: ms(0),
+            draw: ms(99),
+            present: ms(0),
+        };
+        let slow = [("submitting work", ms(1160)), ("DLSS", ms(60))];
+        assert_eq!(frame.held_up(&slow), None);
+        frame.draw = ms(1165);
+        let line = frame.held_up(&slow).expect("held up");
+        assert!(line.contains("draw 1165"), "{line}");
+        assert!(line.ends_with("submitting work 1160 ms, DLSS 60 ms"));
+        assert!(frame.held_up(&[]).expect("held up").ends_with("none"));
     }
 }
