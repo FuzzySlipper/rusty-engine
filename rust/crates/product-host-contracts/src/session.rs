@@ -1,8 +1,9 @@
 use std::sync::{LockResult, Mutex, MutexGuard, PoisonError};
 
 use crate::{
-    CanonicalU64, ProductHostLifecycleOperation, ProductHostOperationResult, ProductHostRuntime,
-    ProductHostRuntimeError, ProductHostRuntimeReceipt,
+    CanonicalU64, ProductHostDebugCatalog, ProductHostLifecycleOperation,
+    ProductHostOperationResult, ProductHostRuntime, ProductHostRuntimeError,
+    ProductHostRuntimeReceipt,
 };
 
 /// One serialized owner for a concrete runtime instance.
@@ -151,6 +152,13 @@ impl<R: ProductHostRuntime> ProductHostOperationOwner<R> {
     ) -> Result<ProductHostRuntimeReceipt<ProductHostOperationResult>, ProductHostRuntimeError>
     {
         self.with_runtime(|runtime| runtime.connect())
+    }
+
+    /// The debug commands the product and the Engine have.
+    pub fn describe_debug(
+        &self,
+    ) -> Result<ProductHostRuntimeReceipt<ProductHostDebugCatalog>, ProductHostRuntimeError> {
+        self.with_runtime(ProductHostRuntime::describe_debug)
     }
 
     pub(crate) fn with_runtime<T, F>(

@@ -285,6 +285,17 @@ pub unsafe extern "C" fn rusty_web_debug(command: *const u8, command_len: usize)
     })
 }
 
+/// Names the debug commands there are, as the desktop host's `debug/catalog`
+/// route does, in the last `debugCatalog` receipt of the next take. Answers 0
+/// when the call failed, with the reason in the take's `error`.
+#[no_mangle]
+pub extern "C" fn rusty_web_debug_catalog() -> i32 {
+    with_host(|host| {
+        host.debug_catalog()
+            .map_err(|error| format!("{}: {}", error.code(), error.diagnostic()))
+    })
+}
+
 /// Pauses (0), resumes (1) or shuts down (2) the product, or pauses it for its
 /// menu (3).
 #[no_mangle]
@@ -371,6 +382,7 @@ pub unsafe extern "C" fn rusty_web_take(bytes: *mut *const u8, len: *mut usize) 
                 Outcome::Debug(result) => {
                     operation_page_outputs(result.readout(), receipt.published, shown)
                 }
+                Outcome::DebugCatalog(_) => operation_page_outputs(None, receipt.published, shown),
             });
             receipts.push(TakenReceipt {
                 outcome: receipt.outcome,

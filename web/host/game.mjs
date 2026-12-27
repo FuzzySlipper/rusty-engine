@@ -229,12 +229,13 @@ function call(data) {
         if (!host.lifecycle(LIFECYCLE[data.lifecycle])) throw refusal();
         return loop.take().receipts.findLast((receipt) => receipt.kind === 'operation').result;
     }
-    if (data.debug !== undefined) {
+    if (data.debug !== undefined || data.debugCatalog) {
         if (!liveDebug) throw new Error(NOT_PLAYTEST);
         if (!loop) throw new Error('no product is started');
+        const kind = data.debugCatalog ? 'debugCatalog' : 'debug';
         // What the command published reaches the page with the next frame.
-        if (!host.debug(data.debug)) throw refusal();
-        return loop.take().receipts.findLast((receipt) => receipt.kind === 'debug').result;
+        if (!(data.debugCatalog ? host.debugCatalog() : host.debug(data.debug))) throw refusal();
+        return loop.take().receipts.findLast((receipt) => receipt.kind === kind).result;
     }
     if (data.presentation) {
         const report = data.presentation;
@@ -263,7 +264,7 @@ self.onmessage = ({ data }) => {
     // after its changes, never with the opening one. It waits outside the
     // other calls, so a command sent before the page connects holds nothing.
     // A page that never shows its opening frame answers it with why.
-    if (data.debug !== undefined) {
+    if (data.debug !== undefined || data.debugCatalog) {
         return void open.then(() => {
             calls = calls.then(() => call(data)).then(answer, failed);
         }, failed);

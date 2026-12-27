@@ -80,6 +80,7 @@ calls:
 | `rusty_web_observe(ms)` | One observation of the page's clock, as the desktop host's loop takes one (`product_host_contracts::observe_and_publish`): a running product is handed its queued input and realtime advances; a paused one admits no step and is handed the input its UI queued; any other is left alone. Answers 2 for a product that faulted or was shut down: nothing changes until the page calls again. |
 | `rusty_web_lifecycle(op)` | Pause (0), resume (1), shut down (2). |
 | `rusty_web_debug(command, len)` | Runs one debug command, the text the desktop host's `debug/execute` route takes, after the queued input ([below](#debug-commands)). Its answer is the last `debug` receipt of the next take. |
+| `rusty_web_debug_catalog()` | Names the debug commands there are, as the desktop host's `debug/catalog` route does: the last `debugCatalog` receipt of the next take. |
 | `rusty_web_presentation(json, len)` | How the page presents the product: the report the desktop host's presentation route takes (size, pixel ratio, UI scale, anchored rects). The renderer follows the anchors at once; the product reads the rest (`CameraView.ReadSurface`). |
 | `rusty_web_take(&bytes, &len)` | What the calls answered since the last take, as JSON: `page` holds the outputs the desktop event stream carries, in its order (binding, baseline markers, UI projections, each input's result ahead of what its call published, a readout when it changes what a page shows); `receipts` holds each call's typed result in order with the range of `page` that is its; `renderer` counts what left for the renderer module and what encoding it cost; `refused` and `error` report failures. |
 | `rusty_web_ui_file(id, len, ...)` | An image or font the product granted its UI, by the ID its URL ends with: what it is served as, and its bytes. |
@@ -431,13 +432,20 @@ page, and for a page of the same origin that shows it in a frame:
 
 ```js
 const { succeeded, message } = await frame.contentWindow.rustyDebug.execute('tales.state');
+const { available, commands } = await frame.contentWindow.rustyDebug.catalog();
 ```
+
+`catalog()` answers what the desktop host's `debug/catalog` route does: each
+command's `name`, `description` and `parameters` (`name`, `type`), the
+product's and the Engine's. Those only a desktop host answers (below) are
+among them.
 
 A page built without it has no `rustyDebug` or `rustyContent` and ignores
 `?container=`, and its game worker, which reads the same bootstrap, refuses
 a debug command or a container sent to it: nothing outside the game worker
-can reach the product, which has only the containers the site lists. The module exports `rusty_web_debug` for this
-(`_rusty_web_debug` among its project's Emscripten exports).
+can reach the product, which has only the containers the site lists. The
+module exports `rusty_web_debug` and `rusty_web_debug_catalog` for this (among
+its project's Emscripten exports).
 
 The command runs as on the desktop route, through the same code
 (`product_host_contracts::execute_debug_with_input_and_publish`): the input the page

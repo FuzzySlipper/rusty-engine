@@ -26,7 +26,7 @@ use csharp_product_core::{
 };
 use product_host_contracts::{
     execute_debug_with_input_and_publish, observe_and_publish, CanonicalU64,
-    ProductHostDebugResult, ProductHostInputBatch, ProductHostInputResult,
+    ProductHostDebugCatalog, ProductHostDebugResult, ProductHostInputBatch, ProductHostInputResult,
     ProductHostLifecycleOperation, ProductHostObservation, ProductHostOperationOwner,
     ProductHostOperationResult, ProductHostPresentation, ProductHostPresentationReport,
     ProductHostQueuedInput, ProductHostRuntime, ProductHostRuntimeError, ProductHostRuntimeReceipt,
@@ -57,6 +57,7 @@ pub enum Outcome {
     Input(ProductHostInputResult),
     Operation(ProductHostOperationResult),
     Debug(ProductHostDebugResult),
+    DebugCatalog(ProductHostDebugCatalog),
 }
 
 impl Receipt {
@@ -302,6 +303,17 @@ impl WebHost {
         )?;
         self.refused.extend(refused);
         self.receipts.push(Receipt::debug(answer?));
+        Ok(())
+    }
+
+    /// Names the debug commands there are, as the desktop host's
+    /// `debug/catalog` route does.
+    pub fn debug_catalog(&mut self) -> Result<(), ProductHostRuntimeError> {
+        let (catalog, published) = self.owner.describe_debug()?.into_parts();
+        self.receipts.push(Receipt {
+            outcome: Outcome::DebugCatalog(catalog),
+            published,
+        });
         Ok(())
     }
 

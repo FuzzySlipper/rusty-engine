@@ -123,6 +123,9 @@ export function gameWorker(worker, surface) {
         /// route does: `{ succeeded, message }`, or a rejection when the
         /// call failed.
         debug: (command) => call({ debug: String(command) }),
+        /// The debug commands there are, as the desktop host's
+        /// `debug/catalog` route answers them.
+        debugCatalog: () => call({ debugCatalog: true }),
         /// Ends the game with `reason`, for a page that could not start:
         /// every call still waiting rejects with it, as when the worker
         /// fails, and the worker stops.

@@ -47,7 +47,8 @@ async function mount(root, game) {
 // A page built with live debug (`liveDebug` in its bootstrap, as a desktop
 // host started with `--live-debug`) is a playtest page. For its own script
 // and, in a frame, for a page of the same origin around it, it runs the
-// product's debug commands (`rustyDebug.execute(command)`) and installs
+// product's debug commands (`rustyDebug.execute(command)`), names those there
+// are (`rustyDebug.catalog()`) and installs
 // content containers from its site (`rustyContent.install(url)`); those it
 // is opened with (`?container=<url>`, any number) are in place before the
 // product starts. A page built without it has none of these.
@@ -57,7 +58,7 @@ async function offerPlaytest(game) {
         value: Object.freeze({ install: (url) => game.install(url) }),
     });
     Object.defineProperty(window, 'rustyDebug', {
-        value: Object.freeze({ execute: (command) => game.debug(command) }),
+        value: Object.freeze({ execute: (command) => game.debug(command), catalog: () => game.debugCatalog() }),
     });
 }
 

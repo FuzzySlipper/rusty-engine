@@ -110,7 +110,7 @@ unsafe extern "C" fn describe_debug(
     _handle: *mut c_void,
     result: *mut NativeProductDebugResult,
 ) -> i32 {
-    const CATALOG: &[u8] = br#"{"available":true,"commands":[]}"#;
+    const CATALOG: &[u8] = br#"{"available":true,"commands":[{"name":"fixture.intents","description":"How many actions came.","parameters":[]}]}"#;
     // SAFETY: the runtime's writable result, over static bytes.
     unsafe {
         *result = NativeProductDebugResult {
@@ -459,6 +459,20 @@ fn a_debug_command_runs_after_the_queued_input_as_on_desktop() {
     // The Engine's own commands are answered by the shared core.
     let (_, result) = page.debug("engine.time");
     assert_eq!(result["succeeded"], true, "{result}");
+
+    // The product's commands and the Engine's are named, as on desktop.
+    page.host.debug_catalog().expect("the catalog");
+    let receipts = page.host.take_receipts();
+    let named = serde_json::to_value(&receipts.last().unwrap().outcome).unwrap();
+    assert_eq!(named["kind"], "debugCatalog");
+    assert_eq!(named["result"]["available"], true);
+    for name in ["fixture.intents", "engine.renderer.snapshot"] {
+        let commands = named["result"]["commands"].as_array().unwrap();
+        assert!(
+            commands.iter().any(|command| command["name"] == name),
+            "{name}"
+        );
+    }
 
     // What only a desktop host's outputs answer says so.
     for command in [

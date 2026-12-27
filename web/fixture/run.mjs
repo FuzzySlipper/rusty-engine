@@ -100,6 +100,9 @@ const opened = async () => {
         await page.keyboard.press('Shift');
         await page.waitForTimeout(1000);
         outcome = await state();
+        // A playtest page names its debug commands.
+        const named = await page.evaluate(() => window.rustyDebug?.catalog().then(({ available, commands }) => available && commands.length > 0, String));
+        if (named !== undefined && named !== true) outcome = `the page does not name its debug commands: ${named}`;
     }
     await page.close();
     return outcome;

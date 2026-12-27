@@ -53,6 +53,9 @@ export function driver(runtime) {
         /// Runs one debug command after the queued input; its answer is the
         /// last `debug` receipt of the next take.
         debug: (command) => passing(encoder.encode(command), (at, length) => module._rusty_web_debug(at, length)),
+        /// Names the debug commands there are, in the last `debugCatalog`
+        /// receipt of the next take.
+        debugCatalog: () => module._rusty_web_debug_catalog(),
         /// How the page presents the product (`ProductHostPresentationReport`).
         presentation: (report) => passing(encoder.encode(JSON.stringify(report)), (at, length) => module._rusty_web_presentation(at, length)),
         input: (events) => passing(encoder.encode(JSON.stringify(events)), (at, length) => module._rusty_web_input(at, length)),
