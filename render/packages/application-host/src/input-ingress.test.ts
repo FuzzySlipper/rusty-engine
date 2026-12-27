@@ -102,6 +102,50 @@ void test('a click carries its cursor position while the pointer is unlocked, an
   ingress.dispose();
 });
 
+void test('a button pressed or let go while another is held reaches the product, in either order', () => {
+  for (const usesPointerLock of [true, false]) {
+    for (const first of ['primary', 'secondary'] as const) {
+      const eventTarget = createListenerTarget();
+      const documentTarget = createListenerTarget();
+      const canvas = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 200, bottom: 100, width: 200, height: 100 }) } as unknown as HTMLCanvasElement;
+      const document = {
+        ...documentTarget,
+        activeElement: canvas,
+        pointerLockElement: usesPointerLock ? canvas : null,
+        defaultView: createListenerTarget(),
+      } as unknown as Document;
+      const ingress = createRustyApplicationInputIngress({ binding: INITIAL }, {
+        canvas: () => canvas,
+        eventTarget: eventTarget as unknown as HTMLElement,
+        document,
+        allowsGameplayInput: () => true,
+        interactionMode: () => 'gameplay',
+        active: () => true,
+        focusGameplay: () => undefined,
+        gamepads: () => [],
+        usesPointerLock: () => usesPointerLock,
+      });
+      // The guard goes up with the right button, the left one strikes, and
+      // they are let go in one order or the other, as a browser reports it.
+      const at = { clientX: 50, clientY: 25, movementX: 0, movementY: 0 };
+      eventTarget.emit('pointerdown', { ...at, button: 2, buttons: 2 } as PointerEvent);
+      documentTarget.emit('pointermove', { ...at, button: 0, buttons: 3 } as PointerEvent);
+      documentTarget.emit('pointermove', { ...at, button: -1, buttons: 3 } as PointerEvent);
+      const [one, last] = first === 'primary' ? [0, 2] : [2, 0];
+      documentTarget.emit('pointermove', { ...at, button: one, buttons: first === 'primary' ? 2 : 1 } as PointerEvent);
+      documentTarget.emit('pointerup', { ...at, button: last, buttons: 0 } as PointerEvent);
+      const facts = ingress.drain().flatMap((entry) => 'fact' in entry && entry.fact.kind === 'pointer-button' ? [entry.fact] : []);
+      assert.deepEqual(facts.map((fact) => `${fact.button} ${fact.edge}`), [
+        'secondary pressed',
+        'primary pressed',
+        `${first} released`,
+        `${first === 'primary' ? 'secondary' : 'primary'} released`,
+      ]);
+      ingress.dispose();
+    }
+  }
+});
+
 void test('the press that takes pointer lock reaches the product neither pressed nor released', () => {
   const eventTarget = createListenerTarget();
   const documentTarget = createListenerTarget();

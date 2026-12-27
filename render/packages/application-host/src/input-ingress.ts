@@ -85,6 +85,9 @@ export interface RustyApplicationInputPort {
   readonly sampleController: () => number;
 }
 
+/** The bit of `PointerEvent.buttons` for each `PointerEvent.button`. */
+const POINTER_BUTTON_BITS: readonly number[] = [1, 4, 2, 8, 16];
+
 const MENU_BUTTON_INDEX = 9;
 const MENU_BUTTON: ControllerButton = 'button-9';
 
@@ -264,6 +267,14 @@ export function createRustyApplicationInputIngress(
     const software = environment.softwareCursor?.();
     if (software != null && Number.isFinite(event.movementX) && Number.isFinite(event.movementY)) {
       software.move(event.movementX, event.movementY);
+    }
+    // A browser sends `pointerdown` for the first button of a pointer and
+    // `pointerup` for the last. One that goes down or up while another is
+    // held comes as a move that names it.
+    const bit = event.button >= 0 ? POINTER_BUTTON_BITS[event.button] : undefined;
+    if (bit !== undefined) {
+      if ((event.buttons & bit) !== 0) onPointerDown(event);
+      else onPointerUp(event);
     }
     const position = cursorPosition(event);
     if (position !== null) {

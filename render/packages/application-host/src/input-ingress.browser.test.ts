@@ -210,6 +210,32 @@ test('Backspace and F1-F12 deliver both edges, consume gameplay shortcuts, and r
   }
 });
 
+test('buttons that change while another is held reach the product, whichever is let go first', async () => {
+  const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
+  try {
+    await page.goto(origin);
+    await page.waitForFunction(() => (window as unknown as { ready?: boolean }).ready === true);
+    await page.mouse.click(960, 540);
+    await page.waitForFunction(() => document.pointerLockElement !== null);
+    const buttons = async (): Promise<readonly string[]> => (await page.evaluate(
+      () => (window as unknown as { host: { input: { drain: () => ReadonlyArray<{ fact?: { kind: string; button?: string; edge?: string } }> } } }).host.input.drain(),
+    )).flatMap(({ fact }) => fact?.kind === 'pointer-button' ? [`${fact.button} ${fact.edge}`] : []);
+    await buttons();
+    for (const [first, last, order] of [
+      ['left', 'right', ['primary released', 'secondary released']],
+      ['right', 'left', ['secondary released', 'primary released']],
+    ] as const) {
+      await page.mouse.down({ button: 'right' });
+      await page.mouse.down({ button: 'left' });
+      await page.mouse.up({ button: first });
+      await page.mouse.up({ button: last });
+      assert.deepEqual(await buttons(), ['secondary pressed', 'primary pressed', ...order]);
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 test('a d-pad press held while focus moves onto a select is one press to the interface', async () => {
   const page = await browser.newPage({ viewport: { width: 1920, height: 1080 } });
   try {
