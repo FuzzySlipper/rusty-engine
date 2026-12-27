@@ -37,6 +37,9 @@ pub(crate) struct EventLoopRunner<T: 'static> {
     event_buffer: RefCell<VecDeque<BufferedEvent<T>>>,
 
     panic_error: Cell<Option<PanicError>>,
+
+    /// Windows runs its own message loop while the window is moved or resized.
+    pub(super) in_size_move: Cell<bool>,
 }
 
 pub type PanicError = Box<dyn Any + Send + 'static>;
@@ -72,6 +75,7 @@ impl<T> EventLoopRunner<T> {
             last_events_cleared: Cell::new(Instant::now()),
             event_handler: Cell::new(None),
             event_buffer: RefCell::new(VecDeque::new()),
+            in_size_move: Cell::new(false),
         }
     }
 
@@ -114,8 +118,10 @@ impl<T> EventLoopRunner<T> {
             last_events_cleared: _,
             event_handler,
             event_buffer: _,
+            in_size_move,
         } = self;
         interrupt_msg_dispatch.set(false);
+        in_size_move.set(false);
         runner_state.set(RunnerState::Uninitialized);
         panic_error.set(None);
         exit.set(None);
@@ -203,6 +209,15 @@ impl<T> EventLoopRunner<T> {
 
     pub(crate) fn wakeup(&self) {
         self.move_state_to(RunnerState::HandlingMainEvents);
+    }
+
+    /// A turn of the event loop from inside the move or resize loop, which
+    /// comes back to `wait_for_messages` only when the button is let go of.
+    pub(crate) fn turn_in_size_move(&self) {
+        if self.in_size_move.get() && self.exit.get().is_none() && !self.should_buffer() {
+            self.prepare_wait();
+            self.wakeup();
+        }
     }
 
     pub(crate) fn send_event(&self, event: Event<T>) {

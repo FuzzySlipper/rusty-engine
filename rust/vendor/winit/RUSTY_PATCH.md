@@ -27,3 +27,14 @@ winit's queued closures while the handler is still borrowed, and 0.30.13
 panicked ("tried to handle event while another event is currently being
 handled") inside a function that cannot unwind, aborting the host. The
 queued event now waits for a run-loop turn after the handler returns.
+
+Engine #12949 changes `src/platform_impl/windows/event_loop.rs` and
+`event_loop/runner.rs`: the event loop turns while the window is moved or
+resized with the mouse.
+
+Windows runs a message loop of its own from the press on the title bar or an
+edge to the release. 0.30.13 calls `about_to_wait` only from its own loop, so
+the desktop window, which draws from there, stood still for as long. A window
+timer (10 ms, `WM_ENTERSIZEMOVE` to `WM_EXITSIZEMOVE`) and each proxy event now
+bring a turn (`AboutToWait`, `NewEvents`) in between.
+`scripts/green-path/switching.py --only drag` measures it.

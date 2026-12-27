@@ -20,6 +20,8 @@ Steps (`--only` picks some):
 - minimized: minimized for `--away` seconds, and back by Alt+Tab.
 - taskbar: minimized and brought back by clicks on the game's button in the
   taskbar, ten times. Not for a full-screen game, which covers the taskbar.
+- drag: the window moved by its title bar and resized by a corner, the button
+  held for `DRAG_S` seconds each. Only for a windowed game.
 - held: away while W, a mouse button and the pointer lock are held.
 - text: away from a text field with a word half typed.
 
@@ -64,7 +66,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import check as green_path  # noqa: E402
 
-STEPS = ['load', 'front', 'cover', 'beside', 'gpu', 'rapid', 'keys', 'minimized', 'taskbar', 'held', 'text']
+STEPS = ['load', 'front', 'cover', 'beside', 'gpu', 'rapid', 'keys', 'minimized', 'taskbar', 'drag', 'held', 'text']
 # Pauses between rapid switches, in ms: two are shorter than a frame at 60 Hz.
 RAPID_MS = (0, 10, 20, 35, 60, 100, 180, 300, 500)
 # How long Windows may take to bring the other window to the front.
@@ -73,6 +75,9 @@ SWITCH_S = 1.5
 # stops are put down to it.
 STOP_MS = 100
 AFTER_S = 5
+# How long `drag` holds the title bar and the corner, and the longest gap between two pictures it lets pass.
+DRAG_S = 3
+DRAG_GAP_MS = 500
 # How often `taskbar` minimizes the game and brings it back.
 TASKBAR_TIMES = 10
 # The most the view may turn, in degrees, by a pointer that moved over another window.
@@ -708,6 +713,12 @@ class Switching:
             found.append(f"the view turned {row['turned']} degrees by the pointer over there")
         if row.get('walked') and (row.get('moves_in_play') or 0) > row['walked'] / 2:
             found.append(f"nobody holds a key and the camera still moves, {row['moves_in_play']} in a second")
+        for drag in ('move', 'resize'):
+            told = row.get(drag)
+            if told and not any(told['went']):
+                found.append(f'the {drag} did not happen')
+            elif told and told.get('longest_gap_ms', DRAG_S * 1000) >= DRAG_GAP_MS:
+                found.append(f"the picture stood still for {told.get('longest_gap_ms', DRAG_S * 1000)} ms during the {drag}")
         if row.get('whole_word') is False:
             found.append(f"the text field holds {row['typed']!r}, not 'overthere'")
         return found
@@ -911,6 +922,41 @@ class Switching:
             self.play()
             note['plays_again'] = self.state()
 
+    def drag(self, note):
+        """The window moved by its title bar and resized by its lower right corner."""
+        self.pair('beside', play=False)
+        rect = self.rect()
+        monitor = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
+        if rect.right - rect.left >= monitor[0] or rect.bottom - rect.top >= monitor[1]:
+            note['not_run'] = 'the window is not a windowed one'
+            return
+        for name, x, y in (('move', (rect.left + rect.right) // 2, rect.top + 12), ('resize', rect.right - 3, rect.bottom - 3)):
+            before = self.rect()
+            user32.SetCursorPos(x, y)
+            self.input.mouse(0x0001)
+            time.sleep(0.3)
+            self.input.button('left', True)
+            began = now()
+            while now() - began < DRAG_S:
+                # There and back, so the window ends as it began.
+                far = round(120 * math.sin(math.pi * min((now() - began) / DRAG_S, 1)))
+                user32.SetCursorPos(x - far, y - far)
+                self.input.mouse(0x0001)
+                if name not in note and now() - began > DRAG_S / 2:
+                    middle = self.rect()
+                    note[name] = {'went': [middle.right - before.right, middle.bottom - before.bottom]}
+                time.sleep(0.02)
+            ended = now()
+            self.input.button('left', False)
+            time.sleep(1.5)
+            note[name].update(self.span(began, ended))
+        note['picture'] = picture(os.path.join(self.out, 'drag-after.png'))
+
+    def rect(self):
+        rect = w.RECT()
+        user32.GetWindowRect(self.game.window, ctypes.byref(rect))
+        return rect
+
     def click_at(self, point):
         user32.SetCursorPos(point.x, point.y)
         self.input.mouse(0x0001)
@@ -918,8 +964,7 @@ class Switching:
         self.input.button('left', True); time.sleep(0.05); self.input.button('left', False)
 
     def middle(self):
-        rect = w.RECT()
-        user32.GetWindowRect(self.game.window, ctypes.byref(rect))
+        rect = self.rect()
         user32.SetCursorPos((rect.left + rect.right) // 2, (rect.top + rect.bottom) // 2)
         self.input.mouse(0x0001)
 
@@ -1070,7 +1115,7 @@ def report(args, switching, game):
         if 'sent' in row:
             switches = f"{row['sent']} sent, {row['to_game']}+{row['to_other']} came"
         else:
-            switches = row.get('not_run') or ', '.join(f'{way} {done}' for way, done in row.get('ways', {}).items()) or \
+            switches = row.get('not_run') or ', '.join(f"{name} {row[name]['frames_per_s']} frames/s" for name in ('move', 'resize') if name in row) or ', '.join(f'{way} {done}' for way, done in row.get('ways', {}).items()) or \
                 ('' if row['step'] == 'front' else '1')
         grew = row['grew']
         lines.append('| ' + ' | '.join(str(cell) for cell in (
@@ -1130,7 +1175,7 @@ def main():
             print('  said', command, json.dumps(game.runtime.debug(command))[:300], flush=True)
         time.sleep(args.settle)
         acts = {'front': switching.front, 'rapid': switching.rapid, 'keys': switching.keys,
-                'minimized': switching.minimized, 'taskbar': switching.taskbar, 'held': switching.held, 'text': switching.text,
+                'minimized': switching.minimized, 'taskbar': switching.taskbar, 'drag': switching.drag, 'held': switching.held, 'text': switching.text,
                 **{kind: switching.away(kind) for kind in ('cover', 'beside', 'gpu')}}
         for name in wanted:
             if name in acts:

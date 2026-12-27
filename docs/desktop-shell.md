@@ -182,6 +182,10 @@ menu. A game that is played with a free pointer goes on, as does one whose own
 menu does not pause it; a game that should stand then pauses itself on the
 page's `blur`.
 
+Moving the window by its title bar or resizing it by an edge stops nothing:
+the world, the sound and the picture go on while the button is held, and the
+picture takes each new size as it comes.
+
 `scripts/green-path/switching.py` switches away and back in every one of these
 ways, hundreds of times ([verification](verification.md#window-switching)).
 
