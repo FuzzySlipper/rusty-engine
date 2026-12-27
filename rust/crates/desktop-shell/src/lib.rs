@@ -345,6 +345,9 @@ struct Open {
     settle: placement::Settle,
     /// How the window shows, as of its last resize.
     shown: render_model::WindowMode,
+    /// The window is minimized, as of its last resize: nothing is drawn, and
+    /// the swapchain and the page keep the size they return to.
+    minimized: bool,
     /// How the renderer's mode request and the window's mode follow each
     /// other.
     follow: placement::ModeFollow,
@@ -540,6 +543,7 @@ impl Shell {
         self.scene.refresh(refresh);
         let presenter = Presenter::start(&self.gpu, surface, self.proxy.clone())?;
         self.window = Some(Open {
+            minimized: placement::minimized(&window, window.inner_size()),
             window,
             presenter,
             settle,
@@ -792,12 +796,15 @@ impl ApplicationHandler for Shell {
         let Some(open) = &mut self.window else { return };
         if let WindowEvent::Resized(size) = event {
             // Minimizing resizes to nothing (Windows: 0x0) and reads as
-            // windowed: it is not a placement to keep.
-            if !placement::minimized(&open.window, size) {
-                open.shown = placement::mode_of(&open.window);
-                if open.shown == render_model::WindowMode::Windowed {
-                    open.windowed = size;
-                }
+            // windowed: it is neither a placement to keep nor a size to draw
+            // at.
+            open.minimized = placement::minimized(&open.window, size);
+            if open.minimized {
+                return;
+            }
+            open.shown = placement::mode_of(&open.window);
+            if open.shown == render_model::WindowMode::Windowed {
+                open.windowed = size;
             }
             // While an image is being acquired or waits to be drawn, the
             // next ask applies the size.
@@ -904,9 +911,13 @@ impl ApplicationHandler for Shell {
         }
         if let Some(acquired) = open.presenter.take() {
             self.frame(acquired);
-        } else if !open.presenter.pending && Instant::now() >= open.next_frame {
+        } else if !open.presenter.pending && !open.minimized && Instant::now() >= open.next_frame {
             self.ask_frame(event_loop);
         } else {
+            if !open.presenter.pending && Instant::now() >= open.next_frame {
+                self.scene.undrawn();
+                open.next_frame = Instant::now() + open.refresh;
+            }
             #[cfg(feature = "ui-overlay")]
             if let Some(ui) = &mut open.ui {
                 if !ui.wakes() && open.last_pump.elapsed() >= UI_PUMP_INTERVAL {
