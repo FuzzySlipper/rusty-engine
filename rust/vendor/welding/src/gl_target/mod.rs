@@ -12,11 +12,13 @@
 //! - **Linux:** linear ABGR8888 GBM buffers on the render node of the wgpu
 //!   adapter, bound as GL textures through `EGL_EXT_image_dma_buf_import`,
 //!   with the GL context on an EGL display of that same GBM device. Each
-//!   buffer exports as a [`NativeFrame::DmaBufImage`].
+//!   buffer exports as a [`crate::NativeFrame::DmaBufImage`].
 //! - **Windows:** D3D11 textures with NT shared handles on ANGLE's device,
 //!   the adapter of the host's Vulkan device, bound as GLES textures. Each
-//!   export is a new handle in a [`NativeFrame::Dx12SharedTexture`]; the
-//!   host takes the front buffer back whenever it changes
+//!   export is a new handle in a [`crate::NativeFrame::Dx12SharedTexture`]; a
+//!   Vulkan host's import is made with the buffer, before anything is drawn
+//!   into it (`native_frame::d3d11::import_undrawn`). The host takes the
+//!   front buffer back whenever it changes
 //!   (`WgpuTextureImporter::acquire_again`), from the external queue.
 //!
 //! The renderer draws into the back buffer ([`GlSharedTarget::bind_back`]) and
@@ -42,7 +44,7 @@ use std::time::Duration;
 
 use dpi::PhysicalSize;
 
-use crate::native_frame::{HostWgpuContext, NativeFrame};
+use crate::native_frame::{HostWgpuContext, ImportedTexture};
 
 /// The number of colour buffers in the ring: the host samples one, its frames
 /// still queued on the GPU may read another, and the renderer draws into the
@@ -169,10 +171,14 @@ impl GlSharedTarget {
         true
     }
 
-    /// Buffer `index` of this generation, for the host to import. Each call
-    /// hands out its own handle.
-    pub fn export(&self, index: usize) -> Result<NativeFrame, GlTargetError> {
-        self.inner.export(index)
+    /// Buffer `index` of this generation as it was last drawn, on `host`'s
+    /// device.
+    pub fn import(
+        &self,
+        index: usize,
+        host: &HostWgpuContext,
+    ) -> Result<ImportedTexture, GlTargetError> {
+        self.inner.import(index, host)
     }
 }
 

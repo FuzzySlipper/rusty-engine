@@ -29,7 +29,9 @@ use windows::Win32::Graphics::Dxgi::IDXGIResource1;
 use windows::core::{Interface, PCWSTR};
 
 use super::{GL_TARGET_BUFFERS, GlTargetError};
-use crate::native_frame::{Dx12SharedTexture, HostWgpuContext, NativeFrame};
+use crate::native_frame::{
+    Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame, WgpuTextureImporter,
+};
 
 const EGL_PLATFORM_DEVICE_EXT: egl::Enum = 0x313F;
 const EGL_D3D11_DEVICE_ANGLE: i32 = 0x33A1;
@@ -45,6 +47,7 @@ struct Buffer {
     /// The texture's NT handle, made once (DXGI makes one per texture);
     /// each exported frame owns a duplicate.
     shared: OwnedHandle,
+    imported: Option<ImportedTexture>,
     image: egl::Image,
     gl_texture: u32,
     depth: u32,
@@ -64,6 +67,7 @@ pub(super) struct Target {
     gleam: Rc<dyn Gl>,
     glow: Arc<glow::Context>,
     image_target_texture: ImageTargetTexture,
+    host: HostWgpuContext,
     device: ID3D11Device,
     egl: egl::DynamicInstance<egl::EGL1_5>,
     display: Display,
@@ -173,6 +177,7 @@ impl Target {
             gleam,
             glow,
             image_target_texture,
+            host: host.clone(),
             device,
             egl,
             display,
@@ -264,7 +269,27 @@ impl Target {
         self.back.set((back + 1) % GL_TARGET_BUFFERS);
     }
 
-    pub(super) fn export(&self, index: usize) -> Result<NativeFrame, GlTargetError> {
+    pub(super) fn import(
+        &self,
+        index: usize,
+        host: &HostWgpuContext,
+    ) -> Result<ImportedTexture, GlTargetError> {
+        let imported = {
+            let buffers = self.buffers.borrow();
+            let buffer = buffers.buffers.get(index);
+            buffer.and_then(|buffer| buffer.imported.clone())
+        };
+        let imported = match imported {
+            Some(mut imported) => {
+                imported.generation = self.generation();
+                WgpuTextureImporter::acquire_again(&imported, host).map(|_| imported)
+            }
+            None => WgpuTextureImporter::import(self.export(index)?, host),
+        };
+        imported.map_err(|e| GlTargetError::new(e.to_string()))
+    }
+
+    fn export(&self, index: usize) -> Result<NativeFrame, GlTargetError> {
         let buffers = self.buffers.borrow();
         let buffer = buffers
             .buffers
@@ -324,6 +349,14 @@ impl Target {
                 .map_err(|e| GlTargetError::new(format!("CreateSharedHandle: {e}")))?;
             OwnedHandle::from_raw_handle(handle.0)
         };
+        let imported = crate::native_frame::d3d11::import_undrawn(
+            &shared,
+            size,
+            wgpu::TextureFormat::Rgba8Unorm,
+            0,
+            &self.host,
+        )
+        .map_err(|e| GlTargetError::new(e.to_string()))?;
         // SAFETY: the client buffer is a live D3D11 texture of ANGLE's
         // device, which EGL_ANGLE_image_d3d11_texture takes.
         let image = unsafe {
@@ -368,6 +401,7 @@ impl Target {
         let buffer = Buffer {
             texture,
             shared,
+            imported,
             image,
             gl_texture,
             depth,

@@ -23,9 +23,9 @@ pub struct D3d11CallbackFrameCopier {
     device: windows::Win32::Graphics::Direct3D11::ID3D11Device,
     device1: windows::Win32::Graphics::Direct3D11::ID3D11Device1,
     context: windows::Win32::Graphics::Direct3D11::ID3D11DeviceContext,
+    host: HostWgpuContext,
     /// The page's textures, and the popup's.
     kept: [std::sync::Mutex<Kept>; 2],
-    next_id: std::sync::atomic::AtomicU64,
 }
 
 /// The textures one of CEF's elements is copied from and into.
@@ -45,9 +45,9 @@ struct Target {
     texture: windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
     /// Its NT handle, made once; each frame owns a duplicate.
     handle: std::os::windows::io::OwnedHandle,
+    imported: Option<ImportedTexture>,
     size: PhysicalSize<u32>,
     format: wgpu::TextureFormat,
-    id: u64,
     lease: std::sync::Arc<()>,
 }
 
@@ -74,8 +74,8 @@ impl D3d11CallbackFrameCopier {
             device,
             device1,
             context,
+            host: ctx.clone(),
             kept: Default::default(),
-            next_id: Default::default(),
         })
     }
 
@@ -117,7 +117,7 @@ impl D3d11CallbackFrameCopier {
             .map_err(|err| ImportError::Hal(format!("DuplicateHandle failed: {err}")))?;
         let mut copy = Dx12SharedTexture::from_owned_handle(handle, size, format, generation)?;
         copy.shared = Some(SharedCopy {
-            id: target.id,
+            imported: target.imported.clone(),
             lease: target.lease.clone(),
             copied_in: started.elapsed(),
         });
@@ -201,15 +201,15 @@ impl D3d11CallbackFrameCopier {
                 .CreateSharedHandle(None, GENERIC_ALL.0, PCWSTR::null())
                 .map_err(|err| ImportError::Hal(format!("DXGI CreateSharedHandle failed: {err}")))?
         };
+        // SAFETY: the handle is new and owned by nothing else.
+        let handle = unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) };
+        let imported = import_undrawn(&handle, size, format, 0, &self.host)?;
         Ok(Target {
             texture,
-            // SAFETY: the handle is new and owned by nothing else.
-            handle: unsafe { std::os::windows::io::OwnedHandle::from_raw_handle(handle.0) },
+            handle,
+            imported,
             size,
             format,
-            id: self
-                .next_id
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             lease: Default::default(),
         })
     }
@@ -309,28 +309,22 @@ impl WgpuTextureImporter {
         Ok(true)
     }
 
-    /// Import `frame`, or take back the texture an earlier one was in, from
-    /// `known`: the imports of one element of the page, by the copier's names.
-    pub(crate) fn import_known(
+    /// Take the copier's texture `frame` is in from the external queue, or
+    /// import it where the copier has no import of it.
+    pub(crate) fn import_copy(
         frame: Dx12SharedTexture,
-        known: &mut Vec<(u64, ImportedTexture)>,
         ctx: &HostWgpuContext,
     ) -> Result<ImportedTexture, ImportError> {
         let Some(shared) = frame.shared.clone() else {
             return Self::import(NativeFrame::Dx12SharedTexture(frame), ctx);
         };
         let generation = frame.generation();
-        let index = known.iter().position(|(id, _)| *id == shared.id);
-        let mut texture = match index {
-            Some(index) if Self::acquire_again(&known[index].1, ctx)? => known[index].1.clone(),
-            _ => {
-                let texture = Self::import(NativeFrame::Dx12SharedTexture(frame), ctx)?;
-                known.retain(|(id, old)| {
-                    *id != shared.id && old.size == texture.size && old.format == texture.format
-                });
-                known.push((shared.id, texture.clone()));
-                texture
+        let mut texture = match shared.imported {
+            Some(imported) => {
+                Self::acquire_again(&imported, ctx)?;
+                imported
             }
+            None => Self::import(NativeFrame::Dx12SharedTexture(frame), ctx)?,
         };
         texture.generation = generation;
         texture.lease = Some(shared.lease);
@@ -440,6 +434,30 @@ pub fn device_luid(
         LowPart: u32::from_le_bytes([l0, l1, l2, l3]),
         HighPart: i32::from_le_bytes([h0, h1, h2, h3]),
     })
+}
+
+/// Import a new D3D11 texture nothing has been drawn into yet, for the host's
+/// Vulkan device; `None` for a D3D12 device, which opens each frame's anew.
+///
+/// The order matters: NVIDIA's Vulkan driver (seen with 610.88) keeps about
+/// twice the size of a D3D11 texture that was drawn into before it was
+/// imported, until the process ends. That was 50 MB for each new size of a
+/// window. It gives one imported before that back whole.
+pub(crate) fn import_undrawn(
+    handle: &std::os::windows::io::OwnedHandle,
+    size: PhysicalSize<u32>,
+    format: wgpu::TextureFormat,
+    generation: u64,
+    ctx: &HostWgpuContext,
+) -> Result<Option<ImportedTexture>, ImportError> {
+    if ctx.backend != InteropBackend::Vulkan {
+        return Ok(None);
+    }
+    let handle = handle
+        .try_clone()
+        .map_err(|err| ImportError::Hal(format!("DuplicateHandle failed: {err}")))?;
+    let frame = Dx12SharedTexture::from_owned_handle(handle, size, format, generation)?;
+    import_d3d11(frame, ctx).map(Some)
 }
 
 /// The Windows half of [`WgpuTextureImporter::import`] for

@@ -823,18 +823,11 @@ impl WebOverlay {
         if target.generation() != self.imported_generation && target.front().is_some() {
             let mut pages = Vec::with_capacity(welding::GL_TARGET_BUFFERS);
             for index in 0..welding::GL_TARGET_BUFFERS {
-                let imported = target
-                    .export(index)
-                    .map_err(|e| e.to_string())
-                    .and_then(|frame| {
-                        welding::WgpuTextureImporter::import(frame, &self.host)
-                            .map_err(|e| e.to_string())
-                    });
-                match imported {
+                match target.import(index, &self.host) {
                     Ok(texture) => pages.push(self.layer(texture, [0, 0], true)),
                     Err(error) => {
                         self.stats.import_errors += 1;
-                        self.last_error = Some(error);
+                        self.last_error = Some(error.to_string());
                         self.pages.clear();
                         self.shown = None;
                         return;
@@ -855,8 +848,8 @@ impl WebOverlay {
                         if again {
                             return Ok(None);
                         }
-                        let frame = target.export(front).map_err(|e| e.to_string())?;
-                        welding::WgpuTextureImporter::import(frame, host)
+                        target
+                            .import(front, host)
                             .map(Some)
                             .map_err(|e| e.to_string())
                     });

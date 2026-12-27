@@ -117,9 +117,6 @@ pub struct WindowsCefProducer {
     close_requested: Arc<AtomicBool>,
     #[cfg(feature = "cef-runtime")]
     visible: Arc<AtomicBool>,
-    /// The host's imports of the copier's textures: the page's, the popup's.
-    #[cfg(feature = "cef-runtime")]
-    imported: [Vec<(u64, ImportedTexture)>; 2],
     frame_slot: FrameSlot,
     #[cfg(feature = "cef-runtime")]
     popup_slot: FrameSlot,
@@ -300,7 +297,6 @@ impl WindowsCefProducer {
                 closed,
                 close_requested,
                 visible,
-                imported: Default::default(),
                 frame_slot,
                 popup_slot,
                 popup,
@@ -482,7 +478,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
         #[cfg(feature = "cef-runtime")]
         {
             return frame
-                .map(|frame| WgpuTextureImporter::import_known(frame?, &mut self.imported[0], ctx))
+                .map(|frame| WgpuTextureImporter::import_copy(frame?, ctx))
                 .transpose()
                 .map_err(Into::into);
         }
@@ -506,7 +502,7 @@ impl CefSurfaceProducer for WindowsCefProducer {
             let Some(frame) = self.popup_slot.lock().unwrap().take() else {
                 return Ok(None);
             };
-            let texture = WgpuTextureImporter::import_known(frame?, &mut self.imported[1], ctx)?;
+            let texture = WgpuTextureImporter::import_copy(frame?, ctx)?;
             return Ok(Some(crate::surface::PopupSurface { texture, rect }));
         }
         #[cfg(not(feature = "cef-runtime"))]

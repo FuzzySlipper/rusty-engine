@@ -66,11 +66,22 @@ texture for every copy, opens CEF's again and imports each copy.
 - `src/native_frame/d3d11.rs`: the copier keeps CEF's pooled textures open
   (known by `CompareObjectHandles`, as each paint brings a new handle) and
   copies into textures of its own that it writes again once a frame's
-  `lease` is dropped. `import_known` imports each once.
+  `lease` is dropped. Each is imported once.
 - `src/native_frame/mod.rs`: `WgpuTextureImporter::acquire_again` takes a
   texture written again from the external queue, without a new import;
   `ImportedTexture` carries the `lease` and how long the copy took.
-- `src/windows_cef/`: the producer keeps the page's and the popup's imports.
+
+Engine #12924: each new size of a window cost 50 MB of graphics memory that
+came back only when the game ended, with either UI. NVIDIA's Vulkan driver
+(610.88) keeps about twice the size of every D3D11 texture that was drawn into
+before Vulkan imported it, by whatever handle and in whatever order it is
+freed; it gives one imported before that back whole.
+
+- `src/native_frame/d3d11.rs`: `import_undrawn` imports a shared texture as
+  soon as it is made. The copier keeps the import beside its texture, and
+  `import_copy` takes it back for each frame.
+- `src/gl_target/windows.rs` does so for each buffer; `GlSharedTarget::import`
+  replaces `export`.
 
 Engine #9947 builds the desktop window's device with DLSS's Vulkan device
 extensions beside the DMA-BUF ones. 0.15.0's `build_dmabuf_capable_device`

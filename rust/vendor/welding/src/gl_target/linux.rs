@@ -23,7 +23,9 @@ use gleam::gl::{self, Gl};
 use khronos_egl as egl;
 
 use super::{GL_TARGET_BUFFERS, GlTargetError};
-use crate::native_frame::{DmaBufImage, DmaBufPlane, HostWgpuContext, NativeFrame};
+use crate::native_frame::{
+    DmaBufImage, DmaBufPlane, HostWgpuContext, ImportedTexture, NativeFrame, WgpuTextureImporter,
+};
 
 const EGL_PLATFORM_GBM_KHR: egl::Enum = 0x31D7;
 const EGL_LINUX_DMA_BUF_EXT: egl::Enum = 0x3270;
@@ -252,7 +254,16 @@ impl Target {
         self.back.set((back + 1) % GL_TARGET_BUFFERS);
     }
 
-    pub(super) fn export(&self, index: usize) -> Result<NativeFrame, GlTargetError> {
+    pub(super) fn import(
+        &self,
+        index: usize,
+        host: &HostWgpuContext,
+    ) -> Result<ImportedTexture, GlTargetError> {
+        WgpuTextureImporter::import(self.export(index)?, host)
+            .map_err(|e| GlTargetError::new(e.to_string()))
+    }
+
+    fn export(&self, index: usize) -> Result<NativeFrame, GlTargetError> {
         let buffers = self.buffers.borrow();
         let buffer = buffers
             .buffers

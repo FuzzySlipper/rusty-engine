@@ -156,8 +156,8 @@ pub struct Dx12SharedTexture {
 #[cfg(windows)]
 #[derive(Clone, Debug)]
 pub(crate) struct SharedCopy {
-    /// Names the texture for as long as the copier lives.
-    pub(crate) id: u64,
+    /// The host's import of it ([`d3d11::import_undrawn`]).
+    pub(crate) imported: Option<ImportedTexture>,
     /// The copier writes the texture again once only it holds this.
     pub(crate) lease: std::sync::Arc<()>,
     /// How long the copy took in Chromium's callback.
@@ -553,7 +553,7 @@ impl HostWgpuContext {
 
 // ── Import result ─────────────────────────────────────────────────────────────
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct ImportedTexture {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
