@@ -93,4 +93,47 @@ internal static class Ground
         world.AgreesWithTheLand(spot);
         Check.That(world.Ground.Resident == resident, "as many chunks as at first");
     }
+
+    /// <summary>Ground that is made again and is all air then is in once nothing collides there any more, not before.</summary>
+    public static void IsAirOnlyOnceTheOldIsGone(EngineTestHost host)
+    {
+        using World world = new(host);
+        host.Call(_ => world.Ground.SetCentres([new(0, 0, 0, Reach: 20)]));
+        world.UntilAllIsIn();
+        for (int time = 0; time < 6; time++)
+        {
+            world.Land.Raised = time % 2 == 0 ? -1_000 : 0;
+            host.Call(_ => world.Ground.AskAgain(new VoxelBodySceneRegion(new(-200, -200, -200), new(200, 200, 200))));
+            world.Until(_ => world.Ground.AllIsIn && world.Ground.InFlight == 0, "all was in", engine =>
+            {
+                if (!world.Ground.GroundIsIn(1, 0, 1, 1) || !world.Ground.AreaIsIn(1, 1, 1)) return;
+                Check.That(world.Under(engine, 1.2, 1.2) is null == (world.Land.Raised < 0), "what a ray meets is the ground that is said to be in");
+            });
+        }
+        world.AgreesWithTheLand(World.VoxelAt(1, 0, 1));
+    }
+
+    /// <summary>Ground that turns to air goes a few chunks an update, as what no place wants does.</summary>
+    public static void GoesALittleAtATime(EngineTestHost host)
+    {
+        const int Most = 2;
+        using World world = new(host, chunksPerUpdate: Most);
+        host.Call(_ => world.Ground.SetCentres([new(0, 0, 0, Reach: 12), new(900, 0, 0, Reach: 12)]));
+        world.UntilAllIsIn();
+        int there = world.Ground.Resident, went = 0;
+        world.Land.Raised = -1_000;
+        host.Call(_ =>
+        {
+            world.Ground.AskAgain(new VoxelBodySceneRegion(new(-200, -200, -200), new(200, 200, 200)));
+            world.Ground.SetCentres([new(0, 0, 0, Reach: 12)]);
+        });
+        world.Until(_ => world.Ground.Resident == 0, "all of it was gone", _ =>
+        {
+            went += world.Ground.Went.Count;
+            Check.That(world.Ground.Went.Count <= Most, "no more go in an update than were allowed");
+        });
+        Check.That(went == there, "each is said to have gone once");
+        world.UntilAllIsIn();
+        world.AgreesWithTheLand(World.VoxelAt(0, 0, 0));
+    }
 }

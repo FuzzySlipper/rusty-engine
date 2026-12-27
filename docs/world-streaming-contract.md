@@ -223,12 +223,12 @@ new frame. After a move, refresh the presentation whatever `Update` says.
   bounds a column, stored edits included; a chunk that `Fill` leaves all air is
   not put in the session. Each `Update` puts at most `chunksPerUpdate` finished
   chunks in (24 by default) in one deferred transaction, and lets go of at most
-  as many. A result that nobody wants any more, or that an edit overtook, is
+  as many, those that turned to air among them. A result that nobody wants any more, or that an edit overtook, is
   not used (`Dropped`).
 - **`GroundIsIn(x, y, z, metres)`** is true once everything near a point is in
   and collides, so somebody can be set down there. Written voxels whose
-  colliders still build do not count, nor does a chunk that is to be made
-  again. It says nothing of whether anything solid is there: over a pit it is
+  colliders still build do not count, nor do ones let go whose colliders still
+  stand, nor a chunk that is to be made again. It says nothing of whether anything solid is there: over a pit it is
   true too. `AreaIsIn` asks for whole columns, as a coarser ring does before it
   lets go of its middle, and `AllIsIn` for all of it.
 - **At once.** `MakeNow` makes what is missing round a point in the call, for

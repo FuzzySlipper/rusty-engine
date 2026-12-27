@@ -157,8 +157,8 @@ public sealed class VoxelStreamer : IDisposable
             IsEmpty ? other : other.IsEmpty ? this : new(Math.Min(From, other.From), Math.Max(To, other.To));
     }
 
-    /// <summary>A chunk that is in the session, and the session's revision from which it collides.</summary>
-    private readonly record struct Held(long Y, ulong Revision);
+    /// <summary>A chunk that is in the session, and the session's revision from which it collides. All air now, it only waits to go.</summary>
+    private readonly record struct Held(long Y, ulong Revision, bool Air = false);
 
     private sealed class Column(long x, long z)
     {
@@ -172,6 +172,8 @@ public sealed class VoxelStreamer : IDisposable
         /// <summary>What of that is to be made once more.</summary>
         internal Span Again = Span.None;
         internal readonly List<Held> Chunks = [];
+        /// <summary>It is among those with chunks to let go.</summary>
+        internal bool Leaves;
         /// <summary>The one piece of work under way for it.</summary>
         internal Work? Out;
 
@@ -188,7 +190,7 @@ public sealed class VoxelStreamer : IDisposable
     {
         internal Column Column = null!;
         internal Span Range, Again;
-        /// <summary>What of the range counts as done at the end: less than was asked for once a place has moved on.</summary>
+        /// <summary>What of the range is used at the end: less than was asked for once a place has moved on, also if it came back.</summary>
         internal Span Counts;
         /// <summary>What changed since it was asked for, so that this is out of date.</summary>
         internal Span Late;
@@ -277,6 +279,8 @@ public sealed class VoxelStreamer : IDisposable
     private readonly List<Column> leaving = [];
     private readonly List<Column> retired = [];
     private readonly List<VoxelChunkIdentity> strays = [];
+    // Let go of, and from which revision nothing collides there any more.
+    private readonly List<(VoxelChunkIdentity Chunk, ulong Revision)> gone = [];
     private readonly List<VoxelChunkIdentity> cameByEdit = [];
     private readonly HashSet<VoxelChunkIdentity> touched = [];
     private readonly List<VoxelEdit> applying = [];
@@ -394,6 +398,8 @@ public sealed class VoxelStreamer : IDisposable
         Ask();
 
         VoxelSceneReadout scene = voxels.ReadScene(new(session));
+        for (int index = gone.Count - 1; index >= 0; index--)
+            if (gone[index].Revision <= scene.CollisionRevision) gone.RemoveAt(index);
         var now = (scene.MeshRevision, scene.CollisionRevision);
         bool changed = shown != now;
         shown = now;
@@ -532,14 +538,17 @@ public sealed class VoxelStreamer : IDisposable
         order.Clear();
         sooner.Clear();
         leaving.Clear();
+        gone.Clear();
         taking = null;
     }
 
-    private static bool IsIn(Column column, Span span, ulong colliders)
+    private bool IsIn(Column column, Span span, ulong colliders)
     {
         if (!column.Done.Has(span) || column.Again.Meets(span) || (column.Out is { } work && work.Again.Meets(span))) return false;
         foreach (Held chunk in column.Chunks)
             if (span.Has(chunk.Y) && chunk.Revision > colliders) return false;
+        foreach ((VoxelChunkIdentity chunk, ulong revision) in gone)
+            if (chunk.X == column.X && chunk.Z == column.Z && span.Has(chunk.Y) && revision > colliders) return false;
         return true;
     }
 
@@ -630,9 +639,10 @@ public sealed class VoxelStreamer : IDisposable
             if (column.Plan != plan) (column.Wanted, column.Kept) = (Span.None, Span.None);
             column.Done = column.Done.With(column.Kept);
             column.Again = column.Again.With(column.Kept);
-            if (column.Out is { } work) work.Counts = work.Counts.With(column.Kept);
+            if (column.Out is { } work) (work.Counts, work.Again) = (work.Counts.With(column.Kept), work.Again.With(column.Kept));
             if (!column.Wanted.IsEmpty) order.Add(column);
-            if (column.Chunks.Exists(chunk => !column.Kept.Has(chunk.Y))) leaving.Add(column);
+            column.Leaves = column.Chunks.Exists(chunk => chunk.Air || !column.Kept.Has(chunk.Y));
+            if (column.Leaves) leaving.Add(column);
             else if (IsOver(column)) retired.Add(column);
         }
         foreach (Column column in retired) columns.Remove((column.X, column.Z));
@@ -744,6 +754,9 @@ public sealed class VoxelStreamer : IDisposable
             int budget = int.MaxValue;
             HandOver(work, ref budget);
         }
+        foreach (Column column in all)
+            for (int index = column.Chunks.Count - 1; index >= 0; index--)
+                if (column.Chunks[index].Air) Release(column, index);
         // Also with nothing new: what was put in before collides once this returns.
         Apply(deferred: false);
         batch.Shrink();
@@ -757,7 +770,7 @@ public sealed class VoxelStreamer : IDisposable
         {
             VoxelChunkSamples chunk = work.Chunks[work.Next];
             long y = chunk.Chunk.Y;
-            if (work.Late.Has(y) || !column.Kept.Has(y))
+            if (work.Late.Has(y) || !(work.Counts.Has(y) || work.Again.Has(y)))
             {
                 Dropped++;
                 continue;
@@ -773,11 +786,14 @@ public sealed class VoxelStreamer : IDisposable
             else Hold(column, y, ulong.MaxValue, came);
         }
 
-        // What is all air now and was not.
-        for (int index = column.Chunks.Count - 1; index >= 0; index--)
+        // What is all air now and was not goes as what nobody wants does, and stands until then.
+        for (int index = 0; index < column.Chunks.Count; index++)
         {
             long y = column.Chunks[index].Y;
-            if ((work.Counts.Has(y) || work.Again.Has(y)) && !work.Late.Has(y) && !work.Chunks.Exists(chunk => chunk.Chunk.Y == y)) Release(column, index);
+            if (!(work.Counts.Has(y) || work.Again.Has(y)) || work.Late.Has(y) || work.Chunks.Exists(chunk => chunk.Chunk.Y == y)) continue;
+            column.Chunks[index] = new(y, ulong.MaxValue, Air: true);
+            if (!column.Leaves) leaving.Add(column);
+            column.Leaves = true;
         }
         column.Done = column.Done.And(work.Counts);
         column.Out = null;
@@ -787,24 +803,28 @@ public sealed class VoxelStreamer : IDisposable
         return true;
     }
 
+    /// <summary>Lets go of so many chunks at most: what no place wants, and what is all air now.</summary>
     private void LetGo(int most)
     {
-        foreach (VoxelChunkIdentity stray in strays)
+        for (; strays.Count > 0 && most > 0; strays.RemoveAt(strays.Count - 1))
         {
+            VoxelChunkIdentity stray = strays[^1];
             // A place may have come there since, and its chunk with it.
-            if (!columns.TryGetValue((stray.X, stray.Z), out Column? column) || column.Find(stray.Y) < 0) batch.Evict(stray);
+            if (columns.TryGetValue((stray.X, stray.Z), out Column? column) && column.Find(stray.Y) >= 0) continue;
+            most--;
+            Evict(stray);
         }
-        strays.Clear();
         while (leaving.Count > 0)
         {
             Column column = leaving[^1];
             for (int index = column.Chunks.Count - 1; index >= 0; index--)
             {
-                if (column.Kept.Has(column.Chunks[index].Y)) continue;
+                if (!column.Chunks[index].Air && column.Kept.Has(column.Chunks[index].Y)) continue;
                 if (most-- == 0) return;
                 Release(column, index);
             }
             leaving.RemoveAt(leaving.Count - 1);
+            column.Leaves = false;
             if (IsOver(column)) columns.Remove((column.X, column.Z));
         }
     }
@@ -818,6 +838,7 @@ public sealed class VoxelStreamer : IDisposable
             int index = column.Find(y);
             if (index >= 0) column.Chunks[index] = new(y, revision);
         }
+        for (int index = gone.Count - 1; index >= 0 && gone[index].Revision == ulong.MaxValue; index--) gone[index] = (gone[index].Chunk, revision);
         batch.Clear();
     }
 
@@ -832,9 +853,16 @@ public sealed class VoxelStreamer : IDisposable
     {
         VoxelChunkIdentity chunk = new(column.X, column.Chunks[index].Y, column.Z);
         column.Chunks.RemoveAt(index);
-        batch.Evict(chunk);
+        Evict(chunk);
         went.Add(chunk);
         Resident--;
+    }
+
+    private void Evict(VoxelChunkIdentity chunk)
+    {
+        batch.Evict(chunk);
+        // Its colliders stand until the session has taken it in.
+        gone.Add((chunk, ulong.MaxValue));
     }
 
     private bool AskAgain(Column column, Span span)
@@ -862,7 +890,14 @@ public sealed class VoxelStreamer : IDisposable
     {
         columns.TryGetValue((chunk.X, chunk.Z), out Column? column);
         if (column is not null) Supersede(column, new(chunk.Y, chunk.Y));
-        if (column is not null && column.Find(chunk.Y) >= 0) return;
+        if (column is not null && column.Find(chunk.Y) is >= 0 and int held)
+        {
+            if (!column.Chunks[held].Air) return;
+            // It was to go. With the edit it may hold something, so it is made once more and stands until then.
+            column.Chunks[held] = column.Chunks[held] with { Air = false };
+            AskAgain(column, new(chunk.Y, chunk.Y));
+            return;
+        }
         // Voxels set in air made a chunk there.
         if (!voxels.ReadChunk(new(session, chunk)).Present) return;
         if (column is null || !column.Kept.Has(chunk.Y)) strays.Add(chunk);

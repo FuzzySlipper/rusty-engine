@@ -97,4 +97,38 @@ internal static class Edits
         world.UntilAllIsIn();
         world.AgreesWithTheLand(stray);
     }
+
+    /// <summary>A place goes and comes back while a worker is at its ground, which is dug meanwhile: what was made before is never put in.</summary>
+    public static void WhileThePlaceIsAway(EngineTestHost host)
+    {
+        using World world = new(host);
+        // In the lowest chunk, which a worker makes first and is held at.
+        VoxelAddress dug = World.VoxelAt(1, 0, 1) with { Y = -36 };
+        world.Land.Open.Reset();
+        host.Call(_ => world.Ground.SetCentres([new(0, 0, 0, Reach: 10)]));
+        world.Until(_ => world.Land.Made.ContainsKey(world.Ground.ChunkOf(dug)) && world.Land.Waiting == world.Land.Made.Count, "a worker had made it");
+        host.Call(_ => world.Ground.SetCentres([]));
+        Check.That(world.Edit((dug, 0)).Later == 1, "the edit is for later");
+        host.Call(_ => world.Ground.SetCentres([new(0, 0, 0, Reach: 10)]));
+        world.Land.Open.Set();
+        world.Until(_ => world.Ground.AllIsIn && world.Ground.InFlight == 0, "all was in", engine =>
+            Check.That(engine.Voxel.Read(new(world.Session, dug)).MaterialSlot == 0, "it is never filled"));
+        world.AgreesWithTheLand(dug);
+    }
+
+    /// <summary>Somebody builds in a chunk that turned to air and waits its turn to go: what they built stays.</summary>
+    public static void WhereAChunkIsToGo(EngineTestHost host)
+    {
+        using World world = new(host, chunksPerUpdate: 1);
+        host.Call(_ => world.Ground.SetCentres([new(0, 0, 0, Reach: 10)]));
+        world.UntilAllIsIn();
+        VoxelAddress built = World.VoxelAt(1, 0, 1) with { Y = -36 };
+        world.Land.Raised = -1_000;
+        host.Call(_ => world.Ground.AskAgain(new VoxelBodySceneRegion(new(built.X, -200, built.Z), new(built.X, 200, built.Z))));
+        world.Until(_ => world.Ground.Went.Count > 0, "the first of the column went");
+        Check.That(world.Holds(built) == Land.Rock, "the lowest still stands");
+        world.Edit((built, Land.Brick));
+        world.UntilAllIsIn();
+        Check.That(world.Holds(built) == Land.Brick && world.Holds(built with { Y = built.Y + 1 }) == 0, "what was built is there, and the rock is not");
+    }
 }
