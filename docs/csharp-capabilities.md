@@ -80,7 +80,7 @@ to force a rerun.
 | `Ui` | Publish bounded product UI projections through the Engine host. |
 | `Input` | Replace the product's physical input mappings at runtime. |
 | `GameplayTime` | Hold simulation, run it slower than realtime, or advance it a bounded amount and hold, in a realtime product ([gameplay time](csharp-lifecycle.md#gameplay-time)). |
-| `Diagnostics` | Publish product diagnostics and read renderer statistics. |
+| `Diagnostics` | Publish product diagnostics and read renderer statistics. Beside the services, `EngineCalls.Listener` is told of every Engine call and how long it took, for a product's own developer tool ([each Engine call](runtime-profiling.md#each-engine-call)). |
 
 The generated contracts are authoritative when this table and source
 disagree. Add a missing coherent family at the ABI and generator edge; do not

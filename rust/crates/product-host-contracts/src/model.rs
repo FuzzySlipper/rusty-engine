@@ -359,6 +359,10 @@ pub struct ProductHostUpdateAttributionSnapshot {
     /// Slowest complete callback observed for this host lifetime.
     pub slowest: ProductHostUpdateAttribution,
     pub slowest_age_ms: CanonicalU64,
+    /// The window's updates that took longest with what followed each
+    /// callback counted in, slowest first. A tool joins them to what the
+    /// product timed by their steps.
+    pub slowest_updates: Vec<ProductHostUpdateAttribution>,
 }
 
 /// Minimal local readout passed through from the generated runtime owner.

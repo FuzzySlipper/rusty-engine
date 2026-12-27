@@ -12,3 +12,4 @@ host.Call(CallAllocations.StepAndRead);
 host.Call(CallAllocations.AnswerInRoom);
 CallAllocations.AnswerFromOwnService();
 host.Call(CallAllocations.PublishOverlaySet);
+host.Call(CallTimings.Listen);

@@ -941,7 +941,7 @@ internal static class Emit
             output.AppendLine("        NativeOperationErrorReceipt rawError = default;");
             arguments.Add("&rawError");
         }
-        output.AppendLine($"        int status = _native.{RawIdentifier(operation)}.Pointer({string.Join(", ", arguments)});");
+        EmitCall(output, service, operation, "status", "callBegan", $"_native.{RawIdentifier(operation)}.Pointer({string.Join(", ", arguments)})", "        ");
         EmitRequire(output, model, service, service, operation, hasErrorReadout, "        ");
         if (result.Length > 0) EmitResult(output, model, service, returnType, result, room);
         output.AppendLine("    }").AppendLine();
@@ -1013,12 +1013,20 @@ internal static class Emit
         if (hasErrorReadout)
         {
             output.AppendLine($"{indent}NativeOperationErrorReceipt rawDestroyError = default;");
-            output.AppendLine($"{indent}int disposeStatus = {native}.{RawIdentifier(destroy.Name)}.Pointer({native}.context, {handle}, &rawDestroyError);");
+            EmitCall(output, destroy.Owner, destroy.Name, "disposeStatus", "disposeBegan", $"{native}.{RawIdentifier(destroy.Name)}.Pointer({native}.context, {handle}, &rawDestroyError)", indent);
             EmitRequire(output, model, service, destroy.Owner, destroy.Name, hasErrorReadout, indent, status: "disposeStatus", errorReadout: "rawDestroyError");
             return;
         }
-        output.AppendLine($"{indent}int disposeStatus = {native}.{RawIdentifier(destroy.Name)}.Pointer({native}.context, {handle});");
+        EmitCall(output, destroy.Owner, destroy.Name, "disposeStatus", "disposeBegan", $"{native}.{RawIdentifier(destroy.Name)}.Pointer({native}.context, {handle})", indent);
         EmitRequire(output, model, service, destroy.Owner, destroy.Name, hasErrorReadout, indent, status: "disposeStatus");
+    }
+
+    // The native call alone, told to a product's EngineCalls.Listener when it has one.
+    private static void EmitCall(StringBuilder output, Service service, string operation, string status, string began, string call, string indent)
+    {
+        output.AppendLine($"{indent}long {began} = global::Rusty.Engine.EngineCalls.Begin();");
+        output.AppendLine($"{indent}int {status} = {call};");
+        output.AppendLine($"{indent}global::Rusty.Engine.EngineCalls.End(\"{SafeServiceName(service.Name)}\", \"{Pascal(operation)}\", {began});");
     }
 
     // A Debug product build refuses an Engine call made off the Engine's call lane before it reaches native code.

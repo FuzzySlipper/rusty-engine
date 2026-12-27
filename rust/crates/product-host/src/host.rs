@@ -535,6 +535,7 @@ impl HostTelemetry {
     const MAX_PROGRESS_SAMPLES: usize = 32;
     const PROGRESS_WINDOW_NS: u64 = 5_000_000_000;
     const MAX_UPDATE_ATTRIBUTION_SAMPLES: usize = 2_048;
+    const SLOWEST_UPDATES: usize = 20;
 
     fn begin(&mut self, operation: ProductHostOperationKind, started_ns: u64) {
         self.in_flight_operation = Some(operation);
@@ -626,6 +627,16 @@ impl HostTelemetry {
             .max_by_key(|(_, sample)| sample.callback_duration_us.get())
             .expect("a non-empty attribution window has a slowest sample");
         let (slowest_ns, slowest) = self.slowest_update_attribution.unwrap_or((now_ns, latest));
+        let mut slowest_updates = self
+            .update_attribution_samples
+            .iter()
+            .map(|(_, sample)| *sample)
+            .collect::<Vec<_>>();
+        slowest_updates.sort_by_key(|sample| {
+            let took = sample.callback_duration_us.get() + sample.post_callback_duration_us.get();
+            std::cmp::Reverse(took)
+        });
+        slowest_updates.truncate(Self::SLOWEST_UPDATES);
         Some(ProductHostUpdateAttributionSnapshot {
             sample_count: CanonicalU64::new(self.update_attribution_samples.len() as u64),
             callback_duration_us_p50: CanonicalU64::new(percentile(50, 100)),
@@ -642,6 +653,7 @@ impl HostTelemetry {
             slowest_age_ms: CanonicalU64::new(
                 now_ns.saturating_sub(slowest_ns).saturating_div(1_000_000),
             ),
+            slowest_updates,
         })
     }
 
@@ -3859,6 +3871,28 @@ mod tests {
             CanonicalU64::new(9_000)
         );
         assert_eq!(snapshot.slowest_age_ms, CanonicalU64::new(2_999));
+    }
+
+    #[test]
+    fn the_slowest_updates_count_what_followed_the_callback() {
+        let mut telemetry = HostTelemetry::default();
+        for step in 1_u64..=100 {
+            let after = if step == 7 { 5_000 } else { 0 };
+            telemetry.record_update_attribution(
+                step,
+                ProductHostUpdateAttribution {
+                    simulation_step: CanonicalU64::new(step),
+                    callback_duration_us: CanonicalU64::new(step * 10),
+                    post_callback_duration_us: CanonicalU64::new(after),
+                    ..ProductHostUpdateAttribution::default()
+                },
+            );
+        }
+        let snapshot = telemetry.update_attribution_snapshot(200).unwrap();
+        let steps = snapshot.slowest_updates.iter();
+        let steps = steps.map(|sample| sample.simulation_step.get());
+        let expected = std::iter::once(7).chain((82..=100).rev());
+        assert_eq!(steps.collect::<Vec<_>>(), expected.collect::<Vec<_>>());
     }
 
     #[test]

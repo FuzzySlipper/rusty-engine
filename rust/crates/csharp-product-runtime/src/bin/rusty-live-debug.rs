@@ -412,6 +412,7 @@ struct DiagnosticsUpdateAttributionWire {
     rolling_slowest_age_ms: String,
     slowest: DiagnosticsUpdateAttributionSampleWire,
     slowest_age_ms: String,
+    slowest_updates: Vec<DiagnosticsUpdateAttributionSampleWire>,
 }
 
 #[derive(Deserialize)]

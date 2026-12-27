@@ -17,7 +17,9 @@ jq '.telemetry' /tmp/before.json
 ```
 
 `updateAttribution` retains up to 2,048 completed C# callback samples, with
-p50/p95/max and the incarnation's slowest callback. Each sample identifies its
+p50/p95/max, the incarnation's slowest callback, and as `slowestUpdates` the
+twenty updates of the window that took longest with what followed the callback
+counted in. Each sample identifies its
 runtime instance/generation/control revision, simulation step, and admitted
 step count. Realtime catch-up is one callback carrying several admitted steps;
 callback frequency is not the fixed simulation frequency.
@@ -41,6 +43,44 @@ of the callback lock.
 These are elapsed durations, not CPU profiles. Keep the runtime identity with a
 capture; never correlate an old runtime's trace with a replacement's callback
 statistics.
+
+## Each Engine call
+
+A product's own developer tool can be told of every Engine service call as it
+is made, without wrapping any:
+
+```csharp
+internal sealed class CallTimes : IEngineCallListener
+{
+    private readonly Dictionary<(string Service, string Operation), (int Calls, long Ticks)> _times = [];
+
+    public void Called(string service, string operation, long began, long ended)
+    {
+        ref (int Calls, long Ticks) time = ref CollectionsMarshal.GetValueRefOrAddDefault(_times, (service, operation), out _);
+        time.Calls++;
+        time.Ticks += ended - began;
+    }
+}
+
+EngineCalls.Listener = callTimes;   // null again when the tool is closed
+```
+
+- `began` and `ended` are `Stopwatch` ticks around the Engine's own work.
+  Copying a request's text and lists to it, and its answer back, is the
+  caller's time and falls outside. For a call that carries long lists, what the
+  product times around it is therefore more than what the listener is told.
+- Refused calls are told too. A handle's `Dispose` is told as the operation
+  that gives the handle back, such as `Spatial.DestroySession`.
+- `Called` runs on the update, between the Engine's answer and the caller's
+  getting it. Keep it to a few additions. It makes no memory of its own, and
+  cannot call an Engine service: that is refused. A listener that throws is
+  reported to the error stream and told no more; the call goes on.
+- With nobody listening a call pays for one test of a static field, less than a
+  nanosecond. A listener costs some 60 ns a call (Core i7-12700K).
+
+What the Engine did after an update is not part of any call. Read it as
+`postCallbackDurationUs` of `slowestUpdates`, and join the two by
+`simulationStep`: it is the `SimulationStep` of the facts that update was given.
 
 ## Simulation and display cadence
 

@@ -1404,6 +1404,12 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          */
         slowest: ProductHostUpdateAttribution;
         slowestAgeMs: CanonicalU64;
+        /**
+         * The window's updates that took longest with what followed each
+         * callback counted in, slowest first. A tool joins them to what the
+         * product timed by their steps.
+         */
+        slowestUpdates: Array<ProductHostUpdateAttribution>;
     };
     /**
      * The last primary frame's render resolution, the output it was brought
