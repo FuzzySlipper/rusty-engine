@@ -181,7 +181,7 @@ impl Desktop {
             },
             scene,
         )?;
-        println!(
+        crate::print_line(&format!(
             "RUSTY_DESKTOP {{\"adapter\":{:?},\"backendFallback\":{:?},\"ui\":{:?},\"framesPresented\":{},\"framesSkipped\":{},\"seconds\":{:.1},\"uiImports\":{},\"uiImportErrors\":{}}}",
             report.adapter,
             report.backend_fallback.as_deref().unwrap_or(""),
@@ -191,7 +191,7 @@ impl Desktop {
             report.seconds,
             report.ui_imports,
             report.ui_import_errors
-        );
+        ));
         Ok(())
     }
 }
