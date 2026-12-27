@@ -906,6 +906,78 @@ impl Finish {
         pass.draw(0..3, 0..1);
     }
 
+    /// The formats of the images finished so far.
+    pub fn formats(&self) -> Vec<wgpu::TextureFormat> {
+        let mut formats: Vec<_> = self.pipelines.iter().map(|(key, _)| key.format).collect();
+        formats.dedup();
+        formats
+    }
+
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        self.pipelines.len()
+    }
+
+    /// Whether the pipeline of `key` (`Self::pipelines`) is there.
+    pub fn made(&self, key: ColorTarget) -> bool {
+        self.pipelines.iter().any(|(made, _)| *made == key)
+    }
+
+    pub fn keep(&mut self, key: ColorTarget, pipeline: wgpu::RenderPipeline) {
+        if !self.made(key) {
+            self.pipelines.push((key, pipeline));
+        }
+    }
+
+    /// How the pipeline of `key` is made, by a frame or a worker.
+    pub fn work(
+        &self,
+        key: ColorTarget,
+    ) -> impl FnOnce(&wgpu::Device) -> wgpu::RenderPipeline + Send + 'static {
+        let multisampled = key.samples > 1;
+        let layout = if key.fog_apart {
+            &self.apart_layouts[usize::from(multisampled)].1
+        } else if multisampled {
+            &self.multisampled_pipeline
+        } else {
+            &self.single_pipeline
+        }
+        .clone();
+        let shader = self.shader.clone();
+        move |device| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("render-wgpu finish"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_finish"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(match (key.fog_apart, multisampled) {
+                        (false, false) => "fs_finish",
+                        (false, true) => "fs_finish_multisampled",
+                        (true, false) => "fs_finish_apart",
+                        (true, true) => "fs_finish_apart_multisampled",
+                    }),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: key.format,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        }
+    }
+
     /// Encode the finish pass of a view drawn into `target` within
     /// `viewport` (x, y, width, height), its world in the HDR target of the
     /// same size, finished with `frame` (the view's frame uniform); `timed`
@@ -934,47 +1006,9 @@ impl Finish {
             ..ColorTarget::new(target.format, target.samples)
         };
         let multisampled = key.samples > 1;
-        let apart_layouts = &self.apart_layouts[usize::from(multisampled)];
-        if !self.pipelines.iter().any(|(format, _)| *format == key) {
-            let pipeline = gpu
-                .device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("render-wgpu finish"),
-                    layout: Some(if key.fog_apart {
-                        &apart_layouts.1
-                    } else if multisampled {
-                        &self.multisampled_pipeline
-                    } else {
-                        &self.single_pipeline
-                    }),
-                    vertex: wgpu::VertexState {
-                        module: &self.shader,
-                        entry_point: Some("vs_finish"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: Default::default(),
-                    depth_stencil: None,
-                    multisample: Default::default(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &self.shader,
-                        entry_point: Some(match (key.fog_apart, multisampled) {
-                            (false, false) => "fs_finish",
-                            (false, true) => "fs_finish_multisampled",
-                            (true, false) => "fs_finish_apart",
-                            (true, true) => "fs_finish_apart_multisampled",
-                        }),
-                        compilation_options: Default::default(),
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: key.format,
-                            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                });
-            self.pipelines.push((key, pipeline));
+        if !self.made(key) {
+            let pipeline = self.work(key)(&gpu.device);
+            self.keep(key, pipeline);
         }
         let Some(index) = self.index(target.width, target.height, key.samples) else {
             return;
@@ -1080,7 +1114,7 @@ impl Finish {
             };
             gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("render-wgpu finish fogged apart"),
-                layout: &apart_layouts.0,
+                layout: &self.apart_layouts[usize::from(multisampled)].0,
                 entries: &[
                     entry(first, &light),
                     entry(first + 1, &hidden),

@@ -303,7 +303,7 @@ impl Variants {
 
 /// What a view's background draws, in this order, each with a pipeline of its
 /// own (`Layouts::background`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Background {
     Sky,
     /// The star field's band and stars added over the panorama
@@ -470,6 +470,19 @@ impl Pipelines {
             unmirrored: BTreeMap::new(),
             layers: 0,
         }
+    }
+
+    /// Whether a view's background has drawn into this target.
+    pub fn has_background(&self) -> bool {
+        self.background.iter().any(Option::is_some)
+    }
+
+    pub fn background_made(&self, part: Background) -> bool {
+        self.background[part as usize].is_some()
+    }
+
+    pub fn keep_background(&mut self, part: Background, pipeline: wgpu::RenderPipeline) {
+        self.background[part as usize].get_or_insert(pipeline);
     }
 
     /// Whether parts draw `features` in `pass` into this target: the
@@ -1269,15 +1282,16 @@ impl Layouts {
     ) -> &'a wgpu::RenderPipeline {
         let target = pipelines.target;
         pipelines.background[part as usize]
-            .get_or_insert_with(|| self.background_pipeline(device, target, part))
+            .get_or_insert_with(|| self.background_work(target, part)(device))
     }
 
-    fn background_pipeline(
+    /// How the pipeline that draws `part` into `target` is made, by a frame or
+    /// a worker.
+    pub fn background_work(
         &self,
-        device: &wgpu::Device,
         target: ColorTarget,
         part: Background,
-    ) -> wgpu::RenderPipeline {
+    ) -> impl FnOnce(&wgpu::Device) -> wgpu::RenderPipeline + Send + 'static {
         let blend = |src_factor, dst_factor| wgpu::BlendComponent {
             src_factor,
             dst_factor,
@@ -1292,15 +1306,6 @@ impl Layouts {
             color: blend(wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha),
             alpha: blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::One),
         };
-        let star = [Some(wgpu::VertexBufferLayout {
-            array_stride: crate::stars::STAR_BYTES,
-            step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![
-                0 => Float32x3,
-                1 => Float32,
-                2 => Float32x3,
-            ],
-        })];
         let (sky, stars) = (&self.sky_shader, &self.stars_shader);
         let (label, layout, module, (vertex, fragment), blend) = match part {
             Background::Sky => (
@@ -1353,35 +1358,47 @@ impl Layouts {
                 Some(over),
             ),
         };
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(label),
-            layout: Some(layout),
-            vertex: wgpu::VertexState {
-                module,
-                entry_point: Some(vertex),
-                compilation_options: Default::default(),
-                buffers: match part {
-                    Background::Stars => &star,
-                    _ => &[],
+        let (layout, module) = (layout.clone(), module.clone());
+        move |device| {
+            let star = [Some(wgpu::VertexBufferLayout {
+                array_stride: crate::stars::STAR_BYTES,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x3,
+                    1 => Float32,
+                    2 => Float32x3,
+                ],
+            })];
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(vertex),
+                    compilation_options: Default::default(),
+                    buffers: match part {
+                        Background::Stars => &star,
+                        _ => &[],
+                    },
                 },
-            },
-            primitive: Default::default(),
-            // The background pass draws without depth.
-            depth_stencil: None,
-            multisample: target.multisample(),
-            fragment: Some(wgpu::FragmentState {
-                module,
-                entry_point: Some(fragment),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target.format,
-                    blend,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        })
+                primitive: Default::default(),
+                // The background pass draws without depth.
+                depth_stencil: None,
+                multisample: target.multisample(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(fragment),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: target.format,
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        }
     }
 
     /// Make the sky's motion pipeline on a world target with a motion

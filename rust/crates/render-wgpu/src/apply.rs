@@ -2641,7 +2641,7 @@ impl Renderer {
                 ) => {
                     // The lights that waited for it are traced from now on.
                     *variants = true;
-                    self.slow_passes.keep(pass, pipelines);
+                    self.keep_slow_pass(pass, pipelines);
                 }
                 (definition, result) => issues.push(ApplyIssue {
                     op: match definition {

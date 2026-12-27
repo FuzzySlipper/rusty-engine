@@ -3602,7 +3602,7 @@ impl Renderer {
     }
 
     /// The index in `pipelines` of the set for `target`, made if new.
-    fn pipeline_set(&mut self, target: ColorTarget) -> usize {
+    pub(crate) fn pipeline_set(&mut self, target: ColorTarget) -> usize {
         match self.pipelines.iter().position(|set| set.target == target) {
             Some(index) => index,
             None => {

@@ -541,6 +541,7 @@ mod tests {
     };
 
     use crate::frame::ViewLayer;
+    use crate::pipelines::{Background, Pipelines};
     use crate::{NoResources, OffscreenTarget, Renderer, RendererOptions};
 
     fn camera() -> RendererCompositionCamera {
@@ -1391,6 +1392,69 @@ mod tests {
             assert!(renderer.ray_sun_toward.is_some(), "{frame} frame: traced");
             assert_eq!(world_pipelines(&renderer), made, "{frame} frame");
         }
+    }
+
+    /// Settings that average more samples, or draw the clouds another way,
+    /// come in with the finish and the clouds they draw with made.
+    #[test]
+    fn other_settings_come_with_their_finish_and_clouds_made() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let temporal = RendererSettingsDescriptor {
+            antialiasing: Antialiasing::Temporal,
+            volumetric_clouds: render_model::VolumetricCloudsQuality::Low,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let options = RendererOptions {
+            settings: temporal,
+            ..RendererOptions::default()
+        };
+        let mut renderer = Renderer::new(&gpu, options);
+        let call = |renderer: &mut Renderer, op: RenderDiff| {
+            let mut ops = level().ops;
+            ops.push(op);
+            if renderer.draws_parts() {
+                ops.drain(..ops.len() - 1);
+            }
+            renderer.name_world_targets();
+            assert!(renderer
+                .apply(&RenderFrameDiff { ops }, &NoResources)
+                .is_empty());
+            assert!(renderer.settle_prepared().is_empty());
+        };
+        let made = |renderer: &Renderer| {
+            let clouds = [Background::Clouds, Background::MarchedClouds].map(|part| {
+                let made = |set: &&Pipelines| set.background_made(part);
+                renderer.pipelines.iter().filter(made).count()
+            });
+            (renderer.finish.count(), clouds)
+        };
+        let draw = |renderer: &mut Renderer| {
+            let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+            renderer.render_offscreen(&camera(), &target);
+        };
+        let clouds = RenderDiff::Environment(EnvironmentOp::SetClouds {
+            clouds: Some(render_model::CloudsDescriptor {
+                coverage: 0.5,
+                ..Default::default()
+            }),
+        });
+        call(&mut renderer, clouds);
+        draw(&mut renderer);
+        let first = made(&renderer);
+        let settings = RendererSettingsDescriptor::DEFAULT;
+        call(
+            &mut renderer,
+            RenderDiff::Environment(EnvironmentOp::SetRendererSettings { settings }),
+        );
+        assert_eq!(
+            renderer.options.settings.antialiasing,
+            settings.antialiasing
+        );
+        let ahead = made(&renderer);
+        assert!(ahead.0 > first.0, "the finish of more samples: {ahead:?}");
+        assert!(ahead.1[0] > 0, "the flat clouds: {ahead:?}");
+        draw(&mut renderer);
+        assert_eq!(made(&renderer), ahead, "a frame made one");
     }
 
     /// A sun that comes to a level already drawn outdoors, and one that goes

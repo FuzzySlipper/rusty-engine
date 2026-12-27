@@ -9,7 +9,12 @@
 //! from around, no sea. A batch waits for those its call asks for, and options
 //! for those they need (`Renderer::prepare_options`). A renderer that only
 //! reads makes them where it first draws with them.
+//!
+//! The picture's last step and its clouds take part of a second each. The
+//! first picture makes its own; those that other settings, clouds or fog
+//! draw with are made here, before a frame needs them.
 
+use crate::pipelines::Background;
 use crate::prepare::{Definition, Prepared};
 use crate::shaders::Shaders;
 use crate::target::ColorTarget;
@@ -32,18 +37,23 @@ pub(crate) enum SlowPass {
     Paths,
     /// Its paths where something bows in the wind.
     BowedPaths,
+    /// The finish of an image, by its key (`Finish::made`).
+    Finish(ColorTarget),
+    /// The clouds of a background, flat or marched, in its target.
+    Clouds(ColorTarget, Background),
 }
 
 /// The pipelines of one.
 pub(crate) enum SlowPipelines {
     Sea(Box<crate::ocean::SeaPipelines>),
     Compute(wgpu::ComputePipeline),
+    Draw(wgpu::RenderPipeline),
     Paths(Box<crate::ray_gi::Pipelines>),
 }
 
 pub(crate) type SlowWork = Box<dyn FnOnce(&wgpu::Device, &mut Shaders) -> SlowPipelines + Send>;
 
-/// Those made.
+/// Those made, but what the finish and the background keep with their own.
 #[derive(Default)]
 pub(crate) struct SlowPasses(Vec<(SlowPass, SlowPipelines)>);
 
@@ -89,7 +99,7 @@ impl Renderer {
     /// Whether `pass` can draw. Asks for it if not, or makes it here where
     /// nothing else would.
     pub(crate) fn slow_pass_ready(&mut self, pass: SlowPass) -> bool {
-        if self.slow_passes.get(pass).is_some() {
+        if self.slow_pass_made(pass) {
             return true;
         }
         if !self.names_targets {
@@ -97,7 +107,7 @@ impl Renderer {
                 return false;
             };
             let made = work(&self.gpu.device, &mut self.layouts.shaders);
-            self.slow_passes.keep(pass, made);
+            self.keep_slow_pass(pass, made);
             return true;
         }
         let id = format!("{pass:?}");
@@ -114,6 +124,27 @@ impl Renderer {
         false
     }
 
+    fn slow_pass_made(&self, pass: SlowPass) -> bool {
+        match pass {
+            SlowPass::Finish(key) => self.finish.made(key),
+            SlowPass::Clouds(target, part) => {
+                (self.pipelines.iter()).any(|set| set.target == target && set.background_made(part))
+            }
+            _ => self.slow_passes.get(pass).is_some(),
+        }
+    }
+
+    pub(crate) fn keep_slow_pass(&mut self, pass: SlowPass, pipelines: SlowPipelines) {
+        match (pass, pipelines) {
+            (SlowPass::Finish(key), SlowPipelines::Draw(made)) => self.finish.keep(key, made),
+            (SlowPass::Clouds(target, part), SlowPipelines::Draw(made)) => {
+                let index = self.pipeline_set(target);
+                self.pipelines[index].keep_background(part, made);
+            }
+            (pass, pipelines) => self.slow_passes.keep(pass, pipelines),
+        }
+    }
+
     /// How `pass` is made, from what a worker can take along.
     fn slow_work(&self, pass: SlowPass) -> Option<SlowWork> {
         let frame = self.layouts.frame.clone();
@@ -126,6 +157,14 @@ impl Renderer {
             SlowPass::FogLight => self.volumetric_fog.traced_work(frame, rays?),
             SlowPass::Paths => crate::ray_gi::work(frame, rays?),
             SlowPass::BowedPaths => crate::ray_gi::bowed_work(frame, rays?),
+            SlowPass::Finish(key) => {
+                let work = self.finish.work(key);
+                Box::new(move |device, _| SlowPipelines::Draw(work(device)))
+            }
+            SlowPass::Clouds(target, part) => {
+                let work = self.layouts.background_work(target, part);
+                Box::new(move |device, _| SlowPipelines::Draw(work(device)))
+            }
         })
     }
 
@@ -160,6 +199,23 @@ impl Renderer {
             if sea {
                 wanted.push(SlowPass::Sea(target));
             }
+            // With the fog apart where something blends in the view.
+            for format in self.finish.formats() {
+                let key = ColorTarget::new(format, target.samples);
+                wanted.push(SlowPass::Finish(key));
+                if self.fogs_apart() {
+                    wanted.push(SlowPass::Finish(key.fog_apart()));
+                }
+            }
+        }
+        if crate::frame::drawn_clouds(&self.tables.environment).is_some() {
+            let clouds = if self.volumetric_clouds_drawn() {
+                Background::MarchedClouds
+            } else {
+                Background::Clouds
+            };
+            let drawn = self.pipelines.iter().filter(|set| set.has_background());
+            wanted.extend(drawn.map(|set| SlowPass::Clouds(set.target, clouds)));
         }
         let mut ready = true;
         for pass in wanted {
