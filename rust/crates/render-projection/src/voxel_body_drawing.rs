@@ -812,7 +812,12 @@ impl VoxelBodyDrawings {
             let Some(shown) = self.shown.get_mut(&id) else {
                 continue;
             };
-            let place = in_place_of(node);
+            // Its meshes, which show the same cells, draw until the volume's
+            // shaders are made.
+            let place = Place {
+                visible: true,
+                in_place_of: Some(InPlaceOf::Drawing { node }),
+            };
             let was = (id, std::mem::replace(&mut shown.relief, halves.is_some()));
             (self.volumes).show(id, body, shown.look.clone(), place, halves, ops);
             ops.extend(self.meshes.release(was));

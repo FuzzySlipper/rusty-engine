@@ -1137,6 +1137,9 @@ pub(crate) struct NodeRow {
     /// that, and waits for the standard shader no more than one that draws
     /// does (`rebuild_parts`).
     pub succeeds_drawn: bool,
+    /// The node that shows the same thing (`InPlaceOf::Drawing`), below this
+    /// one from when it was destroyed until this one draws.
+    pub stand_in: Option<RenderHandle>,
     pub kind: NodeKind,
     pub parts: Vec<PartId>,
     /// The `names` ids of the assets and materials its parts were derived

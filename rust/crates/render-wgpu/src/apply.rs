@@ -47,6 +47,9 @@ pub(crate) struct Gone {
     /// The nodes it made in place of something (`InPlaceOf`), whose children
     /// made in it are too.
     in_place: HashMap<RenderHandle, Before>,
+    /// The nodes that others it made show the same thing as
+    /// (`InPlaceOf::Drawing`), each with the other.
+    redrawn: HashMap<RenderHandle, RenderHandle>,
     /// The names of the meshes and materials it released. What drew one is
     /// derived again at the end alone: a node made meanwhile in place of it
     /// keeps its parts, which hold what they draw.
@@ -781,7 +784,7 @@ impl Renderer {
                     self.tables.let_go(*handle);
                     gone.went.push(*handle);
                 } else {
-                    self.destroy_node(*handle, gone);
+                    self.replace_node(*handle, gone);
                 }
             }
             RenderDiff::SetMorphFocus { handle, focus } => {
@@ -1096,6 +1099,9 @@ impl Renderer {
         let mut drawn = entity.and_then(|entity| gone.drawn.get_mut(&entity));
         let before = in_place_of.map(|of| self.before(of, &gone.in_place));
         gone.in_place.extend(before.map(|before| (handle, before)));
+        if let Some(InPlaceOf::Drawing { node }) = in_place_of {
+            gone.redrawn.insert(node, handle);
+        }
         let before = before.or_else(|| gone.in_place.get(&parent?).copied());
         // A group's children draw for it, those it is given in a later frame too.
         let group = parent
@@ -1130,6 +1136,7 @@ impl Renderer {
                 shadow_casting,
                 entity,
                 succeeds_drawn,
+                stand_in: None,
                 kind,
                 parts,
                 names: Vec::new(),
@@ -1155,15 +1162,34 @@ impl Renderer {
     /// What the last frame drew where a node made `in_place_of` it is; `made`
     /// are those this frame has so made already.
     fn before(&self, in_place_of: InPlaceOf, made: &HashMap<RenderHandle, Before>) -> Before {
-        let InPlaceOf::Node { node, offset } = in_place_of else {
-            return Before {
-                drew: true,
-                model: None,
-            };
+        let (node, offset) = match in_place_of {
+            InPlaceOf::Scene => {
+                return Before {
+                    drew: true,
+                    model: None,
+                }
+            }
+            InPlaceOf::Node { node, offset } => (node, offset),
+            InPlaceOf::Drawing { node } => {
+                // That one draws on while this one waits (`replace_node`).
+                return Before {
+                    drew: false,
+                    ..self.before(
+                        InPlaceOf::Node {
+                            node,
+                            offset: [0.0; 3],
+                        },
+                        made,
+                    )
+                };
+            }
         };
         let before = made.get(&node).copied().unwrap_or_else(|| {
-            // A group's children draw for it, where it stands.
-            let children = (self.tables.nodes.get(&node).into_iter())
+            // A group's children draw for it, where it stands, and so do
+            // those of what stands in for it.
+            let row = self.tables.nodes.get(&node);
+            let group = row.and_then(|row| row.stand_in).unwrap_or(node);
+            let children = (self.tables.nodes.get(&group).into_iter())
                 .flat_map(|node| &node.children)
                 .flat_map(|child| self.node_parts(*child));
             let part = self.node_parts(node).into_iter().chain(children).next();
@@ -1195,6 +1221,45 @@ impl Renderer {
                         self.temporal.carry_model(part, model * child.local);
                     }
                 }
+            }
+        }
+    }
+
+    /// Destroy a node; but where one that shows the same thing waits for its
+    /// shaders (`InPlaceOf::Drawing`), it goes below that one and draws until
+    /// that one does (`rebuild_parts`).
+    fn replace_node(&mut self, handle: RenderHandle, gone: &mut Gone) {
+        let nodes = &mut self.tables.nodes;
+        let heir = gone.redrawn.remove(&handle).filter(|heir| {
+            self.waiting_for_variants.contains(heir)
+                && nodes.get(heir).is_some_and(|heir| heir.parts.is_empty())
+        });
+        let (Some(heir), Some(node)) = (heir, nodes.get_mut(&handle)) else {
+            return self.destroy_node(handle, gone);
+        };
+        node.parent = Some(heir);
+        node.local = Mat4::IDENTITY;
+        // It draws what it held: the frame may release that.
+        for child in node.children.clone().into_iter().chain([handle]) {
+            if let Some(node) = nodes.get(&child) {
+                unlink_users(&mut self.tables.users, child, &node.names);
+            }
+        }
+        if let Some(heir) = nodes.get_mut(&heir) {
+            heir.children.push(handle);
+            heir.stand_in = Some(handle);
+        }
+        self.tables.dirty_nodes.insert(handle);
+    }
+
+    /// `handle` draws: what stood in for it goes.
+    fn dismiss_stand_in(&mut self, handle: RenderHandle) {
+        let node = self.tables.nodes.get_mut(&handle);
+        if let Some(stand_in) = node.and_then(|node| node.stand_in.take()) {
+            let mut gone = Gone::default();
+            self.destroy_node(stand_in, &mut gone);
+            for part in gone.drawn.into_values().flatten() {
+                self.tables.parts.remove(part);
             }
         }
     }
@@ -1266,9 +1331,16 @@ impl Renderer {
         let part = self.volumes.part(id);
         let surface = self.volumes.surface(id);
         for handle in self.volumes.drawn_by(id) {
-            let Some(node) = self.tables.nodes.get(&handle) else {
+            let Some(node) = self.tables.nodes.get_mut(&handle) else {
                 continue;
             };
+            if node.stand_in.is_some() && !carved.is_empty() {
+                // What stands in for it does not show the edit.
+                node.succeeds_drawn = true;
+                self.rebuild_parts(handle);
+                continue;
+            }
+            let node = &*node;
             let (Some(volume), Some(surface)) = (&part, &surface) else {
                 self.rebuild_parts(handle);
                 continue;
@@ -2255,6 +2327,9 @@ impl Renderer {
         if animated {
             // Rigid GLB nodes draw at their pose under the instance.
             self.write_animated_parts(handle);
+        }
+        if !(waits || waiting) {
+            self.dismiss_stand_in(handle);
         }
     }
 

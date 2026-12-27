@@ -136,7 +136,7 @@ impl Retained {
 
     /// What a node takes the place of is still there to be read.
     fn replaces(&self, what: Option<InPlaceOf>) {
-        if let Some(InPlaceOf::Node { node, .. }) = what {
+        if let Some(InPlaceOf::Node { node, .. } | InPlaceOf::Drawing { node }) = what {
             assert!(self.nodes.contains_key(&node));
         }
     }
@@ -438,8 +438,7 @@ fn a_body_that_rests_near_is_given_meshes_and_one_far_away_is_not() {
         RenderDiff::CreateVoxelVolumeInstance { instance, .. } => instance.in_place_of,
         _ => None,
     });
-    let offset = [0.0; 3];
-    assert_eq!(replaced, Some(InPlaceOf::Node { node, offset }));
+    assert_eq!(replaced, Some(InPlaceOf::Drawing { node }));
     assert!(!scene.meshed(near));
     assert_eq!(scene.retained.picture(), scene.afresh());
 }

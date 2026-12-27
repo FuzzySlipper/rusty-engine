@@ -1729,6 +1729,10 @@ pub enum InPlaceOf {
         node: RenderHandle,
         offset: [f32; 3],
     },
+    /// `node`, which shows the same thing where the new node is and goes in
+    /// the same frame. The new node may wait for its shaders: `node` draws,
+    /// and moves with it, until they are made.
+    Drawing { node: RenderHandle },
 }
 
 impl RenderNode {

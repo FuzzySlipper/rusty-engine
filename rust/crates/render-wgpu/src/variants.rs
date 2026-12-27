@@ -2081,6 +2081,128 @@ mod tests {
         assert_eq!(built, 26);
     }
 
+    /// A body drawn as meshes that is moved becomes a volume, whose shaders
+    /// nothing drew with before: they are made by the workers, and until then
+    /// its meshes are in every picture, where the body is. One cut meanwhile shows the cut at once.
+    #[test]
+    fn a_moved_bodys_meshes_draw_until_its_volume_does() {
+        use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
+        use core_voxel::VoxelValue;
+        use engine_spatial::{
+            SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyPlan, VoxelBodyPose,
+        };
+        use render_projection::{
+            VoxelBodyConditions, VoxelBodyDrawing, VoxelBodyDrawings, VoxelBodyLook,
+            VoxelBodyMeshReadout,
+        };
+
+        const SIDE: u32 = 24;
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        for cut in [false, true] {
+            let mut settings = RendererSettingsDescriptor::DEFAULT;
+            settings.shadows = true;
+            let options = RendererOptions {
+                settings,
+                ..RendererOptions::default()
+            };
+            let mut renderer = Renderer::new(&gpu, options);
+            renderer.name_world_targets();
+            let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+            let mut bodies = VoxelBodies::default();
+            let values = vec![VoxelValue::solid_raw(1); (SIDE * SIDE * SIDE) as usize];
+            let body = VoxelBody::new(ChunkDims::cubic(SIDE).unwrap(), 0.04, &values);
+            let id = bodies.insert(body.unwrap());
+            let look = VoxelBodyLook {
+                materials: [(1, "material".to_owned())].into(),
+                ..VoxelBodyLook::default()
+            };
+            let mut drawings = VoxelBodyDrawings::new("test", 8, SurfaceMeshOptions::default());
+            // As one that only meshes show, until volumes are drawn.
+            drawings.draw_volumes(false);
+            let way = VoxelBodyDrawing::Automatic;
+            let mut ops = vec![
+                sun(),
+                RenderDiff::DefineMaterial {
+                    material: material(render_model::MaterialAlphaModeDescriptor::Opaque),
+                },
+            ];
+            ops.extend(drawings.show(id, bodies.get(id).unwrap(), look, way, None, |_| true));
+            let call = |renderer: &mut Renderer,
+                        drawings: &mut VoxelBodyDrawings,
+                        bodies: &VoxelBodies,
+                        mut ops: Vec<RenderDiff>| {
+                let conditions = VoxelBodyConditions {
+                    scene: None,
+                    backdrop: None,
+                    by_volumes: &|_| true,
+                    asleep: &|_| false,
+                    more: &mut |_| true,
+                };
+                let mut readout = VoxelBodyMeshReadout::default();
+                (drawings.choose(bodies, |_| None, conditions, &mut ops, &mut readout)).unwrap();
+                ops.extend(drawings.draw(bodies, |_| None).unwrap().0);
+                assert!(renderer
+                    .apply(&RenderFrameDiff { ops }, &NoResources)
+                    .is_empty());
+                let drawn = renderer.render_offscreen(&camera(), &target);
+                assert_eq!(drawn.pipelines_created, 0);
+                target.read_rgba(&gpu)
+            };
+            // Where the body's pixels are: how many, and the middle of them.
+            let seen = |picture: &[u8]| {
+                let pixels = picture.as_chunks::<4>().0;
+                let own = |(_, pixel): &(usize, &[u8; 4])| **pixel != pixels[0];
+                let across: Vec<_> = (pixels.iter().enumerate())
+                    .filter(own)
+                    .map(|(at, _)| at % 128)
+                    .collect();
+                let count = across.len();
+                (
+                    count as f32,
+                    across.iter().sum::<usize>() as f32 / count.max(1) as f32,
+                )
+            };
+            call(&mut renderer, &mut drawings, &bodies, ops);
+            assert!(renderer.settle_prepared().is_empty());
+            let still = seen(&call(&mut renderer, &mut drawings, &bodies, Vec::new()));
+            assert!(still.0 > 0.0);
+            assert_eq!(drawings.is_meshed(id), Some(true));
+
+            drawings.draw_volumes(true);
+            let place = |bodies: &mut VoxelBodies, drawings: &mut VoxelBodyDrawings, x| {
+                let pose = VoxelBodyPose::at(WorldPos::new(x, 0.0, 0.0));
+                bodies.get_mut(id).unwrap().set_pose(pose);
+                drawings.place(id, pose).collect::<Vec<_>>()
+            };
+            let mut waiting = still;
+            for x in [0.1, 0.2, 0.3] {
+                let ops = place(&mut bodies, &mut drawings, x);
+                let moved = seen(&call(&mut renderer, &mut drawings, &bodies, ops));
+                assert_eq!(drawings.is_meshed(id), Some(false));
+                assert!(renderer.preparation_readout().pending > 0);
+                assert!((moved.1 - waiting.1).abs() > 1.0, "{moved:?} {waiting:?}");
+                waiting = moved;
+            }
+            if cut {
+                let front = (0..SIDE * SIDE * SIDE / 2)
+                    .map(|at| LocalVoxelCoord::new(at % SIDE, at / SIDE % SIDE, at / SIDE / SIDE));
+                let plan = VoxelBodyPlan {
+                    destroyed: front.collect(),
+                    ..VoxelBodyPlan::default()
+                };
+                let edit = bodies.commit(id, &plan).unwrap();
+                let ops = drawings.edit(&edit, &bodies);
+                waiting = seen(&call(&mut renderer, &mut drawings, &bodies, ops));
+            }
+            assert!(renderer.settle_prepared().is_empty());
+            let volume = seen(&call(&mut renderer, &mut drawings, &bodies, Vec::new()));
+            let near = |a: f32, b: f32| (a - b).abs() < 0.03 * a.max(b);
+            assert!(near(volume.0, waiting.0), "{volume:?} {waiting:?}");
+            assert!(near(volume.1, waiting.1), "{volume:?} {waiting:?}");
+            assert!((renderer.tables.nodes.values()).all(|node| node.stand_in.is_none()));
+        }
+    }
+
     /// A moving volume that comes to have a cell of a product's shader shows it
     /// in that picture, where the look had the shader made: as meshes, if only
     /// they do, and as the volume it is otherwise. One new to the renderer is
