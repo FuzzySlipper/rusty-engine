@@ -190,11 +190,13 @@ A changed grid is taken over six updates after it was published, and the first a
 once.
 
 Those with a `Narrows` of 1 come through a door as wide as one of them one after the
-other. They take longer than people do. Before the door they can lock, each a little in
-the way of the next, so one held there for two seconds steps back now and then. In 768
-trials of 3 to 24 rats 1.2 m wide, at 1.4 to 6 m/s and doors from one body wide, none
-stood more than 4 cm in another, or 1 cm in packs of up to 12. All packs of up to 12 were
-through within two minutes, and 25 of the 192 packs of 24 were not.
+other. They take longer than people do. Near walls they can lock, each a little in the
+way of the next, so one held there for two seconds steps back now and then. Where a
+press leaves no room for a step, one stays where it stood. In 1,920 trials of 3 to 24
+rats 1.2 m wide, at 1.4 to 6 m/s and doors from one body wide, none stood more than
+4 mm in another, and all came through: packs of up to 12 within two minutes, the slowest
+of 24 in six. They need room to go on behind the door. Those who stand close together
+there hold up all who come after.
 
 A cell of a quarter of a metre suits people: a door 1.4 m wide is then a few cells
 wide for their middles. The grid has to be derived for the radius of the widest who

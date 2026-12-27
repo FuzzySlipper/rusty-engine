@@ -9,6 +9,7 @@ use crate::near::{Squares, Stood};
 use crate::passage::Passages;
 use crate::steer::{self, Near, Walls};
 use std::collections::{BTreeMap, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use faces::Face;
@@ -778,6 +779,13 @@ const KEEPS: f32 = 0.75;
 /// How much more those give way who are further from a door than who they
 /// touch.
 const PRESS: f32 = 0.7;
+/// How often those who touch are parted in a step, and how often more those
+/// who cannot turn, while they stand more metres than `DEEP` in another.
+const PARTS: usize = 4;
+const PARTS_WHOLE: usize = 8;
+const DEEP: f32 = 0.002;
+/// How often it is then looked who has to stay where it stood.
+const STAYS: usize = 32;
 /// Metres to a point of its way at which one looks for the next.
 const REACHED: f32 = 0.3;
 /// Steps after which one looks for its way again in the same cell.
@@ -2142,6 +2150,17 @@ impl Crowd {
             if thought.state == State::Waits && other.state == State::Waits {
                 continue;
             }
+            // One held long looks whether a wall is between them: by a grid
+            // for smaller bodies they can be as near as in one room.
+            if walker.body.narrows >= 1.0
+                && walker.held > LOCKED
+                && other.body.ground == walker.body.ground
+                && (floor.ground)
+                    .line(walker.cell, at, flat(other.at), |_| true)
+                    .is_none()
+            {
+                continue;
+            }
             // Who stands steps aside for one who cannot get by.
             if still
                 && (thought.state != State::Waits || other.state != State::Waits)
@@ -2251,7 +2270,10 @@ impl Crowd {
         if count == 0 {
             return;
         }
-        if thought.pass.is_some() && walker.steps_back() {
+        let open = floor.ground.walls(walker.cell);
+        // A door may be too wide for a narrow place and still lock.
+        let tight = |open: &f32| *open < walker.body.radius * 2.0;
+        if walker.steps_back() && (thought.pass.is_some() || open.iter().any(tight)) {
             thought.wanted = thought.ahead.map(|along| along * -BACKS);
         }
         thought.wanted = steer::choose(
@@ -2260,7 +2282,7 @@ impl Crowd {
             top.max(0.5),
             &heeded[..count],
             Walls {
-                open: floor.ground.walls(walker.cell),
+                open,
                 // The way itself is clear as far as it was looked along.
                 clear: thought.ahead,
             },
@@ -2550,10 +2572,20 @@ impl Crowd {
             *touching = near.map(|near| near.1);
         });
         let mut moved = std::mem::take(&mut self.moved);
-        for _ in 0..4 {
+        let deep_still = AtomicBool::new(false);
+        for round in 0..PARTS + PARTS_WHOLE {
+            // Then only those who cannot turn, while any stand in another.
+            let more = round >= PARTS;
+            if more && !deep_still.swap(false, Ordering::Relaxed) {
+                break;
+            }
             moved.clone_from(&stands);
             spread(threads, &mut moved, |index, stand| {
                 let (mut push, mut count) = ([0.0; 2], 0.0f32);
+                let whole = self.walkers[index].body.narrows >= 1.0;
+                if more && !whole {
+                    return;
+                }
                 for who in touching[index].iter().take_while(|who| **who != NONE) {
                     let other = &stands[*who as usize];
                     let (on, under) = between((stand.at, stand.half), (other.at, other.half));
@@ -2562,6 +2594,9 @@ impl Crowd {
                     let deep = stand.radius + other.radius - far;
                     if deep <= 0.0 {
                         continue;
+                    }
+                    if whole && deep > DEEP {
+                        deep_still.store(true, Ordering::Relaxed);
                     }
                     let (me, them) = (&self.walkers[index], &self.walkers[*who as usize]);
                     let share = if other.fixed || leader(me) == Some(them.id) {
@@ -2601,6 +2636,36 @@ impl Crowd {
                 let to = [stand.at[0] + push[0], stand.at[1] + push[1]];
                 if let Some(floor) = self.floor(self.walkers[index].body.ground) {
                     (stand.cell, stand.at) = floor.go(stand.cell, stand.at, to, stand.radius);
+                }
+            });
+            std::mem::swap(&mut stands, &mut moved);
+        }
+        // Where a press leaves no room, one who cannot turn stays where it stood,
+        // and so does another who took that place.
+        for _ in 0..STAYS {
+            if !deep_still.swap(false, Ordering::Relaxed) {
+                break;
+            }
+            moved.clone_from(&stands);
+            spread(threads, &mut moved, |index, stand| {
+                let walker = &self.walkers[index];
+                let stood = flat(walker.at);
+                if stand.fixed || walker.body.narrows < 1.0 || stand.at == stood {
+                    return;
+                }
+                let mut others = touching[index].iter().take_while(|who| **who != NONE);
+                let stays = others.any(|who| {
+                    let (other, them) = (&stands[*who as usize], &self.walkers[*who as usize]);
+                    let deep = |at: [f32; 2], theirs: [f32; 2]| {
+                        let (on, under) = between((at, stand.half), (theirs, other.half));
+                        stand.radius + other.radius - apart(on, under)
+                    };
+                    let now = deep(stand.at, other.at);
+                    now > DEEP && deep(stood, flat(them.at)) < now
+                });
+                if stays {
+                    (stand.at, stand.cell) = (stood, walker.cell);
+                    deep_still.store(true, Ordering::Relaxed);
                 }
             });
             std::mem::swap(&mut stands, &mut moved);

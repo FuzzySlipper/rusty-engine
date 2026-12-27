@@ -73,8 +73,9 @@ fn a_hundred_come_through_one_door() {
     assert_eq!(there.count(), 100);
 }
 
-/// A pack with a radius of 0.6 m on its way through a door: how deep any ever
-/// stand in one another, and after how many seconds all are through.
+/// A pack with a radius of 0.6 m on its way through a door, each gone when it
+/// is two metres past it: how deep any ever stand in one another, and after how
+/// many seconds all are through.
 struct Pack {
     narrows: f32,
     cells: i32,
@@ -107,6 +108,12 @@ impl Pack {
             crowd.step(DT, &Alone);
             worst = worst.max(deepest(&crowd, RADIUS));
             assert!(self.narrows < 1.0 || crowd.read().all(|rat| rat.sideways == 0.0));
+            let gone: Vec<_> = (crowd.read().filter(|rat| rat.at[0] > 17.5))
+                .map(|rat| rat.id)
+                .collect();
+            for id in gone {
+                crowd.remove(id);
+            }
             if crowd.read().all(|rat| rat.at[0] > 15.5) {
                 return (worst, Some(step as f32 * DT));
             }
@@ -126,21 +133,27 @@ fn who_cannot_turn_keeps_its_width_in_a_press_and_comes_through() {
     };
     let (worst, _) = pack(0.6, 1, 6, 4.0, 0.0).goes(60);
     assert!(worst > 0.3, "one that turns saves two fifths: {worst}");
-    // Each of these locked for good before the door without small steps or
-    // without stepping back.
+    // Each of these locked for good before the door, or stood up to ten
+    // centimetres in one another, before those who cannot turn had rules of
+    // their own.
     for (cells, count, speed, turn) in [
         (1, 6, 4.0, 5),
-        (2, 6, 1.4, 3),
         (3, 6, 1.4, 1),
-        (3, 6, 2.5, 7),
         (1, 12, 4.0, 2),
         (2, 12, 2.5, 9),
+        (1, 24, 6.0, 0),
+        (2, 24, 6.0, 2),
+        (2, 24, 6.0, 21),
+        (3, 24, 6.0, 19),
+        (3, 24, 6.0, 21),
+        (5, 24, 1.4, 8),
+        (5, 24, 4.0, 0),
     ] {
-        let (worst, done) = pack(1.0, cells, count, speed, turn as f32 * 0.37 - 2.0).goes(120);
+        let (worst, done) = pack(1.0, cells, count, speed, turn as f32 * 0.37 - 2.0).goes(200);
         println!(
-            "door {cells}, {count} at {speed} m/s: through after {done:?} s, {worst:.3} m deep"
+            "door {cells}, {count} at {speed} m/s: through after {done:?} s, {worst:.4} m deep"
         );
-        assert!(worst < 0.02, "{worst}");
+        assert!(worst < 0.01, "{worst}");
         assert!(done.is_some());
     }
 }

@@ -41,6 +41,9 @@ struct Ways<'a> {
     /// Toward each of them.
     sides: [[f32; 2]; HEEDS],
     walls: Walls,
+    /// Whether it creeps, and is free to go from one it touches: else it stands
+    /// for good with one who touches it from behind.
+    creeps: bool,
 }
 
 /// Metres that are open around a body.
@@ -135,7 +138,12 @@ impl Ways<'_> {
                 let part = fast.max(1e-6);
                 let (enter, leave) = ((along - root) / part, (along + root) / part);
                 // Within one another: what comes out the soonest.
-                let within = if leave > 0.0 { enter * -0.5 } else { HORIZON };
+                let parts = self.creeps & (along <= 0.0);
+                let within = if (leave > 0.0) & !parts {
+                    enter * -0.5
+                } else {
+                    HORIZON
+                };
                 let touch = if enter >= 0.0 { enter } else { within };
                 let meets = (under >= 0.0) & (fast >= 1e-6);
                 let touch = if meets { touch } else { HORIZON };
@@ -191,6 +199,7 @@ pub fn choose(
         near,
         sides,
         walls,
+        creeps,
     };
     let long = dot(wanted, wanted).sqrt();
     let ahead = if long > 1e-3 {
