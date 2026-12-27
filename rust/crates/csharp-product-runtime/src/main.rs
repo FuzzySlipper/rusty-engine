@@ -114,7 +114,7 @@ fn main() -> Result<std::process::ExitCode, String> {
     set_fault_signal_action(libc::SIG_DFL);
     #[cfg(feature = "desktop")]
     desktop::run_chromium_subprocess()?;
-    let mut args = match Invocation::parse()? {
+    let args = match Invocation::parse()? {
         Invocation::Identity { machine_readable } => {
             print_runtime_identity(machine_readable);
             return Ok(std::process::ExitCode::SUCCESS);
@@ -130,6 +130,16 @@ fn main() -> Result<std::process::ExitCode, String> {
         }
         return supervisor::run(args);
     }
+    let code = run_product(args).unwrap_or_else(|error| {
+        eprintln!("Error: {error:?}");
+        1
+    });
+    platform::end_process(code)
+}
+
+/// Runs one product until it stops, and answers the process's exit code. The
+/// product is disposed and what it saved is written when this returns.
+fn run_product(mut args: Arguments) -> Result<u8, String> {
     // Someone waits for the game: beside programs that keep every processor
     // busy, its opening goes before them on Windows, as its updates do.
     let opening = platform::BeforeOthers::go();
@@ -265,14 +275,17 @@ fn main() -> Result<std::process::ExitCode, String> {
         let _ = std::io::stdin().lock().read_line(&mut command);
         if command.trim_end() != supervisor::SERVE_COMMAND {
             print_line("RUSTY_HOST shutdown={\"reason\":\"supervisor-stdin-closed\"}");
-            return Ok(std::process::ExitCode::SUCCESS);
+            return Ok(0);
         }
         // The supervisor let this process inherit the listener; keep it from
         // anything this process starts, so nothing else holds the port open.
         config = config.with_listener(platform::take_listener(listener)?);
     }
-    #[cfg(feature = "desktop")]
     let outputs = session_runtime.runtime().outputs();
+    // Never taken apart: that is thousands of pipelines, shaders and command
+    // buffers one by one, more than the supervisor's ten seconds on a busy
+    // machine, and the end of the process gives all of it back at once.
+    std::mem::forget(outputs.scene_driver());
     #[cfg(feature = "desktop")]
     let window_scene = outputs.scene_driver().zip(outputs.window_timing());
     #[cfg(feature = "desktop")]
@@ -419,7 +432,7 @@ fn main() -> Result<std::process::ExitCode, String> {
             diagnostics,
         );
     }
-    Ok(std::process::ExitCode::SUCCESS)
+    Ok(0)
 }
 
 /// How a window's host ends besides the usual stop conditions: the player
@@ -447,11 +460,11 @@ fn player_options(options: Arc<csharp_engine_services::PlayerOptions>) -> Arc<Pr
 /// [`PRODUCT_STOPPED_EXIT_CODE`], so its supervisor stops instead of
 /// restarting it. Every other end is a plain success.
 #[cfg(feature = "desktop")]
-fn stop_exit_code(supervised: bool, reason: &str) -> std::process::ExitCode {
+fn stop_exit_code(supervised: bool, reason: &str) -> u8 {
     if supervised && matches!(reason, "window-closed" | "product-exit") {
-        std::process::ExitCode::from(PRODUCT_STOPPED_EXIT_CODE)
+        PRODUCT_STOPPED_EXIT_CODE
     } else {
-        std::process::ExitCode::SUCCESS
+        0
     }
 }
 

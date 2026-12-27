@@ -67,6 +67,13 @@ mod unix {
 
     pub(crate) fn runtime_ended(_pid: u32) {}
 
+    /// Ends this process at once, without exit handlers: one of them may
+    /// unload a graphics driver whose threads still run.
+    pub(crate) fn end_process(code: u8) -> ! {
+        // SAFETY: only ends the process.
+        unsafe { libc::_exit(code.into()) }
+    }
+
     pub(crate) fn wait_readable(listener: &TcpListener, timeout_ms: i32) -> bool {
         let mut poll = libc::pollfd {
             fd: listener.as_raw_fd(),
@@ -109,8 +116,8 @@ mod windows {
         Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT},
         Networking::WinSock::{WSAPoll, WSAStartup, POLLRDNORM, SOCKET, WSADATA, WSAPOLLFD},
         System::Threading::{
-            GetCurrentProcess, GetPriorityClass, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS,
-            NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
+            GetCurrentProcess, GetPriorityClass, SetPriorityClass, TerminateProcess,
+            ABOVE_NORMAL_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
         },
     };
 
@@ -178,6 +185,14 @@ mod windows {
     /// Kills the runtime. Chromium's helpers for a window end with it.
     pub(crate) fn kill_runtime(child: &mut Child) {
         let _ = child.kill();
+    }
+
+    /// Ends this process at once, without unloading its libraries: a graphics
+    /// driver among them still has threads.
+    pub(crate) fn end_process(code: u8) -> ! {
+        // SAFETY: the current process's pseudo-handle is always valid.
+        unsafe { TerminateProcess(GetCurrentProcess(), code.into()) };
+        std::process::exit(code.into())
     }
 
     /// Polls rather than switching the socket to non-blocking, which the
