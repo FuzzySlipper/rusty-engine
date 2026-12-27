@@ -45,9 +45,9 @@ use host::{
 use pair::{InstalledPair, Pin};
 use session::{Registration, Session};
 use watch::{
-    asset_roots, parse_watch_paths, record_observed_snapshot, route, ContentRoots, FileSnapshot,
-    Routing, CONTENT_BUNDLE_ITEM, CONTENT_ROOT_PROPERTY, UI_ROOT_PROPERTY, UI_SOURCE_ROOT_PROPERTY,
-    WATCH_PATHS_PROPERTY,
+    asset_roots, parse_watch_paths, read_all, record_observed_snapshot, route, Bytes, ContentRoots,
+    FileSnapshot, Routing, CONTENT_BUNDLE_ITEM, CONTENT_ROOT_PROPERTY, UI_ROOT_PROPERTY,
+    UI_SOURCE_ROOT_PROPERTY, WATCH_PATHS_PROPERTY,
 };
 
 const STAGE_TARGET: &str = "StageRustyEngineCoreClrProduct";
@@ -202,6 +202,10 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
     // the staged bytes already match, so only this set says they still need
     // their reload or replacement.
     let mut unrouted = BTreeSet::new();
+    // The files of the last reload in place. A build that writes one of them
+    // again as it was would otherwise be staged and reloaded for it, and
+    // write it again, without end.
+    let mut reloaded_files = Bytes::new();
     let mut snapshot = FileSnapshot::capture(&watches)?;
     let mut last_capture = Duration::ZERO;
     let mut child = Some(SupervisedHost::start(
@@ -408,7 +412,14 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
             live,
             assets,
             assets_only,
-        } = route(changed, &unrouted, &content, &staged, &asset_roots);
+        } = route(
+            changed,
+            &unrouted,
+            &reloaded_files,
+            &content,
+            &staged,
+            &asset_roots,
+        );
         for path in quiet.iter().chain(&changed) {
             unrouted.remove(path);
         }
@@ -435,6 +446,7 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
         // reload them into the running product: no C# build, no replacement.
         if assets_only {
             if let Some(active_child) = child.as_mut() {
+                let mut files = read_all(&changed);
                 let reloaded = stage_assets(&options)
                     .and_then(|()| content.reread_exclusions())
                     .and_then(|()| {
@@ -455,14 +467,20 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
                     });
                 match reloaded {
                     // The runtime reports its own reload result.
-                    Ok(()) => diagnostic(
-                        "assets-restaged",
-                        serde_json::json!({
-                            "productDirectory": staged,
-                            "changed": changed,
-                            "liveContent": live,
-                        }),
-                    ),
+                    Ok(()) => {
+                        // One edited while the stage ran is routed next.
+                        let now = read_all(&changed);
+                        files.retain(|path, bytes| now.get(path) == Some(bytes));
+                        reloaded_files = files;
+                        diagnostic(
+                            "assets-restaged",
+                            serde_json::json!({
+                                "productDirectory": staged,
+                                "changed": changed,
+                                "liveContent": live,
+                            }),
+                        );
+                    }
                     Err(error) => diagnostic(
                         "restage-failed",
                         serde_json::json!({ "phase": "stage-assets", "error": error }),
@@ -530,6 +548,7 @@ fn dev(mut options: DevOptions) -> Result<(), String> {
             }
         };
         snapshot = refreshed_snapshot;
+        reloaded_files.clear();
         watches = refreshed_watches;
         asset_roots = refreshed_asset_roots;
         content = refreshed_content;

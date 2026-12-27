@@ -36,8 +36,9 @@ const IGNORED_WATCH_DIRECTORY_NAMES: &[&str] = &[
 /// How one batch of watched changes is handled.
 #[derive(Debug, Default, PartialEq)]
 pub struct Routing {
-    /// Content files whose bytes the staged Product already holds: no
-    /// restage and no reload (the content source service writes both).
+    /// Files whose bytes the staged Product already holds: no restage and no
+    /// reload. The content source service writes both, and a product's build
+    /// may write a file into its own sources again as it was.
     pub quiet: Vec<PathBuf>,
     /// The rest, which need a restage.
     pub changed: Vec<PathBuf>,
@@ -49,20 +50,36 @@ pub struct Routing {
     pub assets_only: bool,
 }
 
+/// Changed files with the bytes a stage found in them.
+pub type Bytes = BTreeMap<PathBuf, Vec<u8>>;
+
+pub fn read_all(paths: &[PathBuf]) -> Bytes {
+    let read = |path: &PathBuf| Some((path.clone(), fs::read(path).ok()?));
+    paths.iter().filter_map(read).collect()
+}
+
 /// Routes watched changes. A file in `unrouted` was staged by an earlier
-/// asset stage without its reload, so it is never quiet. A file a bundle
-/// excludes is neither: it is not staged, so it needs nothing.
+/// asset stage without its reload, so it is quiet only with the bytes of
+/// `reloaded`, the files of the last reload. A file a bundle excludes is
+/// neither: it is not staged, so it needs nothing.
 pub fn route(
     changed: Vec<PathBuf>,
     unrouted: &BTreeSet<PathBuf>,
+    reloaded: &Bytes,
     content: &ContentRoots,
     staged: &Path,
     asset_roots: &[PathBuf],
 ) -> Routing {
+    let as_reloaded = |path: &PathBuf| {
+        let bytes = reloaded.get(path);
+        bytes.is_some_and(|bytes| fs::read(path).is_ok_and(|now| now == *bytes))
+    };
     let (quiet, changed): (Vec<_>, Vec<_>) = changed
         .into_iter()
         .filter(|path| !content.excluded(path))
-        .partition(|path| !unrouted.contains(path) && content.already_staged(path, staged));
+        .partition(|path| {
+            as_reloaded(path) || !unrouted.contains(path) && content.already_staged(path, staged)
+        });
     let under_asset_root = |path: &PathBuf| asset_roots.iter().any(|root| path.starts_with(root));
     let live = changed
         .iter()
@@ -461,6 +478,7 @@ mod tests {
         let quiet = route(
             vec![a.clone(), rules.clone()],
             &BTreeSet::new(),
+            &Bytes::new(),
             &roots,
             &staged,
             &[],
@@ -473,6 +491,7 @@ mod tests {
         let routed = route(
             vec![a.clone(), rules.clone()],
             &unrouted,
+            &Bytes::new(),
             &roots,
             &staged,
             &[],
@@ -483,8 +502,61 @@ mod tests {
             !routed.assets_only,
             "undeclared loose content replaces the runtime"
         );
-        let live_only = route(vec![a.clone()], &unrouted, &roots, &staged, &[]);
+        let live_only = route(
+            vec![a.clone()],
+            &unrouted,
+            &Bytes::new(),
+            &roots,
+            &staged,
+            &[],
+        );
         assert!(live_only.assets_only && !live_only.assets);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_file_a_build_writes_again_as_it_was_reloads_once() {
+        // #12866: a product's build copied the pair's UI types into its watched
+        // sources each time, so the page reloaded every second, without end.
+        let (base, _, staged, roots) = live_content_layout("written-again");
+        let types = base.join("ui/engine-types.d.ts");
+        fs::create_dir_all(types.parent().unwrap()).unwrap();
+        fs::write(&types, "types").unwrap();
+        let asset_roots = [base.join("ui")];
+        // The stage that reloaded it wrote it again while it ran.
+        let unrouted = BTreeSet::from([types.clone()]);
+        let changed = || vec![types.clone()];
+        let first = route(
+            changed(),
+            &unrouted,
+            &Bytes::new(),
+            &roots,
+            &staged,
+            &asset_roots,
+        );
+        assert!(first.assets && first.quiet.is_empty());
+        let reloaded = read_all(&first.changed);
+        fs::write(&types, "types").unwrap();
+        let again = route(
+            changed(),
+            &unrouted,
+            &reloaded,
+            &roots,
+            &staged,
+            &asset_roots,
+        );
+        assert!(again.changed.is_empty());
+        assert_eq!(again.quiet, changed());
+        fs::write(&types, "types of another pair").unwrap();
+        let edited = route(
+            changed(),
+            &unrouted,
+            &reloaded,
+            &roots,
+            &staged,
+            &asset_roots,
+        );
+        assert_eq!(edited.changed, changed());
         fs::remove_dir_all(&base).unwrap();
     }
 
@@ -502,7 +574,14 @@ mod tests {
         fs::write(content.join("rules.json"), "[ ]").unwrap();
         fs::write(staged.join("content/rules.json"), "[ ]").unwrap();
         let changed = before.changed_paths(&FileSnapshot::capture(&watches).unwrap());
-        let routed = route(changed, &BTreeSet::new(), &roots, &staged, &[]);
+        let routed = route(
+            changed,
+            &BTreeSet::new(),
+            &Bytes::new(),
+            &roots,
+            &staged,
+            &[],
+        );
         assert_eq!(routed.quiet, [content.join("rules.json")]);
         assert_eq!(routed.live, ["tuning/b.json"]);
         assert!(routed.assets_only, "the live edit reloads in place");
@@ -542,7 +621,14 @@ mod tests {
         fs::write(module.join("source/new.png"), "added").unwrap();
         let changed = before.changed_paths(&FileSnapshot::capture(&watches).unwrap());
         assert_eq!(changed.len(), 2);
-        let routed = route(changed, &BTreeSet::new(), &roots, &staged, &asset_roots);
+        let routed = route(
+            changed,
+            &BTreeSet::new(),
+            &Bytes::new(),
+            &roots,
+            &staged,
+            &asset_roots,
+        );
         assert!(
             routed.quiet.is_empty() && routed.changed.is_empty(),
             "an excluded edit is not routed"
@@ -553,6 +639,7 @@ mod tests {
         let routed = route(
             vec![module.join("sprites/y.png"), module.join("source/new.png")],
             &BTreeSet::new(),
+            &Bytes::new(),
             &roots,
             &staged,
             &asset_roots,
@@ -566,6 +653,7 @@ mod tests {
         let routed = route(
             vec![module.join(".rusty-exclude")],
             &BTreeSet::new(),
+            &Bytes::new(),
             &roots,
             &staged,
             &asset_roots,

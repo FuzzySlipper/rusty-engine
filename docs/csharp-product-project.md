@@ -1138,7 +1138,9 @@ needs the `.cmd` shims only a Windows install writes, so it fails on a checkout
 installed from Linux. Copy files (the pair's declarations, stylesheets) with
 MSBuild in a target that runs `BeforeTargets="BuildRustyEngineProductUi"`. A
 copy into the source tree is made only when its content differs, since two
-machines sharing a checkout see the pair's file with different times:
+machines sharing a checkout see the pair's file with different times.
+`SkipUnchangedFiles` compares those times, so it writes the file with every
+build, and `rusty dev` then reloads the page once more after each edit:
 
 ```xml
 <Target Name="CopyEngineUiTypes" BeforeTargets="BuildRustyEngineProductUi">
