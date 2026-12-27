@@ -138,7 +138,8 @@ The green path:
 - **Escape and focus.** Escape ends a pointer lock or cursor confinement
   first; the page sees the lock end, not the key, and a claim it makes then
   (a pause) reaches the product once. Drop held state and cancel
-  drags on the window's `blur`.
+  drags on the window's `blur`. What goes on while the player is in another
+  window: [while the player is away](desktop-shell.md#while-the-player-is-away).
 - **Menus and modals.** Draw them in the DOM; `<dialog>` with `showModal()`
   works everywhere. Never use `alert`, `confirm` or `prompt`: the window
   cancels them. For a right-click menu, call `preventDefault()` on

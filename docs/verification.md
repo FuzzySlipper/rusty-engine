@@ -423,6 +423,41 @@ It needs a GPU and a desktop or compositor, so it is no CI gate: run it on
 den-agents and den-win11 for a Servo upgrade, a change to the window shell or
 another UI engine.
 
+## Window switching
+
+`scripts/green-path/switching.py` plays any Engine game on a Windows desktop
+and switches away and back, with real Alt+Tab presses:
+
+```bash
+python scripts/green-path/switching.py --project <game> --window-ui servo --mode maximized --out <new directory>
+```
+
+- **What runs.** Rapid switching while the game loads; away for `--away`
+  seconds to a window that covers it, to a small one and to a browser that
+  uses the graphics card; `--switches` rapid switches, some shorter than a
+  frame; the Windows key, Win+D and minimizing; minimized for a while; away
+  with a key and a button held; and from a half-typed word in a text field.
+  `front` leaves the game in front for as long, to compare with. `--only`
+  picks steps, `--say` sends live-debug commands first (a level, an option),
+  `--busy` sends some between rapid switches, `--partner <title>` takes a
+  window already open, such as a second game. `VK_DRIVER_FILES` set to a file
+  that does not exist runs the game on DX12.
+- **Results.** For each step: frames and steps a second, the longest gap, the
+  first frame after the return, the slowest frames by stage (acquire, draw,
+  present) with the time since the switch, processor, graphics card and sound
+  while away, what memory, graphics memory, handles and threads grew by, the
+  warnings the log gained, and a small screenshot. A game that died, was
+  started again, hangs, lost its graphics device or gave up a renderer setting
+  such as DLSS, a page that stopped answering, and a switch that Windows did
+  not make, fail the run. `results.md`, `results.json`, `frames.json` and the
+  game's whole log (`game.log`) are in `--out`.
+- **Growth** in a step with one switch says little: `rapid` (focus) and
+  `keys` (ten times minimized) show what each switch costs.
+
+A run with the default times takes about four minutes. Like the check above
+it is no CI gate: run it for a change to the window shell, the swapchain or a
+UI engine, with the desktop lease on den-win11.
+
 ## Playtest warning deltas
 
 `scripts/capture-playtest-warning-delta.mjs` is a small report writer for one

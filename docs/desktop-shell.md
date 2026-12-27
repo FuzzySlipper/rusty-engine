@@ -151,6 +151,30 @@ TypeScript UI is composited over it.
     area as the frame and the window would move down by its title bar on
     every run.
 
+## While the player is away
+
+What a game does once the player switches to another window (Alt+Tab, the
+Windows key, a click beside it) or minimizes it. None of it needs anything
+from the game.
+
+| | Another window in front | Minimized |
+| --- | --- | --- |
+| Held keys, buttons and sticks | Let go of (`focus-loss`); what is released over there never reaches the game, and nothing is held on return | The same |
+| Pointer | The lock or confinement ends, and mouse motion over there turns nothing. On return the player clicks for it, as at the start | The same |
+| The world | Goes on at its full rate, unless the options menu pauses it | The same |
+| Picture | Drawn at its full rate, also when the other window covers it: it may lie on a second screen | Not drawn on Windows, and the scene keeps up without it: the first frame after the return shows the present |
+| Sound | Plays on | Plays on |
+
+A game with the [options menu](player-options.md) stands while the player is
+away, if they left it with the pointer held: the lock's end opens the menu, and
+the menu pauses the game (`pauses`, on by default). They come back to the open
+menu. A game that is played with a free pointer goes on, as does one whose own
+menu does not pause it; a game that should stand then pauses itself on the
+page's `blur`.
+
+`scripts/green-path/switching.py` switches away and back in every one of these
+ways, hundreds of times ([verification](verification.md#window-switching)).
+
 ## Browser features in the window
 
 The window runs the product UI page in an off-screen web engine (Servo by
