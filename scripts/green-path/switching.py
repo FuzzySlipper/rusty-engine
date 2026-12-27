@@ -45,6 +45,7 @@ import argparse
 import collections
 import ctypes
 import json
+import math
 import os
 import random
 import re
@@ -70,6 +71,8 @@ SWITCH_S = 1.5
 # stops are put down to it.
 STOP_MS = 100
 AFTER_S = 5
+# The most the view may turn, in degrees, by a pointer that moved over another window.
+MOST_TURNED = 2
 # A frame with a stage this long, in ms, is listed with its stages.
 SLOW_STAGE_MS = 30
 BAD_LINES = re.compile(r'panicked|exited unexpectedly|device (is |was )?lost|lost device|was held up|aborting|'
@@ -669,6 +672,12 @@ class Switching:
         if self.silent:
             found.append(f'the UI page gave no answer {self.silent} times')
             self.silent = 0
+        if 'camera' in row and None in row['camera']:
+            found.append('no camera could be read, so whether the view turned or a key stuck is unknown')
+        if (row.get('turned') or 0) > MOST_TURNED:
+            found.append(f"the view turned {row['turned']} degrees by the pointer over there")
+        if row.get('walked') and (row.get('moves_in_play') or 0) > row['walked'] / 2:
+            found.append(f"nobody holds a key and the camera still moves, {row['moves_in_play']} in a second")
         if row.get('whole_word') is False:
             found.append(f"the text field holds {row['typed']!r}, not 'overthere'")
         return found
@@ -867,30 +876,30 @@ class Switching:
         note['pointer'].append(pointer())
         time.sleep(1.5)
         note['camera'].append(self.camera())
-        note['moves_after'] = apart(note['camera'][-2], note['camera'][-1], 'pose')
-        note['turned'] = apart(note['camera'][2], note['camera'][3], 'basis')
+        note['walked'] = moved(note['camera'][0], note['camera'][1])
+        note['turned'] = turned(note['camera'][2], note['camera'][3])
+        note['moves_after'] = moved(note['camera'][3], note['camera'][4])
         note['heard'] = tally(self.heard(began))
         note['came_back'] = self.state()
         self.play()
         note['plays_again'] = self.state()
         note['pointer'].append(pointer())
+        time.sleep(0.5)
+        again = self.camera()
+        time.sleep(1.0)
+        note['moves_in_play'] = moved(again, self.camera())
         return {'away': (left or began, back or now())}
 
     def camera(self):
-        """The first camera the last frame was drawn with."""
-        def find(value):
-            if isinstance(value, dict):
-                cameras = value.get('cameras')
-                if isinstance(cameras, list) and cameras and isinstance(cameras[0], dict):
-                    return cameras[0]
-                value = list(value.values())
-            for each in value if isinstance(value, list) else []:
-                camera = find(each)
-                if camera:
-                    return camera
+        """Where the game's first camera stands and the way it looks; None where no camera is published."""
+        answer = json_of(self.game.runtime.debug('engine.scene.composition'))
+        cameras = answer.get('cameras') if isinstance(answer, dict) else None
+        if not cameras:
             return None
-        camera = find(json_of(self.game.runtime.debug('engine.renderer.presentation')))
-        return camera and {part: camera.get(part) for part in ('pose', 'basis')}
+        pose, basis = cameras[0]['pose'], cameras[0].get('basis')
+        yaw, pitch = math.radians(pose['yawDegrees']), math.radians(pose['pitchDegrees'])
+        return {'at': pose['position'], 'looks': basis['forward'] if basis else [
+            math.sin(yaw) * math.cos(pitch), math.sin(pitch), -math.cos(yaw) * math.cos(pitch)]}
 
     def text(self, note):
         """A word typed into a field of the page, half before a switch and half after it."""
@@ -960,19 +969,16 @@ def tally(events):
     return {'counts': dict(counts), 'still_down': sorted(down)}
 
 
-def numbers(value):
-    if isinstance(value, dict):
-        value = [value[key] for key in sorted(value)]
-    if isinstance(value, list):
-        return [number for each in value for number in numbers(each)]
-    return [value] if isinstance(value, (int, float)) and not isinstance(value, bool) else []
+def moved(a, b):
+    """How far the camera went between two readings."""
+    return round(math.dist(a['at'], b['at']), 3) if a and b else None
 
 
-def apart(a, b, part):
-    """How far `part` of two camera readings lies apart."""
+def turned(a, b):
+    """The degrees the view turned between two readings."""
     if not a or not b:
         return None
-    return round(sum((x - y) ** 2 for x, y in zip(numbers(a.get(part)), numbers(b.get(part)))) ** 0.5, 4)
+    return round(math.degrees(2 * math.asin(min(1.0, math.dist(a['looks'], b['looks']) / 2))), 2)
 
 
 def report(args, switching, game):

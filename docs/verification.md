@@ -448,8 +448,9 @@ python scripts/green-path/switching.py --project <game> --window-ui servo --mode
   while away, what memory, graphics memory, handles and threads grew by, the
   warnings the log gained, and a small screenshot. A game that died, was
   started again, hangs, lost its graphics device or gave up a renderer setting
-  such as DLSS, a page that stopped answering, and a switch that Windows did
-  not make, fail the run. `results.md`, `results.json`, `frames.json` and the
+  such as DLSS, a page that stopped answering, a view that turned by what the
+  pointer did over there, a camera that walks on with no key held, and a switch
+  that Windows did not make, fail the run. `results.md`, `results.json`, `frames.json` and the
   game's whole log (`game.log`) are in `--out`.
 - **Growth** in a step with one switch says little: `rapid` (focus) and
   `keys` (ten times minimized) show what each switch costs.
