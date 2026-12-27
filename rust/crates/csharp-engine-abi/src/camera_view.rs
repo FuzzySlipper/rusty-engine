@@ -612,8 +612,9 @@ pub struct NativeSnowReadout {
 /// `rain` (0, the default, for none, to 1) hangs rain or snow under its
 /// volumetric clouds down to the ground, seen from far off and dimming what
 /// stands behind it; what falls about the camera is `SetPrecipitation`'s.
-/// `glow` (linear; black, the default, for none) is light a volumetric storm
-/// holds within itself, such as lightning's.
+/// `glow` (linear; black, the default, for none) is light a storm holds within
+/// itself, which lights the cloud about it too. For lightning see
+/// `SetCloudLight`.
 /// With `session`, it stays where it is in the world when that spatial
 /// session's world origin moves.
 #[repr(C)]
@@ -684,6 +685,41 @@ pub struct NativeOptionalSpatialSession {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeCloudRegionRemoval {
+    pub id: u32,
+}
+
+/// Lights the clouds from within about a place, for as long as it stands:
+/// a flash of lightning for a few frames. It lights whatever cloud is there,
+/// of the layer, of a region or of the weather over the land, and the rain
+/// under it, and nothing else: the ground and what stands on it are lit by the
+/// product's own lights. A light placed again with the same `id` is replaced;
+/// black ends it, as removing it does. Of those that are not black the 8 with
+/// the lowest ids draw. None of what the clouds are made from is made again
+/// for it, and no frame after it shows any of it.
+///
+/// `center` is its place over the ground (world x, z) and `height` how high
+/// it is above the world's zero, metres: 0 for the middle of the cloud there.
+/// `reach` (above 0, metres) is how far from it a tenth of its light is left.
+/// `color` is linear: 1 lights a cloud about as a high sun does, and more runs
+/// out softly into white.
+/// With `session`, it stays where it is in the world when that spatial
+/// session's world origin moves.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCloudLightRequest {
+    pub id: u32,
+    pub center: NativeVec2,
+    pub reach: f32,
+    /// Linear RGB.
+    pub color: NativeVec3,
+    pub height: f32,
+    pub session: NativeOptionalSpatialSession,
+}
+
+/// Removes cloud light `id`; removing one not placed does nothing.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCloudLightRemoval {
     pub id: u32,
 }
 

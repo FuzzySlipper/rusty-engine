@@ -8,6 +8,7 @@
 //!     [--sun noon|afternoon|low|set|dusk|dawn|moon] [--clouds off|low|high]
 //!     [--from SECONDS] [--frames N] [--lapse X] [--rate FPS]
 //!     [--hours HOUR] [--valley-fog SHARE] [--walk M/S] [--turn DEG/S] [--yaw DEG] [--pitch DEG] [--fov DEG]
+//!     [--strikes 30,75] [--lights N]
 //!     [--cover 0..1] [--taau SCALE] [--size 1920x1080] [--save 0,59] [--video] [--name NAME]
 //! ```
 //!
@@ -15,7 +16,11 @@
 //!   line of storms that comes in from the west and passes over the town),
 //!   `storm` (one tall cell beyond the hills), `far` (the same past the
 //!   horizon), `evening` (a broken deck), `hills` (a day's rain as the hills
-//!   shape it, at `--hours`).
+//!   shape it, at `--hours`), `thunder` (storms a front brings, 15 km west at
+//!   `--hours 15`).
+//! - `--strikes`: the frames at which lightning strikes within the storm of
+//!   `thunder`; each flickers for about a fifth of a second. `--lights` holds
+//!   so many lights in it instead.
 //! - `--cover`: the layer's coverage in place of the weather's.
 //! - `--lapse`: how many seconds of weather pass in one of the film.
 //! - Without `--frames` it draws 48, which settles what filters over frames.
@@ -55,6 +60,8 @@ struct Arguments {
     yaw: Option<f64>,
     pitch: Option<f64>,
     fov: f64,
+    strikes: Vec<u32>,
+    lights: u32,
     cover: Option<f32>,
     taau: Option<f32>,
     size: (u32, u32),
@@ -82,6 +89,8 @@ fn arguments() -> Result<Arguments, String> {
         yaw: None,
         pitch: None,
         fov: 65.0,
+        strikes: Vec::new(),
+        lights: 0,
         cover: None,
         taau: None,
         size: (1920, 1080),
@@ -130,6 +139,13 @@ fn arguments() -> Result<Arguments, String> {
                     h.parse().map_err(|_| "--size height")?,
                 );
             }
+            "--strikes" => {
+                a.strikes = value()?
+                    .split(',')
+                    .map(|frame| frame.parse().map_err(|_| "--strikes frames".to_owned()))
+                    .collect::<Result<_, _>>()?;
+            }
+            "--lights" => a.lights = number(value()?)? as u32,
             "--cover" => a.cover = Some(number(value()?)? as f32),
             "--video" => a.video = true,
             other => return Err(format!("unknown argument {other}")),
@@ -256,6 +272,38 @@ fn shot(name: &str) -> ([f64; 3], f64, f64) {
         "within" => ([0.0, 1_750.0, 0.0], 270.0, 2.0),
         _ => (standing(-36.0, 1.0, 1.7), 270.0, 14.0),
     }
+}
+
+/// The lights within the storm at a frame: a stroke of each strike that goes
+/// on, flickering, somewhere in the cloud.
+fn lightning(arguments: &Arguments, frame: u32) -> Vec<CloudLightDescriptor> {
+    let light = |at: u32, strength: f32| {
+        let part = |by: u32| (at.wrapping_mul(by) % 97) as f32 / 96.0 - 0.5;
+        CloudLightDescriptor {
+            center: [
+                -hills::STORM_OFF as f32 + 3_000.0 + 3_000.0 * part(41),
+                14_000.0 * part(59),
+            ],
+            height: 0.0,
+            reach: 4_000.0,
+            color: [1.3, 1.5, 2.0].map(|part| part * strength),
+            ground: 0.0,
+        }
+    };
+    if arguments.lights > 0 {
+        return (0..arguments.lights).map(|at| light(at, 1.5)).collect();
+    }
+    // The strokes of a strike, by the sixtieth of a second.
+    const STROKES: [f32; 13] = [
+        0.6, 2.2, 1.2, 0.4, 0.0, 0.0, 1.6, 2.4, 1.0, 0.5, 0.9, 0.3, 0.1,
+    ];
+    (arguments.strikes.iter())
+        .filter_map(|strike| {
+            let since = f64::from(frame.checked_sub(*strike)?) / arguments.rate * 60.0;
+            Some(light(*strike, *STROKES.get(since as usize)?))
+        })
+        .filter(|light| light.is_lit())
+        .collect()
 }
 
 fn main() {
@@ -402,7 +450,10 @@ fn main() {
     };
     // A map lasts so many seconds of the film.
     const MAP_SECONDS: f64 = 4.0;
-    let hills = (arguments.weather == "hills").then(|| hills::Hills::new(arguments.valley_fog));
+    let thunder = arguments.weather == "thunder";
+    let hills = (thunder || arguments.weather == "hills")
+        .then(|| hills::Hills::new(arguments.valley_fog, thunder));
+    let mut struck = 0;
     let mut mapped = 0.0;
     for frame in 0..arguments.frames {
         let seconds = f64::from(frame) / arguments.rate;
@@ -428,6 +479,15 @@ fn main() {
                 }),
             ]);
         }
+        let lights = lightning(&arguments, frame);
+        let lit = lights.len() as u32;
+        harness.apply(
+            (lights.into_iter().zip(0..))
+                .map(|(light, id)| environment(EnvironmentOp::SetCloudLight { id, light }))
+                .chain((lit..struck).map(|id| environment(EnvironmentOp::RemoveCloudLight { id })))
+                .collect(),
+        );
+        struck = lit;
         let heading = yaw.to_radians();
         let walked = arguments.walk * seconds;
         let camera = RendererCompositionCamera {

@@ -13,14 +13,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AtmosphereDescriptor, AutoExposureDescriptor, BackdropDescriptor, BloomDescriptor,
-    CloudRegionDescriptor, CloudsDescriptor, ColorGradingDescriptor, DecalAtlasDescriptor,
-    DecalDescriptor, FogDescriptor, FogFieldDescriptor, FogRegionDescriptor, FogStirrerDescriptor,
-    FogVolumeDescriptor, GroundMarksDescriptor, ImageEffectDescriptor, IndirectLightDescriptor,
-    MoonDescriptor, OceanDescriptor, OceanDryVolumeDescriptor, PowderSmokeDescriptor,
-    PrecipitationDescriptor, RendererSettingsDescriptor, SkyBackgroundDescriptor,
-    SkyLightDescriptor, SnowDescriptor, StarsDescriptor, SunShaftsDescriptor,
-    ToneMappingDescriptor, VolumetricFogDescriptor, WaterBodyDescriptor, WaterBodyId,
-    WeatherMapDescriptor, WetnessDescriptor, WindDescriptor, MOON_SLOTS,
+    CloudLightDescriptor, CloudRegionDescriptor, CloudsDescriptor, ColorGradingDescriptor,
+    DecalAtlasDescriptor, DecalDescriptor, FogDescriptor, FogFieldDescriptor, FogRegionDescriptor,
+    FogStirrerDescriptor, FogVolumeDescriptor, GroundMarksDescriptor, ImageEffectDescriptor,
+    IndirectLightDescriptor, MoonDescriptor, OceanDescriptor, OceanDryVolumeDescriptor,
+    PowderSmokeDescriptor, PrecipitationDescriptor, RendererSettingsDescriptor,
+    SkyBackgroundDescriptor, SkyLightDescriptor, SnowDescriptor, StarsDescriptor,
+    SunShaftsDescriptor, ToneMappingDescriptor, VolumetricFogDescriptor, WaterBodyDescriptor,
+    WaterBodyId, WeatherMapDescriptor, WetnessDescriptor, WindDescriptor, MOON_SLOTS,
 };
 
 /// What is drawn behind the scene.
@@ -231,6 +231,8 @@ scene_environment! {
         /// The cloud regions over the cloud layer.
         cloud_regions: u32 => CloudRegionDescriptor =
             SetCloudRegion { region } / RemoveCloudRegion,
+        /// The lights within the clouds.
+        cloud_lights: u32 => CloudLightDescriptor = SetCloudLight { light } / RemoveCloudLight,
         /// The fog volumes.
         fog_volumes: u32 => FogVolumeDescriptor = SetFogVolume { volume } / RemoveFogVolume,
         /// The fog regions the volumetric fog moves.

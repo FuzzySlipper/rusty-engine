@@ -35,6 +35,26 @@ impl WeatherMapDescriptor {
             ((time - self.from) / (self.to - self.from)).max(0.0) as f32
         }
     }
+
+    /// Between which heights in the scene the cloud stands over the cell at
+    /// `place` (x, z) at presentation second `time`: its base and its top.
+    pub fn cloud_over(&self, place: [f32; 2], time: f64) -> [f32; 2] {
+        let last = WeatherCells::SIDE - 1;
+        let in_level = |level: &WeatherLevel| {
+            [0, 1].map(|axis| ((place[axis] - level.corner[axis]) / level.cell).floor())
+        };
+        let within = |cell: &f32| (0.0..=last as f32).contains(cell);
+        let level = usize::from(!in_level(&self.levels[0]).iter().all(within));
+        let [x, z] = in_level(&self.levels[level]).map(|cell| (cell.max(0.0) as usize).min(last));
+        let over = self.gone_over(time);
+        [WeatherField::Base, WeatherField::Top].map(|field| {
+            let cells = (level * WeatherField::COUNT + field as usize) * WeatherCells::SIDE;
+            let word = self.cells.words[(cells + z) * WeatherCells::SIDE + x];
+            let [from, to] = [word & 0xffff, word >> 16].map(|part| part as f32 / 65_535.0);
+            let [lowest, span] = WeatherField::RANGES[field as usize];
+            self.ground + lowest + span * (from + (to - from) * over)
+        })
+    }
 }
 
 /// One square of cells.

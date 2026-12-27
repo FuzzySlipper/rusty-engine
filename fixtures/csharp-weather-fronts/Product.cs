@@ -47,6 +47,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     private readonly IEngineContext engine;
     private readonly Sky sky;
+    private readonly Lightning lightning;
     private readonly Camera camera;
     private readonly Heightfield ground;
     private readonly HeightfieldStreamer groundStreamer;
@@ -73,6 +74,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         engine = context.Engine;
         sky = new(engine);
+        lightning = new(engine);
         camera = engine.CameraView.CreateCamera(Camera());
         engine.CameraView.SetActiveCamera(camera);
         Color white = new(1, 1, 1, 1);
@@ -138,6 +140,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         }
         engine.CameraView.UpdateCamera(new(camera, Camera()));
         sky.Show(hours, eye.Y, Here(), Rates[rate] * 3600);
+        if (shown) lightning.Update(hours, seconds);
         groundStreamer.Update();
         woodsStreamer.Update();
         Foretell();
@@ -221,6 +224,13 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         shown = on;
         if (shown) engine.Weather.Show(null, GroundFog);
         else engine.Weather.Hide();
+        return Inspect();
+    }
+
+    [DebugCommand("fronts.strike", Description = "Lightning in the cloud over a place now, metres from the middle.")]
+    public string Strike(float x, float z)
+    {
+        lightning.Strike(new(x, z));
         return Inspect();
     }
 

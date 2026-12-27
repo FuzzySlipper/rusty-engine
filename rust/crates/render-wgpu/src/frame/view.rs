@@ -1848,11 +1848,11 @@ impl Renderer {
         if !writes_sky_motion(view) {
             return 0;
         }
-        u32::from(self.layouts.prepare_sky_motion(
+        self.layouts.prepare_sky_motion(
             &self.gpu.device,
             &mut self.pipelines[plan.pipelines],
             self.sky_clouds.index(),
-        ))
+        )
     }
 
     /// Bin the view's lights into clusters as planned, and write what the
@@ -2242,8 +2242,20 @@ impl Renderer {
         }
         // The sky's motion at the far plane, after the opaque world and
         // before what blends over it.
+        let marched = match self.sky_clouds {
+            SkyClouds::Marched(index) => Some(crate::clouds::CloudFrame { index }),
+            _ => None,
+        };
+        let relit = marched
+            .as_ref()
+            .and_then(|frame| self.cloud_views.relit_group(frame));
+        let changed = match self.sky_clouds {
+            SkyClouds::None => false,
+            SkyClouds::Flat => self.lamps_lit.1,
+            SkyClouds::Marched(_) => self.lamps_lit.1 && relit.is_some(),
+        };
         if let Some(pipeline) = pipelines
-            .sky_motion(self.sky_clouds.index())
+            .sky_motion(self.sky_clouds.index(), changed)
             .filter(|_| writes_sky_motion(view))
         {
             pass.set_pipeline(pipeline);
@@ -2252,9 +2264,9 @@ impl Renderer {
             {
                 pass.set_bind_group(1, sky, &[]);
             }
-            if let SkyClouds::Marched(index) = self.sky_clouds {
-                let frame = crate::clouds::CloudFrame { index };
-                pass.set_bind_group(3, self.cloud_views.composite_group(&frame), &[]);
+            if let Some(frame) = &marched {
+                let clouds = self.cloud_views.composite_group(frame);
+                pass.set_bind_group(3, relit.filter(|_| changed).unwrap_or(clouds), &[]);
             }
             pass.draw(0..3, 0..1);
             pass.set_bind_group(2, occlusion.apply_bind_group(None), &[]);
@@ -3287,7 +3299,8 @@ impl Renderer {
         let SkyClouds::Marched(index) = self.sky_clouds else {
             return;
         };
-        let (Some(clouds), Some(sky)) = (self.cloudscape.drawn(), &self.sky_bind_group) else {
+        let lit = !self.cloud_lamps().is_empty();
+        let (Some(clouds), Some(sky)) = (self.cloudscape.drawn(lit), &self.sky_bind_group) else {
             return;
         };
         if view.layer == ViewLayer::Viewmodel || plan.wet || !view.sky {

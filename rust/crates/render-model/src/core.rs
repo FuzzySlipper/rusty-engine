@@ -627,6 +627,51 @@ impl CloudRegionDescriptor {
     }
 }
 
+/// A light within the clouds (`CameraView.SetCloudLight`), such as a flash of
+/// lightning: it lights the cloud and the rain about its place, whatever
+/// brought them, and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CloudLightDescriptor {
+    /// Its place in the scene (x, z).
+    pub center: [f32; 2],
+    /// Its height above the world's zero, metres; 0 for the middle of the
+    /// cloud there.
+    pub height: f32,
+    /// How far from it a tenth of its light is left, metres.
+    pub reach: f32,
+    /// Linear; black is no light.
+    pub color: [f32; 3],
+    /// The height of the world's zero in the scene.
+    pub ground: f32,
+}
+
+impl CloudLightDescriptor {
+    /// The most lights drawn, of those that are not black the lowest ids
+    /// first.
+    pub const MAX_LIGHTS: usize = 8;
+
+    pub fn is_lit(&self) -> bool {
+        self.color != [0.0; 3]
+    }
+
+    /// Refuses a value that is not finite and a reach of 0, which its light
+    /// is divided by.
+    pub fn check(&self) -> EnvironmentCheck {
+        if !finite(&self.center)
+            || !finite(&self.color)
+            || !finite(&[self.height, self.reach, self.ground])
+            || self.reach == 0.0
+        {
+            return Err("a cloud light's values must be finite and its reach other than 0");
+        }
+        Ok(first_perceived(&[(
+            self.reach < 0.0,
+            "a cloud light's reach is negative",
+        )]))
+    }
+}
+
 /// The participating medium volumetric fog lights (`CameraView.SetVolumetricFog`):
 /// how much fog there is everywhere, what colour it scatters and which way,
 /// and how far the fog grid reaches. Fog volumes (`FogVolumeDescriptor`) add

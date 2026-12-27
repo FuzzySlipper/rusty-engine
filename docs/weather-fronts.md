@@ -85,8 +85,12 @@ session's origin move; `Hide` takes it out. While it is shown:
   160 km each way, finer within 40 km. `CameraView.SetClouds` still says how they look
   (their `Scale`, `Drift`, light and [volumetric](skies.md#volumetric-clouds) shape),
   and there are none without it. A [cloud region](skies.md#cloud-regions) that is a
-  thunderstorm keeps its own tower and lightning, and its rain comes from the
+  thunderstorm keeps its own tower and glow, and its rain comes from the
   fronts; other regions are left out.
+- **Lightning** in a front's storm is a
+  [light within the clouds](skies.md#lights-within-the-clouds), set for a few frames
+  where the game's storm is. Fronts say nothing of it: when and where it strikes is
+  the game's.
 - **Wet ground.** Surfaces are as wet as the ground under them is there, in place of
   `SetWetness`'s one `Wetness`. Its `Puddles` and `Frozen` still say what stands on
   wet ground, and [what stays dry](weather.md#wet-surfaces) under a roof does.
@@ -107,6 +111,13 @@ soon as a worker has made its maps:
 engine.Weather.SetFronts(tracks);
 engine.Weather.SetFair(fair);
 engine.Weather.DrawAtOnce(); // the clouds, the wet ground and the fog, once, also while the clock stands
+```
+
+```csharp
+// A strike in the storm of a front, for the few frames `flicker` lasts.
+engine.CameraView.SetCloudLight(new(Id: 1, Center: new(storm.X, storm.Y), Reach: 4000,
+    Color: new Vector3(1.3f, 1.5f, 2f) * flicker));
+engine.CameraView.RemoveCloudLight(new(1));
 ```
 
 `fixtures/csharp-weather-fronts` (`rusty demo weather-fronts`) shows a day of it.

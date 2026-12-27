@@ -125,8 +125,7 @@ struct Frame {
     // The layer's own shape: x its volumetric thickness, metres; y its
     // kind (0 stratus, 1 cumulus, 2 cumulonimbus); z how far below the
     // horizon the sun still lights it, radians (0: only while it is up); w
-    // the gain of the volumetric density above its threshold (`clouds.wgsl`
-    // `cloud_density`; 3 by default), its edge sharpness. `clouds.w` is the
+    // the lights within the clouds (`CloudGround.lamps`). `clouds.w` is the
     // tallest of it and the regions', which the raymarch spans.
     cloud_shape: vec4<f32>,
     // xy: how far over the ground (world x, z) the layer's clouds have
@@ -373,8 +372,17 @@ struct CloudRegion {
     shape: vec4<f32>,
 };
 
+// A light within the clouds (`rusty::clouds` `cloud_lamps`).
+struct CloudLamp {
+    // xyz: its place; w: one over how far it reaches over the ground.
+    place: vec4<f32>,
+    // rgb: its light; w: one over how far it reaches up and down.
+    color: vec4<f32>,
+};
+
 // The cloud regions, then the shade the volumetric clouds cast
-// (`rusty::clouds::cloud_shade_at`), in two levels about the camera.
+// (`rusty::clouds::cloud_shade_at`), in two levels about the camera, and the
+// lights within the clouds, of which `Frame.cloud_shape.w` count.
 struct CloudGround {
     regions: array<CloudRegion, 32>,
     // Each level: xy its low corner (world x, z), z how far it reaches.
@@ -383,6 +391,7 @@ struct CloudGround {
     toward: array<vec4<f32>, 2>,
     // x: the first texel of the map drawn from, y: its texels a side.
     start: vec4<u32>,
+    lamps: array<CloudLamp, 40>,
     // Two shade maps, then the weather map's words (`rusty::weather_map`).
     shade: array<u32>,
 };
@@ -571,11 +580,13 @@ const NO_MOTION_AT_LEAST: f32 = 4096.0;
 // What draws with the jitter marks at most `REACTIVE_JITTERED`; above it
 // the mask also says how much of the pixel was drawn without the jitter,
 // as labels and overlay lines are (render-wgpu `labels.wgsl`,
-// `overlays.wgsl` write `REACTIVE_OVERLAY` themselves).
+// `overlays.wgsl` write `REACTIVE_OVERLAY` themselves). Clouds a flash of
+// light came to or left start anew.
 const REACTIVE_WATER: f32 = 0.5;
 const REACTIVE_JITTERED: f32 = 0.5;
 const REACTIVE_DROP: f32 = 0.5;
 const REACTIVE_OVERLAY: f32 = 1.0;
+const REACTIVE_ANEW: f32 = 1.0;
 
 // What the offline reference's surface targets say of a pixel, in the base
 // colour's alpha (`world.wgsl` `ReferenceOut`, `ray_reference.wgsl`): a

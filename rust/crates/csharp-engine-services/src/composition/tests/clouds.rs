@@ -127,6 +127,38 @@ fn one_cloud_region_past_what_draws_is_published_and_warned_of_once() {
     assert_eq!(warned(&sink).len(), 1, "it is warned of once");
 }
 
+/// Black lights are kept and none of the eight that draw.
+#[test]
+fn a_ninth_light_within_the_clouds_is_warned_of_and_a_black_one_is_not() {
+    let sink = RuntimeDiagnosticsSink::new(Default::default()).unwrap();
+    let mut services = services_warning_to(&sink);
+    let mut set = |id: u32, bright: f32| {
+        services.begin_call(binding());
+        let view = &services.api().camera_view;
+        let light = NativeCloudLightRequest {
+            id,
+            center: NativeVec2 { x: 0.0, y: 0.0 },
+            reach: 2000.0,
+            color: NativeVec3 {
+                x: bright,
+                y: bright,
+                z: bright,
+            },
+            height: 0.0,
+            session: Default::default(),
+        };
+        let status = unsafe { (view.set_cloud_light)(view.context, &light, std::ptr::null_mut()) };
+        assert_eq!(status, ABI_OK);
+        let mut call = services.finish_call().expect("cloud call");
+        assert_eq!(call.take_output().frames[0].ops.len(), 1);
+    };
+    (0..8).for_each(|id| set(id, 1.0));
+    set(8, 0.0);
+    assert!(warned(&sink).is_empty());
+    set(8, 1.0);
+    assert_eq!(warned(&sink), ["CSHARP_CLOUD_LIGHT_LIMIT"]);
+}
+
 #[test]
 fn clouds_publish_as_retained_environment_and_zero_coverage_keeps_the_layer_for_regions() {
     use crate::operation_diagnostics::{empty_receipt, receipt_codes};

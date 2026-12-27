@@ -350,8 +350,52 @@ engine.CameraView.RemoveCloudRegion(new(1));
   about the camera is still the product's
   [precipitation](weather.md#precipitation), so start it as the region
   arrives.
-- `Glow` (linear) is light a volumetric storm holds within itself: a flash of
-  lightning for a few frames, or a storm that glows of its own accord.
+- `Glow` (linear) is light a `Cumulonimbus` region holds within itself, as a
+  storm that glows of its own accord. It lights the cloud about the storm too.
+  Lightning is better a [light of its own](#lights-within-the-clouds), which
+  has a place in the storm.
+
+### Lights within the clouds
+
+A cloud light lights the clouds from within about a place, for as long as it is
+set: lightning in a storm on the horizon, for a few frames.
+
+```csharp
+engine.CameraView.SetCloudLight(new(Id: 1, Center: new(-12_000, 800), Reach: 4000,
+    Color: new Vector3(1.3f, 1.5f, 2f) * flicker));
+engine.CameraView.RemoveCloudLight(new(1));   // or a black Color
+```
+
+- **It lights whatever cloud is there**: the layer's, a region's, or that of
+  the [weather a game's fronts bring](weather-fronts.md#what-it-draws). The
+  rain under it takes half as much. The land and what stands on it are lit by
+  the game's own [lights](lighting.md), so a strike near by wants one of those too.
+- `Center` is over the ground (world x, z). `Height` is metres above the
+  world's zero, and 0, the default, is the middle of the cloud there. A
+  `Session` keeps it in place in the world when that session's origin moves.
+- `Reach` (metres) is how far from it a tenth of its light is left. A light in
+  the middle of a storm 6 km thick is seen from outside only if it reaches the
+  storm's face, so take 3000 to 6000 for a flash that shows from afar, or put it
+  nearer the side the camera is on.
+- `Color` is linear. 1 lights a cloud about as a high sun does, and more runs
+  out softly into white. By day a flash needs several times what it does at
+  night.
+- The 8 lit ones with the lowest ids draw. More are kept and warned of
+  (`CSHARP_CLOUD_LIGHT_LIMIT`), and a black one counts for none.
+- **It is there for the frames it is set and no longer.** None of the clouds'
+  maps, light or shade is made again for it, and what the clouds gather over
+  frames never holds it. A temporal stage starts the lit cloud anew each time a
+  light changes. It leaves the
+  [sky's light](#the-skys-light) alone, which is made over frames too: set a
+  light of the game's own where the flash should light the world.
+- **The flat layer** (`VolumetricClouds` `Off`, or a software adapter) is lit
+  too, at the layer's altitude. It fades toward the horizon as the layer does,
+  so a storm 15 km off shows little of it.
+- **What it costs.** Nothing while none is lit. At 1920×1080 the first adds
+  0.14 ms to `clouds` and `clouds-before` together at `Low` and 0.22 ms at
+  `High`, and eight 0.19 and 0.32 ms (Radeon 8060S, storms across the
+  horizon). From its first light on a view holds 8 MB more graphics memory, 12 MB under
+  a temporal stage.
 
 ### Volumetric clouds
 

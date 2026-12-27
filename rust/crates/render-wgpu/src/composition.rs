@@ -440,6 +440,9 @@ impl Renderer {
         // part for the views' histories.
         self.reading = reading && !(self.still && self.undrawn);
         self.undrawn &= reading;
+        if !reading {
+            self.look_for_changed_lamps();
+        }
         self.reconstructed = false;
         // An image effect reads the whole picture, so the views draw into a
         // picture of their own first, as an upscale stage's do.

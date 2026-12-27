@@ -229,6 +229,8 @@ pub(super) fn engine_api(
             clear_backdrop: crate::camera_view::clear_backdrop,
             set_cloud_region: crate::camera_view::set_cloud_region,
             remove_cloud_region: crate::camera_view::remove_cloud_region,
+            set_cloud_light: crate::camera_view::set_cloud_light,
+            remove_cloud_light: crate::camera_view::remove_cloud_light,
             set_volumetric_fog: crate::camera_view::set_volumetric_fog,
             set_fog_volume: crate::camera_view::set_fog_volume,
             remove_fog_volume: crate::camera_view::remove_fog_volume,

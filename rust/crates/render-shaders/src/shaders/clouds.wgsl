@@ -189,6 +189,37 @@ fn cloud_sunlight(position: vec3<f32>) -> vec3<f32> {
     return sun * exp(-TWILIGHT_EXTINCTION * depth) * (1.0 - smoothstep(TWILIGHT_FADE, 1.0, depth));
 }
 
+// The lights within the clouds (`CameraView.SetCloudLight`, and a storm's
+// `Glow`) as they reach `position` through the cloud about them: rgb their
+// light, spread as light that has been scattered over and over is, and of
+// which a tenth is left at their reach.
+struct CloudLamps {
+    light: vec3<f32>,
+    // Toward them, the strongest the most.
+    toward: vec3<f32>,
+};
+
+const LAMP_FALL: f32 = 2.3;
+
+fn cloud_lamps(position: vec3<f32>) -> CloudLamps {
+    var all: CloudLamps;
+    let count = u32(frame.cloud_shape.w);
+    for (var index = 0u; index < count; index++) {
+        let lamp = cloud_ground.lamps[index];
+        let away = lamp.place.xyz - position;
+        let reached = away * vec3<f32>(lamp.place.w, lamp.color.w, lamp.place.w);
+        let far = dot(reached, reached);
+        if far > 3.0 {
+            continue;
+        }
+        // To nothing at the last, not cut off there.
+        let light = lamp.color.rgb * (exp(-LAMP_FALL * far) - exp(-LAMP_FALL * 3.0));
+        all.light += light;
+        all.toward += away * (dot(abs(light), vec3<f32>(1.0)) / max(length(away), 1.0));
+    }
+    return all;
+}
+
 // The moons' light on the clouds, as one light (`Frame.moon_light`): each
 // gives its `light_intensity` times its colour, fading out as it reaches the
 // horizon; none without a moon or their light.

@@ -1537,6 +1537,16 @@ pub type NativeRemoveCloudRegion = unsafe extern "C" fn(
     *const NativeCloudRegionRemoval,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
+pub type NativeSetCloudLight = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCloudLightRequest,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
+pub type NativeRemoveCloudLight = unsafe extern "C" fn(
+    *mut c_void,
+    *const NativeCloudLightRemoval,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
 pub type NativeSetVolumetricFog = unsafe extern "C" fn(
     *mut c_void,
     *const NativeVolumetricFogRequest,
@@ -2242,6 +2252,8 @@ pub struct NativeCameraViewApi {
     pub clear_backdrop: NativeClearBackdrop,
     pub set_cloud_region: NativeSetCloudRegion,
     pub remove_cloud_region: NativeRemoveCloudRegion,
+    pub set_cloud_light: NativeSetCloudLight,
+    pub remove_cloud_light: NativeRemoveCloudLight,
     pub set_volumetric_fog: NativeSetVolumetricFog,
     pub set_fog_volume: NativeSetFogVolume,
     pub remove_fog_volume: NativeRemoveFogVolume,

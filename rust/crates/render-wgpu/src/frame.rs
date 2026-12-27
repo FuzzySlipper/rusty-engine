@@ -3684,6 +3684,7 @@ impl Renderer {
         self.sky_light.begin_capture(&self.gpu);
         let (near, far, _) = depth::near_far(&camera.projection);
         let projection = depth::perspective(std::f32::consts::FRAC_PI_2, 1.0, near, far);
+        self.capturing_sky = true;
         for face in faces.clone() {
             let (forward, up) = CAPTURE_FACES[face as usize];
             let look = look_to_mat4(eye, forward, up);
@@ -3723,6 +3724,7 @@ impl Renderer {
                 self.encode_backdrop_view(&face_view, backdrop);
             }
         }
+        self.capturing_sky = false;
         self.sky_light
             .captured_faces(&self.gpu, &mut self.layouts.shaders, faces.end);
         true
@@ -3981,9 +3983,10 @@ impl Renderer {
         let volumetric = self.volumetric_clouds_drawn();
         if let (true, Some(layer), Some(sky)) = (view.sky, layer, &self.sky_bind_group) {
             let drifted = crate::clouds::drifted(&layer, self.presentation_time);
+            let lit = !self.cloud_lamps().is_empty();
             // Volumetric clouds march into the view's reduced target first,
             // against its history, which keeps the result.
-            let marched = volumetric.then(|| self.cloudscape.drawn()).flatten();
+            let marched = (volumetric.then(|| self.cloudscape.drawn(lit))).flatten();
             let reduced = marched.map(|clouds| {
                 let frame = self.cloud_views.prepare(
                     &self.gpu,
@@ -4004,16 +4007,15 @@ impl Renderer {
                     &clouds,
                     &frame,
                     [&self.frame_bind_group, sky],
+                    crate::clouds::LampFrames {
+                        reading: self.reading,
+                        compared: view.motion.is_some(),
+                    },
                     self.finish.clouds_writes_between(true, false),
                 );
                 if !self.reading {
-                    self.cloud_views.keep(
-                        encoder,
-                        &frame,
-                        &view.camera,
-                        self.presentation_time,
-                        drifted,
-                    );
+                    self.cloud_views
+                        .keep(&frame, &view.camera, self.presentation_time, drifted);
                 }
                 frame
             });
@@ -4131,7 +4133,11 @@ impl Renderer {
         let environment = &self.tables.environment;
         let regions: Vec<_> = (environment.cloud_regions.iter())
             .take(render_model::CloudRegionDescriptor::MAX_REGIONS)
-            .map(|(id, region)| (*id, *region))
+            .map(|(id, region)| {
+                // Its glow is none of what is made over frames.
+                let glow = [0.0; 3];
+                (*id, render_model::CloudRegionDescriptor { glow, ..*region })
+            })
             .collect();
         let Some(layer) = drawn_clouds(environment) else {
             return;
@@ -4184,6 +4190,38 @@ impl Renderer {
             self.reading,
             self.still,
         );
+        let lit = !self.cloud_lamps().is_empty();
+        let ahead = (self.cloudscape).ready_lamps(&self.gpu, &mut self.layouts, lit);
+        self.preparation
+            .compile_in_spare_time(ahead.into_iter().collect());
+    }
+
+    /// Whether the lights within the clouds are the output's last frame's: a
+    /// temporal stage starts anew where they changed.
+    pub(crate) fn look_for_changed_lamps(&mut self) {
+        let lit = crate::clouds::lit(&self.tables.environment);
+        let (before, changed) = &mut self.lamps_lit;
+        *changed = *before != lit;
+        *before = lit;
+    }
+
+    /// The lights within the clouds this view draws (`clouds/lamps.rs`). The
+    /// sky's light takes none of the product's: a flash would be gone by the
+    /// time its capture is built.
+    fn cloud_lamps(&self) -> Vec<[f32; 8]> {
+        let environment = &self.tables.environment;
+        let Some(layer) = drawn_clouds(environment) else {
+            return Vec::new();
+        };
+        let volumetric = self.volumetric_clouds_drawn();
+        let flashes = !self.capturing_sky;
+        crate::clouds::lamp_rows(
+            environment,
+            &layer,
+            self.presentation_time,
+            volumetric,
+            flashes,
+        )
     }
 
     /// The cloud regions a view by `camera` can meet in the flat layer, of
@@ -4320,7 +4358,16 @@ impl Renderer {
         } else {
             self.cloud_regions_met(camera, layer, backdrop.is_some())
         };
-        let [clouds, cloud_drift, cloud_shape] = clouds_uniform(layer, &regions, volumetric);
+        let lamps = self.cloud_lamps();
+        let [clouds, cloud_drift, cloud_shape] =
+            clouds_uniform(layer, &regions, volumetric, lamps.len());
+        if !lamps.is_empty() {
+            self.gpu.queue.write_buffer(
+                &self.cloud_regions_buffer,
+                crate::clouds::GROUND_LAMPS,
+                bytemuck::cast_slice(&lamps),
+            );
+        }
         put(at::CLOUDS, &clouds);
         put(at::CLOUD_DRIFT, &cloud_drift);
         put(at::CLOUD_SHAPE, &cloud_shape);
@@ -4821,9 +4868,6 @@ const CLOUD_LIGHT_RISE: f32 = 0.05;
 /// The volumetric slab's thickness as a share of the layer's altitude.
 const CLOUD_THICKNESS_SHARE: f32 = 0.6;
 
-/// The volumetric clouds' edge sharpness for a layer that leaves it 0.
-const DEFAULT_CLOUD_EDGE_SHARPNESS: f32 = 3.0;
-
 /// The layer the sky draws: the product's, or a default one when only
 /// regions are placed; `None` draws no clouds.
 pub(crate) fn drawn_clouds(
@@ -4872,12 +4916,13 @@ pub(crate) fn region_thickness(
 /// cloud size and the tallest clouds' thickness (the volumetric slab the
 /// raymarch spans); then the drift, the number of cloud regions and the
 /// volumetric raymarch's steps (0: the flat layer); then the layer's own
-/// thickness and kind, its twilight (radians) and its volumetric edge
-/// sharpness. All zero without a layer or regions.
+/// thickness and kind, its twilight (radians) and the number of lights within
+/// the clouds. All zero without a layer or regions.
 fn clouds_uniform(
     layer: Option<render_model::CloudsDescriptor>,
     regions: &[render_model::CloudRegionDescriptor],
     volumetric: bool,
+    lamps: usize,
 ) -> [[f32; 4]; 3] {
     match layer {
         Some(layer) => {
@@ -4898,11 +4943,7 @@ fn clouds_uniform(
                     own,
                     layer.kind.profile(),
                     layer.twilight_degrees.to_radians(),
-                    if layer.edge_sharpness > 0.0 {
-                        layer.edge_sharpness
-                    } else {
-                        DEFAULT_CLOUD_EDGE_SHARPNESS
-                    },
+                    lamps as f32,
                 ],
             ]
         }

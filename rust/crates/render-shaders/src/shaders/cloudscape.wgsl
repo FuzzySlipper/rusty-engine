@@ -31,11 +31,8 @@ struct Storm {
     // x: its height above the base; y: its darkness; z: how much of it there
     // is (0 to 1); w: how hard it rains under it (0 to 1).
     body: vec4<f32>,
-    // xy: the cosine and sine of its turn; z: its place in the atlas; w: its
-    // inner light's strength.
+    // xy: the cosine and sine of its turn; z: its place in the atlas.
     frame: vec4<f32>,
-    // rgb: its inner light's colour.
-    glow: vec4<f32>,
 };
 
 // A region of the layer (any other kind than a storm).

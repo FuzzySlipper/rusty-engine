@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use glam::{Vec2, Vec3};
+use glam::Vec2;
 use render_model::{CloudRegionDescriptor, CloudsDescriptor};
 
 use super::{bind, compute, volume, Sky};
@@ -155,10 +155,9 @@ impl Storms {
         region: &CloudRegionDescriptor,
         layer: &CloudsDescriptor,
         sky: &Sky,
-    ) -> Option<[[f32; 4]; 4]> {
+    ) -> Option<[[f32; 4]; 3]> {
         let made = self.made.get(&id)?;
         let centre = super::centre(region, sky.time);
-        let glow = Vec3::from(region.glow);
         Some([
             [centre.x, centre.y, region.radius.abs(), layer.altitude],
             [
@@ -167,13 +166,7 @@ impl Storms {
                 region.coverage,
                 region.rain,
             ],
-            [
-                made.turn.x,
-                made.turn.y,
-                made.slot as f32,
-                f32::from(u8::from(glow != Vec3::ZERO)),
-            ],
-            [glow.x, glow.y, glow.z, 0.0],
+            [made.turn.x, made.turn.y, made.slot as f32, 0.0],
         ])
     }
 }

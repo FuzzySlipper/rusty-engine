@@ -563,6 +563,11 @@ pub struct Renderer {
     /// The sky's light was captured after the first primary view of this
     /// frame (`frame.rs` `capture_sky`).
     sky_captured: bool,
+    /// The view being drawn is a face of that capture.
+    capturing_sky: bool,
+    /// The lights within the clouds of the output's last frame
+    /// (`clouds/lamps.rs` `lit`), and whether this one's are others.
+    lamps_lit: (Vec<clouds::Lit>, bool),
     /// The last frame drew a view that can capture the sky.
     sky_viewed: bool,
     shadow_timer: Option<timing::PassTimer>,
@@ -1007,6 +1012,8 @@ impl Renderer {
             shadows_limited: false,
             shadows_rendered: (0, 0),
             sky_captured: false,
+            capturing_sky: false,
+            lamps_lit: Default::default(),
             sky_viewed: false,
             shadow_timer,
             backdrop_shadow_timer,

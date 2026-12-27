@@ -11,6 +11,9 @@ use crate::land;
 /// Metres a cell of each level.
 const CELLS: [f64; 2] = [512.0, 2048.0];
 
+/// How far west of the town the middle of the thunderstorms is.
+pub const STORM_OFF: f64 = 15_000.0;
+
 pub struct Hills {
     fair: Fair,
     fronts: Vec<Front>,
@@ -18,7 +21,9 @@ pub struct Hills {
 }
 
 impl Hills {
-    pub fn new(valley_fog: f64) -> Self {
+    /// Its rain, or with `thunder` a line of storms in the west that stands 15
+    /// kilometres off at three in the afternoon.
+    pub fn new(valley_fog: f64, thunder: bool) -> Self {
         const SIDE: usize = 120;
         let from = -(SIDE as f64) * CELLS[0] / 2.0;
         let height = (0..SIDE * SIDE).map(|index| {
@@ -68,12 +73,44 @@ impl Hills {
             step: 1.0,
             points: points.collect(),
         };
+        let fronts = if thunder {
+            (0..5)
+                .map(|at| {
+                    let along = f64::from(at) - 2.0;
+                    let point = |hour: u32| Point {
+                        at: [
+                            (f64::from(hour) - 15.0) * 6000.0 - STORM_OFF - 900.0 * along * along,
+                            along * 9_000.0,
+                        ],
+                        strength: 1.0,
+                    };
+                    Front {
+                        brings: Brings {
+                            cover: 0.9,
+                            kind: 2.0,
+                            base: 1100.0,
+                            top: 9500.0 - 900.0 * along.abs(),
+                            darkness: 0.7,
+                            rain: 6.0,
+                            ..Brings::default()
+                        },
+                        radius: 6_500.0,
+                        core: 0.5,
+                        born: 0.0,
+                        step: 1.0,
+                        points: (0..=30).map(point).collect(),
+                    }
+                })
+                .collect()
+        } else {
+            vec![front]
+        };
         Self {
             fair: Fair {
                 valley_fog,
                 ..Fair::default()
             },
-            fronts: vec![front],
+            fronts,
             ground: Ground::new(&land),
         }
     }

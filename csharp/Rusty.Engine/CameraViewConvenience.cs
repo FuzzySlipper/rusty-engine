@@ -110,6 +110,15 @@ public readonly partial record struct CloudRegionRequest
     }
 }
 
+public readonly partial record struct CloudLightRequest
+{
+    /// <summary>A light in the middle of the cloud over <paramref name="Center"/>.</summary>
+    public CloudLightRequest(uint Id, System.Numerics.Vector2 Center, float Reach, System.Numerics.Vector3 Color)
+        : this(Id, Center, Reach, Color, 0, default)
+    {
+    }
+}
+
 public readonly partial record struct OptionalCamera
 {
     /// <summary>The camera; <c>default</c> is none.</summary>

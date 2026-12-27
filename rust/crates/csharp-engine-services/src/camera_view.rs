@@ -256,6 +256,9 @@ struct PlacedClouds {
     /// The frames of the regions the open call places.
     region_frames: BTreeMap<u32, SkyFrame>,
     regions: BTreeMap<u32, PlacedRegion>,
+    /// The frames of the lights the open call places, and the lights.
+    light_frames: BTreeMap<u32, SkyFrame>,
+    lights: BTreeMap<u32, (SkyFrame, render_model::CloudLightDescriptor)>,
 }
 
 /// A cloud region as last emitted.
@@ -345,6 +348,14 @@ impl PlacedClouds {
             EnvironmentOp::RemoveCloudRegion { id } => {
                 self.regions.remove(id);
             }
+            EnvironmentOp::SetCloudLight { id, light } => {
+                let frame = self.light_frames.get(id).copied().unwrap_or_default();
+                light.ground = -frame.origin[1] as f32;
+                self.lights.insert(*id, (frame, *light));
+            }
+            EnvironmentOp::RemoveCloudLight { id } => {
+                self.lights.remove(id);
+            }
             _ => {}
         }
     }
@@ -368,6 +379,17 @@ impl PlacedClouds {
                 changes.push(EnvironmentOp::SetCloudRegion {
                     id: *id,
                     region: placed.region,
+                });
+            }
+        }
+        for (id, (frame, light)) in &mut self.lights {
+            if let Some([x, y, z]) = frame.follow(&origin) {
+                let [east, south] = light.center;
+                light.center = [east - x as f32, south - z as f32];
+                light.ground -= y as f32;
+                changes.push(EnvironmentOp::SetCloudLight {
+                    id: *id,
+                    light: *light,
                 });
             }
         }
@@ -470,6 +492,14 @@ impl RuntimeCameraViewBridge {
                 "cloud regions",
                 scene.cloud_regions.len(),
                 render_model::CloudRegionDescriptor::MAX_REGIONS,
+            ),
+            (
+                "CSHARP_CLOUD_LIGHT_LIMIT",
+                "cloud lights",
+                (scene.cloud_lights.values())
+                    .filter(|light| light.is_lit())
+                    .count(),
+                render_model::CloudLightDescriptor::MAX_LIGHTS,
             ),
             (
                 "CSHARP_FOG_VOLUME_LIMIT",
@@ -608,6 +638,7 @@ impl RuntimeCameraViewBridge {
     pub(crate) fn begin_call(&mut self) {
         self.changes = CameraChanges::default();
         self.clouds.region_frames.clear();
+        self.clouds.light_frames.clear();
     }
 
     /// The composition the call leaves, when a camera change published it.
@@ -1606,6 +1637,36 @@ impl RuntimeCameraViewBridge {
         request: NativeCloudRegionRemoval,
     ) -> Result<(), CsharpEngineServicesError> {
         self.change(EnvironmentOp::RemoveCloudRegion { id: request.id });
+        Ok(())
+    }
+
+    fn set_cloud_light(
+        &mut self,
+        request: NativeCloudLightRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let light = render_model::CloudLightDescriptor {
+            center: [request.center.x, request.center.y],
+            height: request.height,
+            reach: request.reach,
+            color: [request.color.x, request.color.y, request.color.z],
+            ground: 0.0,
+        };
+        let frame = self.sky_frame("CSHARP_CLOUD_LIGHT", request.session)?;
+        let perceived = environment_checked("CSHARP_CLOUD_LIGHT", light.check())?;
+        self.clouds.light_frames.insert(request.id, frame);
+        self.change(EnvironmentOp::SetCloudLight {
+            id: request.id,
+            light,
+        });
+        self.warn_drawn("CSHARP_CLOUD_LIGHT", perceived);
+        Ok(())
+    }
+
+    fn remove_cloud_light(
+        &mut self,
+        request: NativeCloudLightRemoval,
+    ) -> Result<(), CsharpEngineServicesError> {
+        self.change(EnvironmentOp::RemoveCloudLight { id: request.id });
         Ok(())
     }
 
@@ -3105,6 +3166,32 @@ pub(crate) unsafe extern "C" fn remove_cloud_region(
     )
 }
 
+pub(crate) unsafe extern "C" fn set_cloud_light(
+    context: *mut c_void,
+    request: *const NativeCloudLightRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.set_cloud_light(*request),
+    )
+}
+
+pub(crate) unsafe extern "C" fn remove_cloud_light(
+    context: *mut c_void,
+    request: *const NativeCloudLightRemoval,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        &mut (),
+        operation_error,
+        |bridge: &mut RuntimeCameraViewBridge| bridge.remove_cloud_light(*request),
+    )
+}
+
 pub(crate) unsafe extern "C" fn set_volumetric_fog(
     context: *mut c_void,
     request: *const NativeVolumetricFogRequest,
@@ -3648,6 +3735,15 @@ mod tests {
             .is_err());
         assert!(bridge.set_volumetric_fog(fog(0.5, 0.0)).is_err());
         assert!(bridge.set_cloud_region(cloud_region(0.0)).is_err());
+        let cloud_light = |reach| NativeCloudLightRequest {
+            id: 1,
+            center: vec2(0.0, 0.0),
+            reach,
+            color: vec3(1.0, 1.0, 1.0),
+            height: 0.0,
+            session: Default::default(),
+        };
+        assert!(bridge.set_cloud_light(cloud_light(0.0)).is_err());
         assert!(bridge.set_fog_region(fog_region(0.0, 0.5)).is_err());
         assert!(bridge.set_fog_region(fog_region(100.0, 0.5)).is_err());
         // Values that are not finite are refused everywhere: the retained
@@ -4675,6 +4771,35 @@ mod viewmodel_field_of_view {
         assert_eq!(region.center_at(121.0), [1534.0, 0.0]);
         assert_eq!(region.ground, 0.0);
         assert!(clouds.followed(|_| Some([0; 3])).is_empty());
+
+        // So does a light within the clouds, until it is removed.
+        let frame = super::SkyFrame {
+            session: 4,
+            origin: [0; 3],
+        };
+        clouds.light_frames.insert(7, frame);
+        let light = render_model::CloudLightDescriptor {
+            center: [500.0, 20.0],
+            height: 3000.0,
+            reach: 2000.0,
+            color: [1.0; 3],
+            ground: 0.0,
+        };
+        clouds.place(&mut EnvironmentOp::SetCloudLight { id: 7, light }, 130.0);
+        let changes = clouds.followed(|_| Some([1024, 64, 0]));
+        let followed = render_model::CloudLightDescriptor {
+            center: [500.0 - 1024.0, 20.0],
+            ground: -64.0,
+            ..light
+        };
+        let followed = EnvironmentOp::SetCloudLight {
+            id: 7,
+            light: followed,
+        };
+        assert_eq!(changes.last(), Some(&followed));
+        clouds.place(&mut EnvironmentOp::RemoveCloudLight { id: 7 }, 131.0);
+        let after = clouds.followed(|_| Some([0; 3]));
+        assert!(!(after.iter()).any(|op| matches!(op, EnvironmentOp::SetCloudLight { .. })));
     }
 
     #[test]

@@ -22,8 +22,9 @@ rusty demo weather-fronts
 
 The Engine works the weather out and draws it. The demo gives it the fronts (`Fronts.cs`) and the land
 (`Land.ForWeather`), lights the hour, and lets the rain about the camera fall as hard as `Weather.Ask` says it
-does there (`Sky.cs`).
+does there (`Sky.cs`). Lightning strikes in the belt every few seconds, a
+[light within the clouds](../../docs/skies.md#lights-within-the-clouds) for a quarter of one (`Lightning.cs`).
 
 Live-debug commands: `fronts.view <front|crest|lee|valley|high|street>`,
 `fronts.look <x> <z> <above> <bearing> <pitch>`, `fronts.hour <hours>`, `fronts.rate <0-4>`, `fronts.fog <strength>`,
-`fronts.hills <bool>`, `fronts.drawn <bool>` and the read-only `fronts.inspect`.
+`fronts.hills <bool>`, `fronts.drawn <bool>`, `fronts.strike <x> <z>` and the read-only `fronts.inspect`.

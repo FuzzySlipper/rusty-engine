@@ -250,3 +250,28 @@ fn the_readout_says_what_the_map_costs() {
     assert_eq!(map.gone_over, 0.25);
     assert_eq!(map.bytes, 4 * WeatherCells::WORDS as u64);
 }
+
+#[test]
+fn the_map_says_between_which_heights_the_cloud_stands() {
+    let up = WeatherMapDescriptor {
+        ground: 40.0,
+        ..map(raining(), 0.0)
+    };
+    // The rain is there from the map's second hour on.
+    let [_, before] = up.cloud_over([0.0; 2], 0.0);
+    let [_, half] = up.cloud_over([0.0; 2], 5.0);
+    let [base, top] = up.cloud_over([0.0; 2], 10.0);
+    assert!((base - 940.0).abs() < 5.0, "its base at {base}");
+    assert!((top - 3040.0).abs() < 100.0, "its top at {top}");
+    assert!(
+        before < half && half < top,
+        "it grows: {before}, {half}, {top}"
+    );
+    // The wider level's cells, and no farther than its last.
+    let [_, beside] = up.cloud_over([4.0 * RADIUS as f32, 0.0], 10.0);
+    assert!(beside < top, "no cloud there: {beside}");
+    assert_eq!(
+        up.cloud_over([1e7, 0.0], 10.0),
+        up.cloud_over([2e7, 0.0], 10.0)
+    );
+}

@@ -8,11 +8,11 @@
 // pass writes the sky's motion where it leaves the sky open
 // (`fs_sky_motion`).
 
-#import rusty::types::{Moon, MOON_SLOTS, PI}
+#import rusty::types::{Moon, MOON_SLOTS, PI, REACTIVE_ANEW}
 #import rusty::depth::{DEPTH_FAR, depth_empty}
 #import rusty::view::{frame, world_equivalent}
 #import rusty::land_weather::has_weather_map
-#import rusty::clouds::{cloud_cover, cloud_coverage, cloud_detail, cloud_hash, cloud_kind_detail, cloud_moonlight, cloud_sunlight, CLOUD_OCTAVES}
+#import rusty::clouds::{cloud_cover, cloud_coverage, cloud_detail, cloud_hash, cloud_kind_detail, cloud_lamps, cloud_moonlight, cloud_sunlight, CLOUD_OCTAVES}
 #import rusty::cloudscape::{
     scape, CLEAR_OF, ERODED, STORM_BILLOWS, block_here, block_run, cloud_here, eroded, extinction, filled, height_along, layer_cloud, light_depths, NO_CLOUD, map_place,
     more_here, repeating, shape_noise, storm_cloud,
@@ -223,8 +223,11 @@ fn fs_clouds(in: SkyOut) -> @location(0) vec4<f32> {
     let grey = dot(behind, vec3<f32>(0.299, 0.587, 0.114));
     let ambient = mix(vec3<f32>(grey), behind, 0.5) * 0.5;
     // A storm region's clouds are darker underneath.
-    let color = sky.cloud_color.rgb * (direct * 0.9 + ambient) * (1.0 - 0.6 * layer.coverage.y);
-    return vec4<f32>(color * layer.alpha, layer.alpha);
+    var color = (direct * 0.9 + ambient) * (1.0 - 0.6 * layer.coverage.y);
+    if frame.cloud_shape.w > 0.0 {
+        color = lit_more(color, cloud_lamps(vec3<f32>(layer.ground.x, sky.clouds.y, layer.ground.y)).light);
+    }
+    return vec4<f32>(sky.cloud_color.rgb * color * layer.alpha, layer.alpha);
 }
 
 // The light `light` from `toward` (unit) on the flat layer: less where more
@@ -255,6 +258,8 @@ struct CloudSample {
     color: vec4<f32>,
     // The distance along the ray of the cloud it sees, metres.
     distance: f32,
+    // What the lights within the clouds add to the colour.
+    within: vec3<f32>,
 };
 
 struct CloudMarchParams {
@@ -467,11 +472,17 @@ fn shown(color: vec3<f32>) -> vec3<f32> {
     return min(color, vec3<f32>(knee)) + (1.0 - knee) * (1.0 - exp(-over / (1.0 - knee)));
 }
 
+// `color` with `more` light on it, which alone runs out softly.
+fn lit_more(color: vec3<f32>, more: vec3<f32>) -> vec3<f32> {
+    return color + shown(color + more) - shown(color);
+}
+
 // Farther than any world: the clouds before the sky alone.
 const BACKGROUND: f32 = 1e9;
 
-// The clouds and rain along `direction`, as far as `most` metres.
-fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -> CloudSample {
+// The clouds and rain along `direction`, as far as `most` metres, and with
+// `lamps` the lights within them.
+fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32, lamps: bool) -> CloudSample {
     var sample: CloudSample;
     let eye = world_equivalent(frame.camera.xyz);
     let raining = scape.more.z > 0.0;
@@ -498,6 +509,7 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
 
     var through = 1.0;
     var color = vec3<f32>(0.0);
+    var within = vec3<f32>(0.0);
     var opacity = 0.0;
     var veiled = 0.0;
     var weighted = 0.0;
@@ -559,6 +571,7 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
             var optical = extinction(found.dense) * stride;
             var taken_steps = 1.0;
             var lit: vec3<f32>;
+            var lamp_light = vec3<f32>(0.0);
             if found.dense > 0.0 {
                 var depths = light_depths(p + aside * clamp(t * 0.03, 130.0, 900.0));
                 // The light volume's cells are wide: a sample's own taps find
@@ -577,8 +590,13 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
                 let open = 0.7 * exp(-depths.y * 0.09) + 0.3 * exp(-depths.y * 0.025);
                 let ambient = zenith * (0.14 + 0.62 * open) + horizon * 0.24 + ground * (0.4 + 0.6 * exp(-(p.y - scape.slab.x) / 900.0));
                 lit = (direct * 0.62 + ambient * 0.72) * (1.0 - 0.6 * found.dark * (1.0 - 0.7 * open));
-                if found.storm < 255.0 {
-                    lit += inner_light(p, u32(found.storm));
+                if lamps {
+                    let about = cloud_lamps(p);
+                    if any(about.light != vec3<f32>(0.0)) {
+                        // Brighter where little cloud lies before them.
+                        let toward = about.toward / max(length(about.toward), 1e-6);
+                        lamp_light = about.light * mix(LAMP_THROUGH, 1.0, exp(-own_depth(p, toward, tap) * LAMP_DEPTH));
+                    }
                 }
             } else {
                 // Rain, streaked as it falls, silver toward the light: smooth
@@ -591,11 +609,15 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
                 let open = exp(-light_depths(p).y * 0.05);
                 lit = (zenith * 0.32 + horizon * 0.42 + ground * 0.5) * (1.0 - 0.35 * found.dark) * mix(0.5, 1.0, open)
                     + cloud_sunlight(p) * (0.05 + 0.10 * pow(max(sun_turn, 0.0), 6.0));
+                if lamps {
+                    lamp_light = cloud_lamps(p).light * LAMP_ON_RAIN;
+                }
             }
             let passes = exp(-optical);
             let clear = exp(-t / scape.march.y);
             let taken = through * (1.0 - passes);
             color += taken * clear * lit;
+            within += taken * clear * lamp_light;
             opacity += taken * clear;
             veiled += taken * (1.0 - clear);
             weighted += taken * t;
@@ -610,6 +632,9 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
     }
     let distance = select(min(stretch.x + 2000.0, scape.march.x), weighted / max(weight, 1e-5), weight > 1e-3);
     if opacity > 0.0 {
+        if lamps {
+            within = (shown((color + within) / opacity) - shown(color / opacity)) * opacity;
+        }
         color = shown(color / opacity) * opacity;
     }
     var haze = vec3<f32>(0.0);
@@ -624,12 +649,14 @@ fn march_clouds(direction: vec3<f32>, pixel: vec2<f32>, phase: f32, most: f32) -
     if eye.y > scape.wind.w {
         color = wisps.color.rgb + color * (1.0 - wisps.color.a);
         haze *= 1.0 - wisps.color.a;
+        within *= 1.0 - wisps.color.a;
         opacity = wisps.color.a + opacity * (1.0 - wisps.color.a);
     } else {
         color += wisps.color.rgb * through;
         opacity += wisps.color.a * through;
     }
     sample.color = vec4<f32>(sky.cloud_color.rgb * color + haze, opacity);
+    sample.within = sky.cloud_color.rgb * within;
     sample.distance = select(distance, wisps.distance, weight <= 1e-3 && wisps.color.a > 0.0);
     return sample;
 }
@@ -666,19 +693,11 @@ fn own_depth(p: vec3<f32>, toward: vec3<f32>, tap: f32) -> f32 {
     return depth;
 }
 
-// A storm lit from within: a glow about the heart of its towers.
-fn inner_light(p: vec3<f32>, index: u32) -> vec3<f32> {
-    let storm = scape.storms[index];
-    if storm.frame.w <= 0.0 {
-        return vec3<f32>(0.0);
-    }
-    let offset = vec3<f32>(
-        (p.x - storm.place.x) / storm.place.z * 1.7,
-        ((p.y - storm.place.w) / storm.body.x - 0.38) * 2.2,
-        (p.z - storm.place.y) / storm.place.z * 1.7,
-    );
-    return storm.glow.rgb * storm.frame.w * exp(-2.2 * dot(offset, offset));
-}
+// What comes of a light within the clouds through thick cloud to its face, how
+// fast cloud before it dims it to that, and what the rain under it takes.
+const LAMP_THROUGH: f32 = 0.35;
+const LAMP_DEPTH: f32 = 0.3;
+const LAMP_ON_RAIN: f32 = 0.5;
 
 // The wisps far above the other clouds: ice combed out along the wind, one
 // thin sheet of it.
@@ -724,8 +743,46 @@ struct MarchOut {
 
 @fragment
 fn fs_clouds_march(in: SkyOut) -> MarchOut {
-    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, BACKGROUND);
+    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, BACKGROUND, false);
     return MarchOut(sample.color, vec4<f32>(sample.distance * 0.001, 0.0, 0.0, 0.0));
+}
+
+// The march while something lights the clouds from within. That light is kept
+// apart from the colour, so the frames gather none of it: a flash is seen in
+// the frames it is set for and in no other.
+struct LampMarchOut {
+    @location(0) color: vec4<f32>,
+    @location(1) distance: vec4<f32>,
+    // rgb: the light, premultiplied; a: the opacity it was taken at.
+    @location(2) within: vec4<f32>,
+};
+
+@fragment
+fn fs_clouds_march_lamps(in: SkyOut) -> LampMarchOut {
+    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, BACKGROUND, true);
+    return LampMarchOut(sample.color, vec4<f32>(sample.distance * 0.001, 0.0, 0.0, 0.0), vec4<f32>(sample.within, sample.color.a));
+}
+
+// The light within the clouds onto the gathered ones (one by their opacity,
+// added): what a pixel of cloud takes of it, of the pixels about it, which
+// take the noise of the march's steps out as the frames do for the colour.
+@group(3) @binding(17) var cloud_within: texture_2d<f32>;
+
+@fragment
+fn fs_clouds_lamps(in: SkyOut) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(in.clip.xy);
+    let last = vec2<i32>(textureDimensions(cloud_within)) - 1;
+    var light = vec4<f32>(0.0);
+    for (var y = -2; y <= 2; y++) {
+        for (var x = -2; x <= 2; x++) {
+            let weight = f32((3 - abs(x)) * (3 - abs(y)));
+            light += textureLoad(cloud_within, clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), last), 0) * weight;
+        }
+    }
+    if light.a <= 1e-4 {
+        discard;
+    }
+    return vec4<f32>(light.rgb / light.a, 0.0);
 }
 
 // The history at `uv`, through a Catmull-Rom filter of five taps (its corners
@@ -880,18 +937,32 @@ fn land_beside(pixel: vec2<i32>) -> f32 {
     return until;
 }
 
+fn march_until(pixel: vec2<i32>) -> f32 {
+    let until = textureLoad(cloud_until, pixel, 0).x;
+    if until <= 0.0 {
+        return land_beside(pixel);
+    }
+    return until;
+}
+
 @fragment
 fn fs_clouds_before(in: SkyOut) -> MarchOut {
-    let pixel = vec2<i32>(in.clip.xy);
-    var until = textureLoad(cloud_until, pixel, 0).x;
-    if until <= 0.0 {
-        until = land_beside(pixel);
-    }
+    let until = march_until(vec2<i32>(in.clip.xy));
     if until <= 0.0 {
         return MarchOut(vec4<f32>(0.0), vec4<f32>(0.0));
     }
-    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, until * 1000.0);
+    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, until * 1000.0, false);
     return MarchOut(sample.color, vec4<f32>(min(sample.distance * 0.001, until), 0.0, 0.0, 0.0));
+}
+
+@fragment
+fn fs_clouds_before_lamps(in: SkyOut) -> LampMarchOut {
+    let until = march_until(vec2<i32>(in.clip.xy));
+    if until <= 0.0 {
+        return LampMarchOut(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    let sample = march_clouds(view_direction(in.ndc), in.clip.xy, cloud_march.temporal.y, until * 1000.0, true);
+    return LampMarchOut(sample.color, vec4<f32>(min(sample.distance * 0.001, until), 0.0, 0.0, 0.0), vec4<f32>(sample.within, sample.color.a));
 }
 
 // Nothing hangs before the world about `ndc`, as over most of a view.
@@ -1189,21 +1260,68 @@ fn sky_and_cloud_motion(clip: vec4<f32>, direction: vec3<f32>, distance: f32, dr
     return vec4<f32>(mix(turned, cloud, coverage), 0.0, 0.0);
 }
 
-@fragment
-fn fs_sky_motion_flat(in: SkyOut) -> SkyMotionOut {
+fn flat_motion(in: SkyOut) -> vec4<f32> {
     let direction = view_direction(in.ndc);
     let layer = flat_layer(direction);
     // As `flat_layer` meets the layer: at its altitude above the camera.
     let above = sky.clouds.y - world_equivalent(frame.camera.xyz).y;
     let distance = above / max(direction.y, 0.02);
-    return SkyMotionOut(sky_and_cloud_motion(in.clip, direction, distance, sky.cloud_drift.xy, layer.alpha));
+    return sky_and_cloud_motion(in.clip, direction, distance, sky.cloud_drift.xy, layer.alpha);
+}
+
+@fragment
+fn fs_sky_motion_flat(in: SkyOut) -> SkyMotionOut {
+    return SkyMotionOut(flat_motion(in));
+}
+
+fn marched_motion(in: SkyOut, uv: vec2<f32>) -> vec4<f32> {
+    let direction = view_direction(in.ndc);
+    let coverage = textureSampleLevel(cloud_current, cloud_sampler, uv, 0.0).a;
+    let distance = textureSampleLevel(cloud_current_far, cloud_sampler, uv, 0.0).x * 1000.0;
+    return sky_and_cloud_motion(in.clip, direction, distance, frame.cloud_drift.xy, coverage);
 }
 
 @fragment
 fn fs_sky_motion_marched(in: SkyOut) -> SkyMotionOut {
-    let direction = view_direction(in.ndc);
+    return SkyMotionOut(marched_motion(in, vec2<f32>(in.ndc.x * 0.5 + 0.5, 0.5 - in.ndc.y * 0.5)));
+}
+
+// The motions of a frame whose lights within the clouds are not the last
+// frame's (render-wgpu `clouds/lamps.rs`). A temporal stage would let the
+// light of a flash that is over fade out over many frames, so it starts anew
+// where that light came or went: anywhere in the flat layer, and in the
+// marched clouds where the two frames' light differs.
+@fragment
+fn fs_sky_motion_flat_lamps(in: SkyOut) -> SkyMotionOut {
+    var motion = flat_motion(in);
+    motion.z = select(0.0, REACTIVE_ANEW, flat_layer(view_direction(in.ndc)).alpha > 0.0);
+    return SkyMotionOut(motion);
+}
+
+// The last frame's `cloud_within`.
+@group(3) @binding(18) var cloud_within_before: texture_2d<f32>;
+// The least change of light that counts, of what the cloud shows: under a
+// level of the finished picture.
+const LAMP_CHANGE: f32 = 1.0 / 512.0;
+
+@fragment
+fn fs_sky_motion_marched_lamps(in: SkyOut) -> SkyMotionOut {
     let uv = vec2<f32>(in.ndc.x * 0.5 + 0.5, 0.5 - in.ndc.y * 0.5);
-    let coverage = textureSampleLevel(cloud_current, cloud_sampler, uv, 0.0).a;
-    let distance = textureSampleLevel(cloud_current_far, cloud_sampler, uv, 0.0).x * 1000.0;
-    return SkyMotionOut(sky_and_cloud_motion(in.clip, direction, distance, frame.cloud_drift.xy, coverage));
+    var motion = marched_motion(in, uv);
+    // As far as `fs_clouds_lamps` spreads the light.
+    let texel = 2.0 / vec2<f32>(textureDimensions(cloud_within));
+    var change = 0.0;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let at = uv + vec2<f32>(f32(x), f32(y)) * texel;
+            let now = textureSampleLevel(cloud_within, cloud_sampler, at, 0.0).rgb;
+            let then = textureSampleLevel(cloud_within_before, cloud_sampler, at, 0.0).rgb;
+            let apart = abs(now - then);
+            change = max(change, max(apart.r, max(apart.g, apart.b)));
+        }
+    }
+    let shown = textureSampleLevel(cloud_current, cloud_sampler, uv, 0.0).rgb;
+    let brightest = max(shown.r, max(shown.g, shown.b));
+    motion.z = select(0.0, REACTIVE_ANEW, change > LAMP_CHANGE * brightest);
+    return SkyMotionOut(motion);
 }

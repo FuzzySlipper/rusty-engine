@@ -206,6 +206,7 @@ pub(crate) struct Layouts {
     /// Group 3 of their march, resolve and composite.
     pub cloud_views: crate::clouds::ViewLayouts,
     cloud_composite_pipeline: wgpu::PipelineLayout,
+    cloud_relit_pipeline: wgpu::PipelineLayout,
     /// The sun pass over the background: the frame only.
     sun_pipeline: wgpu::PipelineLayout,
     moon_pipeline: wgpu::PipelineLayout,
@@ -329,8 +330,10 @@ pub(crate) struct Pipelines {
     /// On a world target with a motion target: the sky's motion where the
     /// world leaves it open (`sky.wgsl` `fs_sky_motion`), through no
     /// clouds, the flat layer or the raymarched clouds (`SkyClouds::index`),
-    /// each made as a view first draws it (`Layouts::prepare_sky_motion`).
-    sky_motion: [Option<wgpu::RenderPipeline>; 3],
+    /// and through those two in a frame whose lights within the clouds are
+    /// not the last one's, each made as a view first draws the clouds
+    /// (`Layouts::prepare_sky_motion`).
+    sky_motion: [Option<wgpu::RenderPipeline>; 5],
     pub(crate) world: IdMap<(Features, Pass), wgpu::RenderPipeline>,
     /// The depth of the variants in `world` that draw it first
     /// (`depth_first`).
@@ -516,9 +519,10 @@ impl Pipelines {
     }
 
     /// The sky's motion through `clouds` (`SkyClouds::index`), once
-    /// `Layouts::prepare_sky_motion` made it.
-    pub fn sky_motion(&self, clouds: usize) -> Option<&wgpu::RenderPipeline> {
-        self.sky_motion[clouds].as_ref()
+    /// `Layouts::prepare_sky_motion` made it; `relit` where the lights within
+    /// them are not the last frame's.
+    pub fn sky_motion(&self, clouds: usize, relit: bool) -> Option<&wgpu::RenderPipeline> {
+        self.sky_motion[if relit { clouds + 2 } else { clouds }].as_ref()
     }
 }
 
@@ -1046,11 +1050,13 @@ impl Layouts {
         });
         let cloud_scape = crate::clouds::scape_layout(device);
         let cloud_views = crate::clouds::ViewLayouts::new(device);
-        let cloud_composite_pipeline =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu cloud composite"),
-                bind_group_layouts: &[Some(&frame), Some(&sky), None, Some(&cloud_views.composite)],
-                immediate_size: 0,
+        let [cloud_composite_pipeline, cloud_relit_pipeline] =
+            [&cloud_views.composite, &cloud_views.relit].map(|own| {
+                device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("render-wgpu cloud composite"),
+                    bind_group_layouts: &[Some(&frame), Some(&sky), None, Some(own)],
+                    immediate_size: 0,
+                })
             });
         let shadow_pipeline = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu shadow"),
@@ -1219,6 +1225,7 @@ impl Layouts {
             cloud_scape,
             cloud_views,
             cloud_composite_pipeline,
+            cloud_relit_pipeline,
             sun_pipeline,
             moon_pipeline,
             moon,
@@ -1375,60 +1382,74 @@ impl Layouts {
     /// Make the sky's motion pipeline on a world target with a motion
     /// target (`Pipelines::sky_motion`): a far-plane triangle that passes
     /// the depth test only where the world drew nothing, writing the motion
-    /// alone, through `clouds` (`SkyClouds::index`). Returns whether it was
-    /// made now.
+    /// alone, through `clouds` (`SkyClouds::index`), and that of a frame whose
+    /// lights within them changed, so no flash waits for it. Returns how many
+    /// were made now.
     pub fn prepare_sky_motion(
         &self,
         device: &wgpu::Device,
         pipelines: &mut Pipelines,
         clouds: usize,
-    ) -> bool {
+    ) -> u32 {
         if pipelines.sky_motion[clouds].is_some() {
-            return false;
+            return 0;
         }
-        let target = pipelines.target;
+        let relit = [None, Some(3), Some(4)][clouds];
+        let kinds = [Some(clouds), relit];
+        for kind in kinds.into_iter().flatten() {
+            pipelines.sky_motion[kind] = Some(self.sky_motion(device, pipelines.target, kind));
+        }
+        kinds.iter().flatten().count() as u32
+    }
+
+    /// The pipeline of `Pipelines::sky_motion` at `kind`.
+    fn sky_motion(
+        &self,
+        device: &wgpu::Device,
+        target: ColorTarget,
+        kind: usize,
+    ) -> wgpu::RenderPipeline {
         let (layout, fragment) = [
             (&self.sun_pipeline, "fs_sky_motion"),
             (&self.sky_pipeline, "fs_sky_motion_flat"),
             (&self.cloud_composite_pipeline, "fs_sky_motion_marched"),
-        ][clouds];
-        pipelines.sky_motion[clouds] = Some(device.create_render_pipeline(
-            &wgpu::RenderPipelineDescriptor {
-                label: Some("render-wgpu sky motion"),
-                layout: Some(layout),
-                vertex: wgpu::VertexState {
-                    module: &self.sky_shader,
-                    entry_point: Some("vs_sky"),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(depth::NO_FARTHER),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: target.multisample(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.sky_shader,
-                    entry_point: Some(fragment),
-                    compilation_options: Default::default(),
-                    targets: &target.targets(
-                        wgpu::ColorTargetState {
-                            format: target.format,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::empty(),
-                        },
-                        MotionWrite::Cover,
-                    ),
-                }),
-                multiview_mask: None,
-                cache: None,
+            (&self.sky_pipeline, "fs_sky_motion_flat_lamps"),
+            (&self.cloud_relit_pipeline, "fs_sky_motion_marched_lamps"),
+        ][kind];
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("render-wgpu sky motion"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: &self.sky_shader,
+                entry_point: Some("vs_sky"),
+                compilation_options: Default::default(),
+                buffers: &[],
             },
-        ));
-        true
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(depth::NO_FARTHER),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: target.multisample(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.sky_shader,
+                entry_point: Some(fragment),
+                compilation_options: Default::default(),
+                targets: &target.targets(
+                    wgpu::ColorTargetState {
+                        format: target.format,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::empty(),
+                    },
+                    MotionWrite::Cover,
+                ),
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
     }
 
     /// A part on `layer` draws `features` in `pass`, and may cast a shadow

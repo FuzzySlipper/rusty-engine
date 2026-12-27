@@ -18,8 +18,9 @@
 //! All of it is placed in the world and belongs to no view: a frame makes it
 //! about its first world view and every other view, reading and capture
 //! reads the same. Each view then marches and gathers its own picture
-//! (`views.rs`).
+//! (`views.rs`), and adds the lights within the clouds to it (`lamps.rs`).
 
+mod lamps;
 mod storms;
 mod views;
 
@@ -34,8 +35,9 @@ use crate::frame::{layer_thickness, region_thickness, CLOUD_REGION_BYTES};
 use crate::pipelines::{standard, Layouts};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
+pub(crate) use lamps::{lit, rows as lamp_rows, LampPipelines, Lit, LAMP_BYTES};
 use storms::Storms;
-pub(crate) use views::{CloudFrame, CloudViews, FrontView, ViewLayouts};
+pub(crate) use views::{CloudFrame, CloudViews, FrontView, LampFrames, ViewLayouts};
 
 /// What the readout calls the work done ahead of the views.
 pub(crate) const PASS: &str = "cloudscape";
@@ -62,10 +64,11 @@ const SHADE_FRAMES: u32 = 8;
 const JUMP: f32 = 6_000.0;
 
 /// `CloudGround` (`types.wgsl`): the regions' rows, the maps' places, the
-/// lights, the start, then two shade maps, one drawn while the other is made,
-/// and the weather over the land.
+/// lights, the start, the lights within the clouds, then two shade maps, one
+/// drawn while the other is made, and the weather over the land.
 const GROUND_MAPS: u64 = CLOUD_REGION_BYTES * CloudRegionDescriptor::MAX_REGIONS as u64;
-const GROUND_SHADE: u64 = GROUND_MAPS + 5 * 16;
+pub(crate) const GROUND_LAMPS: u64 = GROUND_MAPS + 5 * 16;
+const GROUND_SHADE: u64 = GROUND_LAMPS + LAMP_BYTES;
 const SHADE_WORDS: u32 = SHADE_CELLS * SHADE_CELLS * SHADE_LEVELS;
 /// The words of the shade maps, which the weather map's follow.
 pub(crate) const GROUND_LAND: u32 = 2 * SHADE_WORDS;
@@ -231,6 +234,8 @@ struct Kit {
     shade_out: wgpu::BindGroup,
     volumes: [wgpu::TextureView; 3],
     storms: Storms,
+    lamps: Option<LampPipelines>,
+    coming_lamps: Option<std::sync::mpsc::Receiver<LampPipelines>>,
     timer: Option<PassTimer>,
 
     /// The volume before the last, the last one and the one being made.
@@ -280,10 +285,43 @@ impl Cloudscape {
         kit.prepare(gpu, ground, sky, eye, reading, still);
     }
 
+    /// Have what draws the lights within the clouds: made now where there are
+    /// some, and otherwise ahead of them, by a job this returns once.
+    pub fn ready_lamps(
+        &mut self,
+        gpu: &Gpu,
+        layouts: &mut Layouts,
+        lit: bool,
+    ) -> Option<crate::workers::Job> {
+        let kit = self.kit.as_mut()?;
+        if kit.lamps.is_some() || (!lit && kit.coming_lamps.is_some()) {
+            return None;
+        }
+        if let Some(coming) = &kit.coming_lamps {
+            kit.lamps = coming.try_recv().ok();
+        }
+        if kit.lamps.is_some() {
+            return None;
+        }
+        let make = LampPipelines::maker(&gpu.device, layouts);
+        if lit {
+            kit.lamps = Some(make());
+            return None;
+        }
+        let (send, coming) = std::sync::mpsc::channel();
+        kit.coming_lamps = Some(coming);
+        Some(Box::new(move || {
+            // The renderer may be gone, or have made its own.
+            let _ = send.send(make());
+        }))
+    }
+
     /// The march's and the gathering's pipelines, and the clouds they read:
-    /// their groups 2 and, for the march, the light it draws from.
-    pub fn drawn(&self) -> Option<Drawn<'_>> {
+    /// their groups 2 and, for the march, the light it draws from. `lit`: with
+    /// the lights within the clouds.
+    pub fn drawn(&self, lit: bool) -> Option<Drawn<'_>> {
         self.kit.as_ref().map(|kit| Drawn {
+            lamps: kit.lamps.as_ref().filter(|_| lit),
             march: &kit.march,
             resolve: &kit.resolve,
             scape: &kit.full,
@@ -302,6 +340,8 @@ impl Cloudscape {
 pub(crate) struct Drawn<'a> {
     pub march: &'a wgpu::RenderPipeline,
     pub resolve: &'a wgpu::RenderPipeline,
+    /// What draws the lights within the clouds, where there are some.
+    pub lamps: Option<&'a LampPipelines>,
     pub scape: &'a wgpu::BindGroup,
     /// The last volume of light and the one before it.
     pub light: [&'a wgpu::TextureView; 2],
@@ -783,6 +823,8 @@ impl Kit {
             shade_out,
             volumes: light,
             storms,
+            lamps: None,
+            coming_lamps: None,
             timer: PassTimer::new(gpu, PASS),
             order: [0, 1, 2],
             placed: Default::default(),
@@ -1059,5 +1101,5 @@ impl Kit {
     }
 }
 
-/// `Scape`: 21 rows, then four a storm and two a patch.
-const SCAPE_BYTES: u64 = 16 * (21 + (4 + 2) * CloudRegionDescriptor::MAX_REGIONS as u64);
+/// `Scape`: 21 rows, then three a storm and two a patch.
+const SCAPE_BYTES: u64 = 16 * (21 + (3 + 2) * CloudRegionDescriptor::MAX_REGIONS as u64);

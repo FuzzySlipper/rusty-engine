@@ -35,7 +35,7 @@ struct Share {
 // The weather over the land (`CloudGround`), in words.
 @group(2) @binding(10) var<storage, read> land_words: array<u32>;
 // Its words are counted from the end of what stands before them.
-const LAND_FIRST: u32 = 276u;
+const LAND_FIRST: u32 = 596u;
 
 fn land_in(level: vec4<f32>, at: vec2<f32>, field: u32) -> f32 {
     let place = weather_place(level, at);

@@ -1051,3 +1051,241 @@ fn an_origin_that_moves_up_leaves_no_trace_in_the_next_frame() {
         "{moved} of the picture changed as the origin moved, {still} the frame before"
     );
 }
+
+/// How far ahead `thunder`'s storm stands, and how tall it is.
+const STORM: f32 = -15_000.0;
+const TALL: f32 = 9_000.0;
+const QUALITIES: [VolumetricCloudsQuality; 3] = [
+    VolumetricCloudsQuality::Off,
+    VolumetricCloudsQuality::Low,
+    VolumetricCloudsQuality::High,
+];
+
+/// A storm 15 km ahead under a thin layer, whose own lightning is `glow`.
+fn storm(glow: [f32; 3]) -> RenderDiff {
+    RenderDiff::Environment(EnvironmentOp::SetCloudRegion {
+        id: 1,
+        region: CloudRegionDescriptor {
+            center: [0.0, STORM],
+            radius: 6_000.0,
+            coverage: 1.0,
+            darkness: 0.5,
+            kind: CloudKind::Cumulonimbus,
+            thickness: TALL,
+            glow,
+            ..CloudRegionDescriptor::default()
+        },
+    })
+}
+
+fn thunder(clouds: VolumetricCloudsQuality) -> Harness {
+    let mut harness = scene(clouds);
+    harness.apply(vec![layer(0.2), storm([0.0; 3])]);
+    harness
+}
+
+/// A light within the clouds, `place` metres ahead of the storm's middle.
+fn light(id: u32, place: f32, height: f32, color: [f32; 3]) -> RenderDiff {
+    RenderDiff::Environment(EnvironmentOp::SetCloudLight {
+        id,
+        light: CloudLightDescriptor {
+            center: [0.0, STORM + place],
+            height,
+            reach: 6_000.0,
+            color,
+            ground: 0.0,
+        },
+    })
+}
+
+fn no_light(id: u32) -> RenderDiff {
+    RenderDiff::Environment(EnvironmentOp::RemoveCloudLight { id })
+}
+
+const FLASH: [f32; 3] = [6.0, 7.0, 9.0];
+
+/// `count` frames of the storm, 30 a second, with `changes` made before the
+/// frames they name.
+fn storm_frames(
+    harness: &mut Harness,
+    count: usize,
+    mut changes: Vec<(usize, Vec<RenderDiff>)>,
+) -> Vec<Vec<u8>> {
+    let view = camera([0.0, 1.0, 0.0], 0.0, 18.0);
+    (0..count)
+        .map(|frame| {
+            for (_, diffs) in changes.extract_if(.., |(at, _)| *at == frame) {
+                harness.apply(diffs);
+            }
+            harness
+                .renderer
+                .set_animation_time(2.0 + frame as f64 / 30.0);
+            harness.render(&view).1
+        })
+        .collect()
+}
+
+/// A flash is seen for the frames it is set, brighter only where the cloud
+/// is, and the frames after it are those of a sky that never had one.
+#[test]
+fn a_light_within_a_cloud_is_seen_while_it_is_set_and_leaves_nothing() {
+    for quality in QUALITIES {
+        let calm = storm_frames(&mut thunder(quality), 9, Vec::new());
+        let flash = storm_frames(
+            &mut thunder(quality),
+            9,
+            vec![
+                (2, vec![light(7, 0.0, 0.0, FLASH)]),
+                (4, vec![light(7, 0.0, 0.0, [0.0; 3])]),
+                (
+                    5,
+                    vec![light(7, 0.0, 0.0, FLASH), light(8, 900.0, 0.0, FLASH)],
+                ),
+                (6, vec![no_light(7)]),
+                (7, vec![no_light(8)]),
+            ],
+        );
+        for (frame, (calm, flash)) in calm.iter().zip(&flash).enumerate() {
+            if ![2, 3, 5, 6].contains(&frame) {
+                assert!(
+                    calm == flash,
+                    "{quality:?}, frame {frame}: {:.4} levels apart",
+                    mean_difference(calm, flash)
+                );
+                continue;
+            }
+            let lit = changed(calm, flash);
+            assert!(
+                lit > 0.01 && lit < 0.7,
+                "{quality:?}, frame {frame}: {lit:.3} of the picture is lit"
+            );
+            // A software adapter rounds a pixel here and there by one.
+            let taken = (calm.iter().zip(flash))
+                .map(|(calm, flash)| calm.saturating_sub(*flash))
+                .max();
+            assert!(
+                taken < Some(2),
+                "{quality:?}, frame {frame}: {taken:?} levels darker"
+            );
+        }
+    }
+}
+
+/// A storm's own `glow` is such a light: it goes as it came, and nothing that
+/// is made over frames holds it.
+#[test]
+fn a_storms_glow_leaves_nothing_either() {
+    for quality in QUALITIES {
+        let calm = storm_frames(&mut thunder(quality), 7, Vec::new());
+        let glowed = storm_frames(
+            &mut thunder(quality),
+            7,
+            vec![(2, vec![storm(FLASH)]), (4, vec![storm([0.0; 3])])],
+        );
+        assert!(changed(&calm[3], &glowed[3]) > 0.01, "{quality:?}");
+        for frame in [0, 1, 4, 5, 6] {
+            assert!(calm[frame] == glowed[frame], "{quality:?}, frame {frame}");
+        }
+    }
+}
+
+#[test]
+fn a_light_without_a_height_stands_in_the_middle_of_the_cloud() {
+    let drawn = |quality, height| {
+        let lit = vec![(0, vec![light(7, 0.0, height, FLASH)])];
+        storm_frames(&mut thunder(quality), 1, lit).remove(0)
+    };
+    // `layer`'s altitude, and the middle of the storm above it.
+    for (quality, middle) in [
+        (VolumetricCloudsQuality::Off, 1500.0),
+        (VolumetricCloudsQuality::Low, 1500.0 + 0.38 * TALL),
+    ] {
+        let harness = scene(quality);
+        if harness
+            .renderer
+            .settings_readout()
+            .volumetric_clouds
+            .is_some()
+        {
+            not_run::not_run("no volumetric clouds on this adapter");
+            return;
+        }
+        let own = drawn(quality, 0.0);
+        assert!(own == drawn(quality, middle), "{quality:?}");
+        assert!(own != drawn(quality, middle + 3_000.0), "{quality:?}");
+    }
+}
+
+/// Eight are drawn, the first by id; one that is black counts for none.
+#[test]
+fn a_ninth_light_waits_for_one_of_the_eight() {
+    let away = |id| light(id, -4e6, 2_000.0, FLASH);
+    let drawn = |lights: Vec<RenderDiff>| {
+        let mut harness = thunder(VolumetricCloudsQuality::Low);
+        storm_frames(&mut harness, 1, vec![(0, lights)]).remove(0)
+    };
+    let calm = drawn(Vec::new());
+    let ninth = || light(20, 0.0, 0.0, FLASH);
+    assert!(calm == drawn((1..=8).map(away).chain([ninth()]).collect()));
+    let black = light(8, 0.0, 0.0, [0.0; 3]);
+    let lit = drawn((1..=7).map(away).chain([black, ninth()]).collect());
+    assert!(changed(&calm, &lit) > 0.01);
+}
+
+/// A temporal stage starts the lit cloud anew in the frame after a flash, so
+/// it does not fade out of its history.
+#[test]
+#[ignore = "hardware-only cloud temporal sequence; run scripts/gpu-lane-temporal-tests.sh"]
+fn a_flash_fades_out_of_no_temporal_stage() {
+    let frames = |quality, flash: std::ops::Range<usize>| {
+        let mut harness = thunder(quality);
+        require_hardware_adapter(&harness.gpu, "volumetric-cloud history");
+        harness.apply(vec![RenderDiff::Environment(
+            EnvironmentOp::SetRendererSettings {
+                settings: RendererSettingsDescriptor {
+                    antialiasing: Antialiasing::Temporal,
+                    volumetric_clouds: quality,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+            },
+        )]);
+        let view = camera([0.0, 1.0, 0.0], 0.0, 18.0);
+        let mut drawn = Vec::new();
+        for frame in 0..24 {
+            if frame == flash.start {
+                harness.apply(vec![light(7, 0.0, 0.0, FLASH)]);
+            } else if frame == flash.end {
+                harness.apply(vec![no_light(7)]);
+            }
+            let moment = (2.0 + frame as f64 / 30.0, view.clone());
+            harness.renderer.set_animation_time(moment.0);
+            (harness.renderer).set_view_composition(&composition_of(moment.1), moment.0);
+            (harness.renderer).render_view_composition(&harness.target, moment.0);
+            drawn.push(harness.target.read_rgba(&harness.gpu));
+        }
+        drawn
+    };
+    for quality in QUALITIES {
+        let calm = frames(quality, 99..99);
+        let flash = frames(quality, 16..20);
+        assert!(calm[15] == flash[15], "{quality:?}: alike before it");
+        // Cloud drawn anew has its own grain, as much darker as brighter: the
+        // light left is what the picture is brighter by over all.
+        let light = |rgba: &[u8]| rgba.iter().map(|&byte| f64::from(byte)).sum::<f64>();
+        let more =
+            |frame: usize| (light(&flash[frame]) - light(&calm[frame])) / calm[frame].len() as f64;
+        let [lit, left, later] = [19, 20, 22].map(more);
+        println!("{quality:?}: {lit:.3} levels brighter, then {left:.4}, {later:.4}");
+        assert!(lit > 0.3, "{quality:?}: {lit:.3} levels of light");
+        // Far off, the flat layer is a band on the horizon, whose edge with
+        // the ground the stage smooths over frames as any other.
+        let most = if quality == VolumetricCloudsQuality::Off {
+            0.08
+        } else {
+            0.02
+        };
+        for left in [left, later] {
+            assert!(left < most * lit, "{quality:?}: {left:.4} of {lit:.3} left");
+        }
+    }
+}
