@@ -310,6 +310,8 @@ impl WgpuTextureImporter {
             )
         };
         acquire_from_external_queue(ctx, &vk_device, queue_family, image)?;
+        // wgpu does not see the acquire use the texture: keep it until that
+        // submission completes.
         let kept = texture.texture.clone();
         ctx.queue.on_submitted_work_done(move || drop(kept));
         Ok(())
@@ -443,14 +445,20 @@ pub fn device_luid(
 /// of a D3D11 texture that was drawn into before it was imported, until the
 /// process ends. That was 50 MB for each new size of a window with Vulkan, and
 /// a whole picture for each repaint with D3D12, which imported every frame.
+///
+/// It submits nothing: CEF paints on a thread of its own, and wgpu cannot
+/// resize the window's surface while another thread submits. The host acquires
+/// it with each frame it takes ([`WgpuTextureImporter::acquire_again`]).
 pub(crate) fn import_undrawn(
     handle: std::os::windows::io::OwnedHandle,
     size: PhysicalSize<u32>,
     format: wgpu::TextureFormat,
     ctx: &HostWgpuContext,
 ) -> Result<ImportedTexture, ImportError> {
-    let frame = Dx12SharedTexture::from_owned_handle(handle, size, format, 0)?;
-    import_d3d11(frame, ctx)
+    open_d3d11(
+        Dx12SharedTexture::from_owned_handle(handle, size, format, 0)?,
+        ctx,
+    )
 }
 
 /// The Windows half of [`WgpuTextureImporter::import`] for
@@ -459,6 +467,16 @@ pub(crate) fn import_undrawn(
 /// `VK_QUEUE_FAMILY_EXTERNAL`, shader-readable; or opened by its D3D12
 /// device.
 pub(super) fn import_d3d11(
+    frame: Dx12SharedTexture,
+    ctx: &HostWgpuContext,
+) -> Result<ImportedTexture, ImportError> {
+    let texture = open_d3d11(frame, ctx)?;
+    WgpuTextureImporter::acquire_again(&texture, ctx)?;
+    Ok(texture)
+}
+
+/// [`import_d3d11`] without the acquire.
+fn open_d3d11(
     frame: Dx12SharedTexture,
     ctx: &HostWgpuContext,
 ) -> Result<ImportedTexture, ImportError> {
@@ -488,12 +506,12 @@ pub(super) fn import_d3d11(
         height: frame_size.height,
         depth_or_array_layers: 1,
     };
-    let (hal_texture, queue_family, vk_device) = unsafe {
+    let hal_texture = unsafe {
         let hal_device = ctx
             .device
             .as_hal::<wgpu::wgc::api::Vulkan>()
             .ok_or(mismatch)?;
-        let hal_texture = hal_device
+        hal_device
             .texture_from_d3d11_shared_handle(
                 windows::Win32::Foundation::HANDLE(handle.as_raw_handle()),
                 &wgpu_hal::TextureDescriptor {
@@ -508,16 +526,10 @@ pub(super) fn import_d3d11(
                     view_formats: Vec::new(),
                 },
             )
-            .map_err(|err| ImportError::VulkanImport(err.to_string()))?;
-        (
-            hal_texture,
-            hal_device.queue_family_index(),
-            hal_device.raw_device().clone(),
-        )
+            .map_err(|err| ImportError::VulkanImport(err.to_string()))?
     };
     // The imported memory holds its own reference to the D3D11 texture.
     drop(handle);
-    let image = unsafe { hal_texture.raw_handle() };
     let texture = unsafe {
         ctx.device.create_texture_from_hal::<wgpu::wgc::api::Vulkan>(
             hal_texture,
@@ -531,16 +543,10 @@ pub(super) fn import_d3d11(
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             },
-            // The acquire below leaves it shader-readable.
+            // An acquire leaves it shader-readable.
             wgpu::TextureUses::RESOURCE,
         )
     };
-    acquire_from_external_queue(ctx, &vk_device, queue_family, image)?;
-    // wgpu does not see the acquire use the texture: keep it until that
-    // submission completes.
-    let kept = texture.clone();
-    ctx.queue.on_submitted_work_done(move || drop(kept));
-
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
     Ok(ImportedTexture {
         texture,

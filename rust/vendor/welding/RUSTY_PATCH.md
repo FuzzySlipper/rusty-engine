@@ -82,7 +82,8 @@ window.
 - `src/native_frame/d3d11.rs`: `import_undrawn` imports a shared texture as
   soon as it is made, for a Vulkan and a D3D12 device alike. The copier keeps
   the import beside its texture, and `import_copy` takes it back for each
-  frame.
+  frame. Making the import submits nothing, since CEF's paint thread does it:
+  wgpu refuses to resize the window's surface while another thread submits.
 - `src/gl_target/windows.rs` does so for each buffer; `GlSharedTarget::import`
   replaces `export`.
 
