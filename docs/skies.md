@@ -385,17 +385,19 @@ engine.CameraView.RemoveCloudLight(new(1));   // or a black Color
 - **It is there for the frames it is set and no longer.** None of the clouds'
   maps, light or shade is made again for it, and what the clouds gather over
   frames never holds it. A temporal stage starts the lit cloud anew each time a
-  light changes. It leaves the
+  light changes; only the outline of a hill before it, one pixel wide, takes some
+  frames to settle again. A cloud light leaves the
   [sky's light](#the-skys-light) alone, which is made over frames too: set a
   light of the game's own where the flash should light the world.
 - **The flat layer** (`VolumetricClouds` `Off`, or a software adapter) is lit
   too, at the layer's altitude. It fades toward the horizon as the layer does,
   so a storm 15 km off shows little of it.
-- **What it costs.** Nothing while none is lit. At 1920×1080 the first adds
-  0.14 ms to `clouds` and `clouds-before` together at `Low` and 0.22 ms at
-  `High`, and eight 0.19 and 0.32 ms (Radeon 8060S, storms across the
-  horizon). From its first light on a view holds 8 MB more graphics memory, 12 MB under
-  a temporal stage.
+- **What it costs.** Nothing while none is lit. With storms across the horizon
+  at 1920×1080 one adds 0.09 ms to `clouds` and `clouds-before` together on an
+  RTX 3080, at `Low` as at `High`, and eight add 0.17 and 0.24 ms; on a
+  Radeon 8060S one adds 0.14 and 0.22 ms, eight 0.19 and 0.32 ms.
+  From its first light on a view holds 8 MB more graphics memory, 12 MB under a
+  temporal stage.
 
 ### Volumetric clouds
 
