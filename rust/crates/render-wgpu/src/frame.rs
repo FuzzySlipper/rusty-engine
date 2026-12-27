@@ -1455,9 +1455,13 @@ impl Renderer {
         // Until the world's traced target holds its parts' variants, the
         // sun's shadows draw as cascades (`traced_world_ready`).
         self.traced_waits = false;
-        let traces =
-            (self.ray_shadows_drawn() || self.ray_direct_drawn() || self.ray_reflections_drawn())
-                && self.traced_world_ready();
+        let (traces_sun, traces) = match self.ray_shadows_drawn()
+            || self.ray_direct_drawn()
+            || self.ray_reflections_drawn()
+        {
+            true => self.traced_world_ready(),
+            false => (false, false),
+        };
         // What traces them is made beside the frames too (`slow_passes.rs`).
         let lamps = self.ray_direct_drawn();
         let lamps_ready = traces && lamps && self.slow_pass_ready(SlowPass::Lamps);
@@ -1465,12 +1469,12 @@ impl Renderer {
         self.traces_reflections = traces && self.ray_reflections_drawn();
         // Nothing drawn without what is outdoors traces a sun (`open_air.rs`).
         let outdoors = self.open_air == crate::open_air::OpenAir::Drawn;
-        let sun_ready = traces
+        let traces_sun = traces_sun
             && self.ray_shadows_drawn()
             && outdoors
             && (lamps_ready || !lamps && self.slow_pass_ready(SlowPass::SunMask));
-        self.traced_waits |= traces && lamps && !lamps_ready || traces && outdoors && !sun_ready;
-        if sun_ready {
+        self.traced_waits |= traces && lamps && !lamps_ready || traces && outdoors && !traces_sun;
+        if traces_sun {
             // Rays trace the brightest casting sun's shadows in the world
             // in place of its cascades; its backdrop cascades stay.
             let brightness = |candidate: &shadows::ShadowCandidate| {
@@ -1499,6 +1503,8 @@ impl Renderer {
         } else {
             self.ray_sun_toward = None;
         }
+        self.traces_sun =
+            traces_sun && (self.ray_sun_toward.is_some() || self.names_targets && self.sun_seen);
         if self.options.settings.shadows && self.options.settings.heightfield_shadows {
             // The brightest sun whose cascades the world draws; traced, its
             // rays cross the whole scene.

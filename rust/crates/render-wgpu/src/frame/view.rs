@@ -790,7 +790,10 @@ impl Renderer {
                     .motion
                     .as_ref()
                     .is_some_and(|motion| motion.guides.is_some()),
-                ray_shadows: self.ray_sun_toward.is_some() && (rays.mask || rays.direct),
+                ray_shadows: self.traces_sun
+                    && (rays.mask
+                        || rays.direct
+                        || self.ray_sun_toward.is_none() && rays.group.is_some()),
                 ray_direct: rays.direct,
                 ray_reflections: rays.reflections,
                 ray_gi: rays.gi,
@@ -1181,8 +1184,11 @@ impl Renderer {
                 .and_then(|shadows| shadows.world_group(size))
                 .cloned();
         }
-        // Rays that a fragment sends itself need no pass before it.
-        if group.is_none() && self.traces_reflections && self.refresh_ray_trace_group() {
+        // Rays that a fragment sends itself need no pass before it, nor does
+        // the target of a sun that has gone.
+        let sunless = self.traces_sun && self.ray_sun_toward.is_none();
+        if group.is_none() && (self.traces_reflections || sunless) && self.refresh_ray_trace_group()
+        {
             group = (self.ray_shadows.as_ref())
                 .and_then(crate::ray_shadows::RayShadows::trace_group)
                 .cloned();

@@ -784,6 +784,13 @@ pub struct Renderer {
     ray_reference: Option<ray_reference::RayReference>,
     /// Toward the sun whose shadows rays trace, while they do.
     ray_sun_toward: Option<glam::Vec3>,
+    /// Whether this frame's world views draw into the target such a sun has,
+    /// be there one or not.
+    traces_sun: bool,
+    /// The world has had a casting sun. Its target keeps that sun's traced
+    /// shadows when it goes: a world that has seen one will again, and what
+    /// draws there is made.
+    sun_seen: bool,
     /// Deferred textures and meshes being decoded and uploaded on workers,
     /// and product shader variants being made there (`prepare.rs`).
     preparation: prepare::Preparation,
@@ -1052,6 +1059,8 @@ impl Renderer {
             traces_direct: false,
             traces_reflections: false,
             ray_sun_toward: None,
+            traces_sun: false,
+            sun_seen: false,
             preparation: prepare::Preparation::default(),
             waiting_for_variants: std::collections::BTreeSet::new(),
             #[cfg(test)]
@@ -1316,7 +1325,7 @@ impl Renderer {
     /// They follow from the settings as a frame's do (`draw_primary`,
     /// `draw_primary_view`, `encode_view`): the picture's samples, motion
     /// and guides under the stage selected; the world's traced sun shadows
-    /// while a world sun casts, and its rays' light where they denoise; the
+    /// once a world sun has cast, and its rays' light where they denoise; the
     /// viewmodel without either, and without motion under Ray
     /// Reconstruction; the backdrop's passes without motion; and the sky
     /// light's one-sample capture of the backdrop while that light is on. A
@@ -1326,6 +1335,7 @@ impl Renderer {
             self.expect_particles();
         }
         self.look_for_open_air();
+        self.sun_seen |= self.world_sun_casts();
         let named = self.world_targets();
         if self.name_targets(named) {
             self.fill_named_targets();
@@ -1368,7 +1378,7 @@ impl Renderer {
         let world = target::ColorTarget {
             screen_reflections: screen_reflections || ray_reflections,
             ray_reflections,
-            ray_shadows: self.ray_shadows_drawn() && self.world_sun_casts(),
+            ray_shadows: self.ray_shadows_drawn() && (self.sun_seen || self.world_sun_casts()),
             ray_direct: self.ray_direct_drawn(),
             ray_gi: lit && samples == 1 && (reconstruct || self.ray_gi_without_denoiser),
             ..picture
@@ -1505,13 +1515,23 @@ impl Renderer {
     /// Whether the world's traced target, where its sun's shadows are traced,
     /// holds every variant the world's parts draw: one named after they were
     /// known is filled by the workers (`name_targets`), and the sun's
-    /// shadows draw as cascades until it is. A renderer that only reads
-    /// makes them as it first draws there.
-    pub(crate) fn traced_world_ready(&mut self) -> bool {
+    /// shadows draw as cascades until it is. And whether the target without
+    /// that sun does, which the rest of the rays draw into until then. A
+    /// renderer that only reads makes them as it first draws there.
+    pub(crate) fn traced_world_ready(&mut self) -> (bool, bool) {
+        let ready = self.traced_targets_filled(true);
+        self.traced_waits = !ready;
+        (ready, ready || self.traced_targets_filled(false))
+    }
+
+    fn traced_targets_filled(&self, sun: bool) -> bool {
         let world = frame::ViewLayer::World;
-        let ready = !self.names_targets
+        !self.names_targets
             || self.view_targets().into_iter().all(|(key, layers)| {
-                let key = self.world_target(key);
+                let key = self.world_target(target::ColorTarget {
+                    ray_shadows: key.ray_shadows && sun,
+                    ..key
+                });
                 // Until what blends has its own, it draws as in no fog
                 // (`plan_view`).
                 !key.binds_rays()
@@ -1522,9 +1542,7 @@ impl Renderer {
                         .iter()
                         .find(|set| set.target == key)
                         .is_some_and(|set| !self.layouts.lacks(set, world))
-            });
-        self.traced_waits = !ready;
-        ready
+            })
     }
 
     /// Why frames draw without the temporal upscale stage: a software

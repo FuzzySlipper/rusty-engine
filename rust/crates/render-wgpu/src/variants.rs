@@ -1393,6 +1393,93 @@ mod tests {
         }
     }
 
+    /// A sun that comes to a level already drawn outdoors, and one that goes
+    /// as the settings the product asks for with that wait for their
+    /// pipelines, draw with those there are: no frame makes one, whatever
+    /// else rays trace.
+    #[test]
+    fn a_sun_that_comes_or_goes_under_traced_settings_makes_no_pipeline_in_a_frame() {
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
+        if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
+            eprintln!("this device traces no rays ({refusal:?}): nothing to fill");
+            return;
+        }
+        let shadows = RendererSettingsDescriptor {
+            shadows: true,
+            ray_traced_shadows: true,
+            antialiasing: Antialiasing::Temporal,
+            ..RendererSettingsDescriptor::DEFAULT
+        };
+        let all = RendererSettingsDescriptor {
+            ray_traced_direct_light: true,
+            ray_traced_reflections: true,
+            ..shadows
+        };
+        let world_pipelines = |renderer: &Renderer| {
+            (renderer.pipelines.iter())
+                .map(|set| set.world.len())
+                .sum::<usize>()
+        };
+        let wet = RenderDiff::Environment(EnvironmentOp::SetWetness {
+            wetness: Some(render_model::WetnessDescriptor {
+                wetness: 0.5,
+                puddles: 0.0,
+                frozen: 0.0,
+            }),
+        });
+        let cases = [
+            ("shadows", shadows, false),
+            ("shadows, a sun from the start", shadows, true),
+            ("all light", all, false),
+            ("all light, a sun from the start", all, true),
+        ];
+        for (case, settings, early) in cases {
+            let mut renderer = Renderer::new(
+                &gpu,
+                RendererOptions {
+                    settings,
+                    ..RendererOptions::default()
+                },
+            );
+            let mut batch = 0;
+            let mut change = |renderer: &mut Renderer, ops: Vec<RenderDiff>, what: &str| {
+                batch += 1;
+                renderer.name_world_targets();
+                renderer.set_preparation_batch(batch);
+                let ops = RenderFrameDiff { ops };
+                assert!(renderer.apply(&ops, &NoResources).is_empty());
+                renderer.name_world_targets();
+                for frame in ["meanwhile", "then"] {
+                    let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+                    let made = world_pipelines(renderer);
+                    let drawn = renderer.render_offscreen(&camera(), &target);
+                    if batch > 1 || frame == "then" {
+                        assert!(drawn.instances > 0, "{case}, {what}, {frame}: it draws");
+                    }
+                    assert_eq!(world_pipelines(renderer), made, "{case}, {what}, {frame}");
+                    assert!(renderer.settle_prepared().is_empty());
+                }
+            };
+            let mut ops = level().ops;
+            ops.push(wet.clone());
+            ops.extend(early.then(sun));
+            change(&mut renderer, ops, "the level");
+            if !early {
+                change(&mut renderer, vec![sun()], "the sun comes");
+            }
+            assert!(renderer.ray_sun_toward.is_some(), "{case}: it is traced");
+            let went = vec![
+                RenderDiff::Environment(EnvironmentOp::SetRendererSettings {
+                    settings: RendererSettingsDescriptor::DEFAULT,
+                }),
+                RenderDiff::Destroy {
+                    handle: RenderHandle::new(100),
+                },
+            ];
+            change(&mut renderer, went, "the sun goes");
+        }
+    }
+
     /// Under traced sun shadows, a sun published hidden under a group
     /// before the level, its hiding already propagated, and shown in the
     /// level's batch: naming reads the sun as the next frame will place it,
