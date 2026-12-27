@@ -11,6 +11,7 @@ pub(crate) unsafe extern "C" fn take_in_work(kind: u32, finished: u64) -> u64 {
         1 => "job",
         2 => "sampled tile",
         3 => "sampled vegetation",
+        6 => "made voxel chunks",
         _ => "processors",
     };
     if kind == GAVE_UP {

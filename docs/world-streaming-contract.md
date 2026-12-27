@@ -177,7 +177,9 @@ the host log names the error. The receipt's `SettleMicroseconds`,
 ([costs](voxel-budgets.md#how-a-change-is-applied)).
 
 The Engine keeps no undo history. The product owns undo: it applies inverse
-edits. It also owns which chunks stay resident. The costs are in
+edits. Which chunks stay resident follows from the places it names to a
+[`VoxelStreamer`](#voxel-ground-round-several-places), or from its own calls
+of `ApplyResidency`. The costs are in
 [the voxel budgets](voxel-budgets.md); admitting a chunk costs about what
 building that one chunk costs.
 See [the local change tests](../rust/crates/engine-spatial/tests/voxel_local_changes.rs)
@@ -188,6 +190,72 @@ meshes with `VoxelScenePresentation.SetLevelOfDetail`; residency and collision
 are unchanged. See
 [distance level of detail](smooth-voxel-surfaces.md#distance-level-of-detail)
 and `fixtures/csharp-voxel-lod`.
+
+## Voxel ground round several places
+
+`VoxelStreamer` (`Rusty.Engine`) keeps a session's voxel ground loaded round
+one or more places: the player, somebody who fights far off, a journey's end.
+The product says where the places are and what a chunk is made of. It keeps the
+stored edits, any cache on disk and what is seen far off.
+
+```csharp
+sealed class MyLand : IVoxelChunkSampler   // called on workers
+{
+    public VoxelColumnExtent Extent(long x, long z) => ...;  // lowest and highest chunk that may hold anything
+    public void Fill(VoxelChunkSamples chunk) => ...;        // chunk.Materials[chunk.Index(x, y, z)] = slot
+}
+
+ground = new VoxelStreamer(engine.Voxel, session, new MyLand());
+// Each update:
+ground.SetCentres([new(player.X, player.Y, player.Z, Reach: 200), new(gate.X, gate.Y, gate.Z, Reach: 40)]);
+if (ground.Update()) engine.VoxelScenePresentation.RefreshScene(scene);
+```
+
+Places are in metres from the world's voxel (0, 0, 0), so they stay the same
+when the world's origin moves; chunks under way at that moment install in the
+new frame. After a move, refresh the presentation whatever `Update` says.
+
+- **What is loaded.** Everything within a place's `Reach`, and with `Height`
+  only so far above and below it. A chunk two places want is made and held
+  once. It is let go one chunk farther out than it was asked for, so pacing a
+  border loads nothing twice.
+- **What is made.** Workers sample whole columns, nearest first. `Extent` only
+  bounds a column, stored edits included; a chunk that `Fill` leaves all air is
+  not put in the session. Each `Update` puts at most `chunksPerUpdate` finished
+  chunks in (24 by default) in one deferred transaction, and lets go of at most
+  as many. A result that nobody wants any more, or that an edit overtook, is
+  not used (`Dropped`).
+- **`GroundIsIn(x, y, z, metres)`** is true once everything near a point is in
+  and collides, so somebody can be set down there. Written voxels whose
+  colliders still build do not count, nor does a chunk that is to be made
+  again. It says nothing of whether anything solid is there: over a pit it is
+  true too. `AreaIsIn` asks for whole columns, as a coarser ring does before it
+  lets go of its middle, and `AllIsIn` for all of it.
+- **At once.** `MakeNow` makes what is missing round a point in the call, for
+  the ground under somebody's feet, and `FillNow` all of it, for a level's
+  start or a jump behind a loading screen. Both wait for the session's deferred
+  changes, so call them before `Update`.
+- **Edits.** Store them where the sampler reads them, then call `Edit`. It
+  changes the chunks that are in and says how many edits are for chunks that
+  are not (`Later`): those have them when they come. A chunk that was being
+  made meanwhile is made once more. A product that edits the session itself,
+  through `VoxelUpkeep` or a density edit, calls `Edited` with the box instead.
+- **A changed recipe.** `AskAgain` has chunks made again. The old ones stand
+  until the new ones are in.
+- **`Came` and `Went`** name the chunks the last call put in or let go, for
+  what a product keeps for each, such as its trees.
+
+The sampler runs for several columns at once and calls no Engine service. It
+reads data that the product does not change under it; stored edits want a
+snapshot or a concurrent collection. What it throws comes out of the next
+`Update`, and the column is asked for again. Chunk arrays are used again, so a
+sampler keeps none of them, and steady streaming makes no garbage to speak of.
+Use one streamer for a session, and change that session's residency through
+nothing else.
+
+`fixtures/csharp-voxel-landscape` rides over such ground, and
+[the examples](../csharp/Rusty.Engine.VoxelStreamer.Example) hold what is said
+here against slow workers, edits, far places and a moving origin.
 
 ## Residency and remesh budgets
 

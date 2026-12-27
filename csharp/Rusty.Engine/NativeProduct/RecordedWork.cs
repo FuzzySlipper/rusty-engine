@@ -14,6 +14,7 @@ internal enum WorkKind : uint
     Processors = 4,
     /// <summary>Not a question: a replay's worker did not give what the recorded one had.</summary>
     GaveUp = 5,
+    VoxelChunks = 6,
 }
 
 /// <summary>

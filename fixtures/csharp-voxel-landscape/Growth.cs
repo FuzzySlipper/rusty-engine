@@ -18,7 +18,7 @@ internal sealed class Growth : IDisposable
     private readonly Material grass, bark, needles;
     private readonly MeshResource blades, fir;
     private readonly Appearance clump, tree;
-    private readonly Dictionary<(int X, int Z), (ulong Id, Vector3 At, float Turn, float Size)[]> trees = [];
+    private readonly Dictionary<(long X, long Z), (int Chunks, (ulong Id, Vector3 At, float Turn, float Size)[] Trees)> trees = [];
     private ulong next = FirstTree;
 
     public Growth(IGraphicsService graphics)
@@ -33,7 +33,7 @@ internal sealed class Growth : IDisposable
         tree = graphics.CreateMeshAppearance(fir);
     }
 
-    public int Trees => trees.Values.Sum(column => column.Length);
+    public int Trees => trees.Values.Sum(column => column.Trees.Length);
 
     public void Grow(IVoxelScenePresentationService scenes, VoxelScenePresentation scene) => scenes.SetScatter(
         new VoxelSceneScatterRequest(scene, 0, clump, grass, new[] { (uint)Ground.Grass }, GrassDensity, GrassRadius) with
@@ -42,19 +42,25 @@ internal sealed class Growth : IDisposable
             SlopeLimitDegrees = GrassSlope, Align = 0.4f, MaximumInstances = MostGrass,
         });
 
-    /// <summary>Plants the columns that came and fells those that went; all of them again once the origin moved.</summary>
-    public void Follow(IReadOnlyList<(int X, int Z)> came, IReadOnlyList<(int X, int Z)> went, Func<Vector3, Vector3> local, bool moved)
+    /// <summary>Plants a column with the first of its chunks and fells it with the last; all of them are told again once the origin moved.</summary>
+    public void Follow(IReadOnlyList<VoxelChunkIdentity> came, IReadOnlyList<VoxelChunkIdentity> went, Func<Vector3, Vector3> local, bool moved)
     {
         List<AppearanceFact> facts = [];
         List<ulong> gone = [];
-        foreach ((int X, int Z) column in went)
-            if (trees.Remove(column, out var felled)) gone.AddRange(felled.Select(one => one.Id));
-        foreach ((int X, int Z) column in came)
+        foreach (VoxelChunkIdentity chunk in came)
         {
-            trees[column] = Plant(column);
-            if (!moved) facts.AddRange(trees[column].Select(Fact));
+            bool stands = trees.TryGetValue((chunk.X, chunk.Z), out var column);
+            if (!stands) column.Trees = Plant(chunk.X, chunk.Z);
+            trees[(chunk.X, chunk.Z)] = (column.Chunks + 1, column.Trees);
+            if (!stands && !moved) facts.AddRange(column.Trees.Select(Fact));
         }
-        if (moved) facts.AddRange(trees.Values.SelectMany(column => column).Select(Fact));
+        foreach (VoxelChunkIdentity chunk in went)
+        {
+            var column = trees[(chunk.X, chunk.Z)];
+            if (column.Chunks > 1) trees[(chunk.X, chunk.Z)] = (column.Chunks - 1, column.Trees);
+            else if (trees.Remove((chunk.X, chunk.Z))) gone.AddRange(column.Trees.Select(one => one.Id));
+        }
+        if (moved) facts.AddRange(trees.Values.SelectMany(column => column.Trees).Select(Fact));
         if (facts.Count + gone.Count > 0) graphics.PublishChanges(new(facts.ToArray(), gone.ToArray(), ReadOnlyMemory<MeshJointAttachment>.Empty));
 
         AppearanceFact Fact((ulong Id, Vector3 At, float Turn, float Size) one) => new(one.Id, false, 0,
@@ -73,13 +79,13 @@ internal sealed class Growth : IDisposable
         needles.Dispose();
     }
 
-    private (ulong, Vector3, float, float)[] Plant((int X, int Z) column)
+    private (ulong, Vector3, float, float)[] Plant(long columnX, long columnZ)
     {
         List<(ulong, Vector3, float, float)> planted = [];
         for (int index = 0; index < TreesPerColumn; index++)
         {
-            double Draw(int what) => Noise.Share(column.X * 31L + index * 7 + what, column.Z * 17L + what * 101);
-            double x = (column.X + Draw(1)) * Land.ChunkSize, z = (column.Z + Draw(2)) * Land.ChunkSize;
+            double Draw(int what) => Noise.Share(columnX * 31 + index * 7 + what, columnZ * 17 + what * 101);
+            double x = (columnX + Draw(1)) * Land.ChunkSize, z = (columnZ + Draw(2)) * Land.ChunkSize;
             if (Draw(3) * 0.8 > TreeShare + Noise.At(x / WoodReach, z / WoodReach) - 0.35 || !Land.Fertile(x, z)) continue;
             planted.Add((next++, new((float)x, (float)Land.Height(x, z) - 0.2f, (float)z), (float)Draw(4) * MathF.Tau, 0.8f + (float)Draw(5) * 0.9f));
         }

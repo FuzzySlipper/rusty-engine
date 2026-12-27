@@ -13,6 +13,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     // Rusty Wandering's: the distance from the origin at which it moves (PlayerConstants.RebaseThreshold), and
     // how far the ground is drawn whole (TerrainPresentation.CoarseBeyondMetres).
     private const double OriginReach = 1024, CoarseBeyond = 48;
+    // How far out the land reaches, in metres; the Engine keeps a chunk more of what is there.
+    private const double LandReach = 192;
     private const double StartX = 300, EyeHeight = 2.5, LooksAhead = 16, WalkSpeed = 6, RunSpeed = 30, RideSpeed = 20;
     private const double FieldOfView = 68, Near = 0.1, Far = 900;
     private const ulong SunId = 1, SkyLightId = 2, RiderId = 3;
@@ -32,7 +34,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private readonly Light sun, skyLight;
     private readonly Camera camera;
     private readonly Growth growth;
-    private readonly Stream stream;
+    private readonly VoxelStreamer stream;
     private readonly FpsInput input = new(FpsInputConfig.Standard);
 
     private VoxelScenePresentation? scene;
@@ -58,14 +60,14 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             Vector3.Zero, SunTravel, true, SunReach, 0, 0, 0, LightShadowIntent.Requested)));
         skyLight = engine.Graphics.CreateLight(new(SkyLightId, false, 0, LightDescriptor.Hemisphere(Above, Below, SkyIntensity)));
         growth = new(engine.Graphics);
-        stream = new(engine, context.Jobs, session);
+        stream = new(engine.Voxel, session, new LandSampler());
         camera = engine.CameraView.CreateCamera(Camera());
         engine.CameraView.SetActiveCamera(camera);
     }
 
     public void Start()
     {
-        stream.Fill(x, z);
+        FillLand();
         scene = engine.VoxelScenePresentation.ProjectScene(new(session, soil.Bindings()));
         engine.VoxelScenePresentation.SetLevelOfDetail(new(scene, CoarseBeyond));
         growth.Grow(engine.VoxelScenePresentation, scene);
@@ -88,8 +90,8 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
         bool moved = MoveOrigin();
         long started = Stopwatch.GetTimestamp();
-        stream.Follow(x, z);
-        engine.VoxelScenePresentation.RefreshScene(scene!);
+        stream.SetCentres([Rider()]);
+        if (stream.Update() || moved) engine.VoxelScenePresentation.RefreshScene(scene!);
         slowestStreamMs = Math.Max(slowestStreamMs, Stopwatch.GetElapsedTime(started).TotalMilliseconds);
         Plant(moved);
         if (lit) FollowLight(moved);
@@ -120,7 +122,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
 
     [DebugCommand("land.inspect", Description = "Read-only: where the rider and the origin are, what is resident, and what the last origin move and the slowest stream update took.")]
     public string Inspect() => FormattableString.Invariant(
-        $"x={x:0.0} z={z:0.0} speed={(riding ? speed : 0)} settled={stream.Settled} resident={stream.Resident} admitted={stream.Admitted} evicted={stream.Evicted} trees={growth.Trees} ")
+        $"x={x:0.0} z={z:0.0} speed={(riding ? speed : 0)} settled={stream.AllIsIn} resident={stream.Resident} made={stream.Committed} dropped={stream.Dropped} trees={growth.Trees} ")
         + FormattableString.Invariant($"origin={originX},{originZ} moves={moves} lastMoveMs={lastMoveMs:0.0} slowestStreamMs={slowestStreamMs:0.0} light={lit}");
 
     [DebugCommand("land.ride", Description = "Rides on along the track at this many metres a second; 0 stops, with everything round the rider there at once.")]
@@ -180,9 +182,17 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return true;
     }
 
+    private VoxelStreamCentre Rider() => new(x, 0, z, LandReach);
+
+    private void FillLand()
+    {
+        stream.SetCentres([Rider()]);
+        stream.FillNow();
+    }
+
     private void Arrive(bool moved)
     {
-        stream.Fill(x, z);
+        FillLand();
         engine.VoxelScenePresentation.RefreshScene(scene!);
         Plant(moved);
     }
@@ -190,7 +200,6 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private void Plant(bool moved)
     {
         growth.Follow(stream.Came, stream.Went, Local, moved);
-        stream.Told();
     }
 
     private void FollowLight(bool moved)

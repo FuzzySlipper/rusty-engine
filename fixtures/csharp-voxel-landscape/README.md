@@ -22,9 +22,10 @@ rusty demo landscape
 
 What costs what:
 
-- **The stream** (`Stream.cs`). Workers of the product make the chunks. Each
-  update hands the Engine up to 24 of about 1,100 in one deferred transaction,
-  nearest first, and the Engine's workers mesh them.
+- **The stream** is the Engine's `VoxelStreamer`. It asks the product for each
+  chunk on a worker (`LandSampler` in `Land.cs`), nearest first, and each
+  update puts up to 24 of 1,000 to 1,300 in the session; the Engine's workers mesh
+  them.
 - **The origin** (`Product.MoveOrigin`) moves in the update that finds the rider
   1,024 m from it. Every chunk's collider and mesh moves with it, and the
   product says all its trees again.
@@ -37,7 +38,7 @@ What costs what:
 Live-debug commands:
 
 - `land.inspect` is read-only: the place, the origin, what is resident, what
-  came and went, and how long the last origin move and the slowest update of the
+  was made, and how long the last origin move and the slowest update of the
   stream took since `land.go`.
 - `land.go <x>` stands on the track there, with everything round it at once.
 - `land.ride <metres a second>` rides on from there; 0 stops the same way.

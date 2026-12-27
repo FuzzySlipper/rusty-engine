@@ -3,8 +3,8 @@ using System.Runtime.ExceptionServices;
 namespace Rusty.Engine.NativeProduct;
 
 /// <summary>
-/// Runs product work off the Engine's call lane: preparation jobs and the heightfield and
-/// vegetation samplers, on the .NET thread pool. The work reads only product data and calls no
+/// Runs product work off the Engine's call lane: preparation jobs and the heightfield,
+/// vegetation and voxel samplers, on the .NET thread pool. The work reads only product data and calls no
 /// Engine service; a Debug build's <see cref="EngineCallLane"/> names the work when it does.
 /// </summary>
 internal static class EngineWorker
@@ -19,6 +19,7 @@ internal static class EngineWorker
         IDescribedWork described => described.Describe(),
         Heightfields.IHeightfieldSampler sampler => $"the heightfield sampler {sampler.GetType().FullName}.Sample",
         VegetationTiles.IVegetationSampler sampler => $"the vegetation sampler {sampler.GetType().FullName}.Sample",
+        IVoxelChunkSampler sampler => $"the voxel sampler {sampler.GetType().FullName}",
         object other => other.GetType().FullName,
     };
 

@@ -1,3 +1,5 @@
+using Rusty.Engine;
+
 namespace CsharpVoxelLandscape;
 
 /// <summary>What a voxel is made of: the material slots of the session.</summary>
@@ -10,8 +12,7 @@ internal enum Ground : uint { Air, Grass, Dirt, Rock, Scree }
 internal static class Land
 {
     public const int ChunkSize = 16;
-    public const int ChunkVolume = ChunkSize * ChunkSize * ChunkSize;
-
+    
     // The gorge and the tunnelled hill: where along the track, how far it reaches, how high it stands.
     public const double GorgeAt = 820, HillAt = 1560;
     private const double GorgeReach = 190, GorgeRise = 62, HillReach = 120, HillRise = 58, TunnelReach = 95, TunnelTaper = 14;
@@ -46,7 +47,7 @@ internal static class Land
     }
 
     /// <summary>The lowest and highest chunk of a column the surface or the tunnel crosses.</summary>
-    public static (int Low, int High) Reach(int chunkX, int chunkZ)
+    public static VoxelColumnExtent Extent(long chunkX, long chunkZ)
     {
         double low = double.MaxValue, high = double.MinValue;
         for (int z = 0; z <= ChunkSize; z += 4)
@@ -57,11 +58,11 @@ internal static class Land
             high = Math.Max(high, height);
             if (InTunnel(worldX) > 0 && FromTrack(worldX, worldZ) < 2 * TunnelRadius) low = Math.Min(low, TrackY(worldX));
         }
-        return ((int)Math.Floor((low - 4) / ChunkSize), (int)Math.Floor((high + 4) / ChunkSize));
+        return new((long)Math.Floor((low - 4) / ChunkSize), (long)Math.Floor((high + 4) / ChunkSize));
     }
 
     /// <summary>One chunk's materials and densities, x fastest, then y, then z: the Engine's order.</summary>
-    public static void Fill(int chunkX, int chunkY, int chunkZ, Span<uint> materials, Span<float> densities)
+    public static void Fill(long chunkX, long chunkY, long chunkZ, Span<uint> materials, Span<float> densities)
     {
         const int Around = ChunkSize + 2;
         Span<double> heights = stackalloc double[Around * Around];
@@ -120,6 +121,14 @@ internal static class Land
     }
 
     private static double Square(double value) => value * value;
+}
+
+/// <summary>The land as the Engine's streamer asks for it, on its workers.</summary>
+internal sealed class LandSampler : IVoxelChunkSampler
+{
+    public VoxelColumnExtent Extent(long x, long z) => Land.Extent(x, z);
+
+    public void Fill(VoxelChunkSamples chunk) => Land.Fill(chunk.Chunk.X, chunk.Chunk.Y, chunk.Chunk.Z, chunk.Materials, chunk.UseDensities());
 }
 
 /// <summary>Smooth noise from -1 to 1 on a unit grid, the same everywhere and always.</summary>
