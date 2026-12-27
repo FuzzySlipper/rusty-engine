@@ -119,6 +119,8 @@ struct WindowRecord {
     /// The latest product call a presented frame showed.
     update: u64,
     inputs: VecDeque<SystemTime>,
+    /// Another window is in front of this one.
+    behind: bool,
     /// The web engine drawing the UI page.
     ui: Option<String>,
     ui_imports: u64,
@@ -168,6 +170,11 @@ impl WindowTiming {
         record.frames.push_back(frame);
         drop(record);
         self.presented.notify_all();
+    }
+
+    /// Whether another window is in front of this one.
+    pub fn behind(&self, behind: bool) {
+        self.record().behind = behind;
     }
 
     /// The UI page opened in `engine`.
@@ -259,6 +266,7 @@ impl WindowTiming {
         };
         ProductHostWindowStatistics {
             ui: record.ui.clone(),
+            behind: record.behind,
             recent_frames: frames.len(),
             frames_per_second: if span > 0.0 {
                 (frames.len() - 1) as f64 / span

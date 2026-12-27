@@ -791,6 +791,9 @@ pub struct ProductHostWindowStatistics {
     /// The web engine drawing the UI page: `chromium`, or Servo's version and
     /// the GL renderer it draws with.
     pub ui: Option<String>,
+    /// Another window is in front, so the player's frame rate for the
+    /// background holds (`backgroundFrameRate`).
+    pub behind: bool,
     pub recent_frames: usize,
     pub frames_per_second: f64,
     pub median_ms: ProductHostWindowStages,

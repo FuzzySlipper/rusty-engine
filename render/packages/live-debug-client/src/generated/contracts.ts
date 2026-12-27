@@ -982,7 +982,12 @@ export type ProductHostWindowStatistics = {
  * The web engine drawing the UI page: `chromium`, or Servo's version and
  * the GL renderer it draws with.
  */
-ui: string | null, recentFrames: number, framesPerSecond: number, medianMs: ProductHostWindowStages, 
+ui: string | null, 
+/**
+ * Another window is in front, so the player's frame rate for the
+ * background holds (`backgroundFrameRate`).
+ */
+behind: boolean, recentFrames: number, framesPerSecond: number, medianMs: ProductHostWindowStages, 
 /**
  * When each recent frame was presented, the step it showed, the
  * presentation time it drew at and what its stages took.

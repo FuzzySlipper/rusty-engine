@@ -116,6 +116,8 @@ float distance = options.Get(My.ViewDistance);
 | --- | --- | --- |
 | Overall | `soundVolume` | the game plays any sound |
 | Music, Effects, Ambience, Interface | `musicVolume`, `effectsVolume`, `ambienceVolume`, `interfaceVolume` | the game plays a sound on that bus |
+| Sound in the background | `backgroundSound` | the game has a window and plays any sound |
+| Frame rate in the background | `backgroundFrameRate`: `30`, `60` (the start) or `full` | the game has a window |
 | Mouse speed, Invert mouse up and down | `mouseSpeed`, `mouseInverted` | the game looks through `FpsInput` |
 | Stick speed, Invert stick up and down, Swap sticks, Dead zone | `stickSpeed`, `stickInverted`, `sticksSwapped`, `stickDeadZone` | the game looks through `FpsInput` |
 | Field of view | `fieldOfView` | `FpsInputConfig.FieldOfViewDegrees` is set |

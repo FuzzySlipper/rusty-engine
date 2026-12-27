@@ -1,7 +1,7 @@
 //! The Engine's own options, each with the part of the Engine it belongs to:
 //! the menu shows it where the game uses that part.
 
-use super::declared::{Declared, Kind};
+use super::declared::{Choice, Declared, Kind};
 use csharp_engine_abi::NativePlayerOptionPart;
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
@@ -59,6 +59,11 @@ pub(super) const CAMERA_MOTION: &str = "cameraMotion";
 pub(super) const INTERFACE_SIZE: &str = "interfaceSize";
 pub(super) const TEXT_SIZE: &str = "textSize";
 pub(super) const STRONGER_CONTRAST: &str = "strongerContrast";
+pub(super) const BACKGROUND_FRAME_RATE: &str = "backgroundFrameRate";
+pub(super) const BACKGROUND_SOUND: &str = "backgroundSound";
+
+/// The options that are there only where the game has a window of its own.
+pub(super) const OF_A_WINDOW: [&str; 2] = [BACKGROUND_FRAME_RATE, BACKGROUND_SOUND];
 
 const SOUNDS: &[Part] = &[
     Part::Effects,
@@ -68,7 +73,7 @@ const SOUNDS: &[Part] = &[
 ];
 
 /// Every option of the Engine's own, in the menu's order, with the parts any
-/// of which shows it.
+/// of which shows it; one without parts belongs to every game.
 pub(super) static ENGINE_OPTIONS: LazyLock<Vec<(&[Part], Declared)>> = LazyLock::new(|| {
     vec![
         (
@@ -91,6 +96,39 @@ pub(super) static ENGINE_OPTIONS: LazyLock<Vec<(&[Part], Declared)>> = LazyLock:
         (
             &[Part::InterfaceSounds],
             volume(INTERFACE_VOLUME, "Interface", "Menus and messages."),
+        ),
+        (
+            SOUNDS,
+            Declared {
+                description: "The game is heard while another window is in front.".to_owned(),
+                tab: "sound".to_owned(),
+                kind: Kind::Toggle,
+                start: 1.0,
+                ..range(BACKGROUND_SOUND, "Sound in the background", [0.0; 3], "")
+            },
+        ),
+        (
+            &[],
+            Declared {
+                description: "The most frames drawn each second while another window is in \
+                              front. Fewer leave more of the graphics card to other \
+                              programs. The game itself goes on at full speed."
+                    .to_owned(),
+                tab: "video".to_owned(),
+                group: "Display".to_owned(),
+                kind: Kind::Choice(vec![
+                    choice("30", "30 a second"),
+                    choice("60", "60 a second"),
+                    choice(FULL_FRAME_RATE, "Full"),
+                ]),
+                start: 1.0,
+                ..range(
+                    BACKGROUND_FRAME_RATE,
+                    "Frame rate in the background",
+                    [0.0; 3],
+                    "",
+                )
+            },
         ),
         (
             &[Part::FieldOfView],
@@ -180,6 +218,17 @@ pub(super) static ENGINE_OPTIONS: LazyLock<Vec<(&[Part], Declared)>> = LazyLock:
         ),
     ]
 });
+
+/// The choice of [`BACKGROUND_FRAME_RATE`] that is no limit; the others are
+/// frames a second.
+const FULL_FRAME_RATE: &str = "full";
+
+fn choice(name: &str, label: &str) -> Choice {
+    Choice {
+        name: name.to_owned(),
+        label: label.to_owned(),
+    }
+}
 
 /// A range that starts at 100.
 fn range(name: &str, label: &str, [minimum, maximum, step]: [f64; 3], unit: &str) -> Declared {

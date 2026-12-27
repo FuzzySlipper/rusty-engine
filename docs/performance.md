@@ -71,7 +71,9 @@ the GPU to finish the frame before the last, `ui` is the UI's own
 work after that and taking over its picture, `lock` waits for the scene,
 `draw` encodes and submits, and `present` hands the frame over. While the world
 runs, `presentationSeconds` should advance every frame, even across frames
-that show the same step. `window.uiRepaints` counts the UI page's repaints
+that show the same step. A window behind another draws at most 60 frames a
+second unless the player chose otherwise (`window.behind`): measure it in
+front. `window.uiRepaints` counts the UI page's repaints
 the window imported and the imports that failed, gives the median
 milliseconds a recent one cost the window's thread (for Chromium importing
 it; for Servo painting it too) and when the frames first drawing recent ones

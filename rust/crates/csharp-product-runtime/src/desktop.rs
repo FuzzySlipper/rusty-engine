@@ -33,6 +33,7 @@ pub(crate) fn run_chromium_subprocess() -> Result<(), String> {
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 
+use csharp_engine_services::PlayerOptions;
 use csharp_product_runtime::{Gpu, Renderer, SceneDriver, WindowFrame, WindowTiming};
 pub(crate) use desktop_shell::tell_player;
 use desktop_shell::{
@@ -124,6 +125,7 @@ impl Desktop {
             driver,
             timing,
             input: window_input,
+            options,
         } = runtime;
         let cache_dir = match persistence_root {
             Some(root) => {
@@ -140,6 +142,7 @@ impl Desktop {
             driver,
             timing,
             window_input,
+            options,
             drawn_seconds: AtomicU64::new(0),
             drawn_update: AtomicU64::new(0),
             cadence: self.cadence,
@@ -220,11 +223,13 @@ fn chromium_switches(extra: &[String]) -> Vec<(String, Option<String>)> {
 }
 
 /// What the window takes from the runtime: the scene it draws, where it
-/// reports its frames, and where it hands gameplay input.
+/// reports its frames, where it hands gameplay input, and what the player
+/// chose for a window in the background.
 pub(crate) struct WindowRuntime {
     pub(crate) driver: Arc<SceneDriver>,
     pub(crate) timing: Arc<WindowTiming>,
     pub(crate) input: ProductHostWindowInput,
+    pub(crate) options: Arc<PlayerOptions>,
 }
 
 struct WindowScene {
@@ -232,6 +237,7 @@ struct WindowScene {
     timing: Arc<WindowTiming>,
     /// Where the window hands gameplay input while it holds the lock.
     window_input: ProductHostWindowInput,
+    options: Arc<PlayerOptions>,
     /// The presentation time the frame being presented drew at, as f64 bits.
     drawn_seconds: AtomicU64,
     /// The latest product call the frame being presented shows.
@@ -309,6 +315,11 @@ impl DesktopScene for WindowScene {
 
     fn refresh(&self, interval: std::time::Duration) {
         self.cadence.set(interval);
+    }
+
+    fn behind(&self, behind: bool) -> Option<std::time::Duration> {
+        self.timing.behind(behind);
+        self.options.behind(behind)
     }
 
     fn stopped(&self) -> bool {

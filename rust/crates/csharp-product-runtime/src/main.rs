@@ -242,6 +242,11 @@ fn run_product(mut args: Arguments) -> Result<u8, String> {
     if let Some(picture) = runtime.outputs().picture() {
         options.show_picture(picture);
     }
+    if runtime.outputs().window_timing().is_some() {
+        options.show_window();
+    }
+    #[cfg(feature = "desktop")]
+    let window_options = Arc::clone(&options);
     config = config.with_player_options(player_options(options));
     if let Some(audio) = runtime.outputs().audio_stream() {
         config = config.with_audio_stream(audio);
@@ -408,6 +413,7 @@ fn run_product(mut args: Arguments) -> Result<u8, String> {
                         driver,
                         timing,
                         input: window_input,
+                        options: window_options,
                     },
                     Arc::clone(&termination),
                     Arc::clone(&window_end.closed),

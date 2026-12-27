@@ -172,8 +172,14 @@ from the game.
 | Held keys, buttons and sticks | Let go of (`focus-loss`), and nothing is held on return. A key released over there reaches nobody; of a mouse button the page may still hear the `pointerup`, as in a browser | The same |
 | Pointer | The lock or confinement ends, and mouse motion over there turns nothing. On return the player clicks for it, as at the start | The same |
 | The world | Goes on at its full rate, unless the options menu pauses it | The same |
-| Picture | Drawn at its full rate, also when the other window covers it: it may lie on a second screen | Not drawn on Windows, and the scene keeps up without it: the first frame after the return shows the present |
+| Picture | At most 60 frames a second, also when the other window covers it: it may lie on a second screen. The first frame after the return comes at once | Not drawn on Windows, and the scene keeps up without it: the first frame after the return shows the present |
 | Sound | Plays on | Plays on |
+
+The player can choose 30 frames a second or no limit, and silence
+(`backgroundFrameRate` and `backgroundSound` in the
+[options menu](player-options.md#what-the-engine-adds)). The limit only ever
+lowers the rate. It also holds for a game measured beside another window:
+`engine.renderer` says so in `window.behind`.
 
 A game with the [options menu](player-options.md) stands while the player is
 away, if they left it with the pointer held: the lock's end opens the menu, and

@@ -440,7 +440,9 @@ python scripts/green-path/switching.py --project <game> --window-ui servo --mode
   minimized and brought back by clicks on the taskbar; the window moved and
   resized with the mouse (only `--mode windowed`); away
   with a key and a button held; and from a half-typed word in a text field.
-  `front` leaves the game in front for as long, to compare with. `--only`
+  `front` leaves the game in front for as long, to compare with: behind another
+  window it draws at most 60 frames a second, unless `--say` changes
+  `backgroundFrameRate`. `--only`
   picks steps, `--say` sends live-debug commands first (a level, an option),
   `--busy` sends some between rapid switches, `--partner <title>` takes a
   window already open, such as a second game. `VK_DRIVER_FILES` set to a file

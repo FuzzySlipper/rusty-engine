@@ -126,6 +126,35 @@ fn a_change_in_the_menu_reaches_the_next_call_and_the_next_start() {
 }
 
 #[test]
+fn behind_another_window_the_players_frame_rate_and_silence_hold() {
+    let mut game = Game::start(None);
+    game.bridge.heard([AudioBus::Music]);
+    let of_the_window = |game: &Game| {
+        let menu = game.menu();
+        OF_A_WINDOW.map(|name| menu.iter().any(|option| option == name))
+    };
+    assert_eq!(of_the_window(&game), [false, false]);
+    let options = game.bridge.options();
+    options.show_window();
+    assert_eq!(of_the_window(&game), [true, true]);
+
+    assert_eq!(options.behind(false), None);
+    let rate =
+        |options: &PlayerOptions| options.behind(true).map(|least| 1.0 / least.as_secs_f64());
+    assert_eq!(rate(&options).map(f64::round), Some(60.0));
+    assert_eq!(game.bridge.sound_levels().overall, 1.0);
+    game.type_in("backgroundFrameRate", "30").unwrap();
+    assert_eq!(rate(&options).map(f64::round), Some(30.0));
+    game.type_in("backgroundFrameRate", "full").unwrap();
+    assert_eq!(rate(&options), None);
+
+    game.type_in("backgroundSound", "off").unwrap();
+    assert_eq!(game.bridge.sound_levels().overall, 0.0);
+    options.behind(false);
+    assert_eq!(game.bridge.sound_levels().overall, 1.0);
+}
+
+#[test]
 fn without_a_folder_nothing_is_kept_and_changes_still_work() {
     let mut game = Game::start(None);
     game.type_in("difficulty", "easy").unwrap();

@@ -119,6 +119,11 @@ pub trait DesktopScene: Send + Sync {
     fn gameplay(&self, _facts: Vec<runtime_input::RuntimeInputFact>) {}
     /// The window's monitor shows a frame every `interval`.
     fn refresh(&self, _interval: Duration) {}
+    /// Whether another window is in front of this one, told at every wake.
+    /// The answer is the least time between two frames, if they are limited.
+    fn behind(&self, _behind: bool) -> Option<Duration> {
+        None
+    }
     /// The runtime behind the scene has stopped; the shell closes.
     fn stopped(&self) -> bool;
     /// The window was closed; stop the runtime.
@@ -454,6 +459,8 @@ struct Open {
     refresh: Duration,
     /// When to ask for the next frame's image.
     next_frame: Instant,
+    /// The [`beat`] the last frame's image was asked for on.
+    beat: Instant,
     /// When the last frame was presented, and when the next one's image was
     /// asked for.
     presented: Instant,
@@ -469,6 +476,16 @@ struct Open {
     gamepad: Option<gamepad::GamepadReader>,
     #[cfg(feature = "ui-overlay")]
     last_pump: Instant,
+}
+
+/// The beat a frame asked for at `now` is on, after the one on `last`. Frames
+/// limited to one in `least` keep an even beat, so that a wake a little late
+/// does not slow the next ones too.
+fn beat(last: Instant, least: Option<Duration>, now: Instant) -> Instant {
+    match least {
+        Some(least) if now < last + 2 * least => last + least,
+        _ => now,
+    }
 }
 
 /// The swapchain acquire, on a thread of its own. Under vsync an acquire
@@ -650,6 +667,7 @@ impl Shell {
             windowed_position,
             refresh,
             next_frame: Instant::now(),
+            beat: Instant::now(),
             presented: Instant::now(),
             asked: Instant::now(),
             resized: None,
@@ -1040,16 +1058,23 @@ impl ApplicationHandler for Shell {
                 open.last_pump = Instant::now();
             }
         }
+        let least = self.scene.behind(!open.window.has_focus());
+        let due = |open: &Open| {
+            least.map_or(open.next_frame, |least| {
+                open.next_frame.max(open.beat + least)
+            })
+        };
         if let Some(acquired) = open.presenter.take() {
             if let Err(error) = self.frame(acquired) {
                 self.error = Some(error);
                 self.shut(event_loop);
                 return;
             }
-        } else if !open.presenter.pending && !open.minimized && Instant::now() >= open.next_frame {
+        } else if !open.presenter.pending && !open.minimized && Instant::now() >= due(open) {
+            open.beat = beat(open.beat, least, Instant::now());
             self.ask_frame(event_loop);
         } else {
-            if !open.presenter.pending && Instant::now() >= open.next_frame {
+            if open.minimized && !open.presenter.pending && Instant::now() >= due(open) {
                 if !open.first.holds_scene() {
                     self.scene.undrawn();
                 }
@@ -1067,7 +1092,7 @@ impl ApplicationHandler for Shell {
         // pump; Servo wakes the loop itself); while an image is being acquired, the presenter wakes the
         // loop when it has one.
         let Some(open) = &self.window else { return };
-        let frame = (!open.presenter.pending).then_some(open.next_frame);
+        let frame = (!open.presenter.pending).then_some(due(open));
         #[cfg(feature = "ui-overlay")]
         let wake = match &open.ui {
             Some(ui) if !ui.wakes() => {
@@ -1080,6 +1105,26 @@ impl ApplicationHandler for Shell {
         #[cfg(not(feature = "ui-overlay"))]
         let wake = frame;
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+#[cfg(test)]
+mod beat_tests {
+    use super::{beat, Duration, Instant};
+
+    #[test]
+    fn late_wakes_do_not_lower_the_rate_and_a_pause_is_not_made_up_for() {
+        let ms = Duration::from_millis;
+        let least = Some(ms(20));
+        let start = Instant::now();
+        let mut last = start;
+        for frame in 1..=10 {
+            last = beat(last, least, start + ms(20 * frame + 3));
+        }
+        assert_eq!(last, start + ms(200));
+        let later = last + ms(500);
+        assert_eq!(beat(last, least, later), later);
+        assert_eq!(beat(last, None, last + ms(5)), last + ms(5));
     }
 }
 

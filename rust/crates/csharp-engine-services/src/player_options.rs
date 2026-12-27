@@ -17,8 +17,9 @@ mod tests;
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::Duration;
 
 use csharp_engine_abi::*;
 use render_presentation::{AudioBus, SoundLevels};
@@ -33,7 +34,9 @@ use crate::{CsharpEngineServicesError, NativeControl};
 use declared::{written, Choice, Declared, Kind};
 use kept::Kept;
 use keys::{Action, Control, Keys, OnClash, Slots, Switching};
-use parts::{engine_option, Part, ENGINE_OPTIONS};
+use parts::{
+    engine_option, Part, BACKGROUND_FRAME_RATE, BACKGROUND_SOUND, ENGINE_OPTIONS, OF_A_WINDOW,
+};
 pub use picture::Picture;
 use picture::{Entries, Listed};
 
@@ -52,6 +55,8 @@ struct Shared {
     file: Option<PathBuf>,
     sets: BTreeMap<u64, Set>,
     kept: Kept,
+    /// The game is shown in a window of its own.
+    window: bool,
 }
 
 impl Shared {
@@ -89,9 +94,12 @@ impl Shared {
     }
 
     /// The Engine's options that the game has a use for, with its own start
-    /// for each.
-    fn engine_options(&self) -> Vec<Declared> {
-        let used = ENGINE_OPTIONS.iter().filter(|(parts, _)| self.uses(parts));
+    /// for each; those about its window only in a `window`.
+    fn engine_options(&self, window: bool) -> Vec<Declared> {
+        let used = ENGINE_OPTIONS.iter().filter(|(parts, option)| {
+            (parts.is_empty() || self.uses(parts))
+                && (window || !OF_A_WINDOW.contains(&option.name.as_str()))
+        });
         used.map(|(parts, option)| {
             let start = parts.iter().find_map(|part| self.declared(*part).flatten());
             Declared {
@@ -121,7 +129,7 @@ impl Shared {
             option.entry(chosen.unwrap_or(option.start), chosen.is_some())
         };
         let mut options = picture.display;
-        options.extend(self.engine_options().iter().map(entry));
+        options.extend(self.engine_options(self.window).iter().map(entry));
         options.extend(picture.others);
         options.extend(self.own_options().iter().map(entry));
         json!({
@@ -248,6 +256,8 @@ pub struct PlayerOptions {
     /// Grows with every change of any choice, for a reader to notice without
     /// the lock.
     revision: AtomicU64,
+    /// Another window is in front of the game's.
+    behind: AtomicBool,
 }
 
 impl PlayerOptions {
@@ -266,9 +276,11 @@ impl PlayerOptions {
                 file,
                 sets: BTreeMap::new(),
                 kept,
+                window: false,
             }),
             picture: OnceLock::new(),
             revision: AtomicU64::new(1),
+            behind: AtomicBool::new(false),
         }
     }
 
@@ -295,6 +307,25 @@ impl PlayerOptions {
     pub fn show_picture(&self, picture: Picture) {
         // One renderer draws for as long as the runtime lives.
         let _ = self.picture.set(picture);
+    }
+
+    /// Has the options about the game's own window on the menu too.
+    pub fn show_window(&self) {
+        self.shared().window = true;
+    }
+
+    /// Says whether another window is in front of the game's. The answer is
+    /// the least time between two of its frames then, if the player has it
+    /// limited.
+    pub fn behind(&self, behind: bool) -> Option<Duration> {
+        self.behind.store(behind, Ordering::Relaxed);
+        if !behind {
+            return None;
+        }
+        let option = engine_option(BACKGROUND_FRAME_RATE)?;
+        let rate = chosen(&self.shared().kept, option).unwrap_or(option.start);
+        let rate: f64 = option.to_text(rate).parse().ok()?;
+        Some(Duration::from_secs_f64(1.0 / rate))
     }
 
     fn picture_entries(&self) -> Entries {
@@ -370,6 +401,7 @@ pub(crate) struct RuntimePlayerOptionsBridge {
     revision: u64,
     next: u64,
     levels: SoundLevels,
+    background_sound: bool,
     look: NativePlayerLookReadout,
     warnings: RequestWarnings,
     borrowed: BorrowedResult,
@@ -393,6 +425,7 @@ impl RuntimePlayerOptionsBridge {
             revision: 0,
             next: 0,
             levels: SoundLevels::default(),
+            background_sound: true,
             look: look(&Kept::default()),
             warnings,
             borrowed: BorrowedResult::default(),
@@ -419,12 +452,20 @@ impl RuntimePlayerOptionsBridge {
         };
         (self.revision, self.kept) = runtime_replay::value("player options", live);
         self.levels = levels(&self.kept);
+        self.background_sound = engine_option(BACKGROUND_SOUND)
+            .and_then(|option| chosen(&self.kept, option))
+            .is_none_or(|on| on != 0.0);
         self.look = look(&self.kept);
     }
 
-    /// The player's sound levels, over what the game sets.
+    /// The player's sound levels, over what the game sets: none behind
+    /// another window, where the player has it so.
     pub(crate) fn sound_levels(&self) -> SoundLevels {
-        self.levels
+        let mut levels = self.levels;
+        if !self.background_sound && self.options.behind.load(Ordering::Relaxed) {
+            levels.overall = 0.0;
+        }
+        levels
     }
 
     /// The game has played a sound on each of these buses.
@@ -582,6 +623,7 @@ impl RuntimePlayerOptionsBridge {
     fn read_entries(&mut self) -> NativePlayerOptionEntriesResult {
         let (mut shown, others) = self.picture();
         let shared = self.options.shared();
+        let window = runtime_replay::value("in a window", shared.window);
         let listed = |option: Declared| {
             let chosen = chosen(&self.kept, &option);
             Listed {
@@ -591,7 +633,7 @@ impl RuntimePlayerOptionsBridge {
                 option,
             }
         };
-        shown.extend(shared.engine_options().into_iter().map(listed));
+        shown.extend(shared.engine_options(window).into_iter().map(listed));
         shown.extend(others);
         shown.extend(shared.own_options().into_iter().map(listed));
         drop(shared);
