@@ -145,6 +145,54 @@ fn who_cannot_turn_keeps_its_width_in_a_press_and_comes_through() {
     }
 }
 
+#[test]
+fn speed_comes_and_goes_as_the_body_says_however_long_the_steps_are() {
+    // The speed each tenth of a second, a second towards a goal and then a
+    // second told to stand, and the metres it went on in that.
+    let run = |acceleration: f32, steps: u32| {
+        let mut crowd = Crowd::new();
+        crowd.set_ground(0, rooms(4));
+        let body = Body {
+            speed: 3.0,
+            acceleration,
+            ..Body::default()
+        };
+        crowd.set(1, body, [2.0, 0.0, 7.0], 0.0);
+        crowd.set_goal(1, go(13.0, 7.0));
+        let (mut speeds, mut stood) = (Vec::new(), 0.0);
+        for tenth in 0..20 {
+            if tenth == 10 {
+                crowd.set_goal(1, Goal::Stand);
+                stood = crowd.read().next().unwrap().at[0];
+            }
+            for _ in 0..steps {
+                crowd.step(0.1 / steps as f32, &Alone);
+            }
+            let walker = crowd.read().next().unwrap();
+            speeds.push(walker.velocity[0].hypot(walker.velocity[1]));
+        }
+        let on = crowd.read().next().unwrap().at[0] - stood;
+        (speeds, on)
+    };
+    for acceleration in [2.0, 6.0, 30.0] {
+        let (fine, on) = run(acceleration, 6);
+        println!("{acceleration} m/s2: {fine:.2?}, {on:.2} m on");
+        for steps in [3, 12] {
+            let (other, far) = run(acceleration, steps);
+            println!("  {steps} steps: {other:.2?}, {far:.2} m on");
+            let same = fine.iter().zip(&other).all(|(a, b)| (a - b).abs() < 0.12);
+            assert!(same && (on - far).abs() < 0.1);
+        }
+    }
+    let (strolls, _) = run(2.0, 6);
+    assert!((strolls[4] - 1.0).abs() < 0.1, "2 m/s2: {strolls:?}");
+    let (fights, on) = run(30.0, 6);
+    assert!(
+        fights[1] > 2.7 && fights[11] < 0.3 && on < 0.15,
+        "{fights:?} {on}"
+    );
+}
+
 /// How many of sixty come through a door of so many cells in thirty seconds.
 fn flow(cells: i32) -> usize {
     let mut crowd = Crowd::new();

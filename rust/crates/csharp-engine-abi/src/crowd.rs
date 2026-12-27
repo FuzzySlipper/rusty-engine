@@ -80,6 +80,11 @@ pub struct NativeCrowdBody {
     /// for a person, 1 for one with no shoulders to turn, a rat or a wolf,
     /// which keeps its whole width. 0 counts as 0.6.
     pub narrows: f32,
+    /// How fast it gains and loses speed, in metres a second each second: 2
+    /// for somebody strolling, 20 and more for a creature in a fight, which
+    /// then starts and stops within a few steps. 0 counts as 2. Only
+    /// for a body that the crowd moves.
+    pub acceleration: f32,
     /// The navigation grid it walks on, 0 for the one published last. Bodies
     /// that may pass other doors walk on other grids, and still go round one
     /// another.

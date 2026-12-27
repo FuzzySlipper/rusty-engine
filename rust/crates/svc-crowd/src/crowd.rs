@@ -77,6 +77,8 @@ pub struct Body {
     /// The part of its radius it takes in a press, turned sideways; 1 for one
     /// that cannot turn.
     pub narrows: f32,
+    /// How fast it gains and loses speed, in m/s².
+    pub acceleration: f32,
     /// The ground it walks on: by it, which doors it may pass.
     pub ground: u64,
     /// Whether it takes the ground's drops and jumps.
@@ -101,6 +103,7 @@ impl Default for Body {
             weight: 1.0,
             room: 0.2,
             narrows: 0.6,
+            acceleration: 2.0,
             ground: 0,
             leaps: false,
             mover: Mover::Crowd,
@@ -769,7 +772,9 @@ const KEPT: u64 = 300;
 const LONGEST_STEP: f32 = 1.0 / 20.0;
 /// Metres a second that one who has fallen behind his place adds.
 const CATCH_UP: f32 = 1.4;
-const GAINS: f32 = 8.0;
+/// The part of a pace that one keeps from what it had after a sixtieth of a
+/// second; the rest is how fast it came along.
+const KEEPS: f32 = 0.75;
 /// How much more those give way who are further from a door than who they
 /// touch.
 const PRESS: f32 = 0.7;
@@ -2478,7 +2483,9 @@ impl Crowd {
                     wanted[0] - walker.velocity[0],
                     wanted[1] - walker.velocity[1],
                 ],
-                GAINS * dt,
+                // It takes on only a part of this, so that its pace changes by
+                // its acceleration, however long the step is.
+                walker.body.acceleration * dt / takes_on(dt),
             );
             let to =
                 [0, 1].map(|axis| stand.at[axis] + (walker.velocity[axis] + change[axis]) * dt);
@@ -2728,6 +2735,11 @@ impl Thought {
     }
 }
 
+/// How much of how fast one came along in a step it takes on as its pace.
+fn takes_on(dt: f32) -> f32 {
+    1.0 - KEEPS.powf(dt * 60.0)
+}
+
 impl Walker {
     fn steps_back(&self) -> bool {
         // By the golden ratio, those of following numbers are far apart.
@@ -2822,7 +2834,7 @@ impl Walker {
                 (stand.at[0] - self.at[0]) / dt,
                 (stand.at[1] - self.at[2]) / dt,
             ];
-            self.velocity = mix(self.velocity, went, (dt * 15.0).min(1.0));
+            self.velocity = mix(self.velocity, went, takes_on(dt));
             if self.wanted == [0.0; 2] && dot(self.velocity, self.velocity) < 1e-4 {
                 self.velocity = [0.0; 2];
             }

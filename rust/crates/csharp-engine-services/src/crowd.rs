@@ -697,6 +697,10 @@ impl RuntimeCrowdBridge {
                     true => body.narrows.min(1.0),
                     false => Body::default().narrows,
                 },
+                acceleration: match body.acceleration > 0.0 {
+                    true => body.acceleration,
+                    false => Body::default().acceleration,
+                },
                 ground: body.grid_id,
                 leaps: body.leaps,
                 mover: match body.mover {

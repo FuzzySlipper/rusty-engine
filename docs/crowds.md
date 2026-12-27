@@ -60,6 +60,9 @@ A **body** has the product's own number, a radius, a height, a speed and manners
 - `Room` is how far it likes to keep from others where there is space.
 - `Narrows` is the part of its radius it takes when it turns sideways in a press: 0.6 for
   a person. A rat or a wolf has no shoulders to turn: 1 keeps its whole width.
+- `Acceleration` is how fast it gains and loses speed: 2 m/s² for somebody strolling, 20
+  and more for a creature that starts and stops at once in a fight. It is the same however
+  long the steps are.
 - `GridId` is the navigation grid it walks on. Who may pass a door others may not
   walks on another grid of the session, and they still go round one another.
 - `Leaps` lets it take the drops and jumps of its grid. Who does not goes round by the
