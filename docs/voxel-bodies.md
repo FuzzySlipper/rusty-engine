@@ -473,7 +473,8 @@ The product shows a structure once and the Engine does the rest:
   distant piece stays a volume, which is cheaper there.
 - **One that is hit is a volume again** in that frame, and so is one that leaves the
   place where it lay, unless many do at once. A shot at the floor or a wall wakes
-  what rests there and changes nothing.
+  what rests there and changes nothing. The first of a run that is moved keeps its
+  meshes until the shaders of its volume are made.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
   cell of a material that is water, sways in the wind or has
   [a shader for meshes alone](#cells-with-a-products-shader), or a
