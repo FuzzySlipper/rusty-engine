@@ -250,6 +250,10 @@ pub enum VoxelSurfaceDescriptorError {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RenderMaterialDescriptor {
     pub id: String,
+    /// The product's material this is a copy of the Engine draws with
+    /// (`copied_as`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_of: Option<String>,
     pub color: [f32; 4],
     pub texture: Option<String>,
     pub roughness: f32,
@@ -764,6 +768,19 @@ fn is_zero(value: &f32) -> bool {
 }
 
 impl RenderMaterialDescriptor {
+    /// A copy under an id of the Engine's own, as a voxel scene draws with.
+    /// What a product says of its material goes for the copy too.
+    pub fn copied_as(mut self, id: String) -> Self {
+        self.copy_of = Some(self.copy_of.unwrap_or(self.id));
+        self.id = id;
+        self
+    }
+
+    /// The id by which a product's words name the material.
+    pub fn product_id(&self) -> &str {
+        self.copy_of.as_deref().unwrap_or(&self.id)
+    }
+
     /// Whether the material gives light of its own.
     pub fn glows(&self) -> bool {
         self.emission_intensity > 0.0 && self.emission_color.iter().any(|part| *part > 0.0)
@@ -793,6 +810,7 @@ impl RenderMaterialDescriptor {
     pub fn plain(id: impl Into<String>) -> Self {
         Self {
             id: id.into(),
+            copy_of: None,
             color: [1.0; 4],
             texture: None,
             roughness: 1.0,

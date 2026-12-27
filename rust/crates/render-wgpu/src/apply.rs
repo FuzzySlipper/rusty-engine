@@ -1970,7 +1970,7 @@ impl Renderer {
                 || impostor
                 || features.contains(Features::SKINNED)
                 || features.contains(Features::VOLUME)
-                || !ground && !descriptor.is_some_and(|own| self.is_soft(&own.id))
+                || !ground && !descriptor.is_some_and(|own| self.is_soft(own.product_id()))
             {
                 features = features.without(Features::SOFT_GROUND);
             }
@@ -2697,7 +2697,7 @@ impl Renderer {
                 self.tables.textures.get(id).map(|texture| texture.size)
             })
         });
-        params.soft = self.soft_ground(&descriptor.id);
+        params.soft = self.soft_ground(descriptor.product_id());
         params.soft_snow = (self.tables.environment.ground_marks.as_ref())
             .is_some_and(|marks| marks.snow_cover().is_some());
         self.place_material(descriptor, &params, true)
@@ -2742,8 +2742,8 @@ impl Renderer {
         };
         let differs = |descriptor: &RenderMaterialDescriptor| {
             let (was, is) = (
-                surface(before.as_ref(), &descriptor.id),
-                surface(after, &descriptor.id),
+                surface(before.as_ref(), descriptor.product_id()),
+                surface(after, descriptor.product_id()),
             );
             snows
                 || deeper_snow

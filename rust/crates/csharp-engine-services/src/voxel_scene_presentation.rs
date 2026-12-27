@@ -594,9 +594,10 @@ impl RuntimeVoxelScenePresentationBridge {
         let nowhere = slots.is_empty() && !named.is_empty();
         let appearance = self.appearance_mut()?;
         let (mesh, mesh_slots, _) = appearance.scatter_mesh(request.appearance)?;
-        let (mut material, textures, shader) =
+        let (material, textures, shader) =
             appearance.voxel_material_projection(request.material)?;
-        material.id = scatter_material_id(request.presentation.value, request.scatter);
+        let id = scatter_material_id(request.presentation.value, request.scatter);
+        let material = material.copied_as(id);
         let scatter = VoxelScatter {
             mesh,
             material_overrides: mesh_slots
@@ -1587,8 +1588,7 @@ fn renderer_materials(
                     "voxel scene material had no retained renderer slot",
                 )
             })?;
-            let mut descriptor = descriptor.clone();
-            descriptor.id = voxel_material_id(slot);
+            let mut descriptor = descriptor.clone().copied_as(voxel_material_id(slot));
             descriptor.double_sided |= both_sides;
             Ok((slot, descriptor))
         })
@@ -2063,6 +2063,56 @@ mod tests {
         assert_eq!(glowing(), [1, 3].into());
         bridge.destroy(other).unwrap();
         assert_eq!(glowing(), [3].into());
+    }
+
+    /// What a product says of its material by its id, as of ground it has
+    /// made soft, goes for the copies a scene and its scatter draw with.
+    #[test]
+    fn a_scene_says_whose_material_each_of_its_own_copies() {
+        let mut spatial = RuntimeSpatialBridge::new();
+        let session = session_with_voxel(&mut spatial);
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
+        appearance.begin_call();
+        let (mud, top) = (material(&mut appearance), material(&mut appearance));
+        let id = |material: NativeMaterialHandle| {
+            (appearance.call.state.material_id(material.value)).map(str::to_owned)
+        };
+        let expected = BTreeSet::from([id(mud), id(top)]);
+        assert_eq!(expected.len(), 2);
+        let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
+        bridge.bind_appearance(&mut appearance);
+        bridge.bind_spatial(&mut spatial);
+        bridge.begin_call();
+        let materials = [NativeVoxelSceneMaterialBinding {
+            material_slot: 1,
+            material: mud,
+        }];
+        let faces = [NativeVoxelSceneFaceMaterialBinding {
+            material_slot: 1,
+            variant: 0,
+            face: NativeSpatialFace::PosY,
+            material: top,
+        }];
+        bridge
+            .project_scene_directional(NativeProjectVoxelSceneDirectionalRequest {
+                session,
+                materials: materials.as_ptr(),
+                materials_len: materials.len(),
+                face_materials: faces.as_ptr(),
+                face_materials_len: faces.len(),
+            })
+            .unwrap();
+        let ops = bridge.frames.iter().flat_map(|frame| &frame.ops);
+        let copied: BTreeSet<_> = ops
+            .filter_map(|op| match op {
+                RenderDiff::DefineMaterial { material } => Some(material.copy_of.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(copied, expected);
     }
 
     #[test]

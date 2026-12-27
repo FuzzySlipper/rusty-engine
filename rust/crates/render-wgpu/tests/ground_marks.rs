@@ -268,8 +268,8 @@ fn voxel_floor(harness: &Harness) -> Vec<RenderDiff> {
     let scene =
         VoxelCollisionScene::from_material_voxels_with_mesh_options(1.0, 8, voxels, options)
             .unwrap();
-    let mut material = ground_material(harness);
-    material.id = voxel_material_id(1);
+    // As a voxel scene draws with a product's material.
+    let material = ground_material(harness).copied_as(voxel_material_id(1));
     let instance = VoxelProjectionInstance {
         instance_id: "floor".to_owned(),
         asset_id: "floor".to_owned(),
@@ -315,7 +315,7 @@ fn a_mark_goes_down_into_smooth_voxel_ground_smooth_and_in_steps() {
     layers[0] = 1;
     let soft = |texels_per_metre: f32| {
         shown_marks(GroundMarksDescriptor {
-            surfaces: [(voxel_material_id(1), layers)].into(),
+            surfaces: [("material/ground".to_owned(), layers)].into(),
             texels_per_metre,
             ..Default::default()
         })
@@ -371,7 +371,7 @@ fn marks_that_come_one_by_one_go_as_deep_into_voxel_ground() {
         let mut layers = [0; SOFT_LAYERS];
         layers[0] = 1;
         harness.apply(vec![shown_marks(GroundMarksDescriptor {
-            surfaces: [(voxel_material_id(1), layers)].into(),
+            surfaces: [("material/ground".to_owned(), layers)].into(),
             ..Default::default()
         })]);
         let level = harness.render(&view).1;

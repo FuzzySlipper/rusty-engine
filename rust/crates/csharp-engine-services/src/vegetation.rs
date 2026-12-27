@@ -334,9 +334,8 @@ impl RuntimeVegetationBridge {
         if material.material.value == 0 {
             return Ok((mesh, bound, Vec::new()));
         }
-        let (mut material, textures, shader) =
-            bridge.voxel_material_projection(material.material)?;
-        material.id = id;
+        let (material, textures, shader) = bridge.voxel_material_projection(material.material)?;
+        let material = material.copied_as(id);
         let overrides = slots
             .into_iter()
             .map(|slot| render_model::MeshMaterialSlot {

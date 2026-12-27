@@ -800,6 +800,7 @@ pub(super) fn material_descriptor(
         )
     }));
     let descriptor = RenderMaterialDescriptor {
+        copy_of: None,
         texture_transform: texture_transform_descriptor(
             request.texture_scale,
             request.texture_offset,
