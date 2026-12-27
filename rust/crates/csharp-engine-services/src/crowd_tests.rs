@@ -254,6 +254,32 @@ fn a_crowd_walks_the_published_grid_through_its_door() {
 }
 
 #[test]
+fn a_crowd_does_the_same_where_there_is_no_thread_to_step_it() {
+    let walk = |threads: bool| {
+        let mut place = Place::new();
+        for crowd in place.services.crowd.crowds.values_mut() {
+            crowd.worker = Worker::new(threads).unwrap();
+        }
+        let bodies: Vec<_> = (0..12u64)
+            .map(|id| body(id + 1, 4.0 + (id % 4) as f32, 3.0 + (id / 4) as f32))
+            .collect();
+        let goals: Vec<_> = (0..12u64).map(|id| go(id + 1, 20.0, 5.0)).collect();
+        place.set(&bodies, &goals);
+        let first = place.run(2.0);
+        place.shut(true);
+        let second = place.run(4.0);
+        let mut readout = NativeCrowdReadout::default();
+        place.call(|place, api| ask!(api.crowd, read, place.crowd, &mut readout));
+        if !threads {
+            assert!(readout.step_microseconds > 0);
+            assert!(readout.waited_microseconds >= readout.step_microseconds);
+        }
+        format!("{first:?} {second:?}")
+    };
+    assert_eq!(walk(true), walk(false));
+}
+
+#[test]
 fn a_shut_door_stops_them_and_opens_again() {
     let mut place = Place::new();
     place.shut(true);

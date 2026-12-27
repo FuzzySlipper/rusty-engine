@@ -213,6 +213,12 @@ somewhere else (milliseconds a step):
 It spreads over up to four workers from 150 walkers on, and an update waits only for
 what isn't done by then.
 
+A [browser page](../web/README.md) has one thread, so there each update pays for the
+whole step, and `WaitedMicroseconds` counts all of it. A crowd walks as it does on a
+desktop. In headless Chromium on a Core i7-12700K that other work kept busy, the median
+step in the demo was 0.4 ms for 50 walkers in the market and 1.3 ms for 50 in the jam at
+the door, 2.3 ms for 200 in the market and 9 ms for 800.
+
 The demo's market as a whole at 1920x1080 on that machine's Radeon 8060S, in
 milliseconds a frame (the step is the mean of 60). The step runs beside the update:
 

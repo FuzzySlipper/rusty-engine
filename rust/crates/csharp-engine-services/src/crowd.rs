@@ -4,12 +4,12 @@
 //! waiting for what is left of the step. So nothing of it is ever behind by
 //! more than an update, and what it does never depends on how fast a thread is.
 //! As a call may wait for it, the worker runs as high as the update on Windows.
+//! On a browser page, which has one thread, the call that settles steps it.
 
 use std::{
     collections::BTreeMap,
     ffi::c_void,
     sync::{mpsc, Arc},
-    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -20,6 +20,7 @@ use crate::{
     composition::borrowed_slice,
     crowd_dangers::{Dangers, Worth},
     fire::RuntimeFireBridge,
+    job::{self, WORKERS},
     operation_diagnostics::{serve, BorrowedResult},
     spatial::{CellCosts, CrowdCells, GroundMark, RuntimeSpatialBridge},
     voxel_place::RuntimeVoxelPlaceBridge,
@@ -94,18 +95,31 @@ impl Job {
         }
         crowd
     }
+
+    fn timed(self) -> Away {
+        let started = Instant::now();
+        let crowd = self.run();
+        (crowd, started.elapsed())
+    }
 }
 
 type Away = (Box<svc_crowd::Crowd>, Duration);
 
-/// The thread a crowd is stepped on.
-struct Worker {
-    to: mpsc::Sender<Job>,
-    from: mpsc::Receiver<Away>,
+/// Who steps a crowd.
+enum Worker {
+    Thread {
+        to: mpsc::Sender<Job>,
+        from: mpsc::Receiver<Away>,
+    },
+    /// The call that hands it over, where there is no thread to be had.
+    Call(Option<Away>),
 }
 
 impl Worker {
-    fn spawn() -> Result<Self, CsharpEngineServicesError> {
+    fn new(threads: bool) -> Result<Self, CsharpEngineServicesError> {
+        if !threads {
+            return Ok(Self::Call(None));
+        }
         let (to, work) = mpsc::channel::<Job>();
         let (done, from) = mpsc::channel();
         std::thread::Builder::new()
@@ -114,15 +128,33 @@ impl Worker {
                 // The next update waits for the step.
                 core_threads::run_above_normal();
                 while let Ok(job) = work.recv() {
-                    let started = Instant::now();
-                    let crowd = job.run();
-                    if done.send((crowd, started.elapsed())).is_err() {
+                    if done.send(job.timed()).is_err() {
                         return;
                     }
                 }
             })
             .map_err(|error| refused(format!("the crowd's worker did not start: {error}")))?;
-        Ok(Self { to, from })
+        Ok(Self::Thread { to, from })
+    }
+
+    fn hand_over(&mut self, job: Job) {
+        match self {
+            // A crowd whose worker stopped is refused in the next call.
+            Self::Thread { to, .. } => drop(to.send(job)),
+            Self::Call(stepped) => *stepped = Some(job.timed()),
+        }
+    }
+
+    /// The crowd, how long its step took, and what of that a call paid for.
+    fn take_back(&mut self) -> Option<(Box<svc_crowd::Crowd>, Duration, Duration)> {
+        match self {
+            Self::Thread { from, .. } => {
+                let started = Instant::now();
+                let (crowd, step) = from.recv().ok()?;
+                Some((crowd, step, started.elapsed()))
+            }
+            Self::Call(stepped) => stepped.take().map(|(crowd, step)| (crowd, step, step)),
+        }
     }
 }
 
@@ -215,7 +247,7 @@ enum From {
 
 /// A grid being made into a ground.
 struct Coming {
-    worker: JoinHandle<Made>,
+    worker: job::Job<Made>,
     due: u64,
     /// How the origin moved since it was begun.
     shift: [f32; 3],
@@ -281,12 +313,13 @@ impl Walkers {
     /// Takes the crowd back from its worker.
     fn take(&mut self) {
         if self.crowd.is_none() {
-            let started = Instant::now();
-            if let Ok((crowd, step)) = self.worker.from.recv() {
+            let mut waited = std::mem::take(&mut self.waits);
+            if let Some((crowd, step, paid)) = self.worker.take_back() {
                 self.crowd = Some(crowd);
                 self.step = step;
+                waited += paid;
             }
-            self.waited = started.elapsed() + std::mem::take(&mut self.waits);
+            self.waited = waited;
         }
     }
 
@@ -400,15 +433,14 @@ impl Walkers {
                 TAKES_OVER
             };
             let coming = if had {
-                std::thread::Builder::new()
-                    .name("rusty-crowd-ground".to_owned())
-                    .spawn(move || making.make())
-                    .ok()
-                    .map(|worker| Coming {
-                        worker,
-                        due: self.updates + takes,
-                        shift: [0.0; 3],
-                    })
+                let started = Instant::now();
+                let worker = job::Job::start("rusty-crowd-ground", move || making.make());
+                self.waits += started.elapsed();
+                worker.ok().map(|worker| Coming {
+                    worker,
+                    due: self.updates + takes,
+                    shift: [0.0; 3],
+                })
             } else {
                 if let Some(plan) = making.make().plan {
                     crowd.set_ground(id, plan);
@@ -513,7 +545,7 @@ impl RuntimeCrowdBridge {
             let dangers = heeds.map(|heeds| Arc::new(heeds.now(places, fires)));
             let grounds = crowd.follow_grids(spatial, &dangers);
             if let Some(walkers) = crowd.crowd.take() {
-                let _ = crowd.worker.to.send(Job {
+                crowd.worker.hand_over(Job {
                     crowd: walkers,
                     seconds,
                     grounds,
@@ -546,7 +578,7 @@ impl RuntimeCrowdBridge {
         let crowd = Walkers {
             session: request.session,
             crowd: Some(Box::default()),
-            worker: Worker::spawn()?,
+            worker: Worker::new(WORKERS)?,
             grids: BTreeMap::new(),
             heeds: None,
             origin: None,
