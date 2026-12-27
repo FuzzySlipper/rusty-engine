@@ -840,26 +840,10 @@ impl WebOverlay {
             self.last_error = None;
         } else if let (true, Some(front)) = (turned, target.front()) {
             // The front buffer was written again: take it back.
-            let host = &self.host;
-            let taken =
-                welding::WgpuTextureImporter::acquire_again(&self.pages[front].texture, host)
-                    .map_err(|e| e.to_string())
-                    .and_then(|again| {
-                        if again {
-                            return Ok(None);
-                        }
-                        target
-                            .import(front, host)
-                            .map(Some)
-                            .map_err(|e| e.to_string())
-                    });
-            match taken {
-                Ok(None) => {}
-                Ok(Some(texture)) => self.pages[front] = self.layer(texture, [0, 0], true),
-                Err(error) => {
-                    self.stats.import_errors += 1;
-                    self.last_error = Some(error);
-                }
+            let page = &self.pages[front].texture;
+            if let Err(error) = welding::WgpuTextureImporter::acquire_again(page, &self.host) {
+                self.stats.import_errors += 1;
+                self.last_error = Some(error.to_string());
             }
         }
         let took_back = waited.elapsed();

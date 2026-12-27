@@ -75,11 +75,14 @@ Engine #12924: each new size of a window cost 50 MB of graphics memory that
 came back only when the game ended, with either UI. NVIDIA's Vulkan driver
 (610.88) keeps about twice the size of every D3D11 texture that was drawn into
 before Vulkan imported it, by whatever handle and in whatever order it is
-freed; it gives one imported before that back whole.
+freed; it gives one imported before that back whole. On DX12, where 0.15.0
+opens every frame anew, each repaint of the page kept a picture as large as the
+window.
 
 - `src/native_frame/d3d11.rs`: `import_undrawn` imports a shared texture as
-  soon as it is made. The copier keeps the import beside its texture, and
-  `import_copy` takes it back for each frame.
+  soon as it is made, for a Vulkan and a D3D12 device alike. The copier keeps
+  the import beside its texture, and `import_copy` takes it back for each
+  frame.
 - `src/gl_target/windows.rs` does so for each buffer; `GlSharedTarget::import`
   replaces `export`.
 

@@ -157,7 +157,7 @@ pub struct Dx12SharedTexture {
 #[derive(Clone, Debug)]
 pub(crate) struct SharedCopy {
     /// The host's import of it ([`d3d11::import_undrawn`]).
-    pub(crate) imported: Option<ImportedTexture>,
+    pub(crate) imported: ImportedTexture,
     /// The copier writes the texture again once only it holds this.
     pub(crate) lease: std::sync::Arc<()>,
     /// How long the copy took in Chromium's callback.
@@ -650,13 +650,12 @@ impl WgpuTextureImporter {
     }
 
     /// Take back a texture imported before, which its producer has since
-    /// written again and finished, with no new memory. On Windows that is an
-    /// acquire from the external queue; `false` on a D3D12 device, where the
-    /// host imports the frame anew.
+    /// written again and finished, with no new memory. For a Vulkan device on
+    /// Windows that is an acquire from the external queue.
     pub fn acquire_again(
         texture: &ImportedTexture,
         ctx: &HostWgpuContext,
-    ) -> Result<bool, ImportError> {
+    ) -> Result<(), ImportError> {
         #[cfg(windows)]
         {
             return Self::acquire_again_d3d11(texture, ctx);
@@ -664,7 +663,7 @@ impl WgpuTextureImporter {
         #[cfg(not(windows))]
         {
             let _ = (texture, ctx);
-            Ok(true)
+            Ok(())
         }
     }
 

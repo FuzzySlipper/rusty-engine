@@ -11,7 +11,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
-use std::os::windows::io::{FromRawHandle, IntoRawHandle, OwnedHandle};
+use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -29,9 +29,7 @@ use windows::Win32::Graphics::Dxgi::IDXGIResource1;
 use windows::core::{Interface, PCWSTR};
 
 use super::{GL_TARGET_BUFFERS, GlTargetError};
-use crate::native_frame::{
-    Dx12SharedTexture, HostWgpuContext, ImportedTexture, NativeFrame, WgpuTextureImporter,
-};
+use crate::native_frame::{HostWgpuContext, ImportedTexture, WgpuTextureImporter};
 
 const EGL_PLATFORM_DEVICE_EXT: egl::Enum = 0x313F;
 const EGL_D3D11_DEVICE_ANGLE: i32 = 0x33A1;
@@ -44,10 +42,8 @@ type ImageTargetTexture = unsafe extern "C" fn(u32, *mut c_void);
 /// One shared colour buffer and the GL objects drawing into it.
 struct Buffer {
     texture: ID3D11Texture2D,
-    /// The texture's NT handle, made once (DXGI makes one per texture);
-    /// each exported frame owns a duplicate.
-    shared: OwnedHandle,
-    imported: Option<ImportedTexture>,
+    /// The host's, over the same memory.
+    imported: ImportedTexture,
     image: egl::Image,
     gl_texture: u32,
     depth: u32,
@@ -274,42 +270,17 @@ impl Target {
         index: usize,
         host: &HostWgpuContext,
     ) -> Result<ImportedTexture, GlTargetError> {
-        let imported = {
-            let buffers = self.buffers.borrow();
-            let buffer = buffers.buffers.get(index);
-            buffer.and_then(|buffer| buffer.imported.clone())
-        };
-        let imported = match imported {
-            Some(mut imported) => {
-                imported.generation = self.generation();
-                WgpuTextureImporter::acquire_again(&imported, host).map(|_| imported)
-            }
-            None => WgpuTextureImporter::import(self.export(index)?, host),
-        };
-        imported.map_err(|e| GlTargetError::new(e.to_string()))
-    }
-
-    fn export(&self, index: usize) -> Result<NativeFrame, GlTargetError> {
         let buffers = self.buffers.borrow();
-        let buffer = buffers
+        let mut imported = buffers
             .buffers
             .get(index)
-            .ok_or_else(|| GlTargetError::new(format!("no buffer {index}")))?;
-        let handle = buffer
-            .shared
-            .try_clone()
-            .map_err(|e| GlTargetError::new(format!("DuplicateHandle: {e}")))?;
-        // SAFETY: the duplicate is a new handle the frame owns and closes.
-        let frame = unsafe {
-            Dx12SharedTexture::from_owned_raw_handle(
-                handle.into_raw_handle(),
-                buffers.size,
-                wgpu::TextureFormat::Rgba8Unorm,
-                buffers.generation,
-            )
-        }
-        .map_err(|e| GlTargetError::new(e.to_string()))?;
-        Ok(NativeFrame::Dx12SharedTexture(frame))
+            .ok_or_else(|| GlTargetError::new(format!("no buffer {index}")))?
+            .imported
+            .clone();
+        imported.generation = buffers.generation;
+        WgpuTextureImporter::acquire_again(&imported, host)
+            .map_err(|e| GlTargetError::new(e.to_string()))?;
+        Ok(imported)
     }
 
     /// A shared texture of `size` and its framebuffer. The context is current.
@@ -339,7 +310,7 @@ impl Target {
         .map_err(|e| GlTargetError::new(format!("CreateTexture2D: {e}")))?;
         let texture = texture.ok_or_else(|| GlTargetError::new("CreateTexture2D gave no texture"))?;
         // SAFETY: the texture was made with SHARED_NTHANDLE; the handle is
-        // new and owned by the buffer.
+        // new and owned by nothing else.
         let shared = unsafe {
             let resource: IDXGIResource1 = texture
                 .cast()
@@ -350,10 +321,9 @@ impl Target {
             OwnedHandle::from_raw_handle(handle.0)
         };
         let imported = crate::native_frame::d3d11::import_undrawn(
-            &shared,
+            shared,
             size,
             wgpu::TextureFormat::Rgba8Unorm,
-            0,
             &self.host,
         )
         .map_err(|e| GlTargetError::new(e.to_string()))?;
@@ -400,7 +370,6 @@ impl Target {
         );
         let buffer = Buffer {
             texture,
-            shared,
             imported,
             image,
             gl_texture,
@@ -417,8 +386,8 @@ impl Target {
         Ok(buffer)
     }
 
-    /// Delete `buffer`'s GL objects and its texture. A host's import of the
-    /// texture keeps its own reference to it.
+    /// Delete `buffer`'s GL objects and its texture. A page the host still
+    /// draws keeps its own reference to it.
     fn release(&self, buffer: Buffer) {
         let _ = self.make_current();
         let gl = &self.gleam;

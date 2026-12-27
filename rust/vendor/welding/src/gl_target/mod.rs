@@ -14,12 +14,10 @@
 //!   with the GL context on an EGL display of that same GBM device. Each
 //!   buffer exports as a [`crate::NativeFrame::DmaBufImage`].
 //! - **Windows:** D3D11 textures with NT shared handles on ANGLE's device,
-//!   the adapter of the host's Vulkan device, bound as GLES textures. Each
-//!   export is a new handle in a [`crate::NativeFrame::Dx12SharedTexture`]; a
-//!   Vulkan host's import is made with the buffer, before anything is drawn
-//!   into it (`native_frame::d3d11::import_undrawn`). The host takes the
-//!   front buffer back whenever it changes
-//!   (`WgpuTextureImporter::acquire_again`), from the external queue.
+//!   the adapter of the host's device, bound as GLES textures. The host's
+//!   import is made with the buffer, before anything is drawn into it
+//!   (`native_frame::d3d11::import_undrawn`); the host takes the front
+//!   buffer back whenever it changes (`WgpuTextureImporter::acquire_again`).
 //!
 //! The renderer draws into the back buffer ([`GlSharedTarget::bind_back`]) and
 //! hands it to the GPU ([`GlSharedTarget::flush`]); once GL has finished it,
