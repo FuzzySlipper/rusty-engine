@@ -171,6 +171,17 @@ impl PresentedFrame {
     }
 }
 
+/// What the driver took seconds for beside frames that nothing held up: why
+/// something shows late.
+fn made_beside(slow: &[render_wgpu::SlowCalls]) -> Option<String> {
+    const LONG: Duration = Duration::from_secs(1);
+    let long: Vec<_> = (slow.iter())
+        .filter(|call| call.longest >= LONG)
+        .cloned()
+        .collect();
+    (!long.is_empty()).then(|| format!("made beside the picture: {}", named(&long)))
+}
+
 /// The driver's slow calls in words.
 fn named(slow: &[render_wgpu::SlowCalls]) -> String {
     if slow.is_empty() {
@@ -809,7 +820,7 @@ impl Shell {
             present: presented - presenting,
         };
         let slow = render_wgpu::take_slow_calls();
-        if let Some(line) = frame.held_up(&slow) {
+        if let Some(line) = frame.held_up(&slow).or_else(|| made_beside(&slow)) {
             eprintln!("desktop-shell: {line}");
         }
         self.scene.presented(frame);
@@ -1074,7 +1085,7 @@ impl ApplicationHandler for Shell {
 
 #[cfg(test)]
 mod held_up_tests {
-    use super::{Duration, PresentedFrame, SystemTime};
+    use super::{made_beside, Duration, PresentedFrame, SystemTime};
 
     #[test]
     fn a_held_up_frame_names_its_stages_and_the_drivers_slow_calls() {
@@ -1109,5 +1120,17 @@ mod held_up_tests {
             "draw pipeline world 1160 ms in 2 calls, the longest 1000, DLSS 60 ms (another thread)"
         ));
         assert!(frame.held_up(&[]).expect("held up").ends_with("none"));
+
+        // Beside frames that nothing held up, only what took a second or more.
+        let mut slow = slow;
+        slow[1].longest = ms(60);
+        assert_eq!(
+            made_beside(&slow).as_deref(),
+            Some(
+                "made beside the picture: \
+                 draw pipeline world 1160 ms in 2 calls, the longest 1000"
+            )
+        );
+        assert_eq!(made_beside(&slow[1..]), None);
     }
 }
