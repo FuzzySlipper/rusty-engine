@@ -270,8 +270,9 @@ Each light has one owner in the picture:
   sun's cascades are not drawn.
 - **Until it is ready** (the ray scene's first build) the shadow maps draw, as
   they do once the setting is off. A mesh stops no ray until its structure is
-  built, about a million triangles a frame, so a scene that brings more at once
-  is too bright for the frames that takes. The scene tool's report counts the
+  built: about a million triangles and 64 new meshes a frame, the nearest
+  first, after a scene's first frame. A scene that brings more at once is too
+  bright for the frames that takes. The scene tool's report counts the
   meshes that wait (`gpu.rayScene.waiting`).
 
 The rays meet the same scene as the sun's, and it is refused as they are. A

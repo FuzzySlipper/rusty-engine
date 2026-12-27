@@ -433,12 +433,14 @@ pub(crate) const DEFAULT_REACH: f32 = crate::shadows::DIRECTIONAL_SHADOW_DISTANC
 /// waiting first, and the first always builds however large. A skinned mesh
 /// whose new pose waits keeps its last BLAS meanwhile.
 const BUILD_TRIANGLES_PER_FRAME: u64 = 1 << 20;
-/// What a heightfield page's BLAS counts as of them, whatever its boxes:
-/// making it costs the CPU more than building it costs the GPU, and a frame
-/// makes 128 at most.
-const BOXES_COST: u64 = BUILD_TRIANGLES_PER_FRAME / 128;
-/// BLAS compacted per frame.
-const COMPACTIONS_PER_FRAME: usize = 256;
+/// BLAS of ranges that had none made per frame, the nearest first: making one
+/// costs the CPU a tenth of a millisecond however little is in it, so a place
+/// come to at once spreads its own over a few frames. A range built again, as
+/// one posed each frame, is not held back by it, and a scene's first are all
+/// made for its first frame.
+const BUILDS_PER_FRAME: u64 = 64;
+/// BLAS compacted per frame: each makes another one.
+const COMPACTIONS_PER_FRAME: usize = 64;
 /// The bytes of the interleaved vertex the meshes share (`pipelines.rs`).
 const VERTEX_BYTES: u64 = (crate::pipelines::VERTEX_FLOATS * 4) as u64;
 /// `VkAccelerationStructureInstanceKHR`: a 3×4 transform, custom data and
@@ -1295,6 +1297,10 @@ impl Renderer {
         if scene.waiting_since.is_empty() {
             return Vec::new();
         }
+        let least = match scene.blases.is_empty() {
+            true => 0,
+            false => BUILD_TRIANGLES_PER_FRAME / BUILDS_PER_FRAME,
+        };
         // The waiting ranges, with their triangles and since when.
         let waiting: Vec<(BlasKey, u64)> = (scene.waiting_since.iter())
             .map(|(key, since)| (key.clone(), *since))
@@ -1306,11 +1312,23 @@ impl Renderer {
                 let mesh = self.part_mesh(self.tables.parts.meta[id as usize].as_ref()?)?;
                 let boxes = mesh.terrain.is_some() && !scene.terrain_triangles;
                 let triangles = u64::from(key.index_count / 3);
-                let cost = if boxes { BOXES_COST } else { triangles };
+                let least = match scene.blases.contains_key(&key) {
+                    true => 0,
+                    false => least,
+                };
+                let cost = if boxes { least } else { triangles.max(least) };
                 Some((id, ((key, mesh, boxes), cost, since)))
             })
             .collect();
-        wanted.sort_unstable_by_key(|(id, _)| *id);
+        // Of those that wait as long, the nearest to where the next frame is
+        // drawn from.
+        let eye = self.primary_eye().unwrap_or_default();
+        let away = |id: PartId| {
+            let bounds = &self.tables.parts.state[id as usize].world_bounds;
+            eye.clamp(bounds.min, bounds.max.max(bounds.min))
+                .distance_squared(eye)
+        };
+        wanted.sort_by_cached_key(|(id, _)| (ordered(away(*id)), *id));
         let mut wanted = wanted.into_iter().map(|(_, wanted)| wanted).collect();
         let builds: Vec<Build<'a>> = scheduled(&mut wanted, BUILD_TRIANGLES_PER_FRAME)
             .into_iter()
@@ -2426,6 +2444,11 @@ fn take_over(scene: &mut RayScene, gone: &[BlasKey]) {
             *wait = since.min(*wait);
         }
     }
+}
+
+/// A distance, none below 0, as what sorts like it.
+fn ordered(distance: f32) -> u32 {
+    distance.max(0.0).to_bits()
 }
 
 /// The ranges from `wanted` (each with its triangles and the frame it has

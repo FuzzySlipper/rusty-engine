@@ -1159,14 +1159,27 @@ impl Renderer {
         first_primary_camera(composition, &state.plan, &poses, size)
     }
 
-    /// The id of the camera of the composition's first primary view.
-    pub(crate) fn first_primary_camera_id(&self) -> Option<String> {
+    /// The camera of the composition's first primary view.
+    fn first_primary(&self) -> Option<&RendererCompositionCamera> {
         let state = &self.composition;
         let camera = state.plan.steps.iter().find_map(|step| match step {
             PrimaryStep::View { camera, .. } => Some(*camera),
             PrimaryStep::Presentation { .. } => None,
         })?;
-        Some(state.composition.as_ref()?.cameras[camera].id.clone())
+        Some(&state.composition.as_ref()?.cameras[camera])
+    }
+
+    /// The id of the camera of the composition's first primary view.
+    pub(crate) fn first_primary_camera_id(&self) -> Option<String> {
+        Some(self.first_primary()?.id.clone())
+    }
+
+    /// Where the composition's first primary view is drawn from, but for the
+    /// motion a camera may have, or the observer in its place.
+    pub(crate) fn primary_eye(&self) -> Option<glam::Vec3> {
+        let pose = self.observer_pose();
+        let pose = pose.or_else(|| self.first_primary().map(camera::descriptor_pose))?;
+        Some(pose.position)
     }
 
     /// The pose that replaces the primary views' cameras, while one does.
