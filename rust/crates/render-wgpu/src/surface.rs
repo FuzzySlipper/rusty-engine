@@ -194,6 +194,15 @@ impl WindowSurface {
         self.configured
     }
 
+    pub(crate) fn scene_format(&self) -> wgpu::TextureFormat {
+        self.scene_format
+    }
+
+    /// The format overlays are blended through ([`Self::views`]).
+    pub(crate) fn gamma_format(&self) -> wgpu::TextureFormat {
+        self.config.format.remove_srgb_suffix()
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.config.width, self.config.height)
     }
@@ -264,7 +273,7 @@ impl WindowSurface {
             ..Default::default()
         });
         let gamma_view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.config.format.remove_srgb_suffix()),
+            format: Some(self.gamma_format()),
             ..Default::default()
         });
         Ok(SurfaceFrame {
@@ -302,7 +311,7 @@ impl WindowSurface {
             target::TargetView {
                 color: &frame.gamma_view,
                 depth: &self.depth_view,
-                format: self.config.format.remove_srgb_suffix(),
+                format: self.gamma_format(),
                 samples: self.samples,
                 width: self.config.width,
                 height: self.config.height,

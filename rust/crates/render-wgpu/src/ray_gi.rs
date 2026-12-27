@@ -38,10 +38,12 @@
 
 use glam::{Mat4, Vec3};
 
+use crate::beside::beside;
 use crate::frame::PixelRect;
 use crate::ray_glow::RayGlow;
 use crate::readback::CounterReadback;
 use crate::shaders::Entry;
+use crate::slow_passes::{SlowPass, SlowPipelines, SlowWork};
 use crate::timing::{untimed, GpuPassTiming, PassTimer};
 use crate::{Renderer, SettingRefusal};
 
@@ -138,7 +140,8 @@ pub(crate) struct RayGuides<'a> {
     pub specular_motion: &'a wgpu::TextureView,
 }
 
-struct Pipelines {
+/// Made by [`work`].
+pub(crate) struct Pipelines {
     decay: wgpu::ComputePipeline,
     compact_block: wgpu::ComputePipeline,
     compact_blocks: wgpu::ComputePipeline,
@@ -147,11 +150,6 @@ struct Pipelines {
     sample_gi: wgpu::ComputePipeline,
     blend: wgpu::ComputePipeline,
     paths: wgpu::ComputePipeline,
-    /// The paths where something bows in the wind: the ray that looks for it
-    /// costs a calm frame time by being in the shader. Made once the scene has
-    /// something that may bow, not when a wind rises: it takes a second or
-    /// more.
-    bowed_paths: Option<wgpu::ComputePipeline>,
     resolve: wgpu::ComputePipeline,
     composite: wgpu::RenderPipeline,
 }
@@ -166,10 +164,8 @@ pub(crate) struct RayGi {
     params: wgpu::Buffer,
     view_layout: wgpu::BindGroupLayout,
     scene_layout: wgpu::BindGroupLayout,
-    dispatch_layout: wgpu::BindGroupLayout,
     composite_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
-    pipelines: Option<Pipelines>,
     /// Whether something bows in this frame's wind.
     bowed: bool,
     targets: Option<Targets>,
@@ -246,10 +242,8 @@ impl RayGi {
             ),
             view_layout: view_layout(device),
             scene_layout,
-            dispatch_layout,
             composite_layout: composite_layout(device),
             resolve_layout: resolve_layout(device),
-            pipelines: None,
             bowed: false,
             targets: None,
             view_group: None,
@@ -324,10 +318,10 @@ impl RayGi {
         frame: &wgpu::BindGroup,
         rays: &wgpu::BindGroup,
         glow: &RayGlow,
+        pipelines: &Pipelines,
+        bowed_paths: Option<&wgpu::ComputePipeline>,
     ) {
-        let (Some(pipelines), Some(view), Some((_, scene))) =
-            (&self.pipelines, &self.view_group, &self.scene_group)
-        else {
+        let (Some(view), Some((_, scene))) = (&self.view_group, &self.scene_group) else {
             return;
         };
         let groups = |pass: &mut wgpu::ComputePass<'_>| {
@@ -373,7 +367,7 @@ impl RayGi {
                 timestamp_writes: self.timers[2].as_ref().and_then(PassTimer::compute_writes),
             });
             groups(&mut pass);
-            let bowed = pipelines.bowed_paths.as_ref().filter(|_| self.bowed);
+            let bowed = bowed_paths.filter(|_| self.bowed);
             pass.set_pipeline(bowed.unwrap_or(&pipelines.paths));
             pass.dispatch_workgroups(
                 self.region.width.div_ceil(2 * PIXEL_WORKGROUP),
@@ -389,8 +383,13 @@ impl RayGi {
     }
 
     /// Add the frame's light to `hdr`, single-sample, within the view.
-    pub fn composite(&self, encoder: &mut wgpu::CommandEncoder, hdr: &wgpu::TextureView) {
-        let (Some(pipelines), Some(group)) = (&self.pipelines, &self.composite_group) else {
+    pub fn composite(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        hdr: &wgpu::TextureView,
+        pipelines: &Pipelines,
+    ) {
+        let Some(group) = &self.composite_group else {
             return;
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -418,8 +417,8 @@ impl RayGi {
 
     /// Merge what Ray Reconstruction reads, once the world's blended parts
     /// have drawn.
-    pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder) {
-        let (Some(pipelines), Some(group)) = (&self.pipelines, &self.resolve_group) else {
+    pub fn resolve(&self, encoder: &mut wgpu::CommandEncoder, pipelines: &Pipelines) {
+        let Some(group) = &self.resolve_group else {
             return;
         };
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -756,6 +755,9 @@ impl Renderer {
         region: PixelRect,
         surfaces: ViewSurfaces<'_>,
     ) -> bool {
+        if !self.slow_pass_ready(SlowPass::Paths) {
+            return false;
+        }
         let Some(mut gi) = self.ray_gi.take() else {
             return false;
         };
@@ -765,6 +767,7 @@ impl Renderer {
             motion,
         } = surfaces;
         let traceable = self.refresh_ray_trace_group();
+        let mut bows = false;
         if traceable {
             self.prepare_ray_glow();
             gi.collect(&self.gpu);
@@ -773,7 +776,7 @@ impl Renderer {
             let lights = light_rows(&rows, crate::frame::LIGHT_ROW_FLOATS);
             let shadows = (self.ray_shadows.as_ref()).expect("traceable rays have their rows");
             gi.bowed = shadows.bowed();
-            let bows = shadows.may_bow();
+            bows = shadows.may_bow();
             let glow = &shadows.glow;
             gi.write_sources(&self.gpu, &lights.rows, glow);
             gi.frames = gi.frames.wrapping_add(1);
@@ -849,69 +852,97 @@ impl Renderer {
             gi.view_group = Some(view_group);
             gi.composite_group = Some(composite_group);
             gi.resolve_group = Some(resolve_group);
-            self.make_ray_gi_pipelines(&mut gi, bows);
         }
         gi.drew = traceable;
         self.ray_gi = Some(gi);
+        if bows {
+            self.slow_pass_ready(SlowPass::BowedPaths);
+        }
         traceable
     }
+}
 
-    /// Make what is missing, with the paths' second pipeline where a part
-    /// `bows`.
-    fn make_ray_gi_pipelines(&mut self, gi: &mut RayGi, bows: bool) {
-        let made = gi.pipelines.as_ref();
-        if made.is_some_and(|made| made.bowed_paths.is_some() || !bows) {
-            return;
-        }
-        let device = &self.gpu.device;
-        let module = self
-            .layouts
-            .shaders
+struct PathLayouts {
+    module: wgpu::ShaderModule,
+    plain: wgpu::PipelineLayout,
+    compacting: wgpu::PipelineLayout,
+}
+
+/// What the light's passes bind, over the frame's group 0 and what rays bind
+/// as group 4.
+fn path_layouts(
+    device: &wgpu::Device,
+    shaders: &mut crate::shaders::Shaders,
+    frame: &wgpu::BindGroupLayout,
+    rays: &wgpu::BindGroupLayout,
+) -> PathLayouts {
+    let layout = |dispatch: Option<&wgpu::BindGroupLayout>| {
+        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("render-wgpu ray gi"),
+            bind_group_layouts: &[
+                Some(frame),
+                Some(&view_layout(device)),
+                Some(&scene_layout(device)),
+                dispatch,
+                Some(rays),
+            ],
+            immediate_size: 0,
+        })
+    };
+    PathLayouts {
+        module: shaders
             .module(device, Entry::RayGi, crate::shaders::Features::RAY_TRACE)
-            .expect("ray-traced global illumination composes");
-        let layout = |dispatch: bool| {
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu ray gi"),
-                bind_group_layouts: &[
-                    Some(&self.layouts.frame),
-                    Some(&gi.view_layout),
-                    Some(&gi.scene_layout),
-                    dispatch.then_some(&gi.dispatch_layout),
-                    self.layouts.ray.as_ref(),
-                ],
-                immediate_size: 0,
-            })
-        };
-        let plain = layout(false);
-        let compacting = layout(true);
+            .expect("ray-traced global illumination composes"),
+        plain: layout(None),
+        compacting: layout(Some(&dispatch_layout(device))),
+    }
+}
+
+fn path_pipeline(
+    device: &wgpu::Device,
+    module: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    entry: &str,
+) -> wgpu::ComputePipeline {
+    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("render-wgpu ray gi"),
+        layout: Some(layout),
+        module,
+        entry_point: Some(entry),
+        compilation_options: Default::default(),
+        cache: None,
+    })
+}
+
+/// How the paths are made where something bows in the wind: the ray that looks
+/// for it costs a calm frame time by being in the shader. Asked for once the
+/// scene has something that may bow, not when a wind rises.
+pub(crate) fn bowed_work(frame: wgpu::BindGroupLayout, rays: wgpu::BindGroupLayout) -> SlowWork {
+    Box::new(move |device, shaders| {
+        let PathLayouts { module, plain, .. } = path_layouts(device, shaders, &frame, &rays);
+        SlowPipelines::Compute(path_pipeline(device, &module, &plain, "trace_pixels_bowed"))
+    })
+}
+
+/// How the light's passes are made.
+pub(crate) fn work(frame: wgpu::BindGroupLayout, rays: wgpu::BindGroupLayout) -> SlowWork {
+    Box::new(move |device, shaders| {
+        let PathLayouts {
+            module,
+            plain,
+            compacting,
+        } = path_layouts(device, shaders, &frame, &rays);
         let resolving = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu ray gi guides"),
-            bind_group_layouts: &[None, None, None, Some(&gi.resolve_layout)],
+            bind_group_layouts: &[None, None, None, Some(&resolve_layout(device))],
             immediate_size: 0,
         });
-        let pipeline = |layout: &wgpu::PipelineLayout, entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("render-wgpu ray gi"),
-                layout: Some(layout),
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let bowed_paths = bows.then(|| pipeline(&plain, "trace_pixels_bowed"));
-        if let Some(made) = &mut gi.pipelines {
-            made.bowed_paths = bowed_paths;
-            return;
-        }
-        let composite_module = self
-            .layouts
-            .shaders
+        let composite_module = shaders
             .module(device, Entry::RayGiComposite, Default::default())
             .expect("the composite composes");
         let composite_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu ray gi composite"),
-            bind_group_layouts: &[Some(&gi.composite_layout)],
+            bind_group_layouts: &[Some(&composite_layout(device))],
             immediate_size: 0,
         });
         let composite = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -950,20 +981,25 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
-        gi.pipelines = Some(Pipelines {
-            decay: pipeline(&plain, "decay_world_cache"),
-            compact_block: pipeline(&plain, "compact_world_cache_single_block"),
-            compact_blocks: pipeline(&plain, "compact_world_cache_blocks"),
-            write_active: pipeline(&compacting, "compact_world_cache_write_active_cells"),
-            sample_di: pipeline(&plain, "sample_di"),
-            sample_gi: pipeline(&plain, "sample_gi"),
-            blend: pipeline(&plain, "blend_new_samples"),
-            paths: pipeline(&plain, "trace_pixels"),
-            bowed_paths,
-            resolve: pipeline(&resolving, "resolve_guides"),
-            composite,
-        });
-    }
+        let pipeline = |layout, entry| path_pipeline(device, &module, layout, entry);
+        // Those that trace take a driver the longest by far.
+        std::thread::scope(|scope| {
+            let [sample_di, sample_gi, paths] = ["sample_di", "sample_gi", "trace_pixels"]
+                .map(|entry| beside(scope, || pipeline(&plain, entry)));
+            SlowPipelines::Paths(Box::new(Pipelines {
+                decay: pipeline(&plain, "decay_world_cache"),
+                compact_block: pipeline(&plain, "compact_world_cache_single_block"),
+                compact_blocks: pipeline(&plain, "compact_world_cache_blocks"),
+                write_active: pipeline(&compacting, "compact_world_cache_write_active_cells"),
+                blend: pipeline(&plain, "blend_new_samples"),
+                resolve: pipeline(&resolving, "resolve_guides"),
+                composite,
+                sample_di: sample_di.take(),
+                sample_gi: sample_gi.take(),
+                paths: paths.take(),
+            }))
+        })
+    })
 }
 
 #[cfg(test)]

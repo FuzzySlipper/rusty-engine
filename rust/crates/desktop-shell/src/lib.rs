@@ -46,8 +46,8 @@ mod placement;
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
+use render_wgpu::{FirstPicture, PresentSkip, WaitingPicture, WindowSurface};
 pub use render_wgpu::{Gpu, Renderer, RendererOptions};
-use render_wgpu::{PresentSkip, WindowSurface};
 use winit::{
     application::ApplicationHandler,
     event::{DeviceEvent, DeviceId, WindowEvent},
@@ -68,6 +68,9 @@ const ACQUIRE_MARGIN: Duration = Duration::from_millis(2);
 /// request carrying its input to the runtime, waits for the next pump.
 #[cfg(feature = "ui-overlay")]
 const UI_PUMP_INTERVAL: Duration = Duration::from_millis(2);
+
+/// A first picture this slow is worth a line in the log.
+const SLOW_FIRST_PICTURE: Duration = Duration::from_secs(1);
 
 /// How soon the shell asks again for a device in a lost one's place.
 const DEVICE_WAIT: Duration = Duration::from_millis(20);
@@ -158,11 +161,7 @@ impl PresentedFrame {
             return None;
         }
         let [acquire, ui, lock, draw, present] = stages.map(|stage| stage.as_millis());
-        let calls: Vec<String> = slow.iter().map(ToString::to_string).collect();
-        let calls = match calls.is_empty() {
-            true => "none".to_owned(),
-            false => calls.join(", "),
-        };
+        let calls = named(slow);
         Some(format!(
             "the frame of step {} was held up: acquire {acquire} ms ({} of it for the GPU), \
              ui {ui}, lock {lock}, draw {draw}, present {present}; slow driver calls: {calls}",
@@ -170,6 +169,15 @@ impl PresentedFrame {
             self.gpu.as_millis()
         ))
     }
+}
+
+/// The driver's slow calls in words.
+fn named(slow: &[render_wgpu::SlowCalls]) -> String {
+    if slow.is_empty() {
+        return "none".to_owned();
+    }
+    let calls: Vec<String> = slow.iter().map(ToString::to_string).collect();
+    calls.join(", ")
 }
 
 /// The UI page's repaints the window has imported: how many, how many imports
@@ -336,9 +344,89 @@ struct Shell {
     error: Option<String>,
 }
 
+/// The scene's first picture on this device, which is drawn beside the window
+/// ([`render_wgpu::Renderer::draw_first_picture`]).
+enum First {
+    Due,
+    Coming {
+        thread: std::thread::JoinHandle<FirstPicture>,
+        since: Instant,
+        meanwhile: WaitingPicture,
+    },
+    Drawn,
+}
+
+impl First {
+    /// What the window shows until it is drawn, and since when it waits;
+    /// nothing once it is.
+    fn waits(
+        &mut self,
+        gpu: &Gpu,
+        surface: &mut WindowSurface,
+        scene: &Arc<dyn DesktopScene>,
+        pixel_ratio: f32,
+    ) -> Result<Option<(&WaitingPicture, Duration)>, String> {
+        if let First::Due = self {
+            let (scene, shape) = (Arc::clone(scene), surface.picture_shape());
+            let since = Instant::now();
+            let draw = move || {
+                let mut first = None;
+                scene.draw(&mut |renderer, now| {
+                    renderer.set_pixel_ratio(pixel_ratio);
+                    first = Some(renderer.draw_first_picture(shape, now));
+                });
+                let took = since.elapsed();
+                let slow = render_wgpu::take_slow_calls();
+                if took >= SLOW_FIRST_PICTURE {
+                    eprintln!(
+                        "desktop-shell: the first picture took {} ms; slow driver calls: {}",
+                        took.as_millis(),
+                        named(&slow)
+                    );
+                }
+                first.expect("a scene draws when asked")
+            };
+            *self = First::Coming {
+                thread: std::thread::Builder::new()
+                    .name("desktop-shell-first-picture".to_owned())
+                    .spawn(draw)
+                    .map_err(|error| error.to_string())?,
+                since,
+                meanwhile: WaitingPicture::new(gpu, surface),
+            };
+        }
+        if matches!(self, First::Coming { thread, .. } if thread.is_finished()) {
+            self.join(Some(surface));
+        }
+        Ok(match self {
+            First::Coming {
+                since, meanwhile, ..
+            } => Some((meanwhile, since.elapsed())),
+            _ => None,
+        })
+    }
+
+    /// Whether it holds the scene: anything else that takes the scene waits
+    /// for it.
+    fn holds_scene(&self) -> bool {
+        matches!(self, First::Coming { thread, .. } if !thread.is_finished())
+    }
+
+    /// Wait for it.
+    fn join(&mut self, surface: Option<&mut WindowSurface>) {
+        if let First::Coming { thread, .. } = std::mem::replace(self, First::Drawn) {
+            let first = (thread.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            if let Some(surface) = surface {
+                surface.follow(first);
+            }
+        }
+    }
+}
+
 struct Open {
     window: Arc<Window>,
     presenter: Presenter,
+    first: First,
     settle: placement::Settle,
     /// How the window shows, as of its last resize.
     shown: render_model::WindowMode,
@@ -543,6 +631,7 @@ impl Shell {
             minimized: placement::minimized(&window, window.inner_size()),
             window,
             presenter,
+            first: First::Due,
             settle,
             shown,
             follow: placement::ModeFollow::default(),
@@ -587,6 +676,7 @@ impl Shell {
         // makes a swapchain: a window has one at a time.
         open.presenter = Presenter::start(&self.gpu, surface, self.proxy.clone())?;
         open.resized = None;
+        open.first = First::Due;
         open.next_frame = Instant::now();
         #[cfg(feature = "ui-overlay")]
         if let (Some(ui), Some(url)) = (&mut open.ui, &self.config.ui_url) {
@@ -623,15 +713,19 @@ impl Shell {
     /// Draw and present the image the presenter acquired. The vsync wait
     /// happened before, so a product call applying its changes never waits
     /// for the display.
-    fn frame(&mut self, acquired: Acquired) {
-        let Some(open) = &mut self.window else { return };
+    fn frame(&mut self, acquired: Acquired) -> Result<(), String> {
+        let Some(open) = &mut self.window else {
+            return Ok(());
+        };
         let frame = match acquired.frame {
             Ok(frame) => frame,
             Err(PresentSkip::Reconfigured | PresentSkip::Unavailable) => {
-                self.scene.undrawn();
+                if !open.first.holds_scene() {
+                    self.scene.undrawn();
+                }
                 self.report.frames_skipped += 1;
                 open.next_frame = Instant::now() + open.refresh;
-                return;
+                return Ok(());
             }
         };
         // Under vsync the display frees the next image about one interval
@@ -647,6 +741,25 @@ impl Shell {
         let pixel_ratio = open.window.scale_factor() as f32;
         #[cfg(feature = "ui-overlay")]
         let mut ui = open.ui.as_mut();
+        let first = &mut open.first;
+        if let Some((meanwhile, waited)) =
+            first.waits(&self.gpu, surface, &self.scene, pixel_ratio)?
+        {
+            let waited = waited.as_secs_f32();
+            meanwhile.draw(&self.gpu, surface, &frame, waited, pixel_ratio);
+            #[cfg(feature = "ui-overlay")]
+            if let Some(ui) = ui.as_deref_mut() {
+                ui.page().draw_over(surface, &frame);
+            }
+            surface.present(&self.gpu, frame);
+            open.presented = Instant::now();
+            self.report.frames_presented += 1;
+            #[cfg(feature = "ui-overlay")]
+            if let Some(ui) = ui {
+                report_repaints(ui, self.scene.as_ref(), &mut self.report);
+            }
+            return Ok(());
+        }
         let locking = Instant::now();
         let mut drawing = locking;
         let shown = open.shown;
@@ -702,36 +815,15 @@ impl Shell {
         self.scene.presented(frame);
         #[cfg(feature = "ui-overlay")]
         if let Some(ui) = &mut open.ui {
-            let stats = ui.stats();
-            if (stats.imports, stats.import_errors)
-                != (self.report.ui_imports, self.report.ui_import_errors)
-            {
-                self.scene.ui_repainted(UiRepaints {
-                    imports: stats.imports,
-                    import_errors: stats.import_errors,
-                    last_cost: Duration::from_secs_f64(stats.last_import_ms / 1e3),
-                    last_shown_at: SystemTime::now(),
-                });
-            }
-            self.report.ui_imports = stats.imports;
-            self.report.ui_import_errors = stats.import_errors;
-            let error = ui.last_error();
-            if let (None, Some(error)) = (&self.report.last_ui_error, &error) {
-                eprintln!(
-                    "desktop-shell: a repaint of the UI page did not reach the window: {error}"
-                );
-            }
-            self.report.last_ui_error = error;
-            if let Some(steps) = ui.page().take_slow_repaint() {
-                eprintln!("desktop-shell: a repaint of the UI page took {steps}");
-            }
+            report_repaints(ui, self.scene.as_ref(), &mut self.report);
         }
+        Ok(())
     }
 
     fn shut(&mut self, event_loop: &ActiveEventLoop) {
         self.scene.close();
         // The page and Chromium go before the window and device.
-        if let Some(open) = self.window.take() {
+        if let Some(mut open) = self.window.take() {
             if let Some(path) = &self.config.placement_file {
                 // Closed while minimized (from the taskbar), it keeps how it
                 // last showed.
@@ -763,8 +855,37 @@ impl Shell {
             drop(open.ui);
             drop(open.presenter);
             drop(open.window);
+            open.first.join(None);
         }
         event_loop.exit();
+    }
+}
+
+/// What the frame just presented showed of the page's repaints.
+#[cfg(feature = "ui-overlay")]
+fn report_repaints(
+    ui: &mut overlay::UiOverlay,
+    scene: &dyn DesktopScene,
+    report: &mut DesktopShellReport,
+) {
+    let stats = ui.stats();
+    if (stats.imports, stats.import_errors) != (report.ui_imports, report.ui_import_errors) {
+        scene.ui_repainted(UiRepaints {
+            imports: stats.imports,
+            import_errors: stats.import_errors,
+            last_cost: Duration::from_secs_f64(stats.last_import_ms / 1e3),
+            last_shown_at: SystemTime::now(),
+        });
+    }
+    report.ui_imports = stats.imports;
+    report.ui_import_errors = stats.import_errors;
+    let error = ui.last_error();
+    if let (None, Some(error)) = (&report.last_ui_error, &error) {
+        eprintln!("desktop-shell: a repaint of the UI page did not reach the window: {error}");
+    }
+    report.last_ui_error = error;
+    if let Some(steps) = ui.page().take_slow_repaint() {
+        eprintln!("desktop-shell: a repaint of the UI page took {steps}");
     }
 }
 
@@ -859,8 +980,10 @@ impl ApplicationHandler for Shell {
             Ok(true) => {}
             Ok(false) => {
                 // The page and the input go on; no image is asked for.
-                self.scene.undrawn();
                 if let Some(open) = &mut self.window {
+                    if !open.first.holds_scene() {
+                        self.scene.undrawn();
+                    }
                     drop(open.presenter.take());
                     open.next_frame = Instant::now() + DEVICE_WAIT;
                 }
@@ -907,12 +1030,18 @@ impl ApplicationHandler for Shell {
             }
         }
         if let Some(acquired) = open.presenter.take() {
-            self.frame(acquired);
+            if let Err(error) = self.frame(acquired) {
+                self.error = Some(error);
+                self.shut(event_loop);
+                return;
+            }
         } else if !open.presenter.pending && !open.minimized && Instant::now() >= open.next_frame {
             self.ask_frame(event_loop);
         } else {
             if !open.presenter.pending && Instant::now() >= open.next_frame {
-                self.scene.undrawn();
+                if !open.first.holds_scene() {
+                    self.scene.undrawn();
+                }
                 open.next_frame = Instant::now() + open.refresh;
             }
             #[cfg(feature = "ui-overlay")]

@@ -23,6 +23,7 @@ use crate::batch::Pass;
 use crate::frame::ViewLayer;
 use crate::glb::UvTransform;
 use crate::pipelines::VERTEX_FLOATS;
+use crate::prepare::Wait;
 use crate::resources::{self, ResourceSource};
 use crate::scatter::{CopyMeasure, CopyRange, CopyRow};
 use crate::shaders::Features;
@@ -170,6 +171,10 @@ impl Renderer {
     pub(crate) fn end_call(&mut self) {
         self.define_ready_materials();
         self.make_ahead();
+        self.ask_mirrors();
+        if self.names_targets {
+            self.ask_slow_passes();
+        }
     }
 
     /// Apply one of the deltas of a call, which [`Self::end_call`] ends.
@@ -2413,7 +2418,7 @@ impl Renderer {
     /// workers have prepared, waiting for none: what a scene's driver does
     /// each time it takes the scene. Returns those that failed.
     pub fn take_prepared(&mut self) -> Vec<ApplyIssue> {
-        self.install_prepared(false)
+        self.install_prepared(Wait::No)
     }
 
     /// Resolves when the browser has made the pipelines asked of it so far
@@ -2428,12 +2433,18 @@ impl Renderer {
     /// what a reading that must show the whole committed scene does first
     /// (a snapshot, an offline render).
     pub fn settle_prepared(&mut self) -> Vec<ApplyIssue> {
-        self.install_prepared(true)
+        self.install_prepared(Wait::All)
     }
 
-    /// Take in what workers have prepared (`prepare.rs`); with `wait`,
-    /// everything being prepared. Returns the definitions that failed.
-    fn install_prepared(&mut self, wait: bool) -> Vec<ApplyIssue> {
+    /// As [`Self::settle_prepared`], but for what is made ahead of what will
+    /// draw it: no batch waits for that, and it may take a minute.
+    pub(crate) fn settle_batches(&mut self) -> Vec<ApplyIssue> {
+        self.install_prepared(Wait::Batches)
+    }
+
+    /// Take in what workers have prepared (`prepare.rs`), once what `wait`
+    /// says is. Returns the definitions that failed.
+    fn install_prepared(&mut self, wait: Wait) -> Vec<ApplyIssue> {
         let mut issues = Vec::new();
         // Taking something in can ask for more (a mesh's variants, then
         // what is made ahead), and so can a material taken up: waiting waits
@@ -2461,12 +2472,13 @@ impl Renderer {
             }
             self.preparation.taken_in();
             self.make_ahead();
-            if wait && self.impostors_pending() {
+            self.ask_mirrors();
+            if wait != Wait::No && self.impostors_pending() {
                 // Its material asks for variants, waited for next.
                 self.advance_impostors(true);
                 continue;
             }
-            if !wait || self.preparation.is_idle() {
+            if !self.preparation.awaits(wait) {
                 return issues;
             }
         }
@@ -2623,6 +2635,14 @@ impl Renderer {
                 ) => {
                     self.eye_water.get_or_insert(*made);
                 }
+                (
+                    crate::prepare::Definition::Slow,
+                    Ok(crate::prepare::Prepared::Slow(pass, pipelines)),
+                ) => {
+                    // The lights that waited for it are traced from now on.
+                    *variants = true;
+                    self.slow_passes.keep(pass, pipelines);
+                }
                 (definition, result) => issues.push(ApplyIssue {
                     op: match definition {
                         crate::prepare::Definition::Texture(_) => "defineTexture",
@@ -2633,6 +2653,7 @@ impl Renderer {
                         }
                         crate::prepare::Definition::Powder => "setPowderSmoke",
                         crate::prepare::Definition::EyeWater => "setWaterBody",
+                        crate::prepare::Definition::Slow => "setRendererSettings",
                     },
                     detail: result.err().unwrap_or_default(),
                 }),
@@ -2990,6 +3011,14 @@ impl Renderer {
         };
         let id = variant_id(features, passes, layer);
         if !self.preparation.prepares(&id) {
+            self.start_variant(id, crate::prepare::Definition::Ahead, work);
+        }
+    }
+
+    /// Ask the workers for the pipelines that send the rays of a reflection,
+    /// where others draw meanwhile (`Layouts::mirror_work`): no batch waits.
+    pub(crate) fn ask_mirrors(&mut self) {
+        for (id, work) in self.layouts.mirror_work(&mut self.pipelines) {
             self.start_variant(id, crate::prepare::Definition::Ahead, work);
         }
     }
@@ -3771,7 +3800,7 @@ fn material_waits(
     preparation: &mut crate::prepare::Preparation,
     descriptor: &RenderMaterialDescriptor,
 ) -> bool {
-    if preparation.is_idle() {
+    if !preparation.awaits(Wait::All) {
         return false;
     }
     (descriptor.textures()).fold(false, |waits, id| preparation.join(id) | waits)

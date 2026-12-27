@@ -40,6 +40,7 @@ use crate::pipelines::{reads_marks, Background, CastFaces, Pipelines, ReadsMarks
 use crate::shaders::Features;
 use crate::shadow_area::Stale;
 use crate::shadows::{self, Casts, ShadowMaps};
+use crate::slow_passes::SlowPass;
 use crate::tables::{
     Builtin, GpuMesh, MaterialRef, MeshRef, NodeKind, Part, PartId, Parts, PART_ROW_FLOATS,
 };
@@ -746,7 +747,8 @@ impl Renderer {
     }
 
     /// Take in the scene's sea, coast and time.
-    fn prepare_ocean(&mut self) {
+    /// The sea's own, from the first word of one on.
+    pub(crate) fn make_ocean(&mut self) {
         let wanted = self.tables.environment.ocean.is_some();
         if wanted && self.ocean.is_none() && self.ocean_refused.is_none() {
             self.ocean_refused = crate::ocean::Ocean::refusal(&self.gpu);
@@ -764,6 +766,10 @@ impl Renderer {
                 self.name_world_targets();
             }
         }
+    }
+
+    fn prepare_ocean(&mut self) {
+        self.make_ocean();
         let environment = &self.tables.environment;
         if let Some(ocean) = &mut self.ocean {
             ocean.prepare(
@@ -1452,11 +1458,19 @@ impl Renderer {
         let traces =
             (self.ray_shadows_drawn() || self.ray_direct_drawn() || self.ray_reflections_drawn())
                 && self.traced_world_ready();
-        self.traces_direct = traces && self.ray_direct_drawn();
+        // What traces them is made beside the frames too (`slow_passes.rs`).
+        let lamps = self.ray_direct_drawn();
+        let lamps_ready = traces && lamps && self.slow_pass_ready(SlowPass::Lamps);
+        self.traces_direct = lamps_ready;
         self.traces_reflections = traces && self.ray_reflections_drawn();
         // Nothing drawn without what is outdoors traces a sun (`open_air.rs`).
         let outdoors = self.open_air == crate::open_air::OpenAir::Drawn;
-        if traces && self.ray_shadows_drawn() && outdoors {
+        let sun_ready = traces
+            && self.ray_shadows_drawn()
+            && outdoors
+            && (lamps_ready || !lamps && self.slow_pass_ready(SlowPass::SunMask));
+        self.traced_waits |= traces && lamps && !lamps_ready || traces && outdoors && !sun_ready;
+        if sun_ready {
             // Rays trace the brightest casting sun's shadows in the world
             // in place of its cascades; its backdrop cascades stay.
             let brightness = |candidate: &shadows::ShadowCandidate| {

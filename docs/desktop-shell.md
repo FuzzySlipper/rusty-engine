@@ -23,6 +23,16 @@ TypeScript UI is composited over it.
   presented frames (time and step), its median acquire, lock, draw and
   present times, when input reached the window, and which step consumed
   recent input.
+- **First picture.** The first picture on a device is the one the graphics
+  driver compiles for, half a minute and more on a PC that never ran the game.
+  The shell has it drawn on a thread of its own, into a picture nobody sees,
+  and the window goes on meanwhile: it answers, takes input, and shows the
+  product's page over black, with a small turning ring in the bottom right
+  corner from the first second on. A page with an opaque loading screen covers
+  the ring. The updates run on too, so a product that wants its opening seen
+  waits with it for the [batch](csharp-product-project.md) of its first level,
+  which is not complete before that picture is. One that took over a second
+  writes a line with the driver's slow calls.
 - **UI.** The window shows the same browser shell page `rusty dev` serves,
   from the runtime's own HTTP host (`http://127.0.0.1:<port>/`). A web
   engine renders it off-screen and `render-wgpu`'s `web` module composites

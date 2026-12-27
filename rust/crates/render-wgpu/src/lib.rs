@@ -49,6 +49,7 @@ mod driver;
 mod effects;
 mod eye_water;
 mod finish;
+mod first_picture;
 mod fog_regions;
 mod frame;
 mod garments;
@@ -101,6 +102,7 @@ mod shadow_readers;
 mod shadows;
 mod skin;
 mod sky_light;
+mod slow_passes;
 mod splats;
 mod stars;
 mod still;
@@ -209,6 +211,7 @@ pub struct ScatterUploadReadout {
     pub row_bytes: u64,
 }
 pub use debris::LivingDebris;
+pub use first_picture::{FirstPicture, PictureShape, WaitingPicture};
 pub use fog_regions::{FogField, FogFieldRegion};
 pub use garments::{GarmentReadout, GarmentsDrawn};
 pub use gpu::{
@@ -726,6 +729,7 @@ pub struct Renderer {
     /// What draws the water of a voxel place or a field from inside it, from the first
     /// such water on (`eye_water.rs`).
     eye_water: Option<eye_water::EyeWater>,
+    slow_passes: slow_passes::SlowPasses,
     /// The sea (`ocean.rs`), made when a scene first has one.
     ocean: Option<ocean::Ocean>,
     /// Why the device draws none, once a scene had one.
@@ -1112,6 +1116,7 @@ impl Renderer {
             decals,
             powder: None,
             eye_water: None,
+            slow_passes: Default::default(),
             volumetric_fog,
             image_effect: image_effect::ImageEffect::new(gpu),
             particles: particles::Particles::new(gpu.is_software()),
@@ -1219,7 +1224,7 @@ impl Renderer {
         let drawn = std::mem::replace(&mut self.options, options);
         let named = self.world_targets();
         self.name_targets(named);
-        let ready = self.fill_named_targets();
+        let ready = self.fill_named_targets() & self.ask_slow_passes();
         self.options = drawn;
         ready
     }

@@ -11,6 +11,7 @@ use crate::finish::HdrViews;
 use crate::pipelines::{edges_apart, is_volume, keeps_faces, reads_faces, reflects};
 use crate::precipitation::{Drawn, DropView, Precipitation};
 use crate::shadow_readers::ViewReaders;
+use crate::slow_passes::SlowPass;
 use crate::splats::{RunSet, SplatInstance, SplatMotion, SplatRun, SplatTarget};
 use crate::target::depth_attachment;
 use crate::volume_faces::{FacesLayouts, Keeping};
@@ -427,8 +428,9 @@ impl Renderer {
         let powder = self.encode_powder(&mut encoder, view, &plan, hdr);
         self.encode_soft_effects(&mut encoder, view, &plan, hdr, powder);
         self.encode_ocean_under(&mut encoder, view, &plan, hdr);
-        if let Some(gi) = self.ray_gi.as_ref().filter(|_| plan.rays.gi) {
-            gi.resolve(&mut encoder);
+        let gi = self.ray_gi.as_ref().filter(|_| plan.rays.gi);
+        if let Some((gi, pipelines)) = gi.zip(self.slow_passes.paths()) {
+            gi.resolve(&mut encoder, pipelines);
         }
 
         // Ray Reconstruction takes the world's HDR here. Everything after
@@ -807,17 +809,10 @@ impl Renderer {
             .ocean
             .as_ref()
             .map(|sea| sea.time(self.presentation_time));
-        let ocean = match self
-            .ocean
-            .as_mut()
-            .filter(|ocean| world && !reference && ocean.active())
-        {
-            Some(ocean) => {
-                ocean.prepare_target(&self.gpu, &mut self.layouts.shaders, hdr_format);
-                true
-            }
-            None => false,
-        };
+        let ocean = world
+            && !reference
+            && (self.ocean.as_ref()).is_some_and(crate::ocean::Ocean::active)
+            && self.slow_pass_ready(SlowPass::Sea(hdr_format));
         let sea = self.ocean.as_ref().filter(|_| ocean).zip(sea_time);
         let wet = sea.is_some_and(|(sea, time)| sea.wets(eye, time, &self.ocean_dry_volumes()));
         // What blends under a sea draws into the sea's layer first.
@@ -1206,11 +1201,11 @@ impl Renderer {
     /// them.
     fn plan_occlusion(&mut self, view: &ViewPass<'_>) -> Option<ViewOcclusion> {
         let mut options = self.options;
-        let traceable = self
-            .ray_shadows
-            .as_ref()
-            .is_some_and(crate::ray_shadows::RayShadows::traceable);
-        if !traceable && options.ambient_occlusion_path() == AmbientOcclusionPath::RayTraced {
+        let traced = options.ambient_occlusion_path() == AmbientOcclusionPath::RayTraced;
+        let traceable = traced
+            && (self.ray_shadows.as_ref()).is_some_and(crate::ray_shadows::RayShadows::traceable)
+            && self.slow_pass_ready(SlowPass::Occlusion);
+        if traced && !traceable {
             options.settings.ambient_occlusion = AmbientOcclusionMode::ScreenSpace;
         }
         self.ambient_occlusion.begin_view(
@@ -1758,15 +1753,16 @@ impl Renderer {
             }
             _ => {}
         }
-        let rays = &self.ray_shadows;
+        let rays = (self.ray_shadows.as_ref()).zip(self.slow_passes.compute(SlowPass::Occlusion));
         self.ambient_occlusion.encode(
             &self.gpu,
             encoder,
             occlusion,
             &self.distance_fields,
             |encoder, writes| {
-                rays.as_ref()
-                    .map_or(0, |rays| rays.encode_occlusion(encoder, region, writes))
+                rays.map_or(0, |(rays, pipeline)| {
+                    rays.encode_occlusion(encoder, pipeline, region, writes)
+                })
             },
         );
     }
@@ -1836,9 +1832,13 @@ impl Renderer {
         let Some(shadows) = &self.ray_shadows else {
             return;
         };
-        if let (Some(direct), Some(rays)) = (self.ray_direct.as_mut(), shadows.trace_group()) {
-            let frame = &self.frame_bind_group;
-            direct.encode(encoder, size, view.viewport, frame, rays, &shadows.glow);
+        if let (Some(direct), Some(rays), Some(pipeline)) = (
+            self.ray_direct.as_mut(),
+            shadows.trace_group(),
+            self.slow_passes.compute(SlowPass::Lamps),
+        ) {
+            let (frame, area) = (&self.frame_bind_group, view.viewport);
+            direct.encode(encoder, pipeline, size, area, frame, rays, &shadows.glow);
         }
     }
 
@@ -2366,10 +2366,16 @@ impl Renderer {
         let Some(shadows) = &self.ray_shadows else {
             return;
         };
-        if let (Some(gi), Some(rays)) = (self.ray_gi.as_mut(), shadows.trace_group()) {
-            gi.encode(encoder, &self.frame_bind_group, rays, &shadows.glow);
+        if let (Some(gi), Some(rays), Some(pipelines)) = (
+            self.ray_gi.as_mut(),
+            shadows.trace_group(),
+            self.slow_passes.paths(),
+        ) {
+            let bowed = self.slow_passes.compute(SlowPass::BowedPaths);
+            let frame = &self.frame_bind_group;
+            gi.encode(encoder, frame, rays, &shadows.glow, pipelines, bowed);
             if !self.ray_gi_withheld {
-                gi.composite(encoder, &hdr.color);
+                gi.composite(encoder, &hdr.color, pipelines);
             }
         }
     }
@@ -2912,7 +2918,8 @@ impl Renderer {
         self.water
             .capture(&self.gpu, encoder, &view.target, Some(&hdr.color));
         self.encode_submerged(encoder, view, plan);
-        let Some(ocean) = self.ocean.as_mut() else {
+        let made = self.slow_passes.sea(plan.hdr_format);
+        let Some((ocean, pipelines)) = self.ocean.as_mut().zip(made) else {
             return;
         };
         let scene = self.water.sea_bind_group(
@@ -2939,12 +2946,13 @@ impl Renderer {
         if let Some(rays) = &plan.rays.group {
             pass.set_bind_group(4, rays, &[]);
         }
-        ocean.draw_surface(&mut pass, plan.hdr_format);
+        ocean.draw_surface(&mut pass, pipelines);
         drop(pass);
         ocean.resolve_surface(encoder);
-        if let Some((mirror, rays)) = mirror.as_mut().zip(plan.rays.group.as_ref()) {
+        let rays = pipelines.mirror.as_ref().zip(plan.rays.group.as_ref());
+        if let Some((mirror, (pipelines, rays))) = mirror.as_mut().zip(rays) {
             let color = kept_color(&hdr.color, hdr.resolve.as_ref());
-            mirror.encode(encoder, rays, color, view.viewport, |pass| {
+            mirror.encode(encoder, pipelines, rays, color, view.viewport, |pass| {
                 self.bind_scene_depth(pass, view)
             });
         }
@@ -2979,7 +2987,8 @@ impl Renderer {
         ) else {
             return;
         };
-        let Some(ocean) = &self.ocean else {
+        let made = self.slow_passes.sea(plan.hdr_format);
+        let Some((ocean, pipelines)) = self.ocean.as_ref().zip(made) else {
             return;
         };
         let mut pass = later_pass(
@@ -2993,7 +3002,7 @@ impl Renderer {
         );
         self.bind_scene_depth(&mut pass, view);
         pass.set_bind_group(3, &water, &[]);
-        ocean.draw_under(&mut pass, plan.hdr_format);
+        ocean.draw_under(&mut pass, pipelines);
         drop(pass);
         if let Some(ocean) = &mut self.ocean {
             ocean.resolve_under(encoder);
@@ -3024,18 +3033,12 @@ impl Renderer {
             return;
         }
         let area = view.viewport;
-        let traced = self.ray_sun_toward.is_some() && self.refresh_ray_trace_group();
-        let rays = (self.ray_shadows.as_ref())
+        let traced = self.ray_sun_toward.is_some()
+            && self.refresh_ray_trace_group()
+            && self.slow_pass_ready(SlowPass::FogLight);
+        let rays = (self.slow_passes.compute(SlowPass::FogLight))
             .filter(|_| traced)
-            .and_then(crate::ray_shadows::RayShadows::trace_group);
-        if let Some(layout) = self.layouts.ray.as_ref().filter(|_| rays.is_some()) {
-            self.volumetric_fog.ready_rays(
-                &self.gpu,
-                &mut self.layouts.shaders,
-                &self.layouts.frame,
-                layout,
-            );
-        }
+            .zip((self.ray_shadows.as_ref()).and_then(crate::ray_shadows::RayShadows::trace_group));
         self.volumetric_fog.encode(
             &self.gpu,
             encoder,

@@ -24,8 +24,12 @@
 //! the frame draws as it did until it is (`Renderer::realize_options`,
 //! `Renderer::traced_world_ready`); a reading's target makes its own as it
 //! first draws (`Layouts::draw_world_on`).
+//!
+//! What sends a ray for its reflection is made without it first, and with it
+//! afterwards, for which no batch waits (`Layouts::mirror_work`).
 
 use std::cell::RefCell;
+use std::collections::hash_map;
 
 use crate::batch::Pass;
 use crate::frame::ViewLayer;
@@ -45,6 +49,8 @@ enum Need {
         features: Features,
         pass: Pass,
         drawn: Drawn,
+        /// Without the ray its reflection sends (`Layouts::mirror_work`).
+        unmirrored: bool,
     },
     /// What finds the edges of the voxel volumes a view sees, by whether rays
     /// go through some of them (`volume_edges.rs`).
@@ -58,6 +64,19 @@ enum Need {
         pass: Pass,
         samples: u32,
     },
+}
+
+/// Whether what `drawn` draws sends a ray for its reflection.
+fn mirrors(target: ColorTarget, features: Features, pass: Pass, drawn: Drawn) -> bool {
+    compiled(target, features, pass, drawn).contains(Features::RAY_REFLECTION)
+}
+
+/// The target a pipeline for `target` is made as.
+fn made_for(target: ColorTarget, unmirrored: bool) -> ColorTarget {
+    ColorTarget {
+        ray_reflections: target.ray_reflections && !unmirrored,
+        ..target
+    }
 }
 
 /// What a worker makes a variant from: what it needs, the modules made
@@ -118,6 +137,7 @@ impl Layouts {
                         features,
                         pass,
                         drawn,
+                        unmirrored: mirrors(target, features, pass, drawn),
                     }));
                     let seen_through = features.contains(Features::MASK);
                     let found = |need: &Need| matches!(need, Need::Edges { .. });
@@ -163,6 +183,38 @@ impl Layouts {
         self.work(needs, features)
     }
 
+    /// What `sets` draws with the ray of its reflection and no worker is asked
+    /// for yet, each with the work that makes it. A driver takes half a minute
+    /// over a shader that lights what that ray meets and two seconds over the
+    /// rest of it, so `variant_work` leaves the ray out, and what draws it
+    /// reflects what a view without traced reflections does until this is in.
+    pub(crate) fn mirror_work(&self, sets: &mut [Pipelines]) -> Vec<(String, VariantWork)> {
+        let mut works = Vec::new();
+        for (set, pipelines) in sets.iter_mut().enumerate() {
+            let target = pipelines.target;
+            for (&(features, pass), asked) in &mut pipelines.unmirrored {
+                if std::mem::replace(asked, true) {
+                    continue;
+                }
+                let needs = Drawn::all(target, features, pass)
+                    .filter(|&drawn| mirrors(target, features, pass, drawn))
+                    .map(|drawn| Need::World {
+                        set,
+                        target,
+                        features,
+                        pass,
+                        drawn,
+                        unmirrored: false,
+                    })
+                    .collect();
+                if let Some(work) = self.work(needs, features) {
+                    works.push((format!("mirrors {set} {features:?} {pass:?}"), work));
+                }
+            }
+        }
+        works
+    }
+
     /// What a worker makes `needs`, of `features`, from.
     fn work(&self, needs: Vec<Need>, features: Features) -> Option<VariantWork> {
         if needs.is_empty() {
@@ -179,9 +231,10 @@ impl Layouts {
                     features,
                     pass,
                     drawn,
+                    unmirrored,
                     ..
                 } => {
-                    let compiled = compiled(target, features, pass, drawn);
+                    let compiled = compiled(made_for(target, unmirrored), features, pass, drawn);
                     if let Some(module) = self.world_shaders.get(&compiled) {
                         world_shaders.push((compiled, module.clone()));
                     }
@@ -222,12 +275,26 @@ impl Layouts {
                 features,
                 pass,
                 drawn,
+                unmirrored,
             } = need
             else {
                 continue;
             };
-            if let Some(pipelines) = sets.get_mut(set).filter(|set| set.target == target) {
-                (pipelines.held(drawn).entry((features, pass))).or_insert(pipeline);
+            let Some(pipelines) = sets.get_mut(set).filter(|set| set.target == target) else {
+                continue;
+            };
+            let key = (features, pass);
+            if unmirrored {
+                if let hash_map::Entry::Vacant(free) = pipelines.held(drawn).entry(key) {
+                    free.insert(pipeline);
+                    pipelines.unmirrored.insert(key, false);
+                }
+            } else if mirrors(target, features, pass, drawn) {
+                // In the place of the one that drew without.
+                pipelines.held(drawn).insert(key, pipeline);
+                pipelines.unmirrored.remove(&key);
+            } else {
+                pipelines.held(drawn).entry(key).or_insert(pipeline);
             }
         }
         for (seen_through, pipelines) in made.volume_edges {
@@ -318,8 +385,12 @@ impl VariantWork {
                     features,
                     pass,
                     drawn,
+                    unmirrored,
                     ..
-                } => (Entry::World, compiled(target, features, pass, drawn)),
+                } => {
+                    let target = made_for(target, unmirrored);
+                    (Entry::World, compiled(target, features, pass, drawn))
+                }
                 Need::Caster { features, .. } | Need::DepthOnly { features, .. } => {
                     (Entry::Shadow, features)
                 }
@@ -351,8 +422,12 @@ fn pipeline_with<R>(
             features,
             pass,
             drawn,
+            unmirrored,
             ..
-        } => layouts.world_pipeline_with(target, shader, features, pass, drawn, make),
+        } => {
+            let target = made_for(target, unmirrored);
+            layouts.world_pipeline_with(target, shader, features, pass, drawn, make)
+        }
         Need::Caster { features, cull } => {
             layouts.caster_pipeline_with(shader, features, cull, make)
         }
@@ -1441,13 +1516,21 @@ mod tests {
             }));
         assert!(renderer.apply(&level, &NoResources).is_empty());
         renderer.name_world_targets();
-        assert!(renderer.settle_prepared().is_empty());
+        renderer.end_call();
+        // Until the workers have made what traces, and the sea, a frame draws
+        // without and makes neither itself (`slow_passes.rs`).
         let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        renderer.render_offscreen(&camera(), &target);
+        assert!(!renderer.traces_direct, "shadow maps light it meanwhile");
+        assert_eq!(renderer.slow_passes.count(), 0, "a frame made one");
+        assert!(renderer.settle_prepared().is_empty());
+        let made = renderer.slow_passes.count();
         renderer.render_offscreen(&camera(), &target);
         assert!(renderer.settle_prepared().is_empty());
         renderer.render_offscreen(&camera(), &target);
         assert!(renderer.ocean.is_some(), "the sea draws");
         assert!(renderer.traces_direct, "rays bring the light");
+        assert_eq!(renderer.slow_passes.count(), made, "all were asked ahead");
     }
 
     /// An object that draws stays in the picture when a change brings it
@@ -2973,5 +3056,64 @@ fn shade(surface: Surface) -> vec4<f32> {
             let rows = if selecting { 3 } else { 9 };
             assert_eq!(renderer.scatter_copies.held, rows, "{case}: old rows go");
         }
+    }
+
+    /// What a ray sent for a reflection meets takes a driver half a minute to
+    /// compile: what reflects draws without in its batch, and with it once
+    /// that is made, for which no batch waits.
+    #[test]
+    fn what_reflects_draws_without_its_ray_until_that_is_made() {
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
+        if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
+            eprintln!("this device traces no rays ({refusal:?}): nothing to wait for");
+            return;
+        }
+        let mut renderer = Renderer::new(
+            &gpu,
+            RendererOptions {
+                settings: RendererSettingsDescriptor {
+                    ray_traced_reflections: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
+        );
+        renderer.name_world_targets();
+        let glass = render_model::RenderMaterialDescriptor {
+            roughness: 0.05,
+            screen_reflection: 1.0,
+            ..material(render_model::MaterialAlphaModeDescriptor::Blend)
+        };
+        let ops = vec![
+            RenderDiff::DefineMaterial { material: glass },
+            static_mesh("card", card(false), "material", false),
+            instance(1, "card"),
+        ];
+        assert!(renderer
+            .apply(&RenderFrameDiff { ops }, &NoResources)
+            .is_empty());
+        renderer.end_call();
+        let without = |renderer: &Renderer| -> usize {
+            (renderer.pipelines.iter())
+                .map(|set| set.unmirrored.len())
+                .sum()
+        };
+        let target = OffscreenTarget::new(&gpu, 64, 64, renderer.samples());
+        let draws = |renderer: &mut Renderer| {
+            let drawn = renderer.render_offscreen(&camera(), &target);
+            assert_eq!(drawn.pipelines_created, 0, "none made in the frame");
+            assert!(drawn.draw_calls > 0, "it draws");
+        };
+        assert!(renderer.settle_batches().is_empty());
+        assert!(without(&renderer) > 0, "it draws without");
+        draws(&mut renderer);
+        assert!(renderer.settle_prepared().is_empty());
+        assert_eq!(without(&renderer), 0, "it sends its ray");
+        draws(&mut renderer);
+        renderer.end_call();
+        assert!(
+            renderer.preparation_readout().pending == 0,
+            "asked for once"
+        );
     }
 }

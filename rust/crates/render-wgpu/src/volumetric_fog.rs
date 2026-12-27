@@ -40,7 +40,8 @@ use glam::{Mat4, Vec3};
 
 use crate::camera::CameraMatrices;
 use crate::fog_regions::{FogRegions, CELL_BYTES};
-use crate::shaders::{Entry, Features, Shaders};
+use crate::shaders::{Entry, Features};
+use crate::slow_passes::{SlowPipelines, SlowWork};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
 
@@ -188,9 +189,6 @@ pub(crate) fn halton(mut n: u32, base: u32) -> f32 {
 
 pub(crate) struct VolumetricFog {
     pipelines: Option<(wgpu::ComputePipeline, wgpu::ComputePipeline)>,
-    /// The light pass that sends a ray from each cell with fog toward the sun
-    /// whose shadows rays trace; made for the first frame that has both.
-    traced_light: Option<wgpu::ComputePipeline>,
     refused: Option<String>,
     light_layout: wgpu::BindGroupLayout,
     integrate_layout: wgpu::BindGroupLayout,
@@ -383,7 +381,6 @@ impl VolumetricFog {
         };
         Self {
             pipelines,
-            traced_light: None,
             refused,
             light_layout,
             integrate_layout,
@@ -418,35 +415,26 @@ impl VolumetricFog {
         }
     }
 
-    /// Make the light pass that traces, `rays` the layout of what it binds as
-    /// group 4 (`ray_shadows.rs`).
-    pub fn ready_rays(
-        &mut self,
-        gpu: &Gpu,
-        shaders: &mut Shaders,
-        frame: &wgpu::BindGroupLayout,
-        rays: &wgpu::BindGroupLayout,
-    ) {
-        if self.traced_light.is_some() || self.pipelines.is_none() {
-            return;
-        }
-        let module = shaders
-            .module(&gpu.device, Entry::VolumetricFog, Features::RAY_TRACE)
-            .expect("the fog's rays compose");
-        let groups = [
-            Some(frame),
-            Some(&self.light_layout),
-            None,
-            None,
-            Some(rays),
-        ];
-        self.traced_light = Some(pipeline(
-            &gpu.device,
-            "render-wgpu volumetric fog light traced",
-            &module,
-            "cs_light",
-            &groups,
-        ));
+    /// How the light pass that traces is made, over the frame's group 0 and
+    /// what rays bind as group 4 (`ray_shadows.rs`).
+    pub fn traced_work(
+        &self,
+        frame: wgpu::BindGroupLayout,
+        rays: wgpu::BindGroupLayout,
+    ) -> SlowWork {
+        let light = self.light_layout.clone();
+        Box::new(move |device, shaders| {
+            let module = shaders
+                .module(device, Entry::VolumetricFog, Features::RAY_TRACE)
+                .expect("the fog's rays compose");
+            SlowPipelines::Compute(pipeline(
+                device,
+                "render-wgpu volumetric fog light traced",
+                &module,
+                "cs_light",
+                &[Some(&frame), Some(&light), None, None, Some(&rays)],
+            ))
+        })
     }
 
     pub fn refused(&self) -> Option<&str> {
@@ -695,14 +683,16 @@ impl VolumetricFog {
 
     /// Lights and integrates the fog of a world view that draws some
     /// (`would_draw`) into the grid made for it (`prepare`), with the view's
-    /// frame bind group; `lay` then lays it over the view.
+    /// frame bind group; `lay` then lays it over the view. With `rays`, the
+    /// light pass sends one from each cell with fog toward the sun whose
+    /// shadows they trace (`traced_work`).
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         frame_group: &wgpu::BindGroup,
-        rays: Option<&wgpu::BindGroup>,
+        rays: Option<(&wgpu::ComputePipeline, &wgpu::BindGroup)>,
         view: FogView<'_>,
         quality: VolumetricFogQuality,
         scene: FogScene<'_>,
@@ -757,9 +747,8 @@ impl VolumetricFog {
             timer.collect(gpu);
         }
         let (light, integrate) = self.pipelines.as_ref().expect("fog this device draws");
-        let rays = rays.zip(self.traced_light.as_ref());
-        let light = rays.map_or(light, |(_, traced)| traced).clone();
-        let (rays, integrate) = (rays.map(|(rays, _)| rays), integrate.clone());
+        let light = rays.map_or(light, |(traced, _)| traced).clone();
+        let (rays, integrate) = (rays.map(|(_, rays)| rays), integrate.clone());
         let (index, frames) = self.history_for(
             gpu,
             view.camera,

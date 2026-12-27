@@ -347,6 +347,10 @@ pub(crate) struct Pipelines {
     /// (`edges_apart`).
     edges: IdMap<(Features, Pass), wgpu::RenderPipeline>,
     reflected_edges: IdMap<(Features, Pass), wgpu::RenderPipeline>,
+    /// Those of all these that a worker made without the ray of their
+    /// reflection for now (`Layouts::mirror_work`), and whether one is asked
+    /// for those with it.
+    pub(crate) unmirrored: BTreeMap<(Features, Pass), bool>,
     /// The view layers whose passes draw into this target
     /// (`ViewLayer::bit`): it holds every known variant of their parts,
     /// and of no other layer's.
@@ -463,6 +467,7 @@ impl Pipelines {
             reflections: IdMap::default(),
             edges: IdMap::default(),
             reflected_edges: IdMap::default(),
+            unmirrored: BTreeMap::new(),
             layers: 0,
         }
     }

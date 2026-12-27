@@ -23,6 +23,7 @@
 
 use crate::frame::PixelRect;
 use crate::ray_glow::RayGlow;
+use crate::slow_passes::{SlowPipelines, SlowWork};
 use crate::Renderer;
 
 /// Two light rows a word, the last one's share, the distance to the surface
@@ -60,7 +61,6 @@ struct View {
 
 pub(crate) struct RayDirect {
     layout: wgpu::BindGroupLayout,
-    pipeline: Option<wgpu::ComputePipeline>,
     /// Keeps the nearest of each pixel's samples, made with the first view
     /// that has several.
     nearest: Option<wgpu::RenderPipeline>,
@@ -78,7 +78,6 @@ impl RayDirect {
     pub fn new(gpu: &crate::Gpu) -> Self {
         Self {
             layout: pass_layout(&gpu.device),
-            pipeline: None,
             nearest: None,
             views: Vec::new(),
             glow_layout: glow_layout(&gpu.device),
@@ -109,11 +108,13 @@ impl RayDirect {
         )
     }
 
-    /// Trace a view of `size`, whose pre-pass has drawn, then read the
-    /// pass's time.
+    /// Trace a view of `size`, whose pre-pass has drawn, with `pipeline`
+    /// ([`work`]), then read the pass's time.
+    #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
         size: (u32, u32),
         viewport: PixelRect,
         frame: &wgpu::BindGroup,
@@ -121,10 +122,9 @@ impl RayDirect {
         glow: &RayGlow,
     ) {
         let view = self.views.iter().find(|view| view.size == size);
-        let (Some(group), Some((_, glowing)), Some(pipeline)) = (
+        let (Some(group), Some((_, glowing))) = (
             view.and_then(|view| view.pass_group.as_ref()),
             &self.glow_group,
-            &self.pipeline,
         ) else {
             return;
         };
@@ -430,7 +430,6 @@ impl Renderer {
             view.world.as_ref().map(|(_, group)| group.clone())
         });
         if group.is_some() {
-            self.make_ray_direct_pipeline(&mut direct);
             if samples > 1 && direct.nearest.is_none() {
                 direct.nearest = Some(self.nearest_depth_pipeline());
             }
@@ -500,15 +499,12 @@ impl Renderer {
             cache: None,
         })
     }
+}
 
-    fn make_ray_direct_pipeline(&mut self, direct: &mut RayDirect) {
-        if direct.pipeline.is_some() {
-            return;
-        }
-        let device = &self.gpu.device;
-        let module = self
-            .layouts
-            .shaders
+/// How the pass is made.
+pub(crate) fn work(frame: wgpu::BindGroupLayout, rays: wgpu::BindGroupLayout) -> SlowWork {
+    Box::new(move |device, shaders| {
+        let module = shaders
             .module(
                 device,
                 crate::shaders::Entry::RayDirect,
@@ -518,15 +514,15 @@ impl Renderer {
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu ray direct light"),
             bind_group_layouts: &[
-                Some(&self.layouts.frame),
-                Some(&direct.layout),
-                Some(&direct.glow_layout),
+                Some(&frame),
+                Some(&pass_layout(device)),
+                Some(&glow_layout(device)),
                 None,
-                self.layouts.ray.as_ref(),
+                Some(&rays),
             ],
             immediate_size: 0,
         });
-        direct.pipeline = Some(
+        SlowPipelines::Compute(
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("render-wgpu ray direct light"),
                 layout: Some(&layout),
@@ -535,6 +531,6 @@ impl Renderer {
                 compilation_options: Default::default(),
                 cache: None,
             }),
-        );
-    }
+        )
+    })
 }

@@ -914,6 +914,18 @@ pipelines its objects draw with. A product that shows a location in the
 update that publishes it sees its objects appear as their pipelines are
 made, a few frames on, in short frames.
 
+The batch waits as well for the passes that take a driver the longest, seconds
+each and on an RTX 3080 over ten the first time: those that trace rays
+(lamps, the sun, ambient occlusion, fog, global illumination) and the sea. A
+scene that gets a sea or its first traced sun while the player looks draws
+without until they are there, lit by shadow maps meanwhile, and a graphics
+setting that needs them takes effect once they are; the picture never stops
+for them. Only the ray a surface sends for its reflection (water, glass, under
+ray-traced reflections) no batch waits for: half a minute on that PC. The
+surface draws at once with the reflection it has without rays, and with the
+traced one when that is made. The window's very first picture is prepared beside the window
+([desktop shell](desktop-shell.md#shape)).
+
 Pipelines are made without what only an outdoor scene needs until there is
 some: the shadows of a directional light, the shade of clouds, wet and snowy
 surfaces. From the first of them on they have all three, for good, so a day of

@@ -934,6 +934,13 @@ impl WebOverlay {
         }
     }
 
+    /// Composite the page over what `frame` holds, where no renderer draws it
+    /// ([`crate::WaitingPicture`]).
+    pub fn draw_over(&mut self, surface: &WindowSurface, frame: &SurfaceFrame) {
+        let (_, finished) = surface.views(frame);
+        self.draw(finished.color, finished.format, surface.size());
+    }
+
     /// Composite the page, then any popup over it, onto `view`, a non-sRGB
     /// view of the presented image of `target_size`, with premultiplied
     /// alpha.

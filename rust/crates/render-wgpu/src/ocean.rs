@@ -18,11 +18,13 @@ use render_model::{OceanDescriptor, OceanDryVolumeDescriptor, OceanLook};
 use render_shaders::{Entry, Features};
 use svc_ocean::{Coast, SeaConditions, SeaState, BANDS, PATCH};
 
+use crate::beside::{beside, Beside};
 use crate::frame::PixelRect;
 use crate::gpu::Gpu;
 use crate::motion::MotionWrite;
 use crate::pipelines::{guided, standard, Layouts};
 use crate::shaders::Shaders;
+use crate::slow_passes::{SlowPipelines, SlowWork};
 use crate::target::{ColorTarget, DEPTH_FORMAT};
 use crate::timing::{GpuPassTiming, PassTimer};
 
@@ -129,6 +131,135 @@ struct CoastMap {
     bytes: u64,
 }
 
+/// What draws the sea into one target, made by [`Ocean::work`].
+pub(crate) struct SeaPipelines {
+    surface: wgpu::RenderPipeline,
+    under: [wgpu::RenderPipeline; 2],
+    /// Where the target's surface mirrors by rays.
+    pub mirror: Option<mirror::MirrorPipelines>,
+}
+
+fn surface_pipeline(
+    device: &wgpu::Device,
+    layout: Option<&wgpu::PipelineLayout>,
+    shader: &wgpu::ShaderModule,
+    target: ColorTarget,
+) -> wgpu::RenderPipeline {
+    let color = |blend| wgpu::ColorTargetState {
+        format: target.format,
+        blend,
+        write_mask: wgpu::ColorWrites::ALL,
+    };
+    let mut targets = guided(
+        target.targets(color(None), MotionWrite::Cover),
+        target.guides,
+    );
+    if target.ray_reflections {
+        targets.push(Some(mirror::FORMAT.into()));
+    }
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("render-wgpu ocean surface"),
+        layout,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_ocean"),
+            compilation_options: Default::default(),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: PATCH_BYTES,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x4],
+            })],
+        },
+        primitive: Default::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(crate::depth::NO_FARTHER),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: target.multisample(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_ocean"),
+            compilation_options: Default::default(),
+            targets: &targets,
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn under_pipelines(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    target: ColorTarget,
+) -> [wgpu::RenderPipeline; 2] {
+    let color = |blend| wgpu::ColorTargetState {
+        format: target.format,
+        blend,
+        write_mask: wgpu::ColorWrites::ALL,
+    };
+    let multisampled = target.samples > 1;
+    let component = |src_factor, dst_factor| wgpu::BlendComponent {
+        src_factor,
+        dst_factor,
+        operation: wgpu::BlendOperation::Add,
+    };
+    use wgpu::BlendFactor::{One, OneMinusSrcAlpha, Src, Zero};
+    let blends = [
+        // What the water keeps of what lies behind it.
+        (
+            "fs_kept",
+            "fs_kept_multisampled",
+            component(Zero, Src),
+            component(Zero, One),
+        ),
+        // The light it adds, covering an open background.
+        (
+            "fs_added",
+            "fs_added_multisampled",
+            component(One, One),
+            component(One, OneMinusSrcAlpha),
+        ),
+    ];
+    blends.map(|(single, multi, color_blend, alpha)| {
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("render-wgpu ocean under"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_under"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: target.multisample(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(if multisampled { multi } else { single }),
+                compilation_options: Default::default(),
+                targets: &target
+                    .targets(
+                        color(Some(wgpu::BlendState {
+                            color: color_blend,
+                            alpha,
+                        })),
+                        MotionWrite::None,
+                    )
+                    .into_iter()
+                    .enumerate()
+                    .map(|(at, state)| if at == 0 { state } else { unwritten(state) })
+                    .collect::<Vec<_>>(),
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    })
+}
+
 pub(crate) struct Ocean {
     waves: Waves,
     layout: wgpu::BindGroupLayout,
@@ -144,9 +275,6 @@ pub(crate) struct Ocean {
     /// The under pass's, by single-sample or multisampled depth.
     under_layouts: [wgpu::PipelineLayout; 2],
     under_shader: wgpu::ShaderModule,
-    shaders: Vec<(Features, wgpu::ShaderModule)>,
-    surface_pipelines: Vec<(ColorTarget, wgpu::RenderPipeline)>,
-    under_pipelines: Vec<(ColorTarget, [wgpu::RenderPipeline; 2])>,
     uniform: wgpu::Buffer,
     patches: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -315,9 +443,6 @@ impl Ocean {
             surface_layouts,
             under_layouts,
             under_shader,
-            shaders: Vec::new(),
-            surface_pipelines: Vec::new(),
-            under_pipelines: Vec::new(),
             uniform: buffer(
                 "render-wgpu ocean",
                 16 * ROWS as u64,
@@ -772,135 +897,32 @@ impl Ocean {
         rays.encode(gpu, encoder, group, &told);
     }
 
-    /// Compile what a view drawing into `target` needs, before its passes.
-    pub fn prepare_target(&mut self, gpu: &Gpu, shaders: &mut Shaders, target: ColorTarget) {
-        if let Some(mirror) = self.mirror.as_mut().filter(|_| target.ray_reflections) {
-            mirror.prepare(gpu, target.samples);
-        }
-        if self.surface_pipelines.iter().any(|(key, _)| *key == target) {
-            return;
-        }
-        let features = Features::WATER
-            .with(Features::MOTION, target.motion)
-            .with(Features::GUIDES, target.guides)
-            .with(Features::RAY_SHADOWS, target.ray_shadows)
-            .with(Features::RAY_TRACE, target.ray_shadows)
-            .with(Features::RAY_REFLECTION, target.ray_reflections);
-        if !self.shaders.iter().any(|(key, _)| *key == features) {
-            let module = standard(shaders.module(&gpu.device, Entry::OceanSurface, features));
-            self.shaders.push((features, module));
-        }
-        let shader = self
-            .shaders
-            .iter()
-            .find_map(|(key, shader)| (*key == features).then_some(shader))
-            .expect("made above");
-        let color = |blend| wgpu::ColorTargetState {
-            format: target.format,
-            blend,
-            write_mask: wgpu::ColorWrites::ALL,
-        };
-        let mut targets = guided(
-            target.targets(color(None), MotionWrite::Cover),
-            target.guides,
-        );
-        if target.ray_reflections {
-            targets.push(Some(mirror::FORMAT.into()));
-        }
-        let pipeline = gpu
-            .device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("render-wgpu ocean surface"),
-                layout: self.surface_layouts[usize::from(target.binds_rays())].as_ref(),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some("vs_ocean"),
-                    compilation_options: Default::default(),
-                    buffers: &[Some(wgpu::VertexBufferLayout {
-                        array_stride: PATCH_BYTES,
-                        step_mode: wgpu::VertexStepMode::Instance,
-                        attributes: &wgpu::vertex_attr_array![0 => Float32x4],
-                    })],
-                },
-                primitive: Default::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(crate::depth::NO_FARTHER),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: target.multisample(),
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some("fs_ocean"),
-                    compilation_options: Default::default(),
-                    targets: &targets,
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
-        self.surface_pipelines.push((target, pipeline));
-
-        let multisampled = target.samples > 1;
-        let component = |src_factor, dst_factor| wgpu::BlendComponent {
-            src_factor,
-            dst_factor,
-            operation: wgpu::BlendOperation::Add,
-        };
-        use wgpu::BlendFactor::{One, OneMinusSrcAlpha, Src, Zero};
-        let blends = [
-            // What the water keeps of what lies behind it.
-            (
-                "fs_kept",
-                "fs_kept_multisampled",
-                component(Zero, Src),
-                component(Zero, One),
-            ),
-            // The light it adds, covering an open background.
-            (
-                "fs_added",
-                "fs_added_multisampled",
-                component(One, One),
-                component(One, OneMinusSrcAlpha),
-            ),
-        ];
-        let pipelines = blends.map(|(single, multi, color_blend, alpha)| {
-            gpu.device
-                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some("render-wgpu ocean under"),
-                    layout: Some(&self.under_layouts[usize::from(multisampled)]),
-                    vertex: wgpu::VertexState {
-                        module: &self.under_shader,
-                        entry_point: Some("vs_under"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    primitive: Default::default(),
-                    depth_stencil: None,
-                    multisample: target.multisample(),
-                    fragment: Some(wgpu::FragmentState {
-                        module: &self.under_shader,
-                        entry_point: Some(if multisampled { multi } else { single }),
-                        compilation_options: Default::default(),
-                        targets: &target
-                            .targets(
-                                color(Some(wgpu::BlendState {
-                                    color: color_blend,
-                                    alpha,
-                                })),
-                                MotionWrite::None,
-                            )
-                            .into_iter()
-                            .enumerate()
-                            .map(|(at, state)| if at == 0 { state } else { unwritten(state) })
-                            .collect::<Vec<_>>(),
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                })
-        });
-        self.under_pipelines.push((target, pipelines));
+    /// How what a view drawing into `target` needs is made.
+    pub fn work(&self, target: ColorTarget) -> SlowWork {
+        let surface = self.surface_layouts[usize::from(target.binds_rays())].clone();
+        let under = self.under_layouts[usize::from(target.samples > 1)].clone();
+        let under_shader = self.under_shader.clone();
+        let mirror = (self.mirror.as_ref())
+            .filter(|_| target.ray_reflections)
+            .map(|mirror| mirror.work(target.samples));
+        Box::new(move |device, shaders| {
+            let features = Features::WATER
+                .with(Features::MOTION, target.motion)
+                .with(Features::GUIDES, target.guides)
+                .with(Features::RAY_SHADOWS, target.ray_shadows)
+                .with(Features::RAY_TRACE, target.ray_shadows)
+                .with(Features::RAY_REFLECTION, target.ray_reflections);
+            let shader = standard(shaders.module(device, Entry::OceanSurface, features));
+            // Either takes a driver ten seconds where it traces rays.
+            std::thread::scope(|scope| {
+                let mirror = mirror.map(|make| beside(scope, || make(device)));
+                SlowPipelines::Sea(Box::new(SeaPipelines {
+                    surface: surface_pipeline(device, surface.as_ref(), &shader, target),
+                    under: under_pipelines(device, &under, &under_shader, target),
+                    mirror: mirror.map(Beside::take),
+                }))
+            })
+        })
     }
 
     /// The surface pass's stamps.
@@ -910,20 +932,16 @@ impl Ocean {
             .and_then(PassTimer::render_writes)
     }
 
-    /// Draw the surface into a pass over `target` with depth, the frame in
+    /// Draw the surface with its target's `pipelines` into a pass with depth, the frame in
     /// group 0 and what shows through it (`scene_layout`) in group 2.
-    pub fn draw_surface(&self, pass: &mut wgpu::RenderPass<'_>, target: ColorTarget) {
-        let pipeline = self
-            .surface_pipelines
-            .iter()
-            .find_map(|(key, pipeline)| (*key == target).then_some(pipeline));
-        let (Some(pipeline), Some((_, group))) = (pipeline, &self.bind_group) else {
+    pub fn draw_surface(&self, pass: &mut wgpu::RenderPass<'_>, pipelines: &SeaPipelines) {
+        let Some((_, group)) = &self.bind_group else {
             return;
         };
         if self.selected.is_empty() {
             return;
         }
-        pass.set_pipeline(pipeline);
+        pass.set_pipeline(&pipelines.surface);
         pass.set_bind_group(1, group, &[]);
         pass.set_vertex_buffer(0, self.patches.slice(..));
         pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint16);
@@ -973,16 +991,12 @@ impl Ocean {
     /// Draw the water between the eye and the scene, with the frame in group
     /// 0, the view's depth in group 2 and what `encode_shafts` answered in
     /// group 3.
-    pub fn draw_under(&self, pass: &mut wgpu::RenderPass<'_>, target: ColorTarget) {
-        let pipelines = self
-            .under_pipelines
-            .iter()
-            .find_map(|(key, pipelines)| (*key == target).then_some(pipelines));
-        let (Some(pipelines), Some((_, group))) = (pipelines, &self.bind_group) else {
+    pub fn draw_under(&self, pass: &mut wgpu::RenderPass<'_>, pipelines: &SeaPipelines) {
+        let Some((_, group)) = &self.bind_group else {
             return;
         };
         pass.set_bind_group(1, group, &[]);
-        for pipeline in pipelines {
+        for pipeline in &pipelines.under {
             pass.set_pipeline(pipeline);
             pass.draw(0..3, 0..1);
         }

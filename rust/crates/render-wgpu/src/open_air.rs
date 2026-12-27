@@ -117,6 +117,11 @@ impl Renderer {
             OpenAir::Unseen | OpenAir::Coming => self.open_air = OpenAir::Coming,
         }
         self.preparation.drop_variants();
+        for set in &mut self.pipelines {
+            for asked in set.unmirrored.values_mut() {
+                *asked = false;
+            }
+        }
         if !(self.names_targets && self.pipelines.iter().any(drew)) {
             self.draw_open_air();
         }

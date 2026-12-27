@@ -11,7 +11,8 @@
 //! Shader variants are made here too, always (`variants.rs`): what draws
 //! one draws nothing until it is taken in.
 //! So is what draws powder smoke (`powder.rs`) and the water about the eye
-//! (`eye_water.rs`), likewise. What draws particles
+//! (`eye_water.rs`), likewise, and the passes a driver takes seconds over
+//! (`slow_passes.rs`). What draws particles
 //! is not (`effects/maker.rs`): nothing waits for it, and a level that has none
 //! would.
 //!
@@ -61,6 +62,8 @@ pub(crate) enum Definition {
     Powder,
     /// What draws the water of a place from inside it (`eye_water.rs`).
     EyeWater,
+    /// A pass that traces rays, or the sea (`slow_passes.rs`).
+    Slow,
 }
 
 impl Definition {
@@ -74,7 +77,7 @@ impl Definition {
     fn opens(&self) -> bool {
         match self {
             Self::Texture(_) | Self::Mesh(_) | Self::Animated(_) => true,
-            Self::Variant | Self::Ahead | Self::Powder | Self::EyeWater => false,
+            Self::Variant | Self::Ahead | Self::Powder | Self::EyeWater | Self::Slow => false,
         }
     }
 }
@@ -92,6 +95,10 @@ pub(crate) enum Prepared {
     Variant(Box<crate::variants::MadeVariant>),
     Powder(Box<crate::powder::Powder>),
     EyeWater(Box<crate::eye_water::EyeWater>),
+    Slow(
+        crate::slow_passes::SlowPass,
+        crate::slow_passes::SlowPipelines,
+    ),
 }
 
 impl Prepared {
@@ -100,6 +107,16 @@ impl Prepared {
     fn failed(&self) -> bool {
         matches!(self, Self::Variant(made) if !made.errors.is_empty())
     }
+}
+
+/// What a call that takes in what is prepared waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wait {
+    /// Nothing: it takes in what is there.
+    No,
+    /// What a batch waits for: everything but what is made ahead.
+    Batches,
+    All,
 }
 
 type Work = Box<dyn FnOnce() -> Result<Prepared, String> + Send>;
@@ -218,8 +235,14 @@ impl Preparation {
         self.pending.contains_key(id)
     }
 
-    pub(crate) fn is_idle(&self) -> bool {
-        self.pending.is_empty()
+    /// Whether something `wait` waits for is being prepared.
+    pub(crate) fn awaits(&self, wait: Wait) -> bool {
+        let batched = |one: &Pending| !matches!(one.definition, Definition::Ahead);
+        match wait {
+            Wait::No => false,
+            Wait::Batches => self.pending.values().any(batched),
+            Wait::All => !self.pending.is_empty(),
+        }
     }
 
     pub(crate) fn set_batch(&mut self, batch: u64) {
@@ -369,7 +392,7 @@ impl Preparation {
     /// [`Self::taken_in`].
     pub(crate) fn take_finished(
         &mut self,
-        wait: bool,
+        wait: Wait,
     ) -> Vec<(Definition, Result<Prepared, String>)> {
         let mut taken = Vec::new();
         self.taking_in = None;
@@ -380,8 +403,8 @@ impl Preparation {
         // What the browser has finished is taken as it is; what it has not
         // is made here, and its own making of it is dropped when it comes.
         #[cfg(all(feature = "webgpu", target_arch = "wasm32"))]
-        if wait {
-            self.receive(false, &mut taken);
+        if wait != Wait::No {
+            self.receive(Wait::No, &mut taken);
             for (id, pending) in &mut self.pending {
                 if let Some(work) = pending.at_once.take() {
                     run(id.clone(), pending.generation, work, &self.finished_sender);
@@ -392,9 +415,9 @@ impl Preparation {
         taken
     }
 
-    fn receive(&mut self, wait: bool, taken: &mut Vec<(Definition, Result<Prepared, String>)>) {
+    fn receive(&mut self, wait: Wait, taken: &mut Vec<(Definition, Result<Prepared, String>)>) {
         loop {
-            let finished = if wait && !self.pending.is_empty() {
+            let finished = if self.awaits(wait) {
                 match self.finished.recv() {
                     Ok(finished) => finished,
                     Err(_) => break,
@@ -527,13 +550,31 @@ mod tests {
         preparation.set_batch(1);
         preparation.start("mesh".to_owned(), Definition::Variant, made());
         preparation.set_batch(3);
-        assert_eq!(preparation.take_finished(true).len(), 1);
+        assert_eq!(preparation.take_finished(Wait::All).len(), 1);
         preparation.start("its pipelines".to_owned(), Definition::Variant, made());
         assert_eq!(preparation.readout().completed_batch, 0);
         preparation.taken_in();
         preparation.start("the call's".to_owned(), Definition::Variant, made());
-        assert_eq!(preparation.take_finished(true).len(), 2);
+        assert_eq!(preparation.take_finished(Wait::All).len(), 2);
         assert_eq!(preparation.readout().completed_batch, 3);
+    }
+
+    /// What is made ahead may take a minute: a call that waits for the batches
+    /// goes on without it.
+    #[test]
+    fn waiting_for_the_batches_leaves_what_is_made_ahead() {
+        let mut preparation = Preparation::default();
+        let (go, held) = mpsc::channel::<()>();
+        let ahead = move || {
+            let _ = held.recv();
+            made()()
+        };
+        preparation.start("ahead".to_owned(), Definition::Ahead, Box::new(ahead));
+        preparation.start("asked for".to_owned(), Definition::Variant, made());
+        assert_eq!(preparation.take_finished(Wait::Batches).len(), 1);
+        assert!(preparation.prepares("ahead"));
+        go.send(()).expect("its worker waits");
+        assert_eq!(preparation.take_finished(Wait::All).len(), 1);
     }
 
     /// A batch's mesh taken in while a later batch's variant is still being
@@ -556,7 +597,7 @@ mod tests {
         );
         // The mesh arrives; taking it in rebuilds its node, which asks for
         // the pipeline the later batch is already making.
-        while preparation.take_finished(false).is_empty() {
+        while preparation.take_finished(Wait::No).is_empty() {
             std::thread::yield_now();
         }
         assert!(preparation.join("its pipeline"));
@@ -564,7 +605,7 @@ mod tests {
         preparation.taken_in();
         assert_eq!(preparation.readout().completed_batch, 0);
         release.send(()).expect("the worker waits");
-        assert_eq!(preparation.take_finished(true).len(), 1);
+        assert_eq!(preparation.take_finished(Wait::All).len(), 1);
         assert_eq!(preparation.readout().completed_batch, 2);
     }
 
@@ -584,7 +625,7 @@ mod tests {
             release
         };
         let take_one = |preparation: &mut Preparation| {
-            while preparation.take_finished(false).is_empty() {
+            while preparation.take_finished(Wait::No).is_empty() {
                 std::thread::yield_now();
             }
         };
@@ -637,7 +678,7 @@ mod tests {
         preparation.taken_in();
         preparation.forget("a pipeline");
         assert_eq!(preparation.readout().completed_batch, 0);
-        assert_eq!(preparation.take_finished(true).len(), 2);
+        assert_eq!(preparation.take_finished(Wait::All).len(), 2);
         assert_eq!(preparation.take_expected(), [8]);
         assert_eq!(preparation.readout().completed_batch, 2);
     }
@@ -654,7 +695,7 @@ mod tests {
         preparation.set_batch(2);
         assert!(preparation.join("ahead"));
         assert_eq!(preparation.readout().completed_batch, 1);
-        assert_eq!(preparation.take_finished(true).len(), 1);
+        assert_eq!(preparation.take_finished(Wait::All).len(), 1);
         assert_eq!(preparation.readout().completed_batch, 2);
     }
 }

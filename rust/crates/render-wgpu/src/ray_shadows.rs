@@ -51,6 +51,7 @@ use svc_cube_faces::FACE_INDICES;
 use crate::ocean::rays::{SeaMap, LIVE, REFERENCE};
 use crate::ray_glow::{EmissivePart, Lamp, RayGlow};
 use crate::shaders::Features;
+use crate::slow_passes::{SlowPass, SlowPipelines, SlowWork};
 use crate::tables::{
     CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Surface, VolumeSurface,
 };
@@ -452,11 +453,9 @@ pub(crate) struct RayShadows {
     sea: Option<u64>,
     unbound_sea: SeaMap,
     pass_layout: wgpu::BindGroupLayout,
-    pipeline: Option<wgpu::ComputePipeline>,
     /// Ambient occlusion's pass: its group 0's layout, its pipeline, what
     /// a view's pass reads, and the view's group.
     occlusion_layout: wgpu::BindGroupLayout,
-    occlusion_pipeline: Option<wgpu::ComputePipeline>,
     occlusion_params: wgpu::Buffer,
     occlusion_group: Option<wgpu::BindGroup>,
     masks: Vec<Mask>,
@@ -540,9 +539,7 @@ impl RayShadows {
             sea: None,
             unbound_sea: SeaMap::none(device),
             pass_layout: pass_layout(device),
-            pipeline: None,
             occlusion_layout: occlusion_layout(device),
-            occlusion_pipeline: None,
             occlusion_params: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("render-wgpu ray occlusion params"),
                 size: MASK_PARAMS_BYTES,
@@ -628,14 +625,11 @@ impl RayShadows {
     pub fn encode_occlusion(
         &self,
         encoder: &mut wgpu::CommandEncoder,
+        pipeline: &wgpu::ComputePipeline,
         region: crate::frame::PixelRect,
         timestamp_writes: Option<wgpu::ComputePassTimestampWrites<'_>>,
     ) -> u32 {
-        let (Some(pipeline), Some(group), Some((_, trace))) = (
-            &self.occlusion_pipeline,
-            &self.occlusion_group,
-            &self.trace_group,
-        ) else {
+        let (Some(group), Some((_, trace))) = (&self.occlusion_group, &self.trace_group) else {
             return 0;
         };
         let workgroups = (
@@ -678,6 +672,44 @@ fn blue_noise_words() -> Vec<u32> {
 }
 
 /// Group 0 of the mask pass (`ray_mask.wgsl`).
+/// How the sun's mask is made, and ambient occlusion by rays.
+pub(crate) fn mask_work(rays: wgpu::BindGroupLayout) -> SlowWork {
+    traced_work("render-wgpu ray mask", "cs_mask", pass_layout, rays)
+}
+
+pub(crate) fn occlusion_work(rays: wgpu::BindGroupLayout) -> SlowWork {
+    let label = "render-wgpu ray occlusion";
+    traced_work(label, "cs_occlusion", occlusion_layout, rays)
+}
+
+fn traced_work(
+    label: &'static str,
+    entry_point: &'static str,
+    layout: fn(&wgpu::Device) -> wgpu::BindGroupLayout,
+    rays: wgpu::BindGroupLayout,
+) -> SlowWork {
+    Box::new(move |device, shaders| {
+        let module = shaders
+            .module(device, crate::shaders::Entry::RayMask, Features::RAY_TRACE)
+            .expect("the ray mask composes");
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&layout(device)), None, None, None, Some(&rays)],
+            immediate_size: 0,
+        });
+        SlowPipelines::Compute(
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some(entry_point),
+                compilation_options: Default::default(),
+                cache: None,
+            }),
+        )
+    })
+}
+
 fn pass_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     let compute = wgpu::ShaderStages::COMPUTE;
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1681,34 +1713,6 @@ impl Renderer {
         };
         self.refresh_trace_group(&mut shadows);
         let device = &self.gpu.device;
-        if shadows.occlusion_pipeline.is_none() {
-            let module = self
-                .layouts
-                .shaders
-                .module(device, crate::shaders::Entry::RayMask, Features::RAY_TRACE)
-                .expect("the ray mask composes");
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu ray occlusion"),
-                bind_group_layouts: &[
-                    Some(&shadows.occlusion_layout),
-                    None,
-                    None,
-                    None,
-                    self.layouts.ray.as_ref(),
-                ],
-                immediate_size: 0,
-            });
-            shadows.occlusion_pipeline = Some(device.create_compute_pipeline(
-                &wgpu::ComputePipelineDescriptor {
-                    label: Some("render-wgpu ray occlusion"),
-                    layout: Some(&layout),
-                    module: &module,
-                    entry_point: Some("cs_occlusion"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                },
-            ));
-        }
         let params = mask_params(view_proj, eye, glam::Vec3::ZERO, radius, region);
         self.gpu
             .queue
@@ -1841,36 +1845,8 @@ impl Renderer {
                 shadows.trace_group.is_some() && shadows.masks[at].world.is_some()
             }
         };
-        if ready && shadows.pipeline.is_none() {
-            let module = self
-                .layouts
-                .shaders
-                .module(device, crate::shaders::Entry::RayMask, Features::RAY_TRACE)
-                .expect("the ray mask composes");
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("render-wgpu ray mask"),
-                bind_group_layouts: &[
-                    Some(&shadows.pass_layout),
-                    None,
-                    None,
-                    None,
-                    self.layouts.ray.as_ref(),
-                ],
-                immediate_size: 0,
-            });
-            shadows.pipeline = Some(device.create_compute_pipeline(
-                &wgpu::ComputePipelineDescriptor {
-                    label: Some("render-wgpu ray mask"),
-                    layout: Some(&layout),
-                    module: &module,
-                    entry_point: Some("cs_mask"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                },
-            ));
-        }
         self.ray_shadows = Some(shadows);
-        ready
+        ready && self.slow_pass_ready(SlowPass::SunMask)
     }
 
     /// Trace a world view's mask from the depth its pre-pass drew, then
@@ -1886,7 +1862,7 @@ impl Renderer {
         };
         let (Some(mask), Some(pipeline), Some((_, trace))) = (
             shadows.masks.iter().find(|mask| mask.size == size),
-            &shadows.pipeline,
+            self.slow_passes.compute(SlowPass::SunMask),
             &shadows.trace_group,
         ) else {
             return;

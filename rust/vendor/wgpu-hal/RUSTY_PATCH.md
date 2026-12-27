@@ -34,8 +34,9 @@ can fall back to DX12.
   for until the display lets go of it, a second at a time as above. Upstream
   gives the device up after one second, for a timeout it does not expect.
 - `src/vulkan/mod.rs` (`SlowCall`): calls of the driver's that take 50 ms or
-  more are kept with their time, and the window names them beside a frame that
-  was held up (`desktop-shell`).
+  more are kept with their time and thread, a pipeline's with its label and
+  entry point, and the window names them beside a frame that was held up
+  (`desktop-shell`).
 - `Cargo.toml`: without the examples and the dev-dependencies.
 
 Nothing else is changed. The changes are marked "Rusty Engine". The first goes
