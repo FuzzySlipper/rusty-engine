@@ -515,7 +515,7 @@ class Switching:
         self.args, self.game, self.input, self.out = args, game, route, out
         self.watch = Watch(game)
         self.random = random.Random(args.seed)
-        self.rows, self.others, self.silent = [], {}, 0
+        self.rows, self.others, self.silent, self.instead = [], {}, 0, []
 
     def ask(self, expression):
         """What `expression` is in the UI page; None, and counted, when the page gives no answer."""
@@ -627,7 +627,10 @@ class Switching:
     def switch(self, to):
         """One Alt+Tab, until `to` is in front. When it was, or None."""
         self.alt_tab()
-        return now() if self.wait_for(lambda: self.ahead() == to) else None
+        if self.wait_for(lambda: self.ahead() == to):
+            return now()
+        self.instead.append(title_of(self.ahead()) or 'no window')
+        return None
 
     # -- a step
     def step(self, name, act):
@@ -666,7 +669,8 @@ class Switching:
                for line in row['log']):
             found.append('the log has a crash or a lost device')
         if row.get('missed'):
-            found.append(f"{row['missed']} switches did not happen")
+            found.append(f"{row['missed']} switches did not happen; in front instead: {', '.join(self.instead)}")
+        self.instead = []
         for setting, why in (row.get('given_up') or {}).items():
             found.append(f'the renderer gave up {setting}: {why}')
         if self.silent:
