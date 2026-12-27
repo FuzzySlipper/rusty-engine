@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Numerics;
 using Rusty.Engine.Testing;
 
 namespace Rusty.Engine.Allocation.Example;
@@ -22,6 +23,48 @@ internal static class CallTimings
     private sealed class Asking(IEngineContext engine) : IEngineCallListener
     {
         public void Called(string service, string operation, long began, long ended) => engine.Graphics.PublishSnapshot([]);
+    }
+
+    /// <summary>A listener that hands over to another, or to nobody, and then asks the Engine something, which is refused all the same.</summary>
+    private sealed class Leaving(IEngineContext engine, IEngineCallListener? next) : IEngineCallListener
+    {
+        internal int Calls, Refused;
+        public void Called(string service, string operation, long began, long ended)
+        {
+            Calls++;
+            EngineCalls.Listener = next;
+            try { engine.Graphics.PublishSnapshot([]); }
+            catch (InvalidOperationException) { Refused++; }
+        }
+    }
+
+    /// <summary>A listener that leaves at its first call and then asks the Engine for another light.</summary>
+    private sealed class AskingAgain(IEngineContext engine, SpatialLightRequest other) : IEngineCallListener
+    {
+        internal bool Refused;
+        public void Called(string service, string operation, long began, long ended)
+        {
+            EngineCalls.Listener = null;
+            try { engine.Spatial.SampleLight(other); }
+            catch (InvalidOperationException) { Refused = true; }
+        }
+    }
+
+    /// <summary>The answer a listener is told of reaches the caller whole, though the listener left and asked for another.</summary>
+    internal static void AnswerSurvives(IEngineContext engine)
+    {
+        const int PointCount = 1000;
+        using SpatialSession session = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
+        SpatialLightPoint[] points = [.. Enumerable.Range(1, PointCount).Select(id => new SpatialLightPoint(new Vector3(id * 0.01f, 0, 0)))];
+        LightDescriptor[] lights = [new(LightKind.Point, Vector3.One, 5, true, Vector3.Zero, -Vector3.UnitY, true, 20, 2, 0, 0, default, 0, 0, false, default)];
+        SpatialLightRequest lit = new(session, points, lights, default, 60);
+        ReadOnlyMemory<SpatialLightSample> right = engine.Spatial.SampleLight(lit);
+        AskingAgain listener = new(engine, new(session, points, default, default, 60));
+        EngineCalls.Listener = listener;
+        ReadOnlyMemory<SpatialLightSample> told = engine.Spatial.SampleLight(lit);
+        bool whole = told.Span.SequenceEqual(right.Span);
+        if (!listener.Refused || !whole || EngineCalls.Listener is not null)
+            throw new InvalidOperationException($"A listener left and asked again; refused: {listener.Refused}, the answer whole: {whole}.");
     }
 
     internal static void Listen(IEngineContext engine)
@@ -59,5 +102,16 @@ internal static class CallTimings
         EngineCalls.Listener = new Asking(engine);
         engine.Graphics.PublishChanges(none);
         if (EngineCalls.Listener is not null) throw new InvalidOperationException("A listener that called the Engine is still told.");
+
+        foreach (Counting? next in new[] { null, new Counting() })
+        {
+            Leaving leaving = new(engine, next);
+            EngineCalls.Listener = leaving;
+            engine.Graphics.PublishChanges(none);
+            engine.Graphics.PublishChanges(none);
+            if (leaving is not { Calls: 1, Refused: 1 } || EngineCalls.Listener != next || next is { Calls: not 1 })
+                throw new InvalidOperationException($"A listener that left while it was told heard {leaving.Calls} calls, was refused {leaving.Refused}, and the next heard {next?.Calls}.");
+        }
+        EngineCalls.Listener = null;
     }
 }

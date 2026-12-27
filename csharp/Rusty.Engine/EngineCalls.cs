@@ -28,20 +28,27 @@ public static class EngineCalls
     private const long NotTimed = 0;
 
     private static IEngineCallListener? s_listener;
+    /// <summary>The listener as calls see it. It stays while it is being told, so that no call gets past <see cref="Start"/> then.</summary>
+    private static IEngineCallListener? s_told;
     private static bool s_telling;
 
     /// <summary>
     /// Who is told of each call; null, as at the start, for nobody. One that throws is reported to the
-    /// error stream and told no more; the call it was told of goes on.
+    /// error stream and told no more; the call it was told of goes on. Set from inside
+    /// <see cref="IEngineCallListener.Called"/>, it counts from the next call on.
     /// </summary>
     public static IEngineCallListener? Listener
     {
         get => s_listener;
-        set => s_listener = value;
+        set
+        {
+            s_listener = value;
+            if (!s_telling) s_told = value;
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static long Begin() => s_listener is null ? NotTimed : Start();
+    internal static long Begin() => s_told is null ? NotTimed : Start();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void End(string service, string operation, long began)
@@ -59,7 +66,7 @@ public static class EngineCalls
     [MethodImpl(MethodImplOptions.NoInlining)]
     private static void Tell(string service, string operation, long began, long ended)
     {
-        IEngineCallListener? listener = s_listener;
+        IEngineCallListener? listener = s_told;
         if (listener is null) return;
         s_telling = true;
         try
@@ -68,12 +75,13 @@ public static class EngineCalls
         }
         catch (Exception error)
         {
-            s_listener = null;
+            if (s_listener == listener) s_listener = null;
             Console.Error.WriteLine($"The Engine call listener failed at {service}.{operation} and is told no more: {error}");
         }
         finally
         {
             s_telling = false;
+            s_told = s_listener;
         }
     }
 }

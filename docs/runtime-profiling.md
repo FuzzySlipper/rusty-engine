@@ -73,8 +73,10 @@ EngineCalls.Listener = callTimes;   // null again when the tool is closed
   that gives the handle back, such as `Spatial.DestroySession`.
 - `Called` runs on the update, between the Engine's answer and the caller's
   getting it. Keep it to a few additions. It makes no memory of its own, and
-  cannot call an Engine service: that is refused. A listener that throws is
-  reported to the error stream and told no more; the call goes on.
+  cannot call an Engine service: that is refused, also after it has set
+  `EngineCalls.Listener` to something else, which counts from the next call on.
+  A listener that throws is reported to the error stream and told no more; the
+  call goes on.
 - With nobody listening a call pays for one test of a static field, less than a
   nanosecond. A listener costs some 60 ns a call (Core i7-12700K).
 
