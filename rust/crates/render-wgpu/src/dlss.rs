@@ -124,6 +124,8 @@ mod unbuilt {
 
         pub fn prepare(&mut self, _gpu: &Gpu) {}
 
+        pub fn draw_at(&mut self, _gpu: &Gpu, _output: (u32, u32)) {}
+
         pub fn refusal(&self) -> Option<Refused> {
             #[cfg(test)]
             if self.failing.is_some() {
@@ -596,6 +598,8 @@ mod built {
         /// The device's NGX, from the first time DLSS is asked for, or why
         /// it refused.
         sdk: Option<Result<Arc<Mutex<DlssSdk>>, Refused>>,
+        /// The output size that is drawn, which the refusals below are of.
+        size: (u32, u32),
         /// Why the last feature could not be made or evaluated.
         failed: Option<Refused>,
         feature: Option<Feature>,
@@ -619,6 +623,7 @@ mod built {
         pub fn new() -> Self {
             Self {
                 sdk: None,
+                size: (0, 0),
                 failed: None,
                 feature: None,
                 reconstructor: None,
@@ -640,6 +645,19 @@ mod built {
             // (`Renderer::name_world_targets`) are those it draws into.
             if !gpu.ray_reconstruction && self.reconstruction_failed.is_none() {
                 self.reconstruction_failed = Some(no_ray_reconstruction(gpu));
+            }
+        }
+
+        /// The frames from here on have an output of `size`. NGX refuses a
+        /// feature for some sizes, such as a window of a few pixels, so a
+        /// refusal holds for the size it was met at; what the device lacks
+        /// stays refused.
+        pub fn draw_at(&mut self, gpu: &Gpu, size: (u32, u32)) {
+            if std::mem::replace(&mut self.size, size) != size {
+                self.failed = None;
+                if gpu.ray_reconstruction {
+                    self.reconstruction_failed = None;
+                }
             }
         }
 
@@ -665,7 +683,7 @@ mod built {
 
         /// The render resolution RR draws from for `output` in the mode
         /// nearest `render_scale`. Makes the feature; on failure the refusal
-        /// stays.
+        /// stays for this size.
         pub fn ray_reconstruction_size(
             &mut self,
             gpu: &Gpu,
@@ -867,7 +885,7 @@ mod built {
         }
 
         /// Evaluate DLSS over `picture` into `output`; on failure, nothing
-        /// is drawn and the refusal stays.
+        /// is drawn and the refusal stays for this size.
         #[allow(clippy::too_many_arguments, reason = "one stage's inputs")]
         pub fn run(
             &mut self,
@@ -890,7 +908,7 @@ mod built {
         /// The render resolution DLSS draws from for `output` at
         /// `render_scale`: `scaled`, held within the input sizes the named
         /// mode nearest the scale takes. Makes the feature for that output
-        /// and mode; on failure the refusal stays.
+        /// and mode; on failure the refusal stays for this size.
         pub fn render_size(
             &mut self,
             gpu: &Gpu,

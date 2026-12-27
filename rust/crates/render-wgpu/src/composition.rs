@@ -447,6 +447,10 @@ impl Renderer {
         // An image effect reads the whole picture, so the views draw into a
         // picture of their own first, as an upscale stage's do.
         let effect = self.image_effect.active();
+        if !reading {
+            self.upscale
+                .draw_at(&self.gpu, (output.width, output.height));
+        }
         let mut stage = UpscaleMethod::selected(
             &self.options,
             !reading && self.temporal_refusal().is_none(),

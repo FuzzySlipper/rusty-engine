@@ -569,6 +569,11 @@ impl Upscale {
         self.dlss.prepare(gpu);
     }
 
+    /// The output's frames are of `size` from here on (`dlss.rs`).
+    pub fn draw_at(&mut self, gpu: &Gpu, size: (u32, u32)) {
+        self.dlss.draw_at(gpu, size);
+    }
+
     /// The render resolution DLSS draws from in a frame of `resolution`
     /// at `render_scale` (`dlss.rs`), or None if it refused as it started.
     pub fn dlss_render_size(
