@@ -2191,7 +2191,8 @@ impl crate::Device for super::Device {
 
         let mut raw_vec = {
             profiling::scope!("vkCreateGraphicsPipelines");
-            let _slow = super::SlowCall::new("making a draw pipeline");
+            let entry = desc.fragment_stage.as_ref().map(|stage| stage.entry_point);
+            let _slow = super::SlowCall::of("draw pipeline", [desc.label, entry]);
             unsafe {
                 self.shared
                     .raw
@@ -2275,7 +2276,7 @@ impl crate::Device for super::Device {
 
         let mut raw_vec = {
             profiling::scope!("vkCreateComputePipelines");
-            let _slow = super::SlowCall::new("making a compute pipeline");
+            let _slow = super::SlowCall::of("compute pipeline", [desc.label, Some(desc.stage.entry_point)]);
             unsafe {
                 self.shared
                     .raw

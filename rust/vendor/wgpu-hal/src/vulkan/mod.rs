@@ -37,7 +37,7 @@ mod swapchain;
 
 pub use adapter::PhysicalDeviceFeatures;
 
-use alloc::{boxed::Box, ffi::CString, sync::Arc, vec::Vec};
+use alloc::{boxed::Box, ffi::CString, string::String, sync::Arc, vec::Vec};
 use core::{borrow::Borrow, ffi::CStr, fmt, marker::PhantomData, mem, num::NonZeroU32};
 
 use arrayvec::ArrayVec;
@@ -1695,43 +1695,85 @@ fn map_pipeline_err(err: vk::Result) -> crate::DeviceError {
 static UNEXPECTED: Mutex<Option<(vk::Result, &core::panic::Location<'static>)>> = Mutex::new(None);
 
 /// [`UNEXPECTED`] in words, once (Rusty Engine).
-pub fn take_unexpected() -> Option<alloc::string::String> {
+pub fn take_unexpected() -> Option<String> {
     let (error, at) = UNEXPECTED.lock().take()?;
     Some(alloc::format!("{error:?} at {}:{}", at.file(), at.line()))
 }
 
-/// The calls that held their thread for [`SlowCall::SLOW`] or more, until
-/// someone takes them (Rusty Engine).
-static SLOW_CALLS: Mutex<Vec<(&'static str, core::time::Duration)>> = Mutex::new(Vec::new());
+/// A call of the driver's that held its thread for [`SlowCall::SLOW`] or
+/// more: once, or as often as it did on that thread (Rusty Engine).
+#[derive(Debug, Clone)]
+pub struct SlowCalls {
+    pub what: String,
+    pub thread: std::thread::ThreadId,
+    pub times: u32,
+    pub longest: core::time::Duration,
+    pub total: core::time::Duration,
+}
 
-/// Those since they were last taken: what was called, and for how long
-/// (Rusty Engine).
-pub fn take_slow_calls() -> Vec<(&'static str, core::time::Duration)> {
+/// Those since they were last taken (Rusty Engine).
+static SLOW_CALLS: Mutex<Vec<SlowCalls>> = Mutex::new(Vec::new());
+
+/// Takes them (Rusty Engine).
+pub fn take_slow_calls() -> Vec<SlowCalls> {
     mem::take(&mut *SLOW_CALLS.lock())
 }
 
 /// Times a call of the driver's until it is dropped (Rusty Engine).
 #[derive(Debug)]
-pub struct SlowCall(&'static str, std::time::Instant);
+pub struct SlowCall<'a> {
+    what: &'static str,
+    /// What of, as far as it has a name.
+    of: [Option<&'a str>; 2],
+    since: std::time::Instant,
+}
 
-impl SlowCall {
-    const SLOW: core::time::Duration = core::time::Duration::from_millis(50);
-    /// More that nobody takes are left out.
-    const KEPT: usize = 32;
-
-    pub fn new(name: &'static str) -> Self {
-        Self(name, std::time::Instant::now())
+impl SlowCall<'static> {
+    pub fn new(what: &'static str) -> Self {
+        Self::of(what, [None; 2])
     }
 }
 
-impl Drop for SlowCall {
+impl<'a> SlowCall<'a> {
+    const SLOW: core::time::Duration = core::time::Duration::from_millis(50);
+    /// More kinds that nobody takes are left out.
+    const KEPT: usize = 128;
+
+    pub fn of(what: &'static str, of: [Option<&'a str>; 2]) -> Self {
+        Self {
+            what,
+            of,
+            since: std::time::Instant::now(),
+        }
+    }
+}
+
+impl Drop for SlowCall<'_> {
     fn drop(&mut self) {
-        let took = self.1.elapsed();
-        if took >= Self::SLOW {
-            let mut calls = SLOW_CALLS.lock();
-            if calls.len() < Self::KEPT {
-                calls.push((self.0, took));
-            }
+        let took = self.since.elapsed();
+        if took < Self::SLOW {
+            return;
+        }
+        let mut what = String::from(self.what);
+        for of in self.of.into_iter().flatten() {
+            what.push(' ');
+            what.push_str(of);
+        }
+        let thread = std::thread::current().id();
+        let mut calls = SLOW_CALLS.lock();
+        let known = (calls.iter_mut()).find(|call| call.what == what && call.thread == thread);
+        if let Some(call) = known {
+            call.times += 1;
+            call.longest = call.longest.max(took);
+            call.total += took;
+        } else if calls.len() < Self::KEPT {
+            calls.push(SlowCalls {
+                what,
+                thread,
+                times: 1,
+                longest: took,
+                total: took,
+            });
         }
     }
 }

@@ -47,11 +47,50 @@ pub struct AdapterSummary {
 /// let go, and small things that stay keep little beside them.
 const DEVICE_BLOCK_BYTES: u64 = 16 << 20;
 
-/// What was asked of the Vulkan driver since this was last read that held its
-/// thread for 50 ms or more, on whichever thread, and for how long.
-pub fn take_slow_calls() -> Vec<(&'static str, std::time::Duration)> {
+/// What the Vulkan driver was asked that held its thread for 50 ms or more.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlowCalls {
+    pub what: String,
+    /// On the thread that reads this, or on another.
+    pub here: bool,
+    pub times: u32,
+    pub longest: std::time::Duration,
+    pub total: std::time::Duration,
+}
+
+impl std::fmt::Display for SlowCalls {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(to, "{} {} ms", self.what, self.total.as_millis())?;
+        if self.times > 1 {
+            let longest = self.longest.as_millis();
+            write!(to, " in {} calls, the longest {longest}", self.times)?;
+        }
+        if !self.here {
+            write!(to, " (another thread)")?;
+        }
+        Ok(())
+    }
+}
+
+/// What was asked of it since this was last read: what held this thread first,
+/// and of that the longest.
+pub fn take_slow_calls() -> Vec<SlowCalls> {
     #[cfg(any(windows, target_os = "linux"))]
-    return wgpu::hal::vulkan::take_slow_calls();
+    {
+        let here = std::thread::current().id();
+        let calls = wgpu::hal::vulkan::take_slow_calls().into_iter();
+        let mut calls: Vec<_> = calls
+            .map(|call| SlowCalls {
+                what: call.what,
+                here: call.thread == here,
+                times: call.times,
+                longest: call.longest,
+                total: call.total,
+            })
+            .collect();
+        calls.sort_by_key(|call| (!call.here, std::cmp::Reverse(call.total)));
+        calls
+    }
     #[cfg(not(any(windows, target_os = "linux")))]
     Vec::new()
 }

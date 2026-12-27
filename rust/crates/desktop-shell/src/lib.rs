@@ -152,16 +152,13 @@ impl PresentedFrame {
 
     /// A frame with a stage that long in words: its stages, and `slow`, the
     /// calls of the graphics driver that took long meanwhile, on any thread.
-    fn held_up(&self, slow: &[(&str, Duration)]) -> Option<String> {
+    fn held_up(&self, slow: &[render_wgpu::SlowCalls]) -> Option<String> {
         let stages = [self.acquire, self.ui, self.lock, self.draw, self.present];
         if stages.iter().all(|stage| *stage < Self::HELD_UP) {
             return None;
         }
         let [acquire, ui, lock, draw, present] = stages.map(|stage| stage.as_millis());
-        let calls: Vec<String> = slow
-            .iter()
-            .map(|(call, took)| format!("{call} {} ms", took.as_millis()))
-            .collect();
+        let calls: Vec<String> = slow.iter().map(ToString::to_string).collect();
         let calls = match calls.is_empty() {
             true => "none".to_owned(),
             false => calls.join(", "),
@@ -964,12 +961,24 @@ mod held_up_tests {
             draw: ms(99),
             present: ms(0),
         };
-        let slow = [("submitting work", ms(1160)), ("DLSS", ms(60))];
+        let call = |what: &str, here, times, total| render_wgpu::SlowCalls {
+            what: what.to_owned(),
+            here,
+            times,
+            longest: ms(1000),
+            total: ms(total),
+        };
+        let slow = [
+            call("draw pipeline world", true, 2, 1160),
+            call("DLSS", false, 1, 60),
+        ];
         assert_eq!(frame.held_up(&slow), None);
         frame.draw = ms(1165);
         let line = frame.held_up(&slow).expect("held up");
         assert!(line.contains("draw 1165"), "{line}");
-        assert!(line.ends_with("submitting work 1160 ms, DLSS 60 ms"));
+        assert!(line.ends_with(
+            "draw pipeline world 1160 ms in 2 calls, the longest 1000, DLSS 60 ms (another thread)"
+        ));
         assert!(frame.held_up(&[]).expect("held up").ends_with("none"));
     }
 }
