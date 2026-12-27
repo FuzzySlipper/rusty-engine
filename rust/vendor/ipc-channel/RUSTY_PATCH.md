@@ -25,7 +25,24 @@ cancelled any more.
 Servo has met it too, https://github.com/servo/servo/issues/37187. 0.23.2 still
 has the fault.
 
+## A handle that was sent is taken, not copied (Engine #12924)
+
+On Windows the sender moves a handle (a channel's end, shared memory) into the
+receiving process. 0.23.1 duplicated it there once more and left the one it
+was sent open: every handle sent stayed for good, and with a sent sender its
+channel, receiver and route. A window with a Servo page lost a pipe and an
+event with each request with a body the page sent, which is every input it
+reports, menu click and change of focus.
+
+`src/platform/windows/mod.rs` (`Message::oob_data`): handles sent to this
+process are used as they are. Only a message meant for another process, whose
+channel was then passed on, still has its handles duplicated.
+`test_a_channel_closes_with_the_sender_that_was_sent` holds it.
+
+https://github.com/servo/ipc-channel/issues/461, open. 0.23.2 still has the
+fault.
+
 ## When the copy goes
 
-When Servo takes an ipc-channel release that has the change. Keep the version
+When Servo takes an ipc-channel release that has both changes. Keep the version
 at the one Servo asks for.

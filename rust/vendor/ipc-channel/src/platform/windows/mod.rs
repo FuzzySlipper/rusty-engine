@@ -216,6 +216,12 @@ impl<'data> Message<'data> {
         if self.oob_len > 0 {
             let mut oob = postcard::from_bytes::<OutOfBandMessage>(self.oob_bytes())
                 .expect("Failed to deserialize OOB data");
+            // Rusty Engine: the sender put the handles into the process the
+            // message was for. In that one they are ours already; a duplicate
+            // would leave the one sent open for good.
+            if oob.target_process_id == *CURRENT_PROCESS_ID {
+                return Some(oob);
+            }
             if let Err(e) = oob.recover_handles() {
                 win32_trace!("Failed to recover handles: {:?}", e);
                 return None;

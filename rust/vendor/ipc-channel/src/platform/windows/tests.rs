@@ -1,5 +1,5 @@
-use crate::platform::windows::{channel, OutOfBandMessage};
-use crate::platform::OsIpcSharedMemory;
+use crate::platform::windows::{channel, OutOfBandMessage, WinIpcError};
+use crate::platform::{OsIpcChannel, OsIpcSharedMemory};
 use windows::core::{HRESULT, PCSTR};
 use windows::Win32::Foundation::{
     CloseHandle, CompareObjectHandles, ERROR_INVALID_HANDLE, HANDLE, INVALID_HANDLE_VALUE,
@@ -478,4 +478,21 @@ fn test_recover_handles_invalid_process() {
     oob.channel_handles.push(1); // Dummy handle
 
     assert!(oob.recover_handles().is_err());
+}
+
+#[test]
+fn test_a_channel_closes_with_the_sender_that_was_sent() {
+    let (carrier, carried) = channel().unwrap();
+    let (sender, receiver) = channel().unwrap();
+    carrier
+        .send(b"sender", vec![OsIpcChannel::Sender(sender)], vec![])
+        .unwrap();
+
+    let mut message = carried.recv().unwrap();
+    drop(message.os_ipc_channels[0].to_sender());
+
+    assert!(matches!(
+        receiver.try_recv(),
+        Err(WinIpcError::ChannelClosed)
+    ));
 }
