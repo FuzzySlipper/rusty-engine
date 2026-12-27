@@ -9,6 +9,7 @@ use crate::appearance::RuntimeAppearanceBridge;
 use crate::composition::{borrowed_slice, CsharpEngineServicesError};
 use crate::content::{ContentBytes, RetainedContent};
 use crate::diagnostics::{warn_on_admission, AdmissionWarning};
+use crate::job::Job;
 use crate::operation_diagnostics::serve;
 use asset_import::{
     admit_glb_source, import_trusted_glb, GlbImport, GlbSourceClosure, GltfResource, ParsedGlb,
@@ -1575,7 +1576,7 @@ type CutParts = Vec<Option<Arc<StaticMeshAsset>>>;
 /// A deferred partition being cut on a worker.
 pub(crate) struct PartitionCut {
     partition: u64,
-    worker: std::thread::JoinHandle<Result<CutParts, &'static str>>,
+    worker: Job<Result<CutParts, &'static str>>,
 }
 
 impl PartitionCut {
@@ -1963,19 +1964,17 @@ fn partition_deferred(
         native_vec3_array(request.origin),
         native_vec3_array(request.cell_size),
     );
-    let worker = std::thread::Builder::new()
-        .name("rusty-mesh-partition".to_owned())
-        .spawn(move || {
-            crate::worker_priority::below_normal();
-            let source = (source.whole()).map_err(|_| "its source mesh could not be made")?;
-            cut_parts(&source, origin, cell_size, true)
-        })
-        .map_err(|error| {
-            CsharpEngineServicesError::new(
-                "CSHARP_MESH_PARTITION",
-                format!("no worker thread to cut the mesh: {error}"),
-            )
-        })?;
+    let worker = Job::start("rusty-mesh-partition", move || {
+        crate::worker_priority::below_normal();
+        let source = (source.whole()).map_err(|_| "its source mesh could not be made")?;
+        cut_parts(&source, origin, cell_size, true)
+    })
+    .map_err(|error| {
+        CsharpEngineServicesError::new(
+            "CSHARP_MESH_PARTITION",
+            format!("no worker thread to cut the mesh: {error}"),
+        )
+    })?;
     bridge.partition_cuts.push(PartitionCut {
         partition: handle.value,
         worker,

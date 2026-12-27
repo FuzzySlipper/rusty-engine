@@ -194,13 +194,19 @@ struct CharacterBuildPool {
     /// What a replayed session built before the recorded one had.
     early: Vec<(u64, Result<BuiltBody, CsharpEngineServicesError>)>,
     workers: Vec<std::thread::JoinHandle<()>>,
+    /// Where the call that orders a body builds it, in a module without
+    /// workers (`job.rs`).
+    here: Option<mpsc::Sender<(u64, Result<BuiltBody, CsharpEngineServicesError>)>>,
 }
 
 impl CharacterBuildPool {
-    fn new() -> Result<Self, std::io::Error> {
-        let count = std::thread::available_parallelism()
-            .map_or(1, usize::from)
-            .clamp(1, 4);
+    fn new(threads: bool) -> Result<Self, std::io::Error> {
+        let count = match threads {
+            true => std::thread::available_parallelism()
+                .map_or(1, usize::from)
+                .clamp(1, 4),
+            false => 0,
+        };
         let queue = Arc::new((
             Mutex::new(PoolQueue {
                 jobs: VecDeque::new(),
@@ -285,10 +291,15 @@ impl CharacterBuildPool {
             results: rx,
             early: Vec::new(),
             workers,
+            here: (!threads).then_some(tx),
         })
     }
 
     fn submit(&self, job: QueuedBodyJob) {
+        if let Some(built) = &self.here {
+            let _ = built.send((job.mesh, build_body(&job.order)));
+            return;
+        }
         let (lock, work_cvar) = &*self.queue;
         let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.jobs.push_back(job);
@@ -1806,7 +1817,7 @@ impl RuntimeAppearanceBridge {
             return self.read_character_body(NativeRenderResourceHandle { value: mesh });
         }
         if self.characters.pool.is_none() {
-            match CharacterBuildPool::new() {
+            match CharacterBuildPool::new(crate::job::WORKERS) {
                 Ok(pool) => self.characters.pool = Some(pool),
                 Err(error) => {
                     self.call.state.render_resources.release_reserved(mesh);

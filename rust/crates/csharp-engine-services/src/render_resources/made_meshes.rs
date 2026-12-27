@@ -167,18 +167,16 @@ impl RuntimeAppearanceBridge {
     ) -> Result<NativeMeshResourceHandle, CsharpEngineServicesError> {
         let made = Made::default();
         let worker = Arc::clone(&made);
-        std::thread::Builder::new()
-            .name("rusty-mesh-made".to_owned())
-            .spawn(move || {
-                crate::worker_priority::below_normal();
-                let mesh = catch_unwind(AssertUnwindSafe(|| make().map(Arc::new)))
-                    .unwrap_or_else(|_| Err("the worker making the mesh panicked".to_owned()));
-                let _ = worker.set(mesh);
-            })
-            .map_err(|error| {
-                let message = format!("no worker thread to make the mesh: {error}");
-                CsharpEngineServicesError::new("CSHARP_MESH_MADE", message)
-            })?;
+        crate::job::Job::start("rusty-mesh-made", move || {
+            crate::worker_priority::below_normal();
+            let mesh = catch_unwind(AssertUnwindSafe(|| make().map(Arc::new)))
+                .unwrap_or_else(|_| Err("the worker making the mesh panicked".to_owned()));
+            let _ = worker.set(mesh);
+        })
+        .map_err(|error| {
+            let message = format!("no worker thread to make the mesh: {error}");
+            CsharpEngineServicesError::new("CSHARP_MESH_MADE", message)
+        })?;
         let mesh = bound.handle;
         let meshes = &mut self.call.state.generated_meshes;
         let definition = meshes.insert(bound);

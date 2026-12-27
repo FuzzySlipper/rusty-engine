@@ -7,7 +7,6 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::thread::JoinHandle;
 
 use csharp_engine_abi::NativeCollisionResidencyReadout;
 use engine_spatial::{
@@ -16,6 +15,7 @@ use engine_spatial::{
 };
 
 use super::{ComposedCells, ContentAdmission, ContentBatch};
+use crate::job::Job;
 
 /// An asset's id, vertices and triangles, copied from a request.
 pub(crate) type CopiedAsset = (u64, Vec<[f64; 3]>, Vec<[u32; 3]>);
@@ -81,7 +81,7 @@ struct Baking {
     /// batch may not remove or replace.
     placing: Vec<u64>,
     progress: Arc<Progress>,
-    worker: Option<JoinHandle<Baked>>,
+    worker: Option<Job<Baked>>,
     /// Made here when no thread could be spawned.
     ready: Option<Baked>,
 }
@@ -143,10 +143,7 @@ impl StaticDeferred {
             let progress = Arc::clone(&progress);
             move || work(&progress)
         };
-        let (worker, ready) = match std::thread::Builder::new()
-            .name("rusty-collision-residency".to_owned())
-            .spawn(work)
-        {
+        let (worker, ready) = match Job::start("rusty-collision-residency", work) {
             Ok(worker) => (Some(worker), None),
             // No thread to spare: the batch is lost with it, so say so.
             Err(error) => (
@@ -170,7 +167,7 @@ impl StaticDeferred {
         self.baking.as_ref().is_some_and(|baking| {
             baking.ready.is_some()
                 || runtime_replay::ready("collision", || {
-                    baking.worker.as_ref().is_some_and(JoinHandle::is_finished)
+                    baking.worker.as_ref().is_some_and(Job::is_finished)
                 })
         })
     }

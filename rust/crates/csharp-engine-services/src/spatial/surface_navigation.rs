@@ -57,7 +57,7 @@ type SurfaceOutcome = Result<Option<SurfaceGrid>, String>;
 pub(super) struct PendingSurfaceDerivation {
     /// Held for its drop.
     _cancel: CancelOnDrop,
-    worker: std::thread::JoinHandle<SurfaceOutcome>,
+    worker: crate::job::Job<SurfaceOutcome>,
     /// The documented rule the request broke, warned of once the grid
     /// installs.
     perceived: Option<SurfaceNavigationError>,
@@ -614,21 +614,19 @@ impl RuntimeSpatialBridge {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker = {
             let cancel = Arc::clone(&cancel);
-            std::thread::Builder::new()
-                .name("rusty-surface-navigation".to_owned())
-                .spawn(move || -> SurfaceOutcome {
-                    let grid = derive(&scene, policy, Lane::Worker(&cancel), Instant::now())
-                        .map_err(|error| error.to_string());
-                    // Collision edits stop copying the scene once it is let go.
-                    drop(scene);
-                    grid
-                })
-                .map_err(|error| {
-                    refusal(
-                        "surface-navigation-worker-failed",
-                        format!("no worker thread to derive the surface navigation: {error}"),
-                    )
-                })?
+            crate::job::Job::start("rusty-surface-navigation", move || -> SurfaceOutcome {
+                let grid = derive(&scene, policy, Lane::Worker(&cancel), Instant::now())
+                    .map_err(|error| error.to_string());
+                // Collision edits stop copying the scene once it is let go.
+                drop(scene);
+                grid
+            })
+            .map_err(|error| {
+                refusal(
+                    "surface-navigation-worker-failed",
+                    format!("no worker thread to derive the surface navigation: {error}"),
+                )
+            })?
         };
         session.surface_derivations.insert(
             policy.grid_id,

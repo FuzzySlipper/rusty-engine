@@ -28,6 +28,9 @@ const WINDOW_STEP: i64 = 16;
 /// The seconds a pair is gone over in, less where so many hours would pass.
 const PAIR_SECONDS: f64 = 4.0;
 const LEAST_SECONDS: f64 = 0.5;
+/// The milliseconds after which a call that works on a pair itself leaves the
+/// rest to the next. Some rows are always made, about 2 ms of them.
+const CALL_MS: f32 = 2.0;
 const PAIR_HOURS: f64 = 0.25;
 /// A clock this far, in hours, from what is drawn was set, not gone there.
 const CLOCK_JUMP: f64 = 0.15;
@@ -124,36 +127,79 @@ struct Pair {
     to: f64,
 }
 
-impl Pair {
+/// A pair being made, some rows of a map at a time.
+struct Making {
+    ask: Ask,
+    windows: [Window; WeatherCells::LEVELS],
+    /// Those of the first weather, then of the second if it is another.
+    maps: Vec<Map>,
+    worked_ms: f32,
+}
+
+impl Making {
     fn new(ask: Ask) -> Self {
-        let started = Instant::now();
-        let windows =
-            CELLS.map(|cell| Window::about(ask.eye, WeatherCells::SIDE, cell, WINDOW_STEP));
-        let maps = |hours: f64, before: Option<&Maps>| -> Maps {
-            Arc::new([0, 1].map(|level: usize| {
-                let before = before.map(|maps| &maps[level]);
-                Map::new(&ask.told.weather(), windows[level], hours, before)
-            }))
-        };
-        let first = maps(ask.hours[0], ask.before.as_ref());
-        let last = if ask.hours[0] == ask.hours[1] && ask.before.is_none() {
-            first.clone()
-        } else {
-            maps(ask.hours[1], None)
-        };
-        let mut cells = WeatherCells::new([0, 1].map(|level: usize| [&first[level], &last[level]]));
-        cells.worked_ms = milliseconds(started);
         Self {
-            turn: ask.turn,
-            cells: Arc::new(cells),
-            windows,
-            last,
-            hours: ask.hours,
-            from: ask.from,
-            to: ask.to,
+            windows: CELLS
+                .map(|cell| Window::about(ask.eye, WeatherCells::SIDE, cell, WINDOW_STEP)),
+            ask,
+            maps: Vec::new(),
+            worked_ms: 0.0,
         }
     }
 
+    /// The next rows, and the pair with the last of them.
+    fn go_on(&mut self) -> Option<Pair> {
+        const LEVELS: usize = WeatherCells::LEVELS;
+        let started = Instant::now();
+        let ask = &self.ask;
+        if self.maps.last().is_none_or(Map::is_whole) {
+            let (weather, level) = (self.maps.len() / LEVELS, self.maps.len() % LEVELS);
+            let map = Map::begin(self.windows[level], ask.hours[weather]);
+            self.maps.push(map);
+        }
+        let at = self.maps.len() - 1;
+        let before = ask.before.as_ref().filter(|_| at < LEVELS);
+        let map = &mut self.maps[at];
+        map.go_on(&ask.told.weather(), before.map(|maps| &maps[at]));
+        let alike = ask.hours[0] == ask.hours[1] && ask.before.is_none();
+        let maps = if alike { LEVELS } else { 2 * LEVELS };
+        let whole = map.is_whole() && self.maps.len() == maps;
+        self.worked_ms += milliseconds(started);
+        whole.then(|| self.pair())
+    }
+
+    fn pair(&mut self) -> Pair {
+        let started = Instant::now();
+        let mut maps = std::mem::take(&mut self.maps).into_iter();
+        let mut two = || {
+            maps.next()
+                .zip(maps.next())
+                .map(|(fine, coarse)| [fine, coarse])
+        };
+        let first = Arc::new(two().expect("the first weather"));
+        let last = two().map_or_else(|| first.clone(), Arc::new);
+        let mut cells = WeatherCells::new([0, 1].map(|level: usize| [&first[level], &last[level]]));
+        cells.worked_ms = self.worked_ms + milliseconds(started);
+        let Ask {
+            turn,
+            hours,
+            from,
+            to,
+            ..
+        } = self.ask;
+        Pair {
+            turn,
+            cells: Arc::new(cells),
+            windows: self.windows,
+            last,
+            hours,
+            from,
+            to,
+        }
+    }
+}
+
+impl Pair {
     fn hours_at(&self, now: f64) -> f64 {
         let part = ((now - self.from) / (self.to - self.from)).clamp(0.0, 1.0);
         self.hours[0] + (self.hours[1] - self.hours[0]) * part
@@ -172,15 +218,23 @@ enum Job {
     Pair(Box<Ask>),
 }
 
-/// The thread the land and the maps are worked out on. It ends when this is
-/// dropped, after what it is at.
-struct Worker {
-    jobs: mpsc::Sender<Job>,
-    pairs: mpsc::Receiver<Pair>,
+/// Where the land and the maps are worked out.
+enum Worker {
+    /// A thread, which ends when this is dropped, after what it is at.
+    Thread {
+        jobs: mpsc::Sender<Job>,
+        pairs: mpsc::Receiver<Pair>,
+    },
+    /// The product's calls, in a module without workers: the land in the one
+    /// that sets it, and the pair on its way over those that follow.
+    Calls(Option<Box<Making>>),
 }
 
 impl Worker {
-    fn spawn() -> Result<Self, CsharpEngineServicesError> {
+    fn new(threads: bool) -> Result<Self, CsharpEngineServicesError> {
+        if !threads {
+            return Ok(Self::Calls(None));
+        }
         let (jobs, asked) = mpsc::channel();
         let (made, pairs) = mpsc::channel();
         std::thread::Builder::new()
@@ -190,7 +244,13 @@ impl Worker {
                     match job {
                         Job::Land(grounds) => grounds.work_out(),
                         Job::Pair(ask) => {
-                            if made.send(Pair::new(*ask)).is_err() {
+                            let mut making = Making::new(*ask);
+                            let pair = loop {
+                                if let Some(pair) = making.go_on() {
+                                    break pair;
+                                }
+                            };
+                            if made.send(pair).is_err() {
                                 return;
                             }
                         }
@@ -203,7 +263,36 @@ impl Worker {
                     format!("the weather's worker did not start: {error}"),
                 )
             })?;
-        Ok(Self { jobs, pairs })
+        Ok(Self::Thread { jobs, pairs })
+    }
+
+    fn take_on(&mut self, job: Job) {
+        match (self, job) {
+            // One that is gone has panicked, and said so.
+            (Self::Thread { jobs, .. }, job) => drop(jobs.send(job)),
+            (Self::Calls(_), Job::Land(grounds)) => grounds.work_out(),
+            (Self::Calls(making), Job::Pair(ask)) => *making = Some(Box::new(Making::new(*ask))),
+        }
+    }
+
+    /// The pair that has been made since the last call.
+    fn made(&mut self) -> Option<Pair> {
+        match self {
+            Self::Thread { pairs, .. } => pairs.try_recv().ok(),
+            Self::Calls(making) => {
+                let started = Instant::now();
+                while let Some(at) = making {
+                    if let Some(pair) = at.go_on() {
+                        *making = None;
+                        return Some(pair);
+                    }
+                    if milliseconds(started) >= CALL_MS {
+                        break;
+                    }
+                }
+                None
+            }
+        }
     }
 }
 
@@ -239,6 +328,9 @@ pub(crate) struct RuntimeWeatherBridge {
     clock_set: Option<NativeWeatherClock>,
     show: Option<NativeWeatherDrawing>,
     worker: Option<Worker>,
+    /// Does without a thread where one could be had.
+    #[cfg(test)]
+    in_calls: bool,
     /// Pairs of an earlier turn are of weather that was hidden.
     turn: u64,
     /// The pair on its way, and whether it is a new one or goes on from the
@@ -257,16 +349,15 @@ pub(crate) struct RuntimeWeatherBridge {
 }
 
 impl RuntimeWeatherBridge {
-    fn worker(&mut self) -> Result<&Worker, CsharpEngineServicesError> {
-        if self.worker.is_none() {
-            self.worker = Some(Worker::spawn()?);
-        }
-        Ok(self.worker.as_ref().expect("the worker"))
-    }
-
     fn send(&mut self, job: Job) -> Result<(), CsharpEngineServicesError> {
-        // One that is gone has panicked, and said so.
-        let _ = self.worker()?.jobs.send(job);
+        let threads = crate::job::WORKERS;
+        #[cfg(test)]
+        let threads = threads && !self.in_calls;
+        let worker = match self.worker.take() {
+            Some(worker) => worker,
+            None => Worker::new(threads)?,
+        };
+        self.worker.insert(worker).take_on(job);
         Ok(())
     }
 
@@ -334,8 +425,9 @@ impl RuntimeWeatherBridge {
     /// drawn ends, or at once to a new one.
     fn take_pairs(&mut self, now: f64) {
         let mut new = self.drawn.is_none();
-        if let Some(worker) = &self.worker {
-            for pair in worker.pairs.try_iter() {
+        if let Some(worker) = &mut self.worker {
+            // There is one on its way at a time.
+            if let Some(pair) = worker.made() {
                 let fresh = self.asked.take() == Some(true);
                 if pair.turn == self.turn && (fresh || !self.anew) {
                     new |= fresh;
@@ -794,6 +886,34 @@ mod tests {
         let read = bridge.read().expect("read");
         assert!(read.land_ready && read.drawn);
         assert!((read.drawn_hours - 12.04).abs() < 1e-6, "{read:?}");
+    }
+
+    #[test]
+    fn without_a_thread_the_calls_make_the_same_maps_some_rows_at_a_time() {
+        let maps = |in_calls: bool| {
+            let mut bridge = RuntimeWeatherBridge {
+                in_calls,
+                ..raining()
+            };
+            // The land was given to a thread of its own.
+            bridge.worker = None;
+            bridge.set_drawing(&over(0)).expect("shown");
+            let mut calls = 0;
+            let first = loop {
+                calls += 1;
+                let drawing = bridge.settle(0.0, EYE, |_| None).expect("settled");
+                if let Some(map) = map(drawing) {
+                    break map.expect("a map");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            };
+            queued(&mut bridge, 0.5);
+            let second = told(&mut bridge, 4.0, [0; 3]);
+            (calls, [first, second].map(|map| map.cells.words.clone()))
+        };
+        let (calls, made) = maps(true);
+        assert!(calls > 1, "one call made all of it");
+        assert!(made == maps(false).1);
     }
 
     #[test]

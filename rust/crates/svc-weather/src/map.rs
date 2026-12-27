@@ -92,34 +92,53 @@ impl Map {
     /// Where `before` has a cell already it is taken from there: a map of the
     /// same hour over a window that has moved on.
     pub fn new(weather: &Weather<'_>, window: Window, hours: f64, before: Option<&Self>) -> Self {
-        let past = weather.past(hours);
-        let mut cuts = Cuts::default();
-        let mut cells = vec![Cell::default(); window.side * window.side];
-        let ends = |from: usize| from..(from + BLOCK).min(window.side);
-        for z in (0..window.side).step_by(BLOCK) {
-            for x in (0..window.side).step_by(BLOCK) {
-                let half = BLOCK as f64 / 2.0 * window.cell;
-                let first = window.centre([x, z]);
-                let middle = first.map(|along| along - window.cell / 2.0 + half);
-                let mut near = None;
-                for z in ends(z) {
-                    for x in ends(x) {
-                        let known = before.and_then(|before| {
-                            let at = window.within([x, z], &before.window)?;
-                            Some(before.cells[at])
-                        });
-                        cells[x + z * window.side] = known.unwrap_or_else(|| {
-                            let near = near.get_or_insert_with(|| past.near(middle, half * 1.42));
-                            (weather.within(near, window.centre([x, z]), &mut cuts)).into()
-                        });
-                    }
-                }
-            }
+        let mut map = Self::begin(window, hours);
+        while !map.is_whole() {
+            map.go_on(weather, before);
         }
+        map
+    }
+
+    /// A map that has no cells yet.
+    pub fn begin(window: Window, hours: f64) -> Self {
         Self {
             window,
             hours,
-            cells,
+            cells: Vec::with_capacity(window.side * window.side),
+        }
+    }
+
+    pub fn is_whole(&self) -> bool {
+        self.cells.len() == self.window.side * self.window.side
+    }
+
+    /// Makes its next `BLOCK` rows, of the same weather and with the same
+    /// `before` each time.
+    pub fn go_on(&mut self, weather: &Weather<'_>, before: Option<&Self>) {
+        let window = self.window;
+        let past = weather.past(self.hours);
+        let mut cuts = Cuts::default();
+        let ends = |from: usize| from..(from + BLOCK).min(window.side);
+        let rows = ends(self.cells.len() / window.side);
+        let first_row = rows.start;
+        self.cells.resize(rows.end * window.side, Cell::default());
+        for x in (0..window.side).step_by(BLOCK) {
+            let half = BLOCK as f64 / 2.0 * window.cell;
+            let first = window.centre([x, first_row]);
+            let middle = first.map(|along| along - window.cell / 2.0 + half);
+            let mut near = None;
+            for z in rows.clone() {
+                for x in ends(x) {
+                    let known = before.and_then(|before| {
+                        let at = window.within([x, z], &before.window)?;
+                        Some(before.cells[at])
+                    });
+                    self.cells[x + z * window.side] = known.unwrap_or_else(|| {
+                        let near = near.get_or_insert_with(|| past.near(middle, half * 1.42));
+                        (weather.within(near, window.centre([x, z]), &mut cuts)).into()
+                    });
+                }
+            }
         }
     }
 }

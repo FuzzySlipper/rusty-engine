@@ -183,7 +183,7 @@ type DerivationOutcome = Result<Option<DerivedGrid>, String>;
 pub(super) struct PendingDerivation {
     /// Held for its drop.
     pub(super) _cancel: CancelOnDrop,
-    pub(super) worker: std::thread::JoinHandle<DerivationOutcome>,
+    pub(super) worker: crate::job::Job<DerivationOutcome>,
     /// What it is derived from, and the collision changes made since.
     pub(super) cache: CollisionNavigationCache,
 }
@@ -1161,9 +1161,9 @@ impl RuntimeSpatialBridge {
         let cancel = Arc::new(AtomicBool::new(false));
         let worker = {
             let cancel = Arc::clone(&cancel);
-            std::thread::Builder::new()
-                .name("rusty-collision-navigation".to_owned())
-                .spawn(move || -> DerivationOutcome {
+            crate::job::Job::start(
+                "rusty-collision-navigation",
+                move || -> DerivationOutcome {
                     let started = std::time::Instant::now();
                     let derived = match whole.find(&scene, started) {
                         Some(found) => Some(found),
@@ -1182,13 +1182,14 @@ impl RuntimeSpatialBridge {
                         }
                         derived
                     }))
-                })
-                .map_err(|error| {
-                    CsharpEngineServicesError::new(
-                        "CSHARP_COLLISION_NAVIGATION_WORKER",
-                        format!("no worker thread to derive the navigation: {error}"),
-                    )
-                })?
+                },
+            )
+            .map_err(|error| {
+                CsharpEngineServicesError::new(
+                    "CSHARP_COLLISION_NAVIGATION_WORKER",
+                    format!("no worker thread to derive the navigation: {error}"),
+                )
+            })?
         };
         session.derivations.insert(
             grid_id,

@@ -715,13 +715,19 @@ host are not in the browser build:
   splits across cores runs on the calling thread. Heightfield tiles and
   implicit surfaces are meshed there too, never handed to a pool, so a call
   that meshes many tiles takes as long as all of them. Content is read
-  there too, and a deferred save is written by the call that makes it. A
-  service that needs a worker of its own refuses with that error where its
-  product reads a refusal (deferred navigation, static collision and mesh
-  partitions, water fields, voxel places and their smoke), or goes without (the air graph, so no sound
-  is heard round a corner). Of those paths only the heightfield's has been
-  run here; the rest are read from the source. The SDK's own pool work, a product's heightfield
-  and vegetation samplers and its preparation jobs (`EngineWorker`), runs on
+  there too, and a deferred save is written by the call that makes it. So is
+  what a product defers: a mesh, a mesh partition, a character's body, static
+  collision or a navigation grid is made by the call that asks for it, which
+  takes as long as the work, and is taken in by a later call as on a desktop
+  (`csharp-engine-services/src/job.rs`). The weather's land is worked out by
+  the call that sets it, and its maps some rows with each call, about 2 ms at
+  a time. Of these the weather and deferred foliage meshes have been run on a
+  page (Crossroads' storm and island); the others have not. What a thread has to go on with while the game runs is not here
+  yet: fires, blasts, crowds, water fields, and voxel places with their smoke
+  refuse with that error where their product reads a refusal, and the air
+  graph goes without (so no sound is heard round a corner). The SDK's own
+  pool work, a product's heightfield and vegetation samplers and its
+  preparation jobs (`EngineWorker`), runs on
   the page's worker between its frames, one job at a time.
 
 A product's C# is compiled ahead of time (`RunAOTCompilation`, which needs

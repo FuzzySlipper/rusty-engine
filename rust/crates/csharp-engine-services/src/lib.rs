@@ -28,6 +28,7 @@ mod impacts;
 mod implicit_surfaces;
 mod input;
 mod input_controls;
+mod job;
 mod kinematic;
 mod motion;
 // Emscripten has no sockets: Http and Session refuse there.
