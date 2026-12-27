@@ -189,7 +189,7 @@ internal sealed class BindingModel
             ValidateOperationErrorReceipt(family, method, signature, structs, enums);
             parameters = parameters[..^1];
         }
-        if (parameters.Length == 0) Fail(family, method, signature, "service calls require one supported input or out receipt");
+        if (parameters.Length == 0) return;
         if (parameters[^1].Contains('*', StringComparison.Ordinal) && !IsExactBorrowedPointer(parameters[^1]) && !IsExactOutPointer(parameters[^1])) Fail(family, method, signature, $"final pointer {parameters[^1]} must be exactly const T * input or T * out receipt");
         bool hasReceipt = IsExactOutPointer(parameters[^1]);
         int inputs = hasReceipt ? parameters.Length - 1 : parameters.Length;
@@ -1103,7 +1103,8 @@ internal static class Emit
     private static string? ResultParameter(Callback callback)
     {
         string[] args = ServiceParameters(callback);
-        string last = args.Last();
+        if (args.Length == 0) return null;
+        string last = args[^1];
         return !last.StartsWith("const ", StringComparison.Ordinal) && last.Contains('*', StringComparison.Ordinal) && BindingModel.Bare(last) != "void" ? BindingModel.Bare(last) : null;
     }
     private static string[] ServiceParameters(Callback callback)
@@ -1212,9 +1213,7 @@ internal static class Emit
     }
     private static string SafeReturn(BindingModel model, Callback callback)
     {
-        string last = ServiceParameters(callback).Last();
-        if (last.StartsWith("const ", StringComparison.Ordinal) || !last.Contains('*', StringComparison.Ordinal) || BindingModel.Bare(last) == "void") return "void";
-        string handle = BindingModel.Bare(last);
+        if (ResultParameter(callback) is not string handle) return "void";
         if (BindingModel.IsBorrowedResult(handle, model.Structs))
         {
             if (handle == "NativeByteResult") return "ReadOnlyMemory<byte>";

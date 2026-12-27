@@ -245,7 +245,7 @@ pub(crate) struct RuntimeWeatherBridge {
     /// one drawn. There is one at a time, however often the clock is set.
     asked: Option<bool>,
     /// Whether the weather drawn, and what goes on from it, is of a clock or
-    /// a place that is no more.
+    /// a place that is no more, or is not to be gone over from.
     anew: bool,
     next: Option<Pair>,
     /// The pair the scene has, and the world origin it was put there by.
@@ -467,6 +467,13 @@ impl RuntimeWeatherBridge {
         Ok(())
     }
 
+    /// The next pair asked for, once this call ends, is a new one.
+    fn draw_at_once(&mut self) -> Result<(), CsharpEngineServicesError> {
+        self.anew = true;
+        self.next = None;
+        Ok(())
+    }
+
     fn set_drawing(
         &mut self,
         drawing: &NativeWeatherDrawing,
@@ -561,6 +568,7 @@ pub(crate) fn api(bridge: &mut RuntimeWeatherBridge) -> NativeWeatherApi {
         set_fair,
         set_land,
         set_clock,
+        draw_at_once,
         set_drawing,
         ask,
         read,
@@ -617,6 +625,13 @@ unsafe extern "C" fn set_clock(
         error,
         |bridge: &mut RuntimeWeatherBridge| bridge.set_clock(&*request),
     )
+}
+
+unsafe extern "C" fn draw_at_once(
+    context: *mut c_void,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(context, &mut (), error, RuntimeWeatherBridge::draw_at_once)
 }
 
 unsafe extern "C" fn set_drawing(
@@ -790,6 +805,105 @@ mod tests {
         let map = told(&mut bridge, 1.0, [0; 3]);
         assert_eq!(map.from, 1.0);
         assert_eq!(bridge.read().expect("read").drawn_hours, 20.0);
+    }
+
+    /// The fronts gone, over fair weather as good as without cloud.
+    fn clears_up(bridge: &mut RuntimeWeatherBridge) {
+        let none = NativeWeatherFrontsRequest {
+            fronts: std::ptr::null(),
+            fronts_len: 0,
+            points: std::ptr::null(),
+            points_len: 0,
+        };
+        bridge.set_fronts(&none).expect("no fronts");
+        bridge
+            .set_fair(&NativeWeatherFair::default())
+            .expect("fair weather");
+    }
+
+    /// The most of a field at the first weather of a map and at the second.
+    fn most(map: &WeatherMapDescriptor, of: render_model::WeatherField) -> [f32; 2] {
+        field(map, of).map(|cells| cells.into_iter().max().unwrap_or(0) as f32 / 65_535.0)
+    }
+
+    #[test]
+    fn weather_set_to_be_drawn_at_once_is() {
+        use render_model::WeatherField::{Cover, Wet};
+        // The clock standing and running, with the next pair on its way and
+        // with it here, and told before the weather is set and after.
+        for (pace, ahead, before) in [
+            (0.0, false, false),
+            (0.0, true, true),
+            (0.01, false, true),
+            (0.01, true, false),
+        ] {
+            let mut bridge = raining();
+            clock(&mut bridge, 12.0, pace);
+            bridge.set_drawing(&over(0)).expect("shown");
+            let rain = told(&mut bridge, 0.0, [0; 3]);
+            assert!(most(&rain, Cover)[1] > 0.5 && most(&rain, Wet)[1] > 0.5);
+            if ahead {
+                queued(&mut bridge, 0.5);
+            } else {
+                bridge.settle(0.5, EYE, |_| None).expect("settled");
+            }
+            if before {
+                bridge.draw_at_once().expect("at once");
+            }
+            clears_up(&mut bridge);
+            if !before {
+                bridge.draw_at_once().expect("at once");
+            }
+            let clear = told(&mut bridge, 1.0, [0; 3]);
+            assert_eq!(clear.from, 1.0);
+            for of in [Cover, Wet] {
+                assert_eq!(most(&clear, of), [0.0; 2], "{of:?}, {pace} hours a second");
+            }
+            // Once: what follows goes on from it.
+            let next = told(&mut bridge, clear.to, [0; 3]);
+            assert_eq!(next.from, clear.to);
+        }
+    }
+
+    #[test]
+    fn weather_set_with_each_call_is_drawn_all_the_same_and_the_last_soon_after() {
+        use render_model::WeatherField::Cover;
+        let mut bridge = raining();
+        bridge.set_drawing(&over(0)).expect("shown");
+        told(&mut bridge, 0.0, [0; 3]);
+        let (mut call, mut maps) = (0, 0);
+        while maps < 3 {
+            call += 1;
+            assert!(call < 30_000, "{maps} maps");
+            bridge.draw_at_once().expect("at once");
+            let drawing = (bridge.settle(f64::from(call) * 1e-3, EYE, |_| None)).expect("settled");
+            maps += usize::from(drawing.is_some());
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // A new pair of the rain is on its way as the sky clears.
+        assert_eq!(bridge.asked, Some(true));
+        clears_up(&mut bridge);
+        bridge.draw_at_once().expect("at once");
+        let now = f64::from(call) * 1e-3;
+        let rain = told(&mut bridge, now, [0; 3]);
+        assert!(most(&rain, Cover)[0] > 0.5);
+        let clear = told(&mut bridge, now, [0; 3]);
+        assert_eq!((clear.from, most(&clear, Cover)), (now, [0.0; 2]));
+    }
+
+    #[test]
+    fn weather_that_is_only_set_is_gone_over_to() {
+        use render_model::WeatherField::Cover;
+        let mut bridge = raining();
+        bridge.set_drawing(&over(0)).expect("shown");
+        told(&mut bridge, 0.0, [0; 3]);
+        queued(&mut bridge, 0.5);
+        clears_up(&mut bridge);
+        let still = told(&mut bridge, 4.0, [0; 3]);
+        assert!(most(&still, Cover)[1] > 0.5);
+        let over = told(&mut bridge, 8.0, [0; 3]);
+        let [begins, ends] = most(&over, Cover);
+        assert!(begins > 0.5 && ends == 0.0, "{begins} to {ends}");
     }
 
     /// Calls until the worker's next pair is here, and nothing is to be drawn

@@ -98,6 +98,17 @@ The scene goes over from one weather to the next every four seconds, or sooner
 where the clock runs faster than a quarter of an hour in that. A worker makes each,
 about the primary view's camera.
 
+Fronts, fair weather or land that are set are gone over to in the same way. The weather on
+its way is drawn first, so the new is seen whole after 8 to 12 seconds, while `Ask` answers
+with it at once. Weather that is set outright, as from a menu or by a story, can be drawn as
+soon as a worker has made its maps:
+
+```csharp
+engine.Weather.SetFronts(tracks);
+engine.Weather.SetFair(fair);
+engine.Weather.DrawAtOnce(); // the clouds, the wet ground and the fog, once, also while the clock stands
+```
+
 `fixtures/csharp-weather-fronts` (`rusty demo weather-fronts`) shows a day of it.
 
 ## What it costs

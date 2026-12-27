@@ -202,6 +202,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         valleyFog = strength;
         engine.Weather.SetFair(Fair);
+        engine.Weather.DrawAtOnce();
         return Inspect();
     }
 
@@ -210,6 +211,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     {
         hills = on;
         engine.Weather.SetLand(hills ? land : new WeatherLandRequest(0, 0, 1, 0, 0, default));
+        engine.Weather.DrawAtOnce();
         return Inspect();
     }
 

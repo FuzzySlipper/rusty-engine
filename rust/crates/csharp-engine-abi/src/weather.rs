@@ -224,6 +224,11 @@ pub type NativeSetWeatherClock = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeDrawWeatherAtOnce = unsafe extern "C" fn(
+    context: *mut c_void,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeSetWeatherDrawing = unsafe extern "C" fn(
     context: *mut c_void,
     drawing: *const NativeWeatherDrawing,
@@ -264,6 +269,11 @@ pub struct NativeWeatherApi {
     pub set_land: NativeSetWeatherLand,
     /// Once, and again when the clock is set or runs at another pace.
     pub set_clock: NativeSetWeatherClock,
+    /// Draws the weather as it is set by the end of this update as soon as a
+    /// worker has made its maps, in place of going over to it in the 8 to 12
+    /// seconds that new fronts, fair weather or land otherwise take to be
+    /// seen: for weather that is set outright, as from a menu.
+    pub draw_at_once: NativeDrawWeatherAtOnce,
     pub set_drawing: NativeSetWeatherDrawing,
     /// The weather at places, at one hour of the past, now, or to come. A
     /// thousand places take some milliseconds.
