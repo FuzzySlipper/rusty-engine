@@ -13,10 +13,19 @@ internal static unsafe partial class NativeConversions
     private const int FeedbackTextBytes = 96;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
+    // Clips and their events come round again, so each name is one string. The content a game loads bounds how many there are.
+    [ThreadStatic] private static HashSet<string>? feedbackTexts;
+
     internal static string FromNative(NativeAnimationFeedbackText value)
     {
         if (value.len > FeedbackTextBytes) throw new InvalidOperationException("Inline animation feedback text exceeded its ABI bound.");
-        return StrictUtf8.GetString(MemoryMarshal.CreateReadOnlySpan(ref value.bytes.e0, (int)value.len));
+        Span<char> read = stackalloc char[FeedbackTextBytes];
+        read = read[..StrictUtf8.GetChars(MemoryMarshal.CreateReadOnlySpan(ref value.bytes.e0, (int)value.len), read)];
+        HashSet<string>.AlternateLookup<ReadOnlySpan<char>> known = (feedbackTexts ??= new(StringComparer.Ordinal)).GetAlternateLookup<ReadOnlySpan<char>>();
+        if (known.TryGetValue(read, out string? text)) return text;
+        text = read.ToString();
+        feedbackTexts.Add(text);
+        return text;
     }
 
     internal static NativeAnimationFeedbackText ToNative(string value) => throw new NotSupportedException("Animation feedback text is observation-only.");

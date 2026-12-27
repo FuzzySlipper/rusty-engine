@@ -127,6 +127,25 @@ typedef struct NativeResultFixtureApi {
   NativeDestroyOwnedFixture destroy_owned_fixture;
 } NativeResultFixtureApi;
 
+// A call a game asks every step, by a name the generator gives a form with the caller's memory.
+typedef struct NativePartsRigEvent {
+  uint64_t object_id;
+  NativeAnimationFeedbackText name;
+} NativePartsRigEvent;
+
+typedef struct NativePartsRigEventResult {
+  const NativePartsRigEvent *events;
+  size_t events_len;
+} NativePartsRigEventResult;
+
+typedef int32_t (*NativeReadPartsRigEvents)(void *, NativePartsRigEventResult *);
+
+typedef struct NativePartsRigsApi {
+  void *context;
+  NativeReadPartsRigEvents read_events;
+} NativePartsRigsApi;
+
 typedef struct NativeEngineApi {
   NativeResultFixtureApi result_fixture;
+  NativePartsRigsApi parts_rigs;
 } NativeEngineApi;

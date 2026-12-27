@@ -24,6 +24,7 @@ internal static unsafe class Program
     {
         ExerciseRequestMemory();
         ExerciseInputTexts();
+        ExerciseAnswersInRoom();
         NativeResultFixtureApi api = new()
         {
             context = null,
@@ -171,6 +172,43 @@ internal static unsafe class Program
         ReadOnlyMemory<byte> repeated = texts.Copy(again, 3);
         Require(GC.GetAllocatedBytesForCurrentThread() == before && repeated.Equals(kept), "a repeated input name was copied again");
     }
+
+    // Answers in the caller's memory, names included: a name read once makes no new memory when it comes round again.
+    private static void ExerciseAnswersInRoom()
+    {
+        const int WarmUpCalls = 8;
+        const int MeasuredCalls = 200;
+        PartsRigsServiceImplementation service = new(new() { context = null, read_events = new NativeReadPartsRigEvents { Pointer = &ReadPartsRigEvents } });
+        PartsRigEvent[] expected = [.. EventNames.Select((name, index) => new PartsRigEvent((ulong)index, name))];
+        PartsRigEvent[] room = new PartsRigEvent[EventNames.Length + 1];
+        Require(service.ReadEvents().Span.SequenceEqual(expected), "the plain call lost events or their names");
+        for (int call = 0; call < WarmUpCalls; call++) service.ReadEvents(room);
+        Array.Clear(room);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int call = 0; call < MeasuredCalls; call++) service.ReadEvents(room);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        ReadOnlyMemory<PartsRigEvent> kept = service.ReadEvents(room);
+        Require(kept.Span.SequenceEqual(expected) && kept.Span.Overlaps(room), "events did not come in the caller's memory with their names");
+        Require(allocated == 0, $"{MeasuredCalls} answers in the caller's memory made {allocated} bytes");
+        ReadOnlyMemory<PartsRigEvent> grown = service.ReadEvents(room.AsMemory(0, 1));
+        Require(grown.Span.SequenceEqual(expected) && !grown.Span.Overlaps(room), "a list longer than its room was not answered in new memory");
+    }
+
+    private static readonly string[] EventNames = ["step", "Schritt, café", "step", "", new('x', 96)];
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvCdecl)])]
+    private static int ReadPartsRigEvents(void* _, NativePartsRigEventResult* result)
+    {
+        if (_nativeEvents is null)
+        {
+            _nativeEvents = (NativePartsRigEvent*)NativeMemory.AllocZeroed((nuint)(EventNames.Length * sizeof(NativePartsRigEvent)));
+            for (int index = 0; index < EventNames.Length; index++) _nativeEvents[index] = new NativePartsRigEvent { object_id = (ulong)index, name = FeedbackText(EventNames[index]) };
+        }
+        *result = new NativePartsRigEventResult { events = _nativeEvents, events_len = (nuint)EventNames.Length };
+        return 1;
+    }
+
+    private static NativePartsRigEvent* _nativeEvents;
 
     private static void Fill(ulong* values, int count, ulong value) => new Span<ulong>(values, count).Fill(value);
 
