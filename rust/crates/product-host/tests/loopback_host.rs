@@ -1574,6 +1574,23 @@ fn an_asset_reload_tells_each_attached_page_to_reload() {
 }
 
 #[test]
+fn the_product_ends_with_its_host_while_a_reload_handle_is_kept() {
+    let held = Arc::new(AtomicUsize::new(0));
+    let runtime = FixtureRuntime {
+        recovery_calls: Arc::clone(&held),
+        fail_lifecycle: false,
+    };
+    let page = b"<!doctype html>".to_vec();
+    let page = ProductHostBundleEntry::new("index.html", "text/html", page).unwrap();
+    let bundle = ProductHostBundle::new(vec![page]).unwrap();
+    let host = ProductHost::start(runtime, ProductHostConfig::new(0, bundle)).unwrap();
+    let reload = host.asset_reload();
+    host.shutdown().unwrap();
+    assert_eq!(Arc::strong_count(&held), 1, "the product was dropped");
+    reload.reload_content_files(&[]).unwrap();
+}
+
+#[test]
 fn a_debug_command_can_be_the_first_operation_without_a_subscriber() {
     // No browser has attached, so there is no output binding. The command's
     // readout has no subscriber to reach; it must not fail the command.

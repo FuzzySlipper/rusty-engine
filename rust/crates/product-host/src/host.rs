@@ -285,12 +285,20 @@ impl ProductHost {
                 return Err(ProductHostError::io("PRODUCT_HOST_THREAD", error));
             }
         };
-        let content_owner = Arc::clone(&state.runtime);
-        let files_owner = Arc::clone(&state.runtime);
+        // The thread that asks for reloads outlives the host, and the product
+        // must end with the host.
+        let content_owner = Arc::downgrade(&state.runtime);
+        let files_owner = Arc::downgrade(&state.runtime);
         let asset_reload = ProductHostAssetReload {
             bundle,
-            content: Arc::new(move || content_owner.reload_content()),
-            content_files: Arc::new(move |paths| files_owner.reload_content_files(paths)),
+            content: Arc::new(move || {
+                let runtime = content_owner.upgrade();
+                runtime.map_or(Ok(()), |runtime| runtime.reload_content())
+            }),
+            content_files: Arc::new(move |paths| {
+                let runtime = files_owner.upgrade();
+                runtime.map_or(Ok(()), |runtime| runtime.reload_content_files(paths))
+            }),
             outputs: Arc::clone(&state.outputs),
             output_wake: Arc::clone(&output_wake),
         };
