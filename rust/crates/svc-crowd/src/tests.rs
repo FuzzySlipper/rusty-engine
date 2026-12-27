@@ -1708,3 +1708,104 @@ fn who_comes_at_full_speed_stops_there_round_a_corner_and_however_seldom_it_thin
         }
     }
 }
+
+#[test]
+#[ignore = "a measurement"]
+fn measure_packs() {
+    for cells in [1, 2, 3, 5] {
+        for count in [3, 6, 12, 24] {
+            let mut all = Vec::new();
+            let mut worst = 0.0f32;
+            for speed in [1.4, 2.5, 4.0, 6.0] {
+                for turn in 0..10 {
+                    let pack = Pack {
+                        narrows: 1.0,
+                        cells,
+                        count,
+                        speed,
+                        shift: turn as f32 * 0.37 - 2.0,
+                    };
+                    let (deep, done) = pack.goes(400);
+                    worst = worst.max(deep);
+                    all.push(done.unwrap_or(9999.0));
+                }
+            }
+            all.sort_by(f32::total_cmp);
+            println!(
+                "door {cells} pack {count}: median {:.0} s, tenth worst {:.0}, worst {:.0}, {worst:.4} m deep",
+                all[20], all[36], all[39]
+            );
+        }
+    }
+}
+
+/// After how many seconds two groups of those who cannot turn, one on each side
+/// of a door for `cells` middles, have changed sides.
+fn change_sides(cells: i32, count: u64, speed: f32, shift: f32) -> Option<f32> {
+    const WALL: f32 = 15.25;
+    let side = |id: u64| if id.is_multiple_of(2) { -1.0 } else { 1.0 };
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, rooms(cells));
+    for id in 0..count * 2 {
+        let side = side(id);
+        let (row, file) = ((id / 2 / 3) as f32, (id / 2 % 3) as f32);
+        let rat = Body {
+            radius: 0.58,
+            height: 0.6,
+            speed,
+            narrows: 1.0,
+            acceleration: 30.0,
+            ..Body::default()
+        };
+        let x = WALL + side * (3.0 + row * 1.4);
+        crowd.set(id, rat, [x, 0.0, 4.4 + shift + file * 1.4], 0.0);
+        let to = WALL - side * (10.75 + row * 1.4);
+        crowd.set_goal(id, go(to, 4.0 + file * 2.0));
+    }
+    for step in 0..200 * 60 {
+        crowd.step(DT, &Alone);
+        let there = |one: Reading| (WALL - one.at[0]) * side(one.id);
+        if crowd.read().all(|one| there(one) > 0.55) {
+            return Some(step as f32 * DT);
+        }
+    }
+    None
+}
+
+#[test]
+fn two_groups_who_cannot_turn_change_sides_through_a_door() {
+    // Each of these locked there for good: one pushed out of the door again
+    // waited for itself, or those who wait stood in the way of who came out.
+    for (cells, count, speed, turn) in [
+        (3, 3, 1.4, 4),
+        (4, 3, 1.4, 4),
+        (4, 3, 1.4, 5),
+        (4, 3, 1.4, 7),
+        (2, 6, 6.0, 13),
+        (3, 6, 3.0, 12),
+        (4, 6, 1.4, 5),
+    ] {
+        let took = change_sides(cells, count, speed, turn as f32 * 0.21);
+        println!("door {cells}, {count} a side at {speed} m/s: {took:?} s");
+        assert!(took.is_some(), "{cells} {count} {speed} {turn}");
+    }
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn measure_changing_sides() {
+    for cells in 2..=6 {
+        for count in [3, 6] {
+            let speeds = [1.4, 3.0, 6.0].into_iter();
+            let all = speeds.flat_map(|speed| {
+                (0..16).map(move |turn| change_sides(cells, count, speed, turn as f32 * 0.21))
+            });
+            let mut all: Vec<f32> = all.map(|took| took.unwrap_or(f32::INFINITY)).collect();
+            all.sort_by(f32::total_cmp);
+            println!(
+                "door {cells}, {count} a side: median {:.0} s, tenth worst {:.0}, worst {:.0}",
+                all[24], all[43], all[47]
+            );
+        }
+    }
+}

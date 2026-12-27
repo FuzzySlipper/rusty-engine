@@ -381,6 +381,8 @@ struct Walker {
     /// Metres to that passage, less than nothing inside.
     far: f32,
     inside: bool,
+    /// Where two like it cannot be side by side next on its way.
+    gap: Option<Gap>,
     /// The side it came into its last passage from.
     came: u8,
     /// The passage it has just come out of and where.
@@ -604,6 +606,7 @@ struct Thought {
     pass: Option<(u32, u8)>,
     far: f32,
     inside: bool,
+    gap: Option<Gap>,
     in_ranks: bool,
     /// The leap its way goes on with from here.
     leap: Option<u32>,
@@ -1028,6 +1031,9 @@ impl Crowd {
                 *from = [from[0] + by[0], from[1] + by[2]];
             }
             walker.aim = None;
+            if let Some(gap) = &mut walker.gap {
+                gap.middle = [gap.middle[0] + by[0], gap.middle[1] + by[2]];
+            }
             if let Some(flies) = &mut walker.flies {
                 flies.from = moved(flies.from);
                 flies.to = moved(flies.to);
@@ -1088,6 +1094,7 @@ impl Crowd {
                         pass: None,
                         far: 0.0,
                         inside: false,
+                        gap: None,
                         leaves: None,
                         came: 0,
                         fresh: true,
@@ -1441,6 +1448,7 @@ impl Crowd {
         thought.face = None;
         thought.in_ranks = false;
         thought.leap = None;
+        thought.gap = None;
         let Some(floor) = self.floor(walker.body.ground) else {
             thought.state = State::NoWay;
             return thought;
@@ -1728,7 +1736,7 @@ impl Crowd {
         }
         thought.aim = None;
         let leaps = walker.body.leaps;
-        let mut door = Door::none(walker.cell);
+        let mut door = Door::new(ground, walker);
         let (mut end, mut far, mut goal) = (at, 0.0, End::Any(toward.any.unwrap_or(0)));
         let (mut seen, mut straight) = (None, false);
         if toward.any.is_none() {
@@ -1854,7 +1862,7 @@ impl Crowd {
         const STRETCH: usize = 20;
         let (ground, passages) = (&*floor.ground, &floor.passages);
         let at = flat(walker.at);
-        let mut door = Door::none(walker.cell);
+        let mut door = Door::new(ground, walker);
         let mut cells = [NONE; STRETCH];
         let (mut count, mut cell) = (0, walker.cell);
         while count < STRETCH {
@@ -1905,6 +1913,7 @@ impl Crowd {
     fn pass(&self, floor: &Floor, walker: &Walker, door: Door, speed: f32, thought: &mut Thought) {
         let passages = &floor.passages;
         let at = flat(walker.at);
+        thought.gap = door.gap(&floor.ground, walker.cell, at);
         if let Some(passage) = passages.of(walker.cell) {
             let mouths = &passages.all[passage as usize].mouths;
             let side = match walker.pass {
@@ -1964,6 +1973,7 @@ impl Crowd {
             return;
         }
         thought.state = State::Waits;
+        thought.gap = None;
         thought.wanted = [0.0; 2];
         let mouth = passages.all[passage as usize].mouths[side as usize];
         let off = [at[0] - mouth.middle[0], at[1] - mouth.middle[1]];
@@ -2071,7 +2081,7 @@ impl Crowd {
         if moved {
             thought.ask = Ask::Flight(key, comes, cell, reach);
         }
-        let mut door = Door::none(walker.cell);
+        let mut door = Door::new(ground, walker);
         match escape {
             Some(escape) if escape.flight.danger(walker.cell).is_finite() => {
                 let danger = escape.flight.danger(walker.cell);
@@ -2165,6 +2175,7 @@ impl Crowd {
             });
         }
         let mut heeded = [Near::default(); steer::HEEDS];
+        let mut before_others = false;
         let mut count = 0;
         let me = walker.radius();
         let mut aside = [0.0f32; 2];
@@ -2193,8 +2204,9 @@ impl Crowd {
             {
                 continue;
             }
-            // Who stands steps aside for one who cannot get by.
-            if still
+            // Who stands steps aside for one who cannot get by, and so does who
+            // waits, also on its way to where it waits.
+            if (still || thought.state == State::Waits)
                 && (thought.state != State::Waits || other.state != State::Waits)
                 && other.held > ASKS_AFTER
                 && other.left > 1.5
@@ -2219,6 +2231,14 @@ impl Crowd {
             if goes_for(walker) == Some(other.id) {
                 continue;
             }
+            // Where only one gets through, the nearest goes and the others make
+            // way. If each did half of that, two who come from both sides of a
+            // door would stand there.
+            let first = goes_first(walker, other);
+            if first == Some(true) && other.body.mover == Mover::Crowd {
+                before_others = true;
+                continue;
+            }
             let them = (flat(other.at), other.half());
             let (on, under) = between((at, half), them);
             let away = [under[0] - on[0], under[1] - on[1]];
@@ -2236,6 +2256,8 @@ impl Crowd {
                 0.9
             } else if rests && going < 0.3 {
                 0.85
+            } else if first == Some(false) {
+                0.9
             } else {
                 let base = other.body.weight / (walker.body.weight + other.body.weight).max(1e-3);
                 if dot(thought.ahead, other.ahead) > 0.3 {
@@ -2302,7 +2324,7 @@ impl Crowd {
             thought.wanted = at_most(aside.map(|along| along * 1.5), walker.body.speed * 0.6);
             return;
         }
-        if count == 0 {
+        if count == 0 && !before_others {
             return;
         }
         let open = floor.ground.walls(walker.cell);
@@ -2310,6 +2332,9 @@ impl Crowd {
         let tight = |open: &f32| *open < walker.body.radius * 2.0;
         if walker.steps_back() && (thought.pass.is_some() || open.iter().any(tight)) {
             thought.wanted = thought.ahead.map(|along| along * -BACKS);
+        }
+        if count == 0 {
+            return;
         }
         thought.wanted = steer::choose(
             thought.wanted,
@@ -2641,9 +2666,10 @@ impl Crowd {
                         0.0
                     } else {
                         let share = other.weight / (stand.weight + other.weight);
-                        if me.pass.is_some() && me.pass == them.pass {
+                        let first = goes_first(me, them);
+                        if first.is_some() || me.pass.is_some() && me.pass == them.pass {
                             // Nor pressed fast before a door by those behind.
-                            let behind = me.far > them.far;
+                            let behind = first.map_or(me.far > them.far, |first| !first);
                             share * if behind { 1.0 + PRESS } else { 1.0 - PRESS }
                         } else {
                             share
@@ -2745,8 +2771,12 @@ impl Crowd {
                     continue;
                 }
                 walker.leaves = walker.leaves.filter(|(_, from)| apart(*from, at) < PAST);
-                let clears =
-                    |(_, from): &(u32, [f32; 2])| apart(*from, at) < CLEARS && walker.held < 1.0;
+                // Who was pushed out again and goes back in waits its turn as
+                // the others do, or it would wait for itself.
+                let again = walker.pass.map(|(passage, _)| passage);
+                let clears = |(passage, from): &(u32, [f32; 2])| {
+                    apart(*from, at) < CLEARS && walker.held < 1.0 && again != Some(*passage)
+                };
                 let leaves = walker.leaves.filter(clears).map(|(passage, _)| passage);
                 if let Some(passage) = leaves {
                     floor.passages.all[passage as usize].inside[walker.came as usize] += 1;
@@ -2780,6 +2810,21 @@ impl Crowd {
     }
 }
 
+/// Whether one goes before another where only one of them can be at a time, if
+/// both go on to such a place and the same way through. Both say the same.
+fn goes_first(one: &Walker, other: &Walker) -> Option<bool> {
+    let (gap, theirs) = (one.gap?, other.gap?);
+    if one.body.ground != other.body.ground
+        || apart(gap.middle, theirs.middle) >= one.body.radius + other.body.radius
+        || dot(gap.way, theirs.way) <= 0.0
+    {
+        return None;
+    }
+    let order = gap.far.total_cmp(&theirs.far);
+    let order = order.then(one.left.total_cmp(&other.left));
+    Some(order.then(one.id.cmp(&other.id)).is_lt())
+}
+
 fn leader(walker: &Walker) -> Option<u64> {
     match walker.goal {
         Goal::Follow { whom, .. } => Some(whom),
@@ -2804,24 +2849,72 @@ fn stops_in(left: f32, acceleration: f32, dt: f32) -> f32 {
     ((half * half + 2.0 * acceleration * left).sqrt() - half).min(left / dt)
 }
 
+/// A place where only one can be of those who cannot turn.
+#[derive(Debug, Clone, Copy)]
+struct Gap {
+    middle: [f32; 2],
+    /// The way on from there.
+    way: [f32; 2],
+    /// Metres there.
+    far: f32,
+}
+
 /// The first narrow place on a way.
 #[derive(Debug, Clone, Copy)]
 struct Door {
     before: u32,
     first: Option<(u32, u8)>,
     middle: [f32; 2],
+    /// Metres between two like it who are side by side, if they cannot turn.
+    beside: f32,
+    /// The first cell in which they are not, and the one after it.
+    gap: Option<(u32, u32)>,
 }
 
 impl Door {
-    fn none(cell: u32) -> Self {
-        Self {
-            before: cell,
+    fn new(ground: &Ground, walker: &Walker) -> Self {
+        let cannot_turn = walker.body.narrows >= 1.0;
+        let mut door = Self {
+            before: walker.cell,
             first: None,
             middle: [0.0; 2],
+            beside: if cannot_turn {
+                walker.body.radius * 2.0
+            } else {
+                0.0
+            },
+            gap: None,
+        };
+        door.tight(ground, walker.cell);
+        door
+    }
+
+    fn tight(&mut self, ground: &Ground, cell: u32) {
+        match self.gap {
+            None if ground.width(cell) < self.beside => self.gap = Some((cell, NONE)),
+            Some((gap, NONE)) => self.gap = Some((gap, cell)),
+            _ => {}
         }
     }
 
+    /// That place, for somebody at a point in a cell.
+    fn gap(&self, ground: &Ground, cell: u32, at: [f32; 2]) -> Option<Gap> {
+        let (gap, next) = self.gap?;
+        let middle = flat(ground.middle(gap));
+        let on = if next == NONE {
+            middle
+        } else {
+            flat(ground.middle(next))
+        };
+        Some(Gap {
+            middle,
+            way: [on[0] - middle[0], on[1] - middle[1]],
+            far: if gap == cell { 0.0 } else { apart(at, middle) },
+        })
+    }
+
     fn meet(&mut self, ground: &Ground, passages: &Passages, cell: u32, at: [f32; 2]) {
+        self.tight(ground, cell);
         let passage = passages.of(cell).filter(|_| self.first.is_none());
         if let Some(passage) = passage {
             self.first = Some((passage, passages.side(passage, self.before, at)));
@@ -2844,6 +2937,7 @@ impl Thought {
             pass: walker.pass,
             far: walker.far,
             inside: walker.inside,
+            gap: walker.gap,
             in_ranks: walker.in_ranks,
             leap: None,
             aim: walker.aim,
@@ -2954,6 +3048,7 @@ impl Walker {
         self.pass = thought.pass;
         self.far = thought.far;
         self.inside = thought.inside;
+        self.gap = thought.gap;
         self.in_ranks = thought.in_ranks;
         self.aim = thought.aim;
         self.fresh = false;

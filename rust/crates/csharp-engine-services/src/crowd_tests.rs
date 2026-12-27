@@ -1326,3 +1326,73 @@ fn measure_walls_by_a_statue() {
         eprintln!("STATUE {} triangles: {first} us, then {then}", sides * 32);
     }
 }
+
+/// How many seconds it takes until the first of `count` that cannot turn is
+/// through a doorway. They stand left and right of it, close by the wall, and
+/// further ones behind, and go for somebody on the other side.
+fn through_a_doorway([cell, wide, shift]: [f32; 3], count: usize, jitter: f32) -> Option<f32> {
+    let middle = 12.0 + shift;
+    let mut faces = block([0.0, -0.5, 0.0], [24.0, 0.0, 24.0]).to_vec();
+    faces.extend(block([0.0, 0.0, 11.6], [middle - wide * 0.5, 3.0, 12.0]));
+    faces.extend(block([middle + wide * 0.5, 0.0, 11.6], [24.0, 3.0, 12.0]));
+    let (mut place, _) = laid(&faces, [24.0, 24.0], |config| {
+        config.cell_size = f64::from(cell);
+    });
+    let player = [middle, 10.08];
+    let mut bodies = vec![NativeCrowdBody {
+        mover: NativeCrowdMover::Product,
+        radius: 0.35,
+        ..slim(1, player)
+    }];
+    let mut goals = Vec::new();
+    let stand = [
+        [middle - 0.8 - jitter, 12.59],
+        [middle + 1.1 - jitter, 12.59],
+        [middle + jitter, 14.0],
+        [middle - 1.6, 14.0 + jitter],
+        [middle + 1.7, 14.3 - jitter],
+    ];
+    for (id, at) in (2..).zip(stand).take(count) {
+        bodies.push(NativeCrowdBody {
+            radius: 0.58,
+            height: 0.86,
+            speed: 3.0,
+            room: 0.1,
+            narrows: 1.0,
+            acceleration: 30.0,
+            ..slim(id, at)
+        });
+        goals.push(NativeCrowdGoal {
+            distance: 0.05,
+            whom: 1,
+            at_full_speed: true,
+            ..go(id, player[0], player[1])
+        });
+    }
+    place.set(&bodies, &goals);
+    (1..=600).find_map(|step| {
+        let mut walkers = place.run(1.01 / 60.0).into_iter();
+        let through = walkers.any(|one| one.id != 1 && one.position.z < 11.6);
+        through.then_some(step as f32 / 60.0)
+    })
+}
+
+#[test]
+fn one_of_those_beside_a_free_doorway_goes_at_once() {
+    // They stood there for seconds, each a little in the way of the other.
+    for cell in [0.8, 0.5] {
+        for wide in [1.3, 1.6] {
+            for shift in [0.0, 0.4] {
+                for count in [1, 2, 3, 5] {
+                    for jitter in [0.05, 0.15, 0.25] {
+                        let took = through_a_doorway([cell, wide, shift], count, jitter);
+                        assert!(
+                            took.is_some_and(|took| took < 0.9),
+                            "{count} at a door {wide} m wide, cells {cell}, {shift}: {took:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
