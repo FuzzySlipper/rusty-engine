@@ -727,6 +727,8 @@ impl RuntimeCrowdBridge {
                     to: array(goal.point),
                     within: goal.distance,
                     yaw: goal.faces.then_some(goal.yaw_radians),
+                    whom: (goal.whom != 0).then_some(goal.whom),
+                    at_full_speed: goal.at_full_speed,
                 },
                 NativeCrowdAim::Follow => Goal::Follow {
                     whom: goal.whom,

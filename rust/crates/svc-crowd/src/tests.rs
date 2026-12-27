@@ -24,6 +24,8 @@ fn go(x: f32, z: f32) -> Goal {
         to: [x, 0.0, z],
         within: 0.3,
         yaw: None,
+        whom: None,
+        at_full_speed: false,
     }
 }
 
@@ -537,6 +539,8 @@ fn stairs_are_climbed_and_the_floor_below_is_another_place() {
             to: [4.6, 2.25, 0.25],
             within: 0.3,
             yaw: None,
+            whom: None,
+            at_full_speed: false,
         },
     );
     for _ in 0..60 * 15 {
@@ -769,6 +773,8 @@ fn a_stair_that_turns_back_under_its_own_floor_is_walked_round_to() {
         to: [1.4, 2.0, 1.4],
         within: 0.3,
         yaw: None,
+        whom: None,
+        at_full_speed: false,
     };
     for _ in 0..20 * 60 {
         crowd.step(DT, &Alone);
@@ -1159,6 +1165,8 @@ fn measure_steps() {
                                 to,
                                 within: 1.0,
                                 yaw: None,
+                                whom: None,
+                                at_full_speed: false,
                             },
                         );
                     }
@@ -1386,5 +1394,317 @@ fn measure_making_a_ground() {
             grown = grown.min(before.elapsed().as_secs_f64() * 1e3);
         }
         eprintln!("GROUND {name}: settled in {made:.2} ms, a field in {grown:.2} ms");
+    }
+}
+/// Steps from 120 to 20 a second.
+const STEPS: [f32; 4] = [1.0 / 120.0, 1.0 / 60.0, 1.0 / 30.0, 1.0 / 20.0];
+const PLAYER: u64 = 9;
+
+/// A player who stands in a room, and somebody 7 m away who walks at 3 m/s.
+fn attack(body: Body, player: [f32; 2]) -> Crowd {
+    let mut crowd = Crowd::new();
+    crowd.set_ground(0, rooms(4));
+    let stands = Body {
+        mover: Mover::Product,
+        ..Body::default()
+    };
+    crowd.set(PLAYER, stands, [player[0], 0.0, player[1]], 0.0);
+    let body = Body { speed: 3.0, ..body };
+    crowd.set(1, body, [player[0] - 7.0, 0.0, player[1]], 0.0);
+    crowd
+}
+
+fn fighter() -> Body {
+    Body {
+        acceleration: 30.0,
+        ..Body::default()
+    }
+}
+
+/// A goal for the player.
+fn at_player(x: f32, z: f32, at_full_speed: bool) -> Goal {
+    Goal::Go {
+        to: [x, 0.0, z],
+        within: 0.3,
+        yaw: None,
+        whom: Some(PLAYER),
+        at_full_speed,
+    }
+}
+
+fn first(crowd: &Crowd) -> Reading {
+    crowd.read().next().unwrap()
+}
+
+fn off(one: &Reading, x: f32, z: f32) -> f32 {
+    (one.at[0] - x).hypot(one.at[2] - z)
+}
+
+#[test]
+fn who_goes_for_somebody_comes_to_a_point_before_them_at_full_speed() {
+    // Two metres short of the player, as one who stops there strikes.
+    let (player, point) = ([10.0, 7.0], 10.0 - 2.1);
+    for dt in STEPS {
+        let mut crowd = attack(fighter(), player);
+        crowd.set_goal(1, at_player(point, 7.0, true));
+        let (mut slowest, mut last, mut took) = (f32::INFINITY, 0.0, 0.0);
+        let mut furthest = 0.0f32;
+        for step in 0..(4.0 / dt) as u32 {
+            let was = first(&crowd);
+            crowd.step(dt, &Alone);
+            let one = first(&crowd);
+            // How far it came in the step, for as long as it is not there.
+            last = (one.at[0] - was.at[0]) / dt;
+            if one.state == State::Walks {
+                if off(&was, 3.0, 7.0) > 1.0 {
+                    slowest = slowest.min(last);
+                }
+                took = (step + 1) as f32 * dt;
+            }
+            furthest = furthest.max(one.at[0]);
+        }
+        let end = first(&crowd);
+        let far = off(&end, point, 7.0);
+        println!(
+            "1/{:.0} s: no slower than {slowest:.2} m/s, there after {took:.2} s, \
+             {far:.3} m from the point, {:.3} m at most past it",
+            1.0 / dt,
+            furthest - point
+        );
+        assert_eq!((end.state, last), (State::Stands, 0.0), "{end:?}");
+        assert!(slowest > 2.95 && far <= 0.3 && furthest <= point, "{end:?}");
+        assert!((took - 1.6).abs() < 0.1, "{took}");
+    }
+}
+
+#[test]
+fn who_comes_at_full_speed_brakes_as_late_as_it_can_and_stops_at_the_point() {
+    // Nobody else is there. The point is to be met within a hand's breadth.
+    for acceleration in [2.0, 6.0, 30.0] {
+        let mut tracks = Vec::new();
+        for dt in STEPS {
+            let body = Body {
+                acceleration,
+                ..fighter()
+            };
+            let mut crowd = attack(body, [10.0, 7.0]);
+            crowd.remove(PLAYER);
+            let goal = Goal::Go {
+                to: [10.0, 0.0, 7.0],
+                within: 0.05,
+                yaw: None,
+                whom: None,
+                at_full_speed: true,
+            };
+            crowd.set_goal(1, goal);
+            let (mut brakes, mut furthest) = (None, 0.0f32);
+            let mut track = Vec::new();
+            for step in 1..=(8.0 / dt).round() as u32 {
+                let was = first(&crowd).at[0];
+                crowd.step(dt, &Alone);
+                let at = first(&crowd).at[0];
+                if at > 6.0 && at - was < 2.95 * dt {
+                    brakes = brakes.or(Some(10.0 - was));
+                }
+                furthest = furthest.max(at);
+                if step % (0.1 / dt).round() as u32 == 0 {
+                    track.push(at);
+                }
+            }
+            let (end, brakes) = (first(&crowd), brakes.unwrap());
+            println!(
+                "{acceleration} m/s2, 1/{:.0} s: brakes {brakes:.2} m before it, ends {:.3} m short, \
+                 {:.3} m at most past it",
+                1.0 / dt,
+                10.0 - end.at[0],
+                furthest - 10.0
+            );
+            assert_eq!(end.state, State::Stands, "{end:?}");
+            assert!(off(&end, 10.0, 7.0) <= 0.05 && furthest < 10.05, "{end:?}");
+            // What it needs, and the way of a step.
+            let needs = 9.0 / (2.0 * acceleration);
+            assert!(brakes < needs + 3.0 * dt + 0.05, "{brakes} of {needs}");
+            tracks.push(track);
+        }
+        let worst = (tracks.iter())
+            .flat_map(|track| track.iter().zip(&tracks[1]))
+            .fold(0.0f32, |worst, (a, b)| worst.max((a - b).abs()));
+        println!("  {worst:.3} m apart at most");
+        assert!(worst < 0.1);
+    }
+}
+
+#[test]
+fn everybody_else_goes_round_the_one_somebody_goes_for() {
+    for dt in STEPS {
+        let mut crowd = attack(fighter(), [10.0, 7.0]);
+        crowd.set_goal(1, at_player(7.9, 7.0, true));
+        // One whose way leads through the player, and through the first.
+        let passes = Body {
+            speed: 1.4,
+            ..Body::default()
+        };
+        crowd.set(2, passes, [13.5, 0.0, 7.0], 0.0);
+        crowd.set_goal(2, go(2.0, 7.0));
+        let (mut nearest, mut aside) = (f32::INFINITY, 0.0f32);
+        let mut others = f32::INFINITY;
+        for _ in 0..(12.0 / dt) as u32 {
+            crowd.step(dt, &Alone);
+            let all: Vec<_> = crowd.read().collect();
+            nearest = nearest.min(off(&all[1], 10.0, 7.0));
+            others = others.min(off(&all[1], all[0].at[0], all[0].at[2]));
+            aside = aside.max((all[1].at[2] - 7.0).abs());
+        }
+        let all: Vec<_> = crowd.read().collect();
+        println!(
+            "1/{:.0} s: {nearest:.2} m from the player, {others:.2} m from the first, \
+             {aside:.2} m aside, ends {:?}",
+            1.0 / dt,
+            all[1].at
+        );
+        assert!(nearest > 0.6 && others > 0.55 && aside > 0.5);
+        assert!(off(&all[1], 2.0, 7.0) < 0.6 && all[1].state == State::Stands);
+        assert!(off(&all[0], 7.9, 7.0) <= 0.31, "{:?}", all[0]);
+    }
+}
+
+#[test]
+fn who_goes_for_somebody_never_walks_into_them() {
+    // Its point is in the player, in the middle or beside it, or beyond.
+    for (narrows, to) in [
+        (1.0, [10.0, 7.0]),
+        (1.0, [9.8, 7.1]),
+        (1.0, [12.0, 7.05]),
+        (0.6, [10.0, 7.0]),
+        (0.6, [9.8, 7.1]),
+        (0.6, [12.0, 7.05]),
+    ] {
+        let mut deepest = 0.0f32;
+        for (dt, speed) in STEPS.into_iter().flat_map(|dt| [(dt, 3.0), (dt, 6.0)]) {
+            let body = Body {
+                narrows,
+                ..fighter()
+            };
+            let mut crowd = attack(body, [10.0, 7.0]);
+            crowd.set(1, Body { speed, ..body }, [3.0, 0.0, 7.0], 0.0);
+            crowd.set_goal(1, at_player(to[0], to[1], true));
+            let mut nearest = f32::INFINITY;
+            for _ in 0..(12.0 / dt) as u32 {
+                crowd.step(dt, &Alone);
+                let one = first(&crowd);
+                // One that turns sideways takes that much less.
+                let width = 0.3 * (1.0 - (1.0 - narrows) * one.sideways);
+                nearest = nearest.min(off(&one, 10.0, 7.0));
+                deepest = deepest.max(0.3 + width - off(&one, 10.0, 7.0));
+            }
+            let end = first(&crowd);
+            assert_eq!(end.state, State::Stands, "{end:?}");
+            assert!(nearest < 0.63, "{nearest}");
+            // Beyond the player it came by sliding past.
+            assert!(to[0] < 11.0 || off(&end, to[0], to[1]) < 0.31, "{end:?}");
+        }
+        println!("keeps {narrows}, to {to:?}: {deepest:.4} m in the player at most");
+        assert!(deepest < 0.005, "{deepest}");
+    }
+}
+
+#[test]
+fn a_goal_for_nobody_who_is_there_is_one_for_nobody() {
+    // Somebody else stands in the way, who is gone round either way.
+    let track = |whom: Option<u64>, dt: f32, at_full_speed: bool| {
+        let mut crowd = attack(fighter(), [10.0, 7.0]);
+        crowd.set(5, Body::default(), [6.0, 0.0, 12.0], 0.0);
+        if whom == Some(5) {
+            crowd.remove(5);
+        }
+        let goal = Goal::Go {
+            to: [12.0, 0.0, 7.0],
+            within: 0.3,
+            yaw: None,
+            whom,
+            at_full_speed,
+        };
+        crowd.set_goal(1, goal);
+        let mut track = Vec::new();
+        for _ in 0..(5.0 / dt) as u32 {
+            crowd.step(dt, &Alone);
+            track.push(first(&crowd));
+        }
+        track
+    };
+    for (dt, fast) in STEPS.into_iter().flat_map(|dt| [(dt, false), (dt, true)]) {
+        let nobody = track(None, dt, fast);
+        // One who was removed, and one who never was there.
+        assert_eq!(nobody, track(Some(5), dt, fast));
+        assert_eq!(nobody, track(Some(77), dt, fast));
+        assert!(nobody != track(Some(PLAYER), dt, fast));
+    }
+}
+
+#[test]
+fn who_goes_for_somebody_slows_down_as_people_do_unless_told_otherwise() {
+    for dt in STEPS {
+        // To the player's side, and to the same place with no player there.
+        let walk = |with: bool| {
+            let mut crowd = attack(fighter(), [10.0, 7.0]);
+            if !with {
+                crowd.remove(PLAYER);
+            }
+            crowd.set_goal(1, at_player(7.9, 7.0, false));
+            let mut track = Vec::new();
+            for _ in 0..(5.0 / dt) as u32 {
+                crowd.step(dt, &Alone);
+                track.push(first(&crowd));
+            }
+            track
+        };
+        let (with, alone) = (walk(true), walk(false));
+        assert_eq!(with, alone);
+        let near = with.iter().find(|one| off(one, 7.9, 7.0) < 0.6).unwrap();
+        assert!(near.velocity[0] < 2.0, "{near:?}");
+        assert_eq!(with.last().unwrap().state, State::Stands);
+    }
+}
+
+#[test]
+fn who_comes_at_full_speed_stops_there_round_a_corner_and_however_seldom_it_thinks() {
+    // In its own room, and beside the door in the other one.
+    for (to, within) in [([10.0, 7.0], 0.3), ([16.5, 6.0], 0.3), ([16.5, 6.0], 0.1)] {
+        // Metres from there to where somebody looks.
+        for (looks, acceleration) in [(0.0, 30.0), (0.0, 4.0), (9.0, 30.0), (50.0, 30.0)] {
+            for dt in STEPS {
+                let body = Body {
+                    acceleration,
+                    ..fighter()
+                };
+                let mut crowd = attack(body, [10.0, 7.0]);
+                crowd.remove(PLAYER);
+                crowd.set_focus(Focus {
+                    points: vec![[to[0] + looks, 0.0, to[1]]],
+                    near: if looks > 0.0 { 1.0 } else { 100.0 },
+                    far: 12.0,
+                });
+                let goal = Goal::Go {
+                    to: [to[0], 0.0, to[1]],
+                    within,
+                    yaw: None,
+                    whom: None,
+                    at_full_speed: true,
+                };
+                crowd.set_goal(1, goal);
+                let (mut came, mut furthest) = (false, 0.0f32);
+                for _ in 0..(10.0 / dt) as u32 {
+                    crowd.step(dt, &Alone);
+                    let far = off(&first(&crowd), to[0], to[1]);
+                    came |= far <= within;
+                    if came {
+                        furthest = furthest.max(far);
+                    }
+                }
+                let end = first(&crowd);
+                assert_eq!(end.state, State::Stands, "{end:?}");
+                assert!(came && furthest <= within + 1e-3, "{furthest}: {end:?}");
+            }
+        }
     }
 }

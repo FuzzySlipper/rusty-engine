@@ -98,13 +98,32 @@ A **goal** stays until another is set:
 | `CrowdGoal` | |
 | --- | --- |
 | `Stand` | Stays, steps aside for who cannot get by, and comes back. |
-| `Go`, `GoAndFace` | Goes to a point, or as near as those who were first leave room. |
+| `Go`, `GoAndFace` | Goes to a point, or as near as those who were first leave room. It can go there [for another body, or at full speed](#going-for-somebody). |
 | `GoToNearest` | Goes to whichever of several points, set with `SetPoints`, has the shortest way by what ways cost now, and changes its mind on the way when that is another: the way out that does not burn. |
 | `Follow` | Keeps a place so far behind and beside another, along the way that one went. Rows and files of these are a company. They draw in where the way is narrow. |
 | `Flee` | Goes where another body, or a point, has at least so many metres to come, past the danger if it must rather than into a corner. A body it flees comes over drops and jumps only if it has `Leaps` itself, so who has them gets away from who has not. |
 
 What a goal means stays the product's: who is afraid of what and until when, who
 follows whom, whether somebody talks at a stall.
+
+### Going for somebody
+
+One who goes to a point beside another body goes round that body too, and brakes for it. One
+who walks up to a friend, or attacks the player, is to do neither:
+
+```csharp
+engine.Crowd.SetGoal(crowd, CrowdGoal.Go(Friend, beside, whom: Player));
+engine.Crowd.SetGoal(crowd, CrowdGoal.Go(Wolf, reach, whom: Player, atFullSpeed: true));
+```
+
+- `whom` is the body it goes there for. It doesn't go round that one or brake for it, and still
+  never walks into it: where the point is inside that body, it stops where they touch. It goes
+  round everybody else, and everybody else goes round that body. One that is not in the crowd
+  is nobody. Choose a point on the near side: to one beyond that body it slides past along it, and
+  to one exactly behind it doesn't get past at all.
+- `atFullSpeed` has it come to the point as fast as it walks. It brakes only as late as its
+  `Acceleration` allows and stops at the point: at 3 m/s and 30 m/s² over the last 15 cm.
+  Without it one slows down over the last metre or so, as people do.
 
 ## What comes back
 

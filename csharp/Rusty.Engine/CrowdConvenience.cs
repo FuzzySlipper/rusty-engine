@@ -18,9 +18,14 @@ public readonly partial record struct CrowdGoal
     /// <summary>Stays where it stands, steps aside for who cannot get by, and comes back.</summary>
     public static CrowdGoal Stand(ulong id) => new() { Id = id, Aim = CrowdAim.Stand };
 
-    /// <summary>Goes to a point, and is there within so many metres of it or as near as others leave room.</summary>
-    public static CrowdGoal Go(ulong id, Vector3 to, float within = 0.3f) =>
-        new() { Id = id, Aim = CrowdAim.Go, Point = to, Distance = within };
+    /// <summary>
+    /// Goes to a point, and is there within so many metres of it or as near as others leave room. One that goes there for
+    /// another body names it with <paramref name="whom"/>: it neither goes round that one nor brakes for it, and still does not
+    /// walk into it. With <paramref name="atFullSpeed"/> it does not slow down before the point as people do, but brakes
+    /// only as late as its <see cref="CrowdBody.Acceleration"/> allows.
+    /// </summary>
+    public static CrowdGoal Go(ulong id, Vector3 to, float within = 0.3f, ulong whom = 0, bool atFullSpeed = false) =>
+        new() { Id = id, Aim = CrowdAim.Go, Point = to, Distance = within, Whom = whom, AtFullSpeed = atFullSpeed };
 
     /// <summary>
     /// Goes to whichever of the points set with <see cref="CrowdConvenience.SetPoints"/> under a number has the shortest way,
@@ -29,9 +34,9 @@ public readonly partial record struct CrowdGoal
     public static CrowdGoal GoToNearest(ulong id, ulong points, float within = 0.3f) =>
         new() { Id = id, Aim = CrowdAim.Nearest, Whom = points, Distance = within };
 
-    /// <summary>Goes to a point and turns to a yaw there.</summary>
-    public static CrowdGoal GoAndFace(ulong id, Vector3 to, float yawRadians, float within = 0.3f) =>
-        Go(id, to, within) with { Faces = true, YawRadians = yawRadians };
+    /// <summary>Goes to a point as <see cref="Go"/> says and turns to a yaw there.</summary>
+    public static CrowdGoal GoAndFace(ulong id, Vector3 to, float yawRadians, float within = 0.3f, ulong whom = 0, bool atFullSpeed = false) =>
+        Go(id, to, within, whom, atFullSpeed) with { Faces = true, YawRadians = yawRadians };
 
     /// <summary>
     /// Keeps a place so many metres behind another, along the way that one went, and to the right of it. Rows and files

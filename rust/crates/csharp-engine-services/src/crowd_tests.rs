@@ -350,6 +350,49 @@ fn only_a_crowd_made_for_it_is_stepped_by_the_product_and_only_forward() {
 }
 
 #[test]
+fn a_goal_says_whom_it_is_for_and_whether_one_comes_at_full_speed() {
+    let player = NativeCrowdBody {
+        mover: NativeCrowdMover::Product,
+        ..body(2, 10.0, 3.0)
+    };
+    let wolf = NativeCrowdBody {
+        speed: 3.0,
+        acceleration: 30.0,
+        ..body(1, 2.0, 3.0)
+    };
+    // The slowest it is over the last two metres, and how far off it ends.
+    let comes = |whom: u64, at_full_speed: bool| {
+        let mut place = Place::stepped_by(NativeCrowdStepping::Product);
+        let goal = NativeCrowdGoal {
+            whom,
+            at_full_speed,
+            ..go(1, 7.9, 3.0)
+        };
+        place.set(&[wolf, player], &[goal]);
+        let mut slowest = f32::INFINITY;
+        for _ in 0..60 * 8 {
+            let one = place.steps(1)[0];
+            if one.state == NativeCrowdState::Walks && one.position.x > 5.9 {
+                slowest = slowest.min(one.velocity.x);
+            }
+        }
+        let end = place.read()[0].position;
+        (slowest, (end.x - 7.9).hypot(end.z - 3.0))
+    };
+    let (attacks, off) = comes(2, true);
+    assert!(attacks > 2.95 && off <= 0.3, "{attacks} {off}");
+    // As people do it slows down before the point, whomever it goes for.
+    for whom in [0, 2] {
+        let (walks, _) = comes(whom, false);
+        assert!(walks < 1.5, "{whom}: {walks}");
+    }
+    // For nobody, or one who is not there, it heeds the player.
+    let (heeds, _) = comes(0, true);
+    assert!(heeds < attacks - 0.1, "{heeds} {attacks}");
+    assert_eq!(comes(0, true), comes(77, true));
+}
+
+#[test]
 fn a_shut_door_stops_them_and_opens_again() {
     let mut place = Place::new();
     place.shut(true);

@@ -634,6 +634,8 @@ fn a_crowd_has_the_steps_that_ways_have() {
             to: [0.75 + (id % 5) as f32 * 1.1, 0.0, 6.5],
             within: 0.3,
             yaw: None,
+            whom: None,
+            at_full_speed: false,
         };
         (0..20).for_each(|id| crowd.set_goal(id, to_there(id)));
         for _ in 0..60 * 10 {

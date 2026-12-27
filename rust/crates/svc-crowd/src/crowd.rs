@@ -128,6 +128,12 @@ pub enum Goal {
         within: f32,
         /// The way it faces once there.
         yaw: Option<f32>,
+        /// The body it goes there for. It neither goes round that one nor
+        /// brakes for it, but doesn't walk into it either.
+        whom: Option<u64>,
+        /// Comes there as fast as it walks, and brakes no earlier than its
+        /// acceleration needs.
+        at_full_speed: bool,
     },
     /// Keeps a place behind another and to the right of its way.
     Follow { whom: u64, back: f32, right: f32 },
@@ -792,6 +798,9 @@ const REACHED: f32 = 0.3;
 const LOOKS: u64 = 12;
 /// Seconds one waits above for the place where it lands to be free.
 const LETS_LAND: f32 = 2.0;
+/// Seconds before it has to brake that one who comes at full speed thinks each
+/// step, however far away it is: longer than there are between two thoughts.
+const MINDS: f32 = 0.5;
 /// Metres to one of several points at which one goes to that one.
 const CLOSE: f32 = 4.0;
 /// How much slower one is in water in which one only just walks.
@@ -1301,7 +1310,7 @@ impl Crowd {
         thoughts.extend(walkers.iter().map(Thought::last));
         spread(threads, &mut thoughts, |index, thought| {
             if self.thinks(index) {
-                *thought = self.think(index);
+                *thought = self.think(index, dt);
                 thought.new = true;
             }
         });
@@ -1420,10 +1429,12 @@ impl Crowd {
         walker.body.mover != Mover::Product
             && walker.flies.is_none()
             && !walker.afloat
-            && (walker.fresh || (self.clock + index as u64).is_multiple_of(self.every(walker)))
+            && (walker.fresh
+                || (self.clock + index as u64).is_multiple_of(self.every(walker))
+                || walker.brakes_soon())
     }
 
-    fn think(&self, index: usize) -> Thought {
+    fn think(&self, index: usize, dt: f32) -> Thought {
         let walker = &self.walkers[index];
         let mut thought = Thought::last(walker);
         thought.wanted = [0.0; 2];
@@ -1495,7 +1506,7 @@ impl Crowd {
                             side: point.side(floor.id),
                             ..point.at.into()
                         };
-                        self.arrive(floor, index, to, within, None, &mut thought);
+                        self.arrive(floor, index, to, within, None, false, &mut thought);
                     }
                     (None, Some(first)) => {
                         let to = Toward {
@@ -1508,12 +1519,26 @@ impl Crowd {
                     (None, None) => thought.state = State::NoWay,
                 }
             }
-            Goal::Go { to, within, yaw } => {
+            Goal::Go {
+                to,
+                within,
+                yaw,
+                at_full_speed,
+                ..
+            } => {
                 let to = Toward {
                     side: walker.goal_side,
                     ..to.into()
                 };
-                self.arrive(floor, index, to, within, yaw, &mut thought);
+                self.arrive(floor, index, to, within, yaw, at_full_speed, &mut thought);
+                if at_full_speed && thought.state != State::Stands {
+                    let mut left = thought.left;
+                    if self.comes_to(floor, walker, to) {
+                        left = left.min(apart(flat(to.point), at));
+                    }
+                    top = top.min(stops_in(left, walker.body.acceleration, dt));
+                    thought.wanted = at_most(thought.wanted, top);
+                }
             }
             Goal::Follow { whom, back, right } => {
                 if let Some((slot, way, going)) = self.slot(floor, whom, back, right) {
@@ -1570,7 +1595,9 @@ impl Crowd {
         walker.body.speed * (1.0 - WADES * deep.clamp(0.0, 1.0))
     }
 
-    /// Goes to a point, and stands there once it is near enough.
+    /// Goes to a point, and stands there once it is near enough. Before that it
+    /// slows down as people do, unless it comes at full speed.
+    #[allow(clippy::too_many_arguments)]
     fn arrive(
         &self,
         floor: &Floor,
@@ -1578,6 +1605,7 @@ impl Crowd {
         toward: Toward,
         within: f32,
         yaw: Option<f32>,
+        at_full_speed: bool,
         thought: &mut Thought,
     ) {
         let walker = &self.walkers[index];
@@ -1588,7 +1616,11 @@ impl Crowd {
             thought.left = far;
             thought.face = yaw;
         } else {
-            let pace = self.pace(walker).min((far - within * 0.5).max(0.2) * 2.5);
+            let slows = match at_full_speed {
+                true => f32::INFINITY,
+                false => (far - within * 0.5).max(0.2) * 2.5,
+            };
+            let pace = self.pace(walker).min(slows);
             self.route(floor, walker, toward, pace, thought);
         }
     }
@@ -2184,6 +2216,9 @@ impl Crowd {
                     ];
                 }
             }
+            if goes_for(walker) == Some(other.id) {
+                continue;
+            }
             let them = (flat(other.at), other.half());
             let (on, under) = between((at, half), them);
             let away = [under[0] - on[0], under[1] - on[1]];
@@ -2752,6 +2787,23 @@ fn leader(walker: &Walker) -> Option<u64> {
     }
 }
 
+/// The body it goes to a point for.
+fn goes_for(walker: &Walker) -> Option<u64> {
+    match walker.goal {
+        Goal::Go { whom, .. } => whom,
+        _ => None,
+    }
+}
+
+/// The most metres a second at which one may go on for a step of `dt` seconds
+/// and still stop within `left` metres, losing `acceleration` metres a second
+/// each second.
+fn stops_in(left: f32, acceleration: f32, dt: f32) -> f32 {
+    // Each step is gone at one speed, and the next at `acceleration * dt` less.
+    let half = acceleration * dt * 0.5;
+    ((half * half + 2.0 * acceleration * left).sqrt() - half).min(left / dt)
+}
+
 /// The first narrow place on a way.
 #[derive(Debug, Clone, Copy)]
 struct Door {
@@ -2806,6 +2858,27 @@ fn takes_on(dt: f32) -> f32 {
 }
 
 impl Walker {
+    /// The point it comes to at full speed.
+    fn goes_at_full_speed(&self) -> Option<[f32; 3]> {
+        match self.goal {
+            Goal::Go {
+                to,
+                at_full_speed: true,
+                ..
+            } => Some(to),
+            _ => None,
+        }
+    }
+
+    /// Whether it comes at full speed to where it is to stop.
+    fn brakes_soon(&self) -> bool {
+        self.goes_at_full_speed().is_some_and(|to| {
+            let speed = self.body.speed;
+            let brakes = speed * speed / (2.0 * self.body.acceleration.max(1e-3));
+            self.state == State::Walks && apart(flat(to), flat(self.at)) < brakes + speed * MINDS
+        })
+    }
+
     fn steps_back(&self) -> bool {
         // By the golden ratio, those of following numbers are far apart.
         let own = (self.id % 1_000) as f32 * 0.618_034;
@@ -2917,10 +2990,13 @@ impl Walker {
             return;
         }
         let walks = self.state == State::Walks && self.left > 0.3;
-        if self.state == State::Walks && self.left < 2.0 {
+        let slow = dot(went, self.ahead) < 0.3 * self.body.speed;
+        // One who comes at full speed is not there yet while it gets on.
+        let gets_on = self.goes_at_full_speed().is_some() && !slow;
+        if self.state == State::Walks && self.left < 2.0 && !gets_on {
             self.close += dt;
         }
-        if walks && dot(went, self.ahead) < 0.3 * self.body.speed {
+        if walks && slow {
             self.held += dt;
         } else {
             self.held = (self.held - dt * 2.0).max(0.0);

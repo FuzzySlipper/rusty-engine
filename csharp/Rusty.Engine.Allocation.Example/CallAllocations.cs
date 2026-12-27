@@ -69,6 +69,35 @@ internal static class CallAllocations
         CrowdWalker walker = engine.Crowd.ReadWalkers(crowd).Span[0];
         if (walker.State != CrowdState.Stands || walker.Position.X < 5) throw new InvalidOperationException($"After five seconds of steps the walker is {walker}.");
         Allocation.Require("Crowd.Step", () => engine.Crowd.Step(crowd, StepSeconds));
+        AttackInCrowd(engine, crowd);
+    }
+
+    /// <summary>One that goes for a body and comes at full speed is there without slowing down, and one that does neither is not.</summary>
+    private static void AttackInCrowd(IEngineContext engine, Crowd crowd)
+    {
+        const ulong Player = 2, Wolf = 3;
+        const float Speed = 3;
+        Vector3 start = new(8.5f, 0.5f, 0.5f), player = new(18.5f, 0.5f, 0.5f), reach = player - new Vector3(2.1f, 0, 0);
+        engine.Crowd.SetBody(crowd, new CrowdBody(Player, player) with { Mover = CrowdMover.Product });
+        CrowdBody wolf = new CrowdBody(Wolf, start) with { Speed = Speed, Acceleration = 30 };
+        float SlowestNear(CrowdGoal goal)
+        {
+            engine.Crowd.Remove(crowd, Wolf);
+            engine.Crowd.SetBody(crowd, wolf);
+            engine.Crowd.SetGoal(crowd, goal);
+            float slowest = Speed;
+            for (int step = 0; step < 300; step++)
+            {
+                engine.Crowd.Step(crowd, StepSeconds);
+                CrowdWalker walker = engine.Crowd.ReadWalkers(crowd).Find(Wolf)!.Value;
+                if (walker.State == CrowdState.Stands) return Vector3.Distance(walker.Position, reach) <= goal.Distance ? slowest : 0;
+                if (Vector3.Distance(walker.Position, reach) < 2) slowest = Math.Min(slowest, walker.Velocity.X);
+            }
+            return 0;
+        }
+        float attacks = SlowestNear(CrowdGoal.Go(Wolf, reach, whom: Player, atFullSpeed: true)), walks = SlowestNear(CrowdGoal.Go(Wolf, reach));
+        if (attacks < Speed * 0.95f || walks > Speed * 0.5f)
+            throw new InvalidOperationException($"Over the last two metres the attacker is no slower than {attacks} m/s, and one that only goes there {walks} m/s.");
     }
 
     internal static void StepAndRead(IEngineContext engine)

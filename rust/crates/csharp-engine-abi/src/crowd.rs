@@ -83,7 +83,8 @@ pub struct NativeCrowdBody {
     /// How fast it gains and loses speed, in metres a second each second: 2
     /// for somebody strolling, 20 and more for a creature in a fight, which
     /// then starts and stops within a few steps. 0 counts as 2. Only
-    /// for a body that the crowd moves.
+    /// for a body that the crowd moves; for a steered one it says no more than
+    /// when to brake for a goal it comes to at full speed.
     pub acceleration: f32,
     /// The navigation grid it walks on, 0 for the one published last. Bodies
     /// that may pass other doors walk on other grids, and still go round one
@@ -114,7 +115,10 @@ pub enum NativeCrowdAim {
     #[default]
     Stand = 0,
     /// Goes to `point`, and is there within `distance` metres of it, or where
-    /// those who came before it leave room.
+    /// those who came before it leave room. Where it goes there for another
+    /// body, `whom` is that one: it neither goes round that body nor brakes
+    /// for it, but doesn't walk into it either. 0, and one that is not there,
+    /// is nobody.
     Go = 1,
     /// Keeps a place `distance` metres behind `whom` along the way that one
     /// went, and `right` metres to the right of it.
@@ -141,6 +145,10 @@ pub struct NativeCrowdGoal {
     /// Whether one who has gone somewhere turns to `yaw_radians` there.
     pub faces: bool,
     pub yaw_radians: f32,
+    /// Whether one that goes to `point` comes there as fast as it walks: it
+    /// brakes only as late as its body's `acceleration` allows, and stops
+    /// there. Else it slows down over the last metre or so, as people do.
+    pub at_full_speed: bool,
 }
 
 #[repr(C)]
