@@ -16,8 +16,10 @@ Steps (`--only` picks some):
   and to a small one.
 - gpu: the same to a browser window that draws with the graphics card.
 - rapid: `--switches` switches at uneven intervals, some shorter than a frame.
-- keys: the other ways out: the Windows key, Win+D, minimizing.
+- keys: the other ways out: the Windows key, Win+D, the window's minimize command.
 - minimized: minimized for `--away` seconds, and back by Alt+Tab.
+- taskbar: minimized and brought back by clicks on the game's button in the
+  taskbar, ten times. Not for a full-screen game, which covers the taskbar.
 - held: away while W, a mouse button and the pointer lock are held.
 - text: away from a text field with a word half typed.
 
@@ -62,7 +64,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import check as green_path  # noqa: E402
 
-STEPS = ['load', 'front', 'cover', 'beside', 'gpu', 'rapid', 'keys', 'minimized', 'held', 'text']
+STEPS = ['load', 'front', 'cover', 'beside', 'gpu', 'rapid', 'keys', 'minimized', 'taskbar', 'held', 'text']
 # Pauses between rapid switches, in ms: two are shorter than a frame at 60 Hz.
 RAPID_MS = (0, 10, 20, 35, 60, 100, 180, 300, 500)
 # How long Windows may take to bring the other window to the front.
@@ -71,6 +73,8 @@ SWITCH_S = 1.5
 # stops are put down to it.
 STOP_MS = 100
 AFTER_S = 5
+# How often `taskbar` minimizes the game and brings it back.
+TASKBAR_TIMES = 10
 # The most the view may turn, in degrees, by a pointer that moved over another window.
 MOST_TURNED = 2
 # A frame with a stage this long, in ms, is listed with its stages.
@@ -93,7 +97,8 @@ if sys.platform == 'win32':
     HANDLE = ctypes.c_void_p
     WALK = ctypes.WINFUNCTYPE(w.BOOL, HANDLE, w.LPARAM)
     PROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, HANDLE, w.UINT, ctypes.c_size_t, ctypes.c_ssize_t)
-    user32.GetForegroundWindow.restype = HANDLE
+    user32.GetForegroundWindow.restype = user32.WindowFromPoint.restype = HANDLE
+    user32.WindowFromPoint.argtypes = [w.POINT]
     for name in ('IsWindow', 'IsWindowVisible', 'IsHungAppWindow', 'IsIconic', 'SetForegroundWindow', 'UpdateWindow'):
         getattr(user32, name).argtypes = [HANDLE]
     user32.GetWindowTextW.argtypes = [HANDLE, w.LPWSTR, ctypes.c_int]
@@ -133,6 +138,15 @@ def pid_of(window):
     pid = w.DWORD()
     user32.GetWindowThreadProcessId(window, ctypes.byref(pid))
     return pid.value
+
+
+def program_of(pid):
+    """The file name of the program a process runs."""
+    process = HANDLE(kernel32.OpenProcess(0x1000, False, pid))
+    path, length = ctypes.create_unicode_buffer(1024), w.DWORD(1024)
+    kernel32.QueryFullProcessImageNameW(process, 0, path, ctypes.byref(length))
+    kernel32.CloseHandle(process)
+    return os.path.basename(path.value)
 
 
 def windows():
@@ -386,6 +400,17 @@ return "listening"; })()'''
 PAGE_STATE = '''({ held: !!document.pointerLockElement,
 menu: [...document.querySelectorAll(".rusty-options-overlay")].some((one) => !one.hidden),
 button: !!document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("button, a, input, select, [role]") })'''
+
+
+# The taskbar draws its own buttons, so only UI Automation knows where they are.
+TASKBAR_BUTTONS = '''
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$ui = [System.Windows.Automation.AutomationElement]
+$bar = $ui::RootElement.FindFirst('Children', (New-Object System.Windows.Automation.PropertyCondition($ui::ClassNameProperty, 'Shell_TrayWnd')))
+$buttons = $bar.FindAll('Descendants', (New-Object System.Windows.Automation.PropertyCondition($ui::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)))
+$found = foreach ($button in $buttons) { $at = $button.Current.BoundingRectangle; @{ name = $button.Current.Name; app = $button.Current.AutomationId; x = $at.X + $at.Width / 2; y = $at.Y + $at.Height / 2 } }
+ConvertTo-Json -Compress @($found)
+'''
 
 
 # ---------------------------------------------------------------- the check
@@ -800,7 +825,7 @@ class Switching:
         return {'away': (began, ended)}
 
     def keys(self, note):
-        """Out and back by the Windows key, Win+D and the window's minimize button."""
+        """Out and back by the Windows key, Win+D and the window's minimize command."""
         self.pair('beside')
         self.ears()
         game, ways, began = self.game.window, {}, now()
@@ -843,6 +868,54 @@ class Switching:
         time.sleep(AFTER_S)
         note['picture'] = picture(os.path.join(self.out, 'minimized-back.png'))
         return {'away': (left, back)}
+
+    def taskbar(self, note):
+        """Minimized and brought back by clicks on the game's button in the taskbar."""
+        self.pair('beside')
+        note['began'] = self.state()
+        if note['began'] == 'playing':
+            # A player frees the pointer first: the game holds it.
+            self.press('Escape')
+            time.sleep(0.6)
+        game, program = self.game.window, program_of(self.game.pid)
+        asked = subprocess.run(['powershell', '-NoProfile', '-Command', TASKBAR_BUTTONS], capture_output=True, text=True)
+        buttons = [button for button in json.loads(asked.stdout or '[]') if button['app'].lower().endswith('\\' + program.lower())]
+        note['button'] = [button['name'] for button in buttons]
+        if len(buttons) != 1:
+            note['missed'] = 2 * TASKBAR_TIMES
+            self.instead.append(f'{len(buttons)} taskbar buttons of {program} {asked.stderr[-300:]}')
+            return
+        point = w.POINT(round(buttons[0]['x']), round(buttons[0]['y']))
+        if pid_of(user32.WindowFromPoint(point)) == self.game.pid:
+            note['not_run'] = 'the game covers the taskbar'
+            return
+        self.ears()
+        began, backs, minimized = now(), [], 0
+        for _ in range(TASKBAR_TIMES):
+            self.click_at(point)
+            minimized += bool(self.wait_for(lambda: user32.IsIconic(game) and self.ahead() != game))
+            time.sleep(0.7)
+            self.click_at(point)
+            if self.wait_for(lambda: not user32.IsIconic(game) and self.ahead() == game):
+                backs.append(now())
+            time.sleep(0.7)
+        note['ways'] = {'taskbar out': f'{minimized} of {TASKBAR_TIMES}', 'back': f'{len(backs)} of {TASKBAR_TIMES}'}
+        note['missed'] = 2 * TASKBAR_TIMES - minimized - len(backs)
+        frames = sorted(self.watch.frames.copy())
+        firsts = [next((at - back * 1000 for at in frames if at > back * 1000), None) for back in backs]
+        note['first_frames_ms'] = [None if first is None else round(first) for first in firsts]
+        note['picture'] = picture(os.path.join(self.out, 'taskbar-back.png'))
+        note['heard'] = tally(self.heard(began))
+        note['came_back'] = self.state()
+        if not self.args.free:
+            self.play()
+            note['plays_again'] = self.state()
+
+    def click_at(self, point):
+        user32.SetCursorPos(point.x, point.y)
+        self.input.mouse(0x0001)
+        time.sleep(0.1)
+        self.input.button('left', True); time.sleep(0.05); self.input.button('left', False)
 
     def middle(self):
         rect = w.RECT()
@@ -997,7 +1070,7 @@ def report(args, switching, game):
         if 'sent' in row:
             switches = f"{row['sent']} sent, {row['to_game']}+{row['to_other']} came"
         else:
-            switches = ', '.join(f'{way} {done}' for way, done in row.get('ways', {}).items()) or \
+            switches = row.get('not_run') or ', '.join(f'{way} {done}' for way, done in row.get('ways', {}).items()) or \
                 ('' if row['step'] == 'front' else '1')
         grew = row['grew']
         lines.append('| ' + ' | '.join(str(cell) for cell in (
@@ -1057,7 +1130,7 @@ def main():
             print('  said', command, json.dumps(game.runtime.debug(command))[:300], flush=True)
         time.sleep(args.settle)
         acts = {'front': switching.front, 'rapid': switching.rapid, 'keys': switching.keys,
-                'minimized': switching.minimized, 'held': switching.held, 'text': switching.text,
+                'minimized': switching.minimized, 'taskbar': switching.taskbar, 'held': switching.held, 'text': switching.text,
                 **{kind: switching.away(kind) for kind in ('cover', 'beside', 'gpu')}}
         for name in wanted:
             if name in acts:

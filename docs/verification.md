@@ -436,7 +436,8 @@ python scripts/green-path/switching.py --project <game> --window-ui servo --mode
 - **What runs.** Rapid switching while the game loads; away for `--away`
   seconds to a window that covers it, to a small one and to a browser that
   uses the graphics card; `--switches` rapid switches, some shorter than a
-  frame; the Windows key, Win+D and minimizing; minimized for a while; away
+  frame; the Windows key, Win+D and minimizing; minimized for a while;
+  minimized and brought back by clicks on the taskbar; away
   with a key and a button held; and from a half-typed word in a text field.
   `front` leaves the game in front for as long, to compare with. `--only`
   picks steps, `--say` sends live-debug commands first (a level, an option),
