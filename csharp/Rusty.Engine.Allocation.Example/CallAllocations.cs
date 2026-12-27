@@ -55,6 +55,22 @@ internal static class CallAllocations
         }
     }
 
+    /// <summary>A crowd the product steps walks in this host too, where no time is admitted, and a step makes no memory.</summary>
+    internal static void StepCrowd(IEngineContext engine)
+    {
+        const ulong Walker = 1;
+        using SpatialSession session = engine.Spatial.CreateSession(new(1, 16, VoxelSurfaceMode.GreedyCubes));
+        PlanarNavCell[] row = [.. Enumerable.Range(0, RouteCells).Select(x => new PlanarNavCell(x, 0, 0))];
+        engine.Spatial.ReplaceNavigation(new(session, new PlanarNavConfig(1, 1, 16, 0), row));
+        using Crowd crowd = engine.Crowd.Create(session, CrowdStepping.Product);
+        engine.Crowd.SetBody(crowd, new CrowdBody(Walker, new Vector3(0.5f, 0, 0.5f)));
+        engine.Crowd.SetGoal(crowd, CrowdGoal.Go(Walker, new Vector3(5.5f, 0, 0.5f)));
+        for (int step = 0; step < 300; step++) engine.Crowd.Step(crowd, StepSeconds);
+        CrowdWalker walker = engine.Crowd.ReadWalkers(crowd).Span[0];
+        if (walker.State != CrowdState.Stands || walker.Position.X < 5) throw new InvalidOperationException($"After five seconds of steps the walker is {walker}.");
+        Allocation.Require("Crowd.Step", () => engine.Crowd.Step(crowd, StepSeconds));
+    }
+
     internal static void StepAndRead(IEngineContext engine)
     {
         using DynamicsWorld world = engine.Dynamics.CreateWorld(new(new Vector3(0, -9.81f, 0)));

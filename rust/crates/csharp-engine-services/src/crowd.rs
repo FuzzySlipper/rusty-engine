@@ -4,7 +4,8 @@
 //! waiting for what is left of the step. So nothing of it is ever behind by
 //! more than an update, and what it does never depends on how fast a thread is.
 //! As a call may wait for it, the worker runs as high as the update on Windows.
-//! On a browser page, which has one thread, the call that settles steps it.
+//! On a browser page, which has one thread, the call that settles steps it. One
+//! that the product steps never goes anywhere: `Step` steps it in its call.
 
 use std::{
     collections::BTreeMap,
@@ -111,7 +112,8 @@ enum Worker {
         to: mpsc::Sender<Job>,
         from: mpsc::Receiver<Away>,
     },
-    /// The call that hands it over, where there is no thread to be had.
+    /// The call that hands it over: the product steps it, or there is no
+    /// thread to be had.
     Call(Option<Away>),
 }
 
@@ -286,8 +288,17 @@ impl Heeds {
     }
 }
 
+/// What crowds walk on and keep away from.
+#[derive(Clone, Copy)]
+struct Around<'a> {
+    spatial: &'a RuntimeSpatialBridge,
+    places: &'a RuntimeVoxelPlaceBridge,
+    fires: &'a RuntimeFireBridge,
+}
+
 struct Walkers {
     session: NativeSpatialSessionHandle,
+    stepping: NativeCrowdStepping,
     /// Away with the worker between calls.
     crowd: Option<Box<svc_crowd::Crowd>>,
     worker: Worker,
@@ -320,6 +331,21 @@ impl Walkers {
                 waited += paid;
             }
             self.waited = waited;
+        }
+    }
+
+    /// Gives it the grids that changed and has it stepped by some seconds.
+    fn set_off(&mut self, around: Around, seconds: f32) {
+        let heeds = self.heeds.as_ref();
+        let dangers = heeds.map(|heeds| Arc::new(heeds.now(around.places, around.fires)));
+        let grounds = self.follow_grids(around.spatial, &dangers);
+        if let Some(crowd) = self.crowd.take() {
+            self.worker.hand_over(Job {
+                crowd,
+                seconds,
+                grounds,
+                dangers,
+            });
         }
     }
 
@@ -488,8 +514,17 @@ impl Walkers {
     }
 }
 
+/// The bridges crowds read, for a step in the product's call.
+#[derive(Clone, Copy)]
+struct Siblings {
+    spatial: *const RuntimeSpatialBridge,
+    places: *const RuntimeVoxelPlaceBridge,
+    fires: *const RuntimeFireBridge,
+}
+
 pub(crate) struct RuntimeCrowdBridge {
     spatial: crate::spatial::SpatialCollisionSource,
+    siblings: Option<Siblings>,
     crowds: BTreeMap<u64, Walkers>,
     next: u64,
     /// Simulated seconds this call admitted.
@@ -509,11 +544,27 @@ impl RuntimeCrowdBridge {
     pub(crate) fn new(spatial: crate::spatial::SpatialCollisionSource) -> Self {
         Self {
             spatial,
+            siblings: None,
             crowds: BTreeMap::new(),
             next: 1,
             admitted: 0.0,
             borrowed: BorrowedResult::default(),
         }
+    }
+
+    pub(crate) fn bind_ground(
+        &mut self,
+        spatial: &RuntimeSpatialBridge,
+        places: &RuntimeVoxelPlaceBridge,
+        fires: &RuntimeFireBridge,
+    ) {
+        // The composition owns all of them for the generation and binds them
+        // for the length of each synchronous call.
+        self.siblings = Some(Siblings {
+            spatial,
+            places,
+            fires,
+        });
     }
 
     /// A call begins: it admits `update`'s steps, and has the crowds.
@@ -538,21 +589,46 @@ impl RuntimeCrowdBridge {
         if seconds <= 0.0 {
             return;
         }
-        for crowd in self.crowds.values_mut() {
+        let around = Around {
+            spatial,
+            places,
+            fires,
+        };
+        let crowds = self.crowds.values_mut();
+        for crowd in crowds.filter(|crowd| crowd.stepping == NativeCrowdStepping::Updates) {
             let origin = self.spatial.world_origin(crowd.session);
             crowd.follow_origin(origin.map(|origin| origin.cell()));
-            let heeds = crowd.heeds.as_ref();
-            let dangers = heeds.map(|heeds| Arc::new(heeds.now(places, fires)));
-            let grounds = crowd.follow_grids(spatial, &dangers);
-            if let Some(walkers) = crowd.crowd.take() {
-                crowd.worker.hand_over(Job {
-                    crowd: walkers,
-                    seconds,
-                    grounds,
-                    dangers,
-                });
-            }
+            crowd.set_off(around, seconds);
         }
+    }
+
+    fn step(&mut self, request: &NativeCrowdStepRequest) -> Result<(), CsharpEngineServicesError> {
+        let siblings = self.siblings;
+        let crowd = self.crowd(request.crowd)?;
+        if crowd.stepping != NativeCrowdStepping::Product {
+            return Err(refused(
+                "this crowd is stepped by the updates; make it with CrowdStepping.Product to step it",
+            ));
+        }
+        if !(request.seconds > 0.0 && request.seconds.is_finite()) {
+            return Err(refused(format!(
+                "a crowd is stepped by some seconds above 0, not {}",
+                request.seconds
+            )));
+        }
+        let siblings = siblings.ok_or_else(|| refused("a crowd is stepped in a product's call"))?;
+        // SAFETY: bind_ground points at the sibling owners, which outlive this
+        // synchronous call, and nothing else uses them during it.
+        let around = unsafe {
+            Around {
+                spatial: &*siblings.spatial,
+                places: &*siblings.places,
+                fires: &*siblings.fires,
+            }
+        };
+        crowd.set_off(around, request.seconds);
+        crowd.take();
+        Ok(())
     }
 
     fn crowd(
@@ -577,8 +653,9 @@ impl RuntimeCrowdBridge {
         self.next += 1;
         let crowd = Walkers {
             session: request.session,
+            stepping: request.stepping,
             crowd: Some(Box::default()),
-            worker: Worker::new(WORKERS)?,
+            worker: Worker::new(WORKERS && request.stepping == NativeCrowdStepping::Updates)?,
             grids: BTreeMap::new(),
             heeds: None,
             origin: None,
@@ -616,6 +693,10 @@ impl RuntimeCrowdBridge {
                 speed: body.speed,
                 weight: body.weight,
                 room: body.room,
+                narrows: match body.narrows > 0.0 {
+                    true => body.narrows.min(1.0),
+                    false => Body::default().narrows,
+                },
                 ground: body.grid_id,
                 leaps: body.leaps,
                 mover: match body.mover {
@@ -765,6 +846,7 @@ pub(crate) fn api(bridge: &mut RuntimeCrowdBridge) -> NativeCrowdApi {
         set_focus,
         set_dangers,
         set_points,
+        step,
         read_walkers,
         read,
     }
@@ -816,6 +898,7 @@ calls! {
     set_focus(NativeCrowdFocusRequest);
     set_dangers(NativeCrowdDangersRequest);
     set_points(NativeCrowdPointsRequest);
+    step(NativeCrowdStepRequest);
 }
 
 unsafe extern "C" fn read_walkers(

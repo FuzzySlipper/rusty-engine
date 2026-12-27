@@ -196,7 +196,7 @@ impl Floor {
 impl Walker {
     /// How wide it is as it has turned.
     pub(super) fn radius(&self) -> f32 {
-        self.body.radius * (1.0 - SIDEWAYS * self.slim)
+        self.body.radius * (1.0 - (1.0 - self.body.narrows) * self.slim)
     }
 }
 

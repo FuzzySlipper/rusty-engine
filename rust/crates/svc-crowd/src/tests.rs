@@ -73,6 +73,78 @@ fn a_hundred_come_through_one_door() {
     assert_eq!(there.count(), 100);
 }
 
+/// A pack with a radius of 0.6 m on its way through a door: how deep any ever
+/// stand in one another, and after how many seconds all are through.
+struct Pack {
+    narrows: f32,
+    cells: i32,
+    count: u64,
+    speed: f32,
+    shift: f32,
+}
+
+impl Pack {
+    fn goes(&self, longest: u32) -> (f32, Option<f32>) {
+        const RADIUS: f32 = 0.6;
+        let mut crowd = Crowd::new();
+        crowd.set_ground(0, rooms(self.cells));
+        for id in 0..self.count {
+            let (row, file) = ((id / 3) as f32, (id % 3) as f32);
+            let at = [11.0 - row * 1.3, 0.0, 5.0 + self.shift + file * 1.4];
+            let rat = Body {
+                radius: RADIUS,
+                height: 0.6,
+                speed: self.speed,
+                narrows: self.narrows,
+                ..Body::default()
+            };
+            crowd.set(id, rat, at, 0.0);
+            let to = [27.0 - row * 1.4, 4.0 + file * 1.4];
+            crowd.set_goal(id, go(to[0], to[1]));
+        }
+        let mut worst = 0.0f32;
+        for step in 0..longest * 60 {
+            crowd.step(DT, &Alone);
+            worst = worst.max(deepest(&crowd, RADIUS));
+            assert!(self.narrows < 1.0 || crowd.read().all(|rat| rat.sideways == 0.0));
+            if crowd.read().all(|rat| rat.at[0] > 15.5) {
+                return (worst, Some(step as f32 * DT));
+            }
+        }
+        (worst, None)
+    }
+}
+
+#[test]
+fn who_cannot_turn_keeps_its_width_in_a_press_and_comes_through() {
+    let pack = |narrows, cells, count, speed, shift| Pack {
+        narrows,
+        cells,
+        count,
+        speed,
+        shift,
+    };
+    let (worst, _) = pack(0.6, 1, 6, 4.0, 0.0).goes(60);
+    assert!(worst > 0.3, "one that turns saves two fifths: {worst}");
+    // Each of these locked for good before the door without small steps or
+    // without stepping back.
+    for (cells, count, speed, turn) in [
+        (1, 6, 4.0, 5),
+        (2, 6, 1.4, 3),
+        (3, 6, 1.4, 1),
+        (3, 6, 2.5, 7),
+        (1, 12, 4.0, 2),
+        (2, 12, 2.5, 9),
+    ] {
+        let (worst, done) = pack(1.0, cells, count, speed, turn as f32 * 0.37 - 2.0).goes(120);
+        println!(
+            "door {cells}, {count} at {speed} m/s: through after {done:?} s, {worst:.3} m deep"
+        );
+        assert!(worst < 0.02, "{worst}");
+        assert!(done.is_some());
+    }
+}
+
 /// How many of sixty come through a door of so many cells in thirty seconds.
 fn flow(cells: i32) -> usize {
     let mut crowd = Crowd::new();

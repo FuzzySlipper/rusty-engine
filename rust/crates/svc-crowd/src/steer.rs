@@ -162,14 +162,20 @@ impl Ways<'_> {
     }
 }
 
+/// Metres a second at which one held in a press still gets on. The other
+/// speeds looked at are parts of the top one, which for a fast one are all too
+/// fast where a hand's breadth is free.
+const CREEPS: [f32; 4] = [0.08, 0.16, 0.3, 0.6];
+
 /// The velocity up to `top` that is nearest the wanted one without meeting
-/// anybody soon.
+/// anybody soon; for one who `creeps` also a slow one.
 pub fn choose(
     wanted: [f32; 2],
     current: [f32; 2],
     top: f32,
     near: &[Near],
     walls: Walls,
+    creeps: bool,
 ) -> [f32; 2] {
     // Which side to pass: everybody keeps to the same.
     let mut sides = [[0.0f32; 2]; HEEDS];
@@ -231,6 +237,17 @@ pub fn choose(
         middle = best.1;
         wide *= 0.45;
     }
+    if creeps {
+        let (mut x, mut z) = ([0.0; 3 * CREEPS.len()], [0.0; 3 * CREEPS.len()]);
+        for (at, [c, s]) in [EIGHTHS[0], EIGHTHS[1], EIGHTHS[7]].into_iter().enumerate() {
+            for (index, speed) in CREEPS.into_iter().enumerate() {
+                let index = at * CREEPS.len() + index;
+                x[index] = (ahead[0] * c - ahead[1] * s) * speed;
+                z[index] = (ahead[1] * c + ahead[0] * s) * speed;
+            }
+        }
+        ways.best(x, z, &mut best);
+    }
     best.1
 }
 
@@ -247,7 +264,7 @@ mod tests {
                 reach: 0.6,
                 share: 0.5,
             };
-            choose(wanted, wanted, 1.4, &[near], Walls::NONE)
+            choose(wanted, wanted, 1.4, &[near], Walls::NONE, false)
         };
         let (one, other) = (meet([1.3, 0.0]), meet([-1.3, 0.0]));
         assert!(one[1] * other[1] < 0.0, "{one:?} {other:?}");
@@ -257,7 +274,7 @@ mod tests {
     #[test]
     fn nobody_in_the_way_changes_nothing() {
         assert_eq!(
-            choose([1.0, 0.4], [0.0, 0.0], 1.4, &[], Walls::NONE),
+            choose([1.0, 0.4], [0.0, 0.0], 1.4, &[], Walls::NONE, false),
             [1.0, 0.4]
         );
     }

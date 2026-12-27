@@ -69,6 +69,7 @@ pub(super) fn engine_api(
     dynamics_bridge.bind_places(voxel_place_bridge);
     dynamics_bridge.bind_blasts(blast_bridge);
     blast_bridge.bind_places(voxel_place_bridge);
+    crowd_bridge.bind_ground(spatial_bridge, voxel_place_bridge, fire_bridge);
     voxel_place_bridge.bind_appearance(appearance_bridge);
     voxel_place_bridge.bind_bodies(voxel_bodies_bridge);
     fire_bridge.bind_bodies(voxel_bodies_bridge);

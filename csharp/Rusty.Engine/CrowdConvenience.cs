@@ -8,7 +8,7 @@ public readonly partial record struct CrowdBody
 {
     /// <summary>A grown person at a point, walking at 1.4 m a second. Use <c>with</c> for another.</summary>
     public CrowdBody(ulong Id, Vector3 Position, float YawRadians = 0)
-        : this(Id, Position, YawRadians, Radius: 0.3f, Length: 0, Height: 1.8f, Speed: 1.4f, Weight: 1, Room: 0.2f, GridId: 0, Leaps: false, CrowdMover.Crowd)
+        : this(Id, Position, YawRadians, Radius: 0.3f, Length: 0, Height: 1.8f, Speed: 1.4f, Weight: 1, Room: 0.2f, Narrows: 0.6f, GridId: 0, Leaps: false, CrowdMover.Crowd)
     {
     }
 }
@@ -73,9 +73,19 @@ public static class CrowdConvenience
     public static void SetPoints(this ICrowdService crowds, Crowd crowd, ulong id, ReadOnlyMemory<Vector3> points) =>
         crowds.SetPoints(new CrowdPointsRequest(crowd, id, points));
 
-    /// <summary>A crowd over the navigation grids of a session.</summary>
-    public static Crowd Create(this ICrowdService crowds, SpatialSession session) =>
-        crowds.Create(new CrowdCreateRequest(session));
+    /// <summary>
+    /// A crowd over the navigation grids of a session. It is stepped after each update by the time that admitted, or with
+    /// <see cref="CrowdStepping.Product"/> only by <see cref="Step"/>.
+    /// </summary>
+    public static Crowd Create(this ICrowdService crowds, SpatialSession session, CrowdStepping stepping = CrowdStepping.Updates) =>
+        crowds.Create(new CrowdCreateRequest(session, stepping));
+
+    /// <summary>
+    /// Steps a crowd made with <see cref="CrowdStepping.Product"/> by so many seconds, in this call: what is read next is where
+    /// everybody then is. The same steps with the same goals between them come out the same, however many an update makes.
+    /// </summary>
+    public static void Step(this ICrowdService crowds, Crowd crowd, float seconds) =>
+        crowds.Step(new CrowdStepRequest(crowd, seconds));
 
     /// <summary>Adds bodies, or changes those that are there where they stand.</summary>
     public static void SetBodies(this ICrowdService crowds, Crowd crowd, ReadOnlyMemory<CrowdBody> bodies) =>

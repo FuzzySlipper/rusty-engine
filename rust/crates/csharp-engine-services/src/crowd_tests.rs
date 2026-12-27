@@ -60,6 +60,10 @@ const DOOR: std::ops::Range<i64> = 10..13;
 
 impl Place {
     fn new() -> Self {
+        Self::stepped_by(NativeCrowdStepping::Updates)
+    }
+
+    fn stepped_by(stepping: NativeCrowdStepping) -> Self {
         let services = EngineServiceSet::new(
             parse_runtime_appearance_catalog(None).expect("default catalog"),
             BTreeMap::new(),
@@ -100,6 +104,7 @@ impl Place {
             ask!(api.spatial, replace_navigation, &request, &mut receipt);
             let request = NativeCrowdCreateRequest {
                 session: place.session,
+                stepping,
             };
             ask!(api.crowd, create, &request, &mut place.crowd);
         });
@@ -170,6 +175,20 @@ impl Place {
             self.services.begin_update_call(binding(), facts);
             self.services.finish_call().expect("a call");
         }
+        self.read()
+    }
+
+    /// Steps by the product, so many in one call.
+    fn steps(&mut self, count: u32) -> Vec<NativeCrowdWalker> {
+        self.call(|place, api| {
+            for _ in 0..count {
+                let request = NativeCrowdStepRequest {
+                    crowd: place.crowd,
+                    seconds: 1.0 / 60.0,
+                };
+                ask!(api.crowd, step, &request);
+            }
+        });
         self.read()
     }
 
@@ -277,6 +296,57 @@ fn a_crowd_does_the_same_where_there_is_no_thread_to_step_it() {
         format!("{first:?} {second:?}")
     };
     assert_eq!(walk(true), walk(false));
+}
+
+#[test]
+fn the_products_own_steps_come_out_the_same_however_many_a_call_makes() {
+    let walk = |in_a_call: u32, updates: bool| {
+        let mut place = Place::stepped_by(NativeCrowdStepping::Product);
+        let bodies: Vec<_> = (0..12u64)
+            .map(|id| body(id + 1, 4.0 + (id % 4) as f32, 3.0 + (id / 4) as f32))
+            .collect();
+        let goals: Vec<_> = (0..12u64).map(|id| go(id + 1, 20.0, 5.0)).collect();
+        place.set(&bodies, &goals);
+        let mut walked = String::new();
+        for part in 0..4 {
+            place.shut(part == 1);
+            for _ in 0..120 / in_a_call {
+                if updates {
+                    // The time of an update is not a crowd's that is stepped.
+                    place.run(0.05);
+                }
+                place.steps(in_a_call);
+            }
+            walked += &format!("{:?}", place.read());
+        }
+        let first = place.read()[0].position;
+        assert!(first.x > 6.0, "{first:?}");
+        walked
+    };
+    let one = walk(1, false);
+    assert_eq!(one, walk(4, false));
+    assert_eq!(one, walk(3, true));
+}
+
+#[test]
+fn only_a_crowd_made_for_it_is_stepped_by_the_product_and_only_forward() {
+    for (stepping, seconds, is_ok) in [
+        (NativeCrowdStepping::Updates, 0.1, false),
+        (NativeCrowdStepping::Product, 0.1, true),
+        (NativeCrowdStepping::Product, 0.0, false),
+        (NativeCrowdStepping::Product, f32::NAN, false),
+    ] {
+        let mut place = Place::stepped_by(stepping);
+        place.call(|place, api| {
+            let request = NativeCrowdStepRequest {
+                crowd: place.crowd,
+                seconds,
+            };
+            let step = api.crowd.step;
+            let status = unsafe { step(api.crowd.context, &request, null_mut()) };
+            assert_eq!(status == ABI_OK, is_ok, "{stepping:?} {seconds}");
+        });
+    }
 }
 
 #[test]

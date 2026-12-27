@@ -31,6 +31,24 @@ updates: an update reads the last one's step, and what it sets counts for the ne
 The same calls give the same steps, however fast the machine is or how many threads
 it has, so a [replayed session](replay.md) walks the same.
 
+A product that counts its own steps can step the crowd itself:
+
+```csharp
+Crowd crowd = engine.Crowd.Create(session, CrowdStepping.Product);
+engine.Crowd.SetGoal(crowd, CrowdGoal.Go(1, stall));
+engine.Crowd.Step(crowd, 1f / 60f);
+Draw(engine.Crowd.ReadWalkers(crowd).Span[0]);
+```
+
+`Step` is done when it returns, and can be called again in the same update. Such a crowd
+never moves by itself. An update admits one step on a fast machine and four on a slow
+one, and the game comes out the same if it makes the same `Step`s with the same goals
+between them. It also walks where no time is admitted, as in `EngineTestHost`. The
+product's call then pays for [the whole step](#cost). Where this page counts updates,
+such as the six after which a changed grid is taken over, that is so many calls of `Step`.
+Smoke, water and fires go on with the updates, so what they are at a `Step` is what they
+were at the start of the update.
+
 ## What the product states
 
 A **body** has the product's own number, a radius, a height, a speed and manners:
@@ -40,6 +58,8 @@ A **body** has the product's own number, a radius, a height, a speed and manners
 - `Weight` is how much others make way for it, against 1: a child 0.5, a guard 3,
   an ox cart 20.
 - `Room` is how far it likes to keep from others where there is space.
+- `Narrows` is the part of its radius it takes when it turns sideways in a press: 0.6 for
+  a person. A rat or a wolf has no shoulders to turn: 1 keeps its whole width.
 - `GridId` is the navigation grid it walks on. Who may pass a door others may not
   walks on another grid of the session, and they still go round one another.
 - `Leaps` lets it take the drops and jumps of its grid. Who does not goes round by the
@@ -63,7 +83,7 @@ the cell it is in. The walls are looked for in the update after a body, a goal o
 set.
 
 In a press nobody is pushed into a wall, its end or a shut leaf either, however it stands in its
-cells: a body keeps its radius from it, or three fifths of that turned sideways, but no more than
+cells: a body keeps its radius from it, or what `Narrows` leaves of that turned sideways, but no more than
 the grid's own body does on its ways. The walls of a cell are looked for when somebody first
 comes into it. For a long body this holds for its middle alone.
 
@@ -94,7 +114,7 @@ follows whom, whether somebody talks at a stall.
 - `DistanceLeft` along its way, and `HeldSeconds` for which others kept it from
   getting on: the product may have it give up, or complain.
 - `Sideways`: how far it turns its shoulders in a press, for the figure to do so. It
-  then takes six tenths of its radius.
+  then takes as much of its radius as its `Narrows` says. 0 for one that cannot turn.
 - `Smoke`, `Glare` and `WaterDepth`: what it is like where it stands, for a crowd that
   has [dangers](#smoke-fire-and-water).
 
@@ -165,6 +185,13 @@ then the highest cost.
 
 A changed grid is taken over six updates after it was published, and the first at
 once.
+
+Those with a `Narrows` of 1 come through a door as wide as one of them one after the
+other. They take longer than people do. Before the door they can lock, each a little in
+the way of the next, so one held there for two seconds steps back now and then. In 768
+trials of 3 to 24 rats 1.2 m wide, at 1.4 to 6 m/s and doors from one body wide, none
+stood more than 4 cm in another, or 1 cm in packs of up to 12. All packs of up to 12 were
+through within two minutes, and 25 of the 192 packs of 24 were not.
 
 A cell of a quarter of a metre suits people: a door 1.4 m wide is then a few cells
 wide for their middles. The grid has to be derived for the radius of the widest who

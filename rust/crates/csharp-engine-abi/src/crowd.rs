@@ -9,10 +9,33 @@ pub struct NativeCrowdHandle {
     pub value: u64,
 }
 
+/// When a crowd is stepped.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeCrowdStepping {
+    /// After each update, by the time that update admitted, beside what the
+    /// product does then. The next update reads it.
+    #[default]
+    Updates = 0,
+    /// When the product calls `Step`, within that call, and never by itself.
+    Product = 1,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeCrowdCreateRequest {
     pub session: NativeSpatialSessionHandle,
+    pub stepping: NativeCrowdStepping,
+}
+
+/// Steps a crowd whose stepping is `Product` by so many seconds, above 0. A
+/// changed grid is taken over some steps after it was published, however long
+/// they are.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCrowdStepRequest {
+    pub crowd: NativeCrowdHandle,
+    pub seconds: f32,
 }
 
 /// Who moves a body.
@@ -53,6 +76,10 @@ pub struct NativeCrowdBody {
     pub weight: f32,
     /// Metres it likes to keep from others where there is room.
     pub room: f32,
+    /// The part of its radius it takes when it turns sideways in a press: 0.6
+    /// for a person, 1 for one with no shoulders to turn, a rat or a wolf,
+    /// which keeps its whole width. 0 counts as 0.6.
+    pub narrows: f32,
     /// The navigation grid it walks on, 0 for the one published last. Bodies
     /// that may pass other doors walk on other grids, and still go round one
     /// another.
@@ -227,7 +254,8 @@ pub struct NativeCrowdWalker {
     /// Metres its way still is.
     pub distance_left: f32,
     /// How far it turns its shoulders to come through a press, 0 to 1. Its
-    /// body then takes six tenths of its radius.
+    /// body then takes the part of its radius that `narrows` says. 0 for one
+    /// that cannot turn.
     pub sideways: f32,
     /// What it is like where it is, by the dangers the crowd was told of:
     /// grams of smoke in a cubic metre of the air it breathes,
@@ -266,8 +294,8 @@ pub struct NativeCrowdReadout {
     pub narrow_places: u32,
     /// Whether a changed grid is still being taken in.
     pub grid_pending: bool,
-    /// The worker's time for the last step, and what of it the update after
-    /// had to wait for.
+    /// The time the last step took, and what of it the product's calls had to
+    /// wait for: all of it where the product steps the crowd.
     pub step_microseconds: u64,
     pub waited_microseconds: u64,
     /// Cells of its grids that dangers make dearer or close, and the workers'
@@ -325,6 +353,12 @@ pub type NativeSetCrowdPoints = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeStepCrowd = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeCrowdStepRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadCrowdWalkers = unsafe extern "C" fn(
     context: *mut c_void,
     crowd: NativeCrowdHandle,
@@ -339,7 +373,7 @@ pub type NativeReadCrowd = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
-/// Hundreds of walkers, stepped together between two updates: they go round
+/// Hundreds of walkers, stepped together: they go round
 /// one another and the player, pass narrow places in turn, keep ranks, flee and
 /// make way. The product says who is after what and what it means; the crowd
 /// says where everybody stands.
@@ -355,6 +389,7 @@ pub struct NativeCrowdApi {
     pub set_focus: NativeSetCrowdFocus,
     pub set_dangers: NativeSetCrowdDangers,
     pub set_points: NativeSetCrowdPoints,
+    pub step: NativeStepCrowd,
     pub read_walkers: NativeReadCrowdWalkers,
     pub read: NativeReadCrowd,
 }

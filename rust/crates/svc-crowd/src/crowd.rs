@@ -74,6 +74,9 @@ pub struct Body {
     pub weight: f32,
     /// Metres it likes to keep from others where there is room.
     pub room: f32,
+    /// The part of its radius it takes in a press, turned sideways; 1 for one
+    /// that cannot turn.
+    pub narrows: f32,
     /// The ground it walks on: by it, which doors it may pass.
     pub ground: u64,
     /// Whether it takes the ground's drops and jumps.
@@ -97,6 +100,7 @@ impl Default for Body {
             speed: 1.4,
             weight: 1.0,
             room: 0.2,
+            narrows: 0.6,
             ground: 0,
             leaps: false,
             mover: Mover::Crowd,
@@ -743,11 +747,16 @@ const CLEARS: f32 = 1.5;
 const PAST: f32 = 12.0;
 /// Metres between two who wait one behind the other, without their bodies.
 const QUEUES: f32 = 0.25;
-/// How much of its radius one saves by turning sideways.
-const SIDEWAYS: f32 = 0.4;
 /// How much of the distance to somebody one may lose in a press at
 /// a door.
 const BRUSH: f32 = 0.2;
+/// Those who cannot turn sideways can lock before a door, each a little in the
+/// way of the next. So one held there for `LOCKED` seconds steps back at so many
+/// metres a second for a part of each `ROUND` seconds, each at its own time.
+const LOCKED: f32 = 2.0;
+const ROUND: f32 = 4.0;
+const BACK: f32 = 0.2;
+const BACKS: f32 = 0.5;
 /// Cells a field may grow over in a step, and how many fields grow.
 const GROWTH: usize = 6_000;
 const GROWING: usize = 8;
@@ -1205,7 +1214,11 @@ impl Crowd {
             },
             held: walker.held,
             left: walker.left,
-            sideways: walker.slim,
+            // Who cannot turn only gets closer to the others.
+            sideways: match walker.body.narrows < 1.0 {
+                true => walker.slim,
+                false => 0.0,
+            },
             feels: walker.feels,
         })
     }
@@ -2233,6 +2246,9 @@ impl Crowd {
         if count == 0 {
             return;
         }
+        if thought.pass.is_some() && walker.steps_back() {
+            thought.wanted = thought.ahead.map(|along| along * -BACKS);
+        }
         thought.wanted = steer::choose(
             thought.wanted,
             walker.velocity,
@@ -2243,6 +2259,7 @@ impl Crowd {
                 // The way itself is clear as far as it was looked along.
                 clear: thought.ahead,
             },
+            walker.slim > 0.0 && walker.body.narrows >= 1.0,
         );
     }
 
@@ -2712,6 +2729,12 @@ impl Thought {
 }
 
 impl Walker {
+    fn steps_back(&self) -> bool {
+        // By the golden ratio, those of following numbers are far apart.
+        let own = (self.id % 1_000) as f32 * 0.618_034;
+        self.body.narrows >= 1.0 && self.held > LOCKED && (self.held / ROUND + own).fract() < BACK
+    }
+
     /// From its middle to the middle of its front end.
     fn half(&self) -> [f32; 2] {
         let half = self.body.half();

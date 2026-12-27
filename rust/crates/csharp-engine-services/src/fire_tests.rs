@@ -1619,6 +1619,7 @@ fn crowd(world: &mut World, bodies: &[NativeCrowdBody]) -> NativeCrowdHandle {
         let mut crowd = NativeCrowdHandle::default();
         let request = NativeCrowdCreateRequest {
             session: world.session,
+            stepping: NativeCrowdStepping::Updates,
         };
         ask!(api.crowd, create, &request, &mut crowd);
         let request = NativeCrowdBodiesRequest {
