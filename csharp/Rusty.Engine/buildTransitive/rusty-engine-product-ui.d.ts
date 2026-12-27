@@ -1543,6 +1543,11 @@ declare module "@rusty-engine/live-debug/internal/live-debug-client/src/generate
          * the GL renderer it draws with.
          */
         ui: string | null;
+        /**
+         * Another window is in front, so the player's frame rate for the
+         * background holds (`backgroundFrameRate`).
+         */
+        behind: boolean;
         recentFrames: number;
         framesPerSecond: number;
         medianMs: ProductHostWindowStages;
