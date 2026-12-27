@@ -1171,9 +1171,10 @@ impl UiOverlay {
                 self.release(window, true, InputClearReason::FocusLoss);
                 self.gameplay.forget_keys();
                 self.unconfine(window, true);
-                // Buttons and modifiers released while another window has
-                // focus never reach this one; the page clears its own held
-                // input on the blur.
+                // Keys and modifiers released while another window has focus
+                // never reach this one, a held button's release only where
+                // the system captured the mouse for it; the page clears its
+                // own held input on the blur.
                 self.buttons = [false; 3];
                 self.modifiers = ModifiersState::empty();
                 self.focused = false;

@@ -169,6 +169,8 @@ pub(crate) struct DocumentEventHandler {
     click_counting_info: DomRefCell<ClickCountingInfo>,
     #[no_trace]
     last_mouse_button_down_point: Cell<Option<Point2D<f32, CSSPixel>>>,
+    /// The element the last mouse button went down on.
+    last_mouse_button_down_element: MutNullableDom<Element>,
     /// The current button state of the mouse. This is used to ensure that
     /// `pointerup` and `pointerdown` events are only sent when transitioning from
     /// having no mouse buttons pressed to having any and vice-versa.
@@ -222,6 +224,7 @@ impl DocumentEventHandler {
             coalesced_wheel_event_ids: Default::default(),
             click_counting_info: Default::default(),
             last_mouse_button_down_point: Default::default(),
+            last_mouse_button_down_element: Default::default(),
             mouse_button_state: Cell::new(MouseButtons::empty()),
             current_hover_target: Default::default(),
             current_active_element: Default::default(),
@@ -1024,6 +1027,7 @@ impl DocumentEventHandler {
             MouseButtonAction::Down => {
                 self.last_mouse_button_down_point
                     .set(Some(hit_test_result.point_in_frame));
+                self.last_mouse_button_down_element.set(Some(&element));
 
                 // Step 6. Dispatch pointerdown event.
                 let pointer_event_name = if self.mouse_button_state.get().is_empty() {
@@ -1210,7 +1214,27 @@ impl DocumentEventHandler {
         // From <https://w3c.github.io/pointerevents/#click>
         // > The click event type MUST be dispatched on the topmost event target indicated by the
         // > pointer, when the user presses down and releases the primary pointer button.
-        let element = &element.inclusive_ancestor_element_in_non_ua_shadow_root();
+        //
+        // From <https://w3c.github.io/uievents/#event-type-click>
+        // > If the pointing device button went down and up on different elements, the target
+        // > is their nearest common inclusive ancestor.
+        // Where the pressed element has left the document, the click goes to the released one.
+        let element = element.inclusive_ancestor_element_in_non_ua_shadow_root();
+        let element = match self.last_mouse_button_down_element.take() {
+            Some(pressed) if pressed.upcast::<Node>().is_connected() => {
+                let pressed = pressed.inclusive_ancestor_element_in_non_ua_shadow_root();
+                let common = pressed
+                    .upcast::<Node>()
+                    .common_ancestor(element.upcast(), ShadowIncluding::Yes)
+                    .and_then(DomRoot::downcast::<Element>);
+                let Some(common) = common else {
+                    return;
+                };
+                common
+            },
+            _ => element,
+        };
+        let element = &element;
         self.most_recently_clicked_element.set(Some(element));
 
         let click_count = self.click_counting_info.borrow().count;

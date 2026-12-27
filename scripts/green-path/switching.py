@@ -384,7 +384,8 @@ document.addEventListener("pointerlockchange", () => say("lock", { held: !!docum
 return "listening"; })()'''
 # Whether the page holds the pointer, and whether the Engine's options menu is open over the game.
 PAGE_STATE = '''({ held: !!document.pointerLockElement,
-menu: [...document.querySelectorAll(".rusty-options-overlay")].some((one) => !one.hidden) })'''
+menu: [...document.querySelectorAll(".rusty-options-overlay")].some((one) => !one.hidden),
+button: !!document.elementFromPoint(innerWidth / 2, innerHeight / 2)?.closest("button, a, input, select, [role]") })'''
 
 
 # ---------------------------------------------------------------- the check
@@ -605,19 +606,19 @@ class Switching:
         return other
 
     def state(self):
-        """`playing` with the pointer held, `menu` with the options menu open, else `free`."""
+        """`playing` with the pointer held, `menu` with the options menu open, `button` where a click in the middle would press one, else `free`."""
         page = self.ask(PAGE_STATE)
         if page is None:
             return 'no answer'
-        return 'playing' if page.get('held') else 'menu' if page.get('menu') else 'free'
+        return 'playing' if page.get('held') else 'menu' if page.get('menu') else 'button' if page.get('button') else 'free'
 
     def play(self):
-        """Into the game as a player goes: out of the options menu, and a click for the pointer."""
-        for _ in range(4):
+        """Into the game as a player goes: out of the options menu or the game's own, and a click for the pointer."""
+        for turn in range(4):
             state = self.state()
             if state in ('playing', 'no answer'):
                 break
-            if state == 'menu':
+            if state == 'menu' or state == 'button' and turn == 0:
                 self.press('Escape')
             else:
                 self.middle()
@@ -1051,6 +1052,7 @@ def main():
         if args.mode:
             game.runtime.debug('engine.options.change '
                                + json.dumps({'choose': {'id': 'windowMode', 'value': args.mode}}))
+        time.sleep(args.settle)
         for command in args.say:
             print('  said', command, json.dumps(game.runtime.debug(command))[:300], flush=True)
         time.sleep(args.settle)

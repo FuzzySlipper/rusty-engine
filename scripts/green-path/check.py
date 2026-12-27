@@ -819,6 +819,16 @@ class Check:
         self.record('drag', 'pointer capture', bool(down and down[0].get('captured')), 'pointerdown captures')
         self.record('drag', 'drag and drop', bool(up and up[0].get('dropped') and up[0].get('moves', 0) >= 10),
                     f"{up[0].get('moves') if up else 0} moves, dropped in the slot" if up else 'no pointerup')
+        self.at(160, 290, 0.3)
+        self.mark('press here, release there')
+        self.input.button('left', True); time.sleep(0.4); self.input.button('left', False); time.sleep(0.5)
+        self.mark('press and release there')
+        self.click()
+        slid, plain = self.step_events('press here, release there'), self.step_events('press and release there')
+        clicks = [[e['on'] for e in events if e.get('event') == 'click'] for events in (slid, plain)]
+        released = [e['on'] for e in slid if e.get('event') == 'released']
+        self.record('drag', 'press here, release there', released == ['popup'] and 'popup' not in clicks[0] and clicks[1] == ['popup'],
+                    f'a button that came up under a held mouse: released on {released}, clicked {clicks[0]}; a click of its own {clicks[1]}')
 
     def list_inside(self):
         """Where the shell's open list host sits in the view, under Servo."""

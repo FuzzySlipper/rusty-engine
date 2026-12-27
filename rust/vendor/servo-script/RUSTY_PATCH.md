@@ -29,6 +29,16 @@ press had already brought about (in the desktop window, the UI projection of
 the panel the press opened), and the page then took the held button as a new
 press.
 
+Engine #12924 changes `dom/document/document_event_handler.rs`: a click goes
+to the nearest common ancestor of the element the button went down on and the
+one it came up on. 0.7.0 sent it to the one it came up on. A player who held
+the mouse in a game, switched to another window and let go there pressed
+whatever button of the pause menu had come up under the pointer.
+`scripts/green-path/check.py --only drag` ("press here, release there") shows
+it. Where the pressed element has left the document by then, the click still
+goes to the released one, so a page that draws a list anew under the pointer
+keeps its clicks.
+
 Engine #12704 changes `event_loop/script_thread.rs`: a key is handled when it
 arrives, after the input events queued before it. 0.7.0 held it until the next
 "update the rendering", 20 to 30 ms later or more, so a page could have the

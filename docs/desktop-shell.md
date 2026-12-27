@@ -159,7 +159,7 @@ from the game.
 
 | | Another window in front | Minimized |
 | --- | --- | --- |
-| Held keys, buttons and sticks | Let go of (`focus-loss`); what is released over there never reaches the game, and nothing is held on return | The same |
+| Held keys, buttons and sticks | Let go of (`focus-loss`), and nothing is held on return. A key released over there reaches nobody; of a mouse button the page may still hear the `pointerup`, as in a browser | The same |
 | Pointer | The lock or confinement ends, and mouse motion over there turns nothing. On return the player clicks for it, as at the start | The same |
 | The world | Goes on at its full rate, unless the options menu pauses it | The same |
 | Picture | Drawn at its full rate, also when the other window covers it: it may lie on a second screen | Not drawn on Windows, and the scene keeps up without it: the first frame after the return shows the present |

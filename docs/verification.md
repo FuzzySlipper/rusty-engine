@@ -385,7 +385,8 @@ python3 scripts/green-path/check.py --route x11 --window-ui servo \
     locations, modifiers, repeat, a key before a message sent after it, wheel,
     focus loss and its return (the window minimized and restored through KWin
     scripting or user32);
-  - `drag`: pointer capture and a drop;
+  - `drag`: pointer capture and a drop, and a button that comes up under a held
+    mouse, which the release must not press;
   - `review`: `<select>` lists in the middle of a window made 400 pixels
     high, where a long list fits on neither side, and at its edge (inside the
     view under Servo, the last option reachable by keys under both),
