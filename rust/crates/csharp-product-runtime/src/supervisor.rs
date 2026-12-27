@@ -815,12 +815,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_headless_browser_that_ends_after_launch_stops_the_host() {
-        use std::os::unix::fs::PermissionsExt;
         let scripts = tempfile::tempdir().unwrap();
         let script = |name: &str, body: &str| {
             let path = scripts.path().join(name);
-            std::fs::write(&path, format!("#!/bin/sh\n{body}")).unwrap();
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_program(&path, &format!("#!/bin/sh\n{body}"));
             path
         };
         let runtime_stopped = scripts.path().join("runtime-stopped");
@@ -886,11 +884,25 @@ mod tests {
         assert!(!Path::new(profile.trim_end()).exists(), "profile kept");
     }
 
+    /// Writes a script that can be started at once. Another process puts it in
+    /// its place: a child that another test starts meanwhile would hold a file
+    /// this one has open to write, and Linux starts none that is.
+    #[cfg(unix)]
+    fn write_program(path: &Path, body: &str) {
+        let text = path.with_extension("txt");
+        std::fs::write(&text, body).unwrap();
+        let placed = Command::new("install")
+            .args(["-m", "755"])
+            .args([&text, path])
+            .status()
+            .unwrap();
+        assert!(placed.success());
+    }
+
     /// How often a runtime that serves and then crashes each time was started:
     /// after the host's start, and after a restage. Waits for `expected`.
     #[cfg(unix)]
     fn starts_of_a_crashing_runtime(replay: bool, expected: [usize; 2]) -> [usize; 2] {
-        use std::os::unix::fs::PermissionsExt;
         let folder = tempfile::tempdir().unwrap();
         let runtime = folder.path().join("runtime");
         let starts = folder.path().join("starts");
@@ -898,8 +910,7 @@ mod tests {
             "#!/bin/sh\necho start >>'{}'\necho '{RUNTIME_READY_LINE}'\nsleep 0.2\nexit 1\n",
             starts.display()
         );
-        std::fs::write(&runtime, body).unwrap();
-        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_program(&runtime, &body);
         let started = |expected: usize| {
             let until = Instant::now() + Duration::from_secs(10);
             let count = || std::fs::read_to_string(&starts).map_or(0, |text| text.lines().count());
