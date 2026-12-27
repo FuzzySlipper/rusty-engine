@@ -321,15 +321,16 @@ fn meshes_replaced_every_frame_past_the_build_budget_are_all_met_and_all_follow(
 }
 
 /// A place come to at once brings many meshes: their structures are made over
-/// a few frames, the nearest first, while one built again is not held back.
+/// a few frames, the nearest first, whether what was there stays or all of it
+/// goes, while one built again is not held back.
 #[test]
 fn many_new_meshes_are_built_over_a_few_frames_the_nearest_first() {
     const MANY: u64 = 150;
+    const A_FRAME: usize = 64;
     let (_turn, gpu) = ray_gpu();
     if gpu.is_software() {
         return;
     }
-    let mut harness = Harness::on(gpu, RendererOptions::default());
     let made = |node: u64, height: f32| {
         let x = node as f32 * 3.0;
         [
@@ -344,32 +345,45 @@ fn many_new_meshes_are_built_over_a_few_frames_the_nearest_first() {
             },
         ]
     };
-    harness.renderer.set_ray_scene(true);
-    // A scene's first structures are all made for its first frame.
-    harness.apply((1..=MANY).flat_map(|node| made(node, 1.0)).collect());
-    frame(&mut harness);
-    assert_eq!(ray_scene_readout(&harness.renderer).waiting, 0);
-
-    // The farthest is the first to arrive.
-    let arrived = MANY + 1..=2 * MANY;
-    let mut ops: Vec<_> = (arrived.clone().rev())
-        .flat_map(|node| made(node, 1.0))
-        .collect();
-    let [_, taller] = made(1, 2.0);
-    ops.push(taller);
-    harness.apply(ops);
-    let rays: Vec<_> = (std::iter::once(1).chain(arrived))
-        .map(|node| down(node as f32 * 3.0 + 0.5, -0.5))
-        .collect();
-    let mut met = Vec::new();
-    while met.last() != Some(&(MANY as usize)) {
-        assert!(met.len() < 5, "over {met:?}");
+    for all_go in [false, true] {
+        let mut harness = Harness::on(gpu.clone(), RendererOptions::default());
+        harness.renderer.set_ray_scene(true);
+        // A scene's first structures are all made for its first frame.
+        harness.apply((1..=MANY).flat_map(|node| made(node, 1.0)).collect());
         frame(&mut harness);
-        let hits = harness.renderer.trace_rays(&rays);
-        assert_eq!(hits[0].map(|hit| (5.0 - hit.distance).round()), Some(2.0));
-        let first = hits[1..].iter().take_while(|hit| hit.is_some()).count();
-        assert_eq!(hits[1..].iter().flatten().count(), first, "the nearest");
-        met.push(first);
+        assert_eq!(ray_scene_readout(&harness.renderer).waiting, 0);
+
+        // The farthest is the first to arrive.
+        let arrived = MANY + 1..=2 * MANY;
+        let mut ops: Vec<_> = (arrived.clone().rev())
+            .flat_map(|node| made(node, 1.0))
+            .collect();
+        if all_go {
+            ops.extend((1..=MANY).map(|node| RenderDiff::Destroy {
+                handle: RenderHandle::new(node),
+            }));
+        } else {
+            let [_, taller] = made(1, 2.0);
+            ops.push(taller);
+        }
+        harness.apply(ops);
+        let rays: Vec<_> = (std::iter::once(1).chain(arrived))
+            .map(|node| down(node as f32 * 3.0 + 0.5, -0.5))
+            .collect();
+        let stays = (!all_go).then_some(2.0);
+        let mut met = vec![0];
+        while met.last() != Some(&(MANY as usize)) {
+            assert!(met.len() < 5, "all go {all_go}: over {met:?}");
+            frame(&mut harness);
+            let hits = harness.renderer.trace_rays(&rays);
+            assert_eq!(hits[0].map(|hit| (5.0 - hit.distance).round()), stays);
+            let first = hits[1..].iter().take_while(|hit| hit.is_some()).count();
+            assert_eq!(hits[1..].iter().flatten().count(), first, "the nearest");
+            assert!(
+                first - met[met.len() - 1] <= A_FRAME,
+                "all go {all_go}: {met:?}, then {first}"
+            );
+            met.push(first);
+        }
     }
-    assert!(met[0] < MANY as usize, "one frame makes them all: {met:?}");
 }

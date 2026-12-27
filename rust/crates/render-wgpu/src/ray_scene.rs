@@ -436,8 +436,8 @@ const BUILD_TRIANGLES_PER_FRAME: u64 = 1 << 20;
 /// BLAS of ranges that had none made per frame, the nearest first: making one
 /// costs the CPU a tenth of a millisecond however little is in it, so a place
 /// come to at once spreads its own over a few frames. A range built again, as
-/// one posed each frame, is not held back by it, and a scene's first are all
-/// made for its first frame.
+/// one posed each frame, is not held back by it, and the first a ray scene
+/// ever makes are all made in one frame.
 const BUILDS_PER_FRAME: u64 = 64;
 /// BLAS compacted per frame: each makes another one.
 const COMPACTIONS_PER_FRAME: usize = 64;
@@ -1297,9 +1297,11 @@ impl Renderer {
         if scene.waiting_since.is_empty() {
             return Vec::new();
         }
-        let least = match scene.blases.is_empty() {
-            true => 0,
-            false => BUILD_TRIANGLES_PER_FRAME / BUILDS_PER_FRAME,
+        // One that has built before pays for new ones, also where all it held
+        // went as they came.
+        let least = match scene.blas_builds {
+            0 => 0,
+            _ => BUILD_TRIANGLES_PER_FRAME / BUILDS_PER_FRAME,
         };
         // The waiting ranges, with their triangles and since when.
         let waiting: Vec<(BlasKey, u64)> = (scene.waiting_since.iter())
