@@ -38,7 +38,48 @@ impl super::Texture {
     }
 }
 
+impl super::DeviceShared {
+    /// Rusty Engine: a batch no encoder is using, or a new one.
+    fn command_batch(&self) -> Result<super::CommandBatch, crate::DeviceError> {
+        if let Some(batch) = self.command_batches.lock().pop() {
+            return Ok(batch);
+        }
+        let vk_info = vk::CommandPoolCreateInfo::default()
+            .queue_family_index(self.family_index)
+            .flags(vk::CommandPoolCreateFlags::TRANSIENT);
+        let pool = unsafe { self.raw.create_command_pool(&vk_info, None) }
+            .map_err(super::map_host_device_oom_err)?;
+        let vk_info = vk::CommandBufferAllocateInfo::default()
+            .command_pool(pool)
+            .command_buffer_count(ALLOCATION_GRANULARITY);
+        match unsafe { self.raw.allocate_command_buffers(&vk_info) } {
+            Ok(buffers) => Ok(super::CommandBatch {
+                pool,
+                buffers,
+                used: 0,
+            }),
+            Err(error) => {
+                unsafe { self.raw.destroy_command_pool(pool, None) };
+                Err(super::map_host_device_oom_err(error))
+            }
+        }
+    }
+}
+
 impl super::CommandEncoder {
+    fn next_command_buffer(&mut self) -> Result<vk::CommandBuffer, crate::DeviceError> {
+        if self
+            .batches
+            .last()
+            .is_none_or(|batch| batch.used == batch.buffers.len())
+        {
+            self.batches.push(self.device.command_batch()?);
+        }
+        let batch = self.batches.last_mut().unwrap();
+        batch.used += 1;
+        Ok(batch.buffers[batch.used - 1])
+    }
+
     fn write_pass_end_timestamp_if_requested(&mut self) {
         if let Some((query_set, index)) = self.end_of_pass_timer_query.take() {
             unsafe {
@@ -120,19 +161,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
     type A = super::Api;
 
     unsafe fn begin_encoding(&mut self, label: crate::Label) -> Result<(), crate::DeviceError> {
-        if self.free.is_empty() {
-            let vk_info = vk::CommandBufferAllocateInfo::default()
-                .command_pool(self.raw)
-                .command_buffer_count(ALLOCATION_GRANULARITY);
-            let cmd_buf_vec = unsafe {
-                self.device
-                    .raw
-                    .allocate_command_buffers(&vk_info)
-                    .map_err(|error| super::map_host_device_oom_err(error))?
-            };
-            self.free.extend(cmd_buf_vec);
-        }
-        let raw = self.free.pop().unwrap();
+        let raw = self.next_command_buffer()?;
 
         // Set the name unconditionally, since there might be a
         // previous name assigned to this.
@@ -170,27 +199,28 @@ impl crate::CommandEncoder for super::CommandEncoder {
         // buffers to the discard pile.
         assert_ne!(self.active, vk::CommandBuffer::null());
 
-        self.discarded.push(self.active);
+        // Its batch has it, and the next reset frees it.
         self.active = vk::CommandBuffer::null();
     }
 
-    unsafe fn reset_all<I>(&mut self, cmd_bufs: I)
+    unsafe fn reset_all<I>(&mut self, _cmd_bufs: I)
     where
         I: Iterator<Item = super::CommandBuffer>,
     {
         self.temp.clear();
-        self.free
-            .extend(cmd_bufs.into_iter().map(|cmd_buf| cmd_buf.raw));
-        self.free.append(&mut self.discarded);
         // Delete framebuffers from the framebuffer cache
         for (_, framebuffer) in self.framebuffers.drain() {
             unsafe { self.device.raw.destroy_framebuffer(framebuffer, None) };
         }
-        let _ = unsafe {
-            self.device
-                .raw
-                .reset_command_pool(self.raw, vk::CommandPoolResetFlags::default())
-        };
+        for batch in &mut self.batches {
+            let _ = unsafe {
+                self.device
+                    .raw
+                    .reset_command_pool(batch.pool, vk::CommandPoolResetFlags::default())
+            };
+            batch.used = 0;
+        }
+        self.device.command_batches.lock().append(&mut self.batches);
     }
 
     unsafe fn transition_buffers<'a, T>(&mut self, barriers: T)

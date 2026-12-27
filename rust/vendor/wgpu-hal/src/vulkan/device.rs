@@ -1394,29 +1394,16 @@ impl crate::Device for super::Device {
 
     unsafe fn create_command_encoder(
         &self,
-        desc: &crate::CommandEncoderDescriptor<super::Queue>,
+        _desc: &crate::CommandEncoderDescriptor<super::Queue>,
     ) -> Result<super::CommandEncoder, crate::DeviceError> {
-        let vk_info = vk::CommandPoolCreateInfo::default()
-            .queue_family_index(desc.queue.family_index)
-            .flags(vk::CommandPoolCreateFlags::TRANSIENT);
-
-        let raw = unsafe {
-            self.shared
-                .raw
-                .create_command_pool(&vk_info, None)
-                .map_err(|error| super::map_host_device_oom_err(error))?
-        };
-
         self.counters.command_encoders.add(1);
 
         Ok(super::CommandEncoder {
-            raw,
+            batches: Vec::new(),
             device: Arc::clone(&self.shared),
             active: vk::CommandBuffer::null(),
             bind_point: vk::PipelineBindPoint::default(),
             temp: super::Temp::default(),
-            free: Vec::new(),
-            discarded: Vec::new(),
             rpass_debug_marker_active: false,
             end_of_pass_timer_query: None,
             framebuffers: Default::default(),

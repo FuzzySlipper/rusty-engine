@@ -37,6 +37,11 @@ can fall back to DX12.
   more are kept with their time and thread, a pipeline's with its label and
   entry point, and the window names them beside a frame that was held up
   (`desktop-shell`).
+- `src/vulkan` (`CommandBatch`): an encoder takes its command buffers sixteen at
+  a time from the device and gives them back when it is reset. wgpu keeps every
+  encoder it made and hands them out in turn, and upstream's keep every command
+  buffer they ever used, so each came to hold a whole frame's, two for each
+  pass: 4,850 instead of 560 in worlds-chaos, 360 MB on RADV (#12963).
 - `Cargo.toml`: without the examples and the dev-dependencies.
 
 Nothing else is changed. The changes are marked "Rusty Engine". The first goes

@@ -537,6 +537,10 @@ struct DeviceShared {
     /// Rusty Engine: held by whoever calls the driver with the queue, which one
     /// may at a time, so that a wait can ask it whether the device is lost.
     queue_calls: Mutex<()>,
+    /// Rusty Engine: batches of command buffers no encoder is using. wgpu keeps
+    /// every encoder it made, and one that has recorded a whole frame would
+    /// hold its hundreds of command buffers from then on.
+    command_batches: Mutex<Vec<CommandBatch>>,
 
     // The `drop_guard` field must be the last field of this struct so it is dropped last.
     // Do not add new fields after it.
@@ -547,6 +551,9 @@ impl Drop for DeviceShared {
     fn drop(&mut self) {
         for &raw in self.render_passes.lock().values() {
             unsafe { self.raw.destroy_render_pass(raw, None) };
+        }
+        for batch in self.command_batches.get_mut().drain(..) {
+            unsafe { self.raw.destroy_command_pool(batch.pool, None) };
         }
         unsafe {
             self.raw
@@ -1052,7 +1059,9 @@ struct TempTextureViewKey {
 // Any state in this struct that may be dirty after an abandoned encoding must
 // be reset for reused encoders in `begin_encoding`.
 pub struct CommandEncoder {
-    raw: vk::CommandPool,
+    /// Rusty Engine: what this encoder has recorded into since its last reset,
+    /// all but the last one used up.
+    batches: Vec<CommandBatch>,
     device: Arc<DeviceShared>,
 
     /// The current command buffer, if `self` is in the ["recording"]
@@ -1068,16 +1077,6 @@ pub struct CommandEncoder {
 
     /// Allocation recycling pool for this encoder.
     temp: Temp,
-
-    /// A pool of available command buffers.
-    ///
-    /// These are all in the Vulkan "initial" state.
-    free: Vec<vk::CommandBuffer>,
-
-    /// A pool of discarded command buffers.
-    ///
-    /// These could be in any Vulkan state except "pending".
-    discarded: Vec<vk::CommandBuffer>,
 
     /// If this is true, the active renderpass enabled a debug span,
     /// and needs to be disabled on renderpass close.
@@ -1095,23 +1094,23 @@ pub struct CommandEncoder {
     current_pipeline_is_multiview: bool,
 }
 
+/// Rusty Engine: a command pool with the command buffers made from it, used by
+/// one encoder at a time.
+#[derive(Debug)]
+struct CommandBatch {
+    pool: vk::CommandPool,
+    buffers: Vec<vk::CommandBuffer>,
+    /// How many of `buffers` were given out since the last reset.
+    used: usize,
+}
+
 impl Drop for CommandEncoder {
     fn drop(&mut self) {
-        // SAFETY:
-        //
-        // VUID-vkDestroyCommandPool-commandPool-00041: wgpu_hal requires that a
-        // `CommandBuffer` must live until its execution is complete, and that a
-        // `CommandBuffer` must not outlive the `CommandEncoder` that built it.
-        // Thus, we know that none of our `CommandBuffers` are in the "pending"
-        // state.
-        //
-        // The other VUIDs are pretty obvious.
-        unsafe {
-            // `vkDestroyCommandPool` also frees any command buffers allocated
-            // from that pool, so there's no need to explicitly call
-            // `vkFreeCommandBuffers` on `cmd_encoder`'s `free` and `discarded`
-            // fields.
-            self.device.raw.destroy_command_pool(self.raw, None);
+        // wgpu_hal requires that a `CommandBuffer` must live until its execution
+        // is complete, and must not outlive the `CommandEncoder` that built it,
+        // so none of these are in the "pending" state.
+        for batch in self.batches.drain(..) {
+            unsafe { self.device.raw.destroy_command_pool(batch.pool, None) };
         }
 
         for (_, fb) in self.framebuffers.drain() {
@@ -1138,7 +1137,7 @@ impl CommandEncoder {
 impl fmt::Debug for CommandEncoder {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CommandEncoder")
-            .field("raw", &self.raw)
+            .field("batches", &self.batches)
             .finish()
     }
 }

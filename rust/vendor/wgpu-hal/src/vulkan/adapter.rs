@@ -2906,6 +2906,7 @@ impl super::Adapter {
             raw: raw_device,
             lost: Default::default(),
             queue_calls: Mutex::new(()),
+            command_batches: Mutex::new(Vec::new()),
             family_index,
             queue_index,
             raw_queue,
