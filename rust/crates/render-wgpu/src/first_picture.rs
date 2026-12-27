@@ -35,9 +35,9 @@ impl WindowSurface {
         }
     }
 
-    /// Take up what the renderer wants of the window, for its next acquire.
-    pub fn follow(&mut self, first: FirstPicture) {
-        self.request(first.samples, first.vsync);
+    /// Take up what the renderer wants of the window.
+    pub fn follow(&mut self, gpu: &Gpu, first: FirstPicture) {
+        self.request(gpu, first.samples, first.vsync);
     }
 }
 

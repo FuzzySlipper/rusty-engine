@@ -396,7 +396,7 @@ impl First {
             };
         }
         if matches!(self, First::Coming { thread, .. } if thread.is_finished()) {
-            self.join(Some(surface));
+            self.join(Some((gpu, surface)));
         }
         Ok(match self {
             First::Coming {
@@ -413,11 +413,11 @@ impl First {
     }
 
     /// Wait for it.
-    fn join(&mut self, surface: Option<&mut WindowSurface>) {
+    fn join(&mut self, surface: Option<(&Gpu, &mut WindowSurface)>) {
         if let First::Coming { thread, .. } = std::mem::replace(self, First::Drawn) {
             let first = (thread.join()).unwrap_or_else(|panic| std::panic::resume_unwind(panic));
-            if let Some(surface) = surface {
-                surface.follow(first);
+            if let Some((gpu, surface)) = surface {
+                surface.follow(gpu, first);
             }
         }
     }

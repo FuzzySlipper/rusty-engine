@@ -15,9 +15,9 @@ pub struct WindowSurface {
     /// depth's samples and finishes into the swapchain image.
     depth_view: wgpu::TextureView,
     samples: u32,
-    /// The sample count and vsync the renderer asked for, applied by the
-    /// next acquire (a surface is not reconfigured under an acquired image).
-    wanted: Option<(u32, bool)>,
+    /// The vsync the renderer asked for, applied by the next acquire (a
+    /// surface is not reconfigured under an acquired image).
+    wanted: Option<bool>,
     /// The swapchain is created by the first acquire, not with the surface:
     /// a window just created may not have its size yet (Windows applies it
     /// asynchronously, and its surface allows only the current size).
@@ -154,11 +154,17 @@ impl WindowSurface {
     }
 
     /// What the renderer wants of the window (`Renderer::samples`,
-    /// `Renderer::vsync`); the next acquire configures it.
-    pub(crate) fn request(&mut self, samples: u32, vsync: bool) {
-        if samples != self.samples || vsync != self.vsync() {
-            self.wanted = Some((samples, vsync));
+    /// `Renderer::vsync`). The samples hold from the frame about to be drawn
+    /// on: options taken in since its image was acquired have pipelines for
+    /// theirs, and none for the ones before. The next acquire configures the
+    /// rest.
+    pub(crate) fn request(&mut self, gpu: &Gpu, samples: u32, vsync: bool) {
+        if samples != self.samples {
+            self.samples = samples;
+            let (width, height) = self.size();
+            self.depth_view = target::multisampled_depth(gpu, width, height, samples);
         }
+        self.wanted = (vsync != self.vsync()).then_some(vsync);
     }
 
     fn vsync(&self) -> bool {
@@ -248,13 +254,12 @@ impl WindowSurface {
             });
         }
         let waited_for_gpu = started.elapsed();
-        if let Some((samples, vsync)) = self.wanted.take() {
+        if let Some(vsync) = self.wanted.take() {
             self.config.present_mode = if vsync {
                 wgpu::PresentMode::AutoVsync
             } else {
                 wgpu::PresentMode::AutoNoVsync
             };
-            self.samples = samples;
             self.reconfigure(gpu);
         } else if !self.configured {
             self.reconfigure(gpu);
