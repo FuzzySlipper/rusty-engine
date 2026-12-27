@@ -1528,6 +1528,10 @@ unsafe extern "C" fn find_loose(
     )
 }
 
+/// Residency operations a helping thread is asked in for: reading the cells of
+/// one of 32³ takes under a tenth of a millisecond.
+const OPERATIONS_PER_THREAD: usize = 4;
+
 fn translate_residency(
     request: &NativeVoxelResidencyTransaction,
     chunk_size: u32,
@@ -1580,26 +1584,25 @@ fn translate_residency(
             crossings,
         )
     };
-    let mut translated = Vec::with_capacity(operations.len());
-    for operation in operations {
+    // A chunk's cells are independent of the others'.
+    let helpers = (operations.len() / OPERATIONS_PER_THREAD).saturating_sub(1);
+    let translated = core_threads::share(helpers, operations, |operation| {
         let chunk = chunk_identity(operation.chunk);
-        let translated_operation = match operation.kind {
-            NativeVoxelResidencyOperationKind::Admit => {
-                let payload = payload(*operation)?;
-                VoxelChunkResidencyOperation::Admit { chunk, payload }
-            }
-            NativeVoxelResidencyOperationKind::Replace => {
-                let payload = payload(*operation)?;
-                VoxelChunkResidencyOperation::Replace { chunk, payload }
-            }
+        Ok(match operation.kind {
+            NativeVoxelResidencyOperationKind::Admit => VoxelChunkResidencyOperation::Admit {
+                chunk,
+                payload: payload(*operation)?,
+            },
+            NativeVoxelResidencyOperationKind::Replace => VoxelChunkResidencyOperation::Replace {
+                chunk,
+                payload: payload(*operation)?,
+            },
             NativeVoxelResidencyOperationKind::Evict => {
                 VoxelChunkResidencyOperation::Evict { chunk }
             }
-        };
-        translated.push(translated_operation);
-    }
-
-    Ok(translated)
+        })
+    });
+    translated.into_iter().collect()
 }
 
 unsafe extern "C" fn sample_direct_lighting(

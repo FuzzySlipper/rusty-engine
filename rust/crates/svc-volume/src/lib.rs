@@ -214,6 +214,16 @@ impl VoxelChunk {
         dims: ChunkDims,
         values: &[VoxelValue],
     ) -> Result<Self, VolumeError> {
+        Self::from_cells(grid_id, dims, values.iter().copied())
+    }
+
+    /// As [`from_values`](Self::from_values), of values that are nowhere
+    /// written out.
+    pub fn from_cells(
+        grid_id: GridId,
+        dims: ChunkDims,
+        values: impl ExactSizeIterator<Item = VoxelValue> + Clone,
+    ) -> Result<Self, VolumeError> {
         if values.len() as u64 != dims.volume() {
             return Err(VolumeError::OutOfBounds {
                 local: LocalVoxelCoord::new(values.len() as u32, 0, 0),
@@ -503,9 +513,11 @@ impl VoxelChunk {
 
     /// How many cells are solid.
     pub fn solid_count(&self) -> usize {
-        let runs = self.cells.row(0, self.count()).runs();
-        let solid = runs.filter(|(value, _)| value.is_solid());
-        solid.map(|(_, length)| length).sum()
+        let (solid, count) = (self.cells.solid(), self.count());
+        (0..count)
+            .step_by(64)
+            .map(|first| solid.row(first, (count - first).min(64)).count_ones() as usize)
+            .sum()
     }
 
     /// Whether `other` holds the same voxels, densities and crossings, on

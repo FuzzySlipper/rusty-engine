@@ -12,6 +12,7 @@ use core_voxel::VoxelValue;
 use serde::{Deserialize, Serialize};
 use svc_volume::VoxelChunk;
 
+use crate::surface_collision::in_parallel_by;
 use crate::{
     ChunkRebuild, CollisionSceneError, StampCrossing, VoxelCollisionScene,
     VoxelProjectionRevisions, VoxelSourceRevision, MAX_VOXEL_COORDINATE_ABS,
@@ -514,6 +515,10 @@ struct Written {
     field_dirty: BTreeSet<ChunkCoord>,
 }
 
+/// Payloads a helping thread is asked in for: packing one of 32³ cells takes a
+/// tenth of a millisecond, one of 16³ an eighth of that.
+const PAYLOADS_PER_THREAD: usize = 4;
+
 /// Validate every operation, then write them in order. Invalid payloads
 /// reject the batch before anything changes.
 fn write(
@@ -522,36 +527,38 @@ fn write(
 ) -> Result<Written, VoxelChunkResidencyApplyError> {
     let chunk_size = scene.chunk_size;
     let grid_id = scene.voxel_world.grid().id();
-    let mut validated = Vec::with_capacity(operations.len());
-    for (operation_index, operation) in operations.iter().enumerate() {
-        let identity = operation.chunk();
-        validate_chunk_identity(identity, chunk_size).map_err(
-            |(axis, voxel_min, voxel_max_inclusive)| {
-                VoxelChunkResidencyApplyError::Rejected(
-                    VoxelChunkResidencyRejection::ChunkCoordinateOutOfBounds {
-                        operation_index,
-                        chunk: identity,
-                        axis,
-                        voxel_min,
-                        voxel_max_inclusive,
-                        limit: MAX_VOXEL_COORDINATE_ABS,
-                    },
-                )
-            },
-        )?;
-        let contents = match operation {
-            VoxelChunkResidencyOperation::Admit { payload, .. }
-            | VoxelChunkResidencyOperation::Replace { payload, .. } => Some(validate_payload(
-                operation_index,
-                identity,
-                chunk_size,
-                grid_id,
-                payload,
-            )?),
-            VoxelChunkResidencyOperation::Evict { .. } => None,
-        };
-        validated.push((identity, contents));
-    }
+    let numbered: Vec<_> = operations.iter().enumerate().collect();
+    let validated = in_parallel_by(
+        PAYLOADS_PER_THREAD,
+        &numbered,
+        |(operation_index, operation)| {
+            let identity = operation.chunk();
+            validate_chunk_identity(identity, chunk_size).map_err(
+                |(axis, voxel_min, voxel_max_inclusive)| {
+                    VoxelChunkResidencyApplyError::Rejected(
+                        VoxelChunkResidencyRejection::ChunkCoordinateOutOfBounds {
+                            operation_index,
+                            chunk: identity,
+                            axis,
+                            voxel_min,
+                            voxel_max_inclusive,
+                            limit: MAX_VOXEL_COORDINATE_ABS,
+                        },
+                    )
+                },
+            )?;
+            let contents =
+                match operation {
+                    VoxelChunkResidencyOperation::Admit { payload, .. }
+                    | VoxelChunkResidencyOperation::Replace { payload, .. } => Some(
+                        validate_payload(operation_index, identity, chunk_size, grid_id, payload)?,
+                    ),
+                    VoxelChunkResidencyOperation::Evict { .. } => None,
+                };
+            Ok((identity, contents))
+        },
+    );
+    let validated = validated.into_iter().collect::<Result<Vec<_>, _>>()?;
 
     let revision_before = scene.source_revision;
     let mut previous: Vec<(ChunkCoord, Option<Arc<VoxelChunk>>)> = Vec::new();
@@ -700,7 +707,7 @@ fn validate_payload(
     grid_id: core_space::GridId,
     payload: &VoxelChunkPayload,
 ) -> Result<VoxelChunk, VoxelChunkResidencyApplyError> {
-    // Crash guard: `VoxelChunk::from_values` takes exactly one slot per cell
+    // Crash guard: `VoxelChunk::from_cells` takes exactly one slot per cell
     // of the scene's chunk.
     let expected_dimensions = [chunk_size; 3];
     if payload.dimensions != expected_dimensions {
@@ -731,12 +738,11 @@ fn validate_payload(
             VoxelChunkResidencyRejection::InvalidCellStates { operation_index },
         ));
     }
-    let values: Vec<_> = payload
+    let values = payload
         .material_slots
         .iter()
-        .copied()
         .enumerate()
-        .map(|(slot_index, material_slot)| {
+        .map(|(slot_index, &material_slot)| {
             if material_slot == 0 {
                 VoxelValue::EMPTY
             } else {
@@ -749,15 +755,14 @@ fn validate_payload(
                     .unwrap_or_default(),
                 )
             }
-        })
-        .collect();
+        });
     // Crash guard: `set_densities` takes one density per slot.
     if !payload.densities.is_empty() && payload.densities.len() != expected_slot_count {
         return Err(VoxelChunkResidencyApplyError::Rejected(
             VoxelChunkResidencyRejection::InvalidDensities { operation_index },
         ));
     }
-    let mut chunk = VoxelChunk::from_values(grid_id, dimensions, &values)
+    let mut chunk = VoxelChunk::from_cells(grid_id, dimensions, values)
         .expect("validated payload length exactly matches dimensions");
     if !payload.densities.is_empty() {
         chunk

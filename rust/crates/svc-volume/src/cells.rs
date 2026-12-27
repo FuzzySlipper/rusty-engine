@@ -164,28 +164,31 @@ impl Names {
 }
 
 impl Cells {
-    pub fn from_values(cells: &[VoxelValue]) -> Self {
-        let Some(first) = cells.first() else {
+    pub fn from_values(cells: impl ExactSizeIterator<Item = VoxelValue> + Clone) -> Self {
+        let count = cells.len();
+        let mut left = cells.clone();
+        let Some(first) = left.next() else {
             return Self::One(VoxelValue::EMPTY);
         };
-        let Some(other) = cells.iter().position(|value| value != first) else {
-            return Self::One(*first);
+        let Some(other) = left.position(|value| value != first) else {
+            return Self::One(first);
         };
-        let mut values = vec![*first];
-        let mut names = vec![0_u8; cells.len()];
+        let other = other + 1;
+        let mut values = vec![first];
+        let mut names = vec![0_u8; count];
         // The values named last, by what they encode as: a chunk of many
         // mixed materials is not searched for in full at every cell.
-        let mut recent = [(*first, 0_u8); 64];
-        let (mut last, mut name) = (*first, 0);
-        for (cell, value) in names[other..].iter_mut().zip(&cells[other..]) {
-            if last != *value {
-                last = *value;
+        let mut recent = [(first, 0_u8); 64];
+        let (mut last, mut name) = (first, 0);
+        for (cell, value) in names[other..].iter_mut().zip(cells.clone().skip(other)) {
+            if last != value {
+                last = value;
                 let at = (value.to_encoded().wrapping_mul(0x9e37_79b1) >> 26) as usize;
-                if recent[at].0 != *value {
-                    let Some(name) = name_of(&mut values, *value, NAMED) else {
-                        return Self::Whole(cells.into());
+                if recent[at].0 != value {
+                    let Some(name) = name_of(&mut values, value, NAMED) else {
+                        return Self::Whole(cells.collect());
                     };
-                    recent[at] = (*value, name);
+                    recent[at] = (value, name);
                 }
                 name = recent[at].1;
             }
@@ -565,7 +568,7 @@ mod tests {
     fn a_chunk_holds_what_was_put_in_it_however_many_values_it_has() {
         for kinds in [1, 2, 3, 4, 5, 16, 17, 255, 256, 257, 700] {
             let wanted: Vec<_> = (0..4096).map(|cell| solid(cell * 11 % kinds)).collect();
-            let read = Cells::from_values(&wanted);
+            let read = Cells::from_values(wanted.iter().copied());
             assert_eq!(matches!(read, Cells::One(_)), kinds == 1, "{kinds}");
             assert_eq!(matches!(read, Cells::Whole(_)), kinds > 256, "{kinds}");
             let mut written = Cells::One(VoxelValue::EMPTY);
@@ -631,7 +634,7 @@ mod tests {
     fn a_name_has_as_few_bits_as_name_the_values() {
         for (kinds, bits) in [(2, 1), (3, 2), (4, 2), (5, 4), (16, 4), (17, 8), (256, 8)] {
             let values: Vec<_> = (0..512).map(|cell| solid(cell % kinds)).collect();
-            let Cells::Named { names, .. } = Cells::from_values(&values) else {
+            let Cells::Named { names, .. } = Cells::from_values(values.iter().copied()) else {
                 panic!("{kinds} values are named");
             };
             assert_eq!(1 << names.width.power, bits, "{kinds}");
@@ -648,7 +651,7 @@ mod tests {
                 kind = (kind + 1 + run % (kinds - 1)) % kinds;
                 values.extend(std::iter::repeat_n(solid(kind), 1 + run * 37 % 90));
             }
-            let cells = Cells::from_values(&values);
+            let cells = Cells::from_values(values.iter().copied());
             for count in [1, 7, 31, 32, 64, 65, 130] {
                 for first in (0..values.len() - count).step_by(count) {
                     let row = cells.row(first, count);
@@ -674,7 +677,7 @@ mod tests {
                     kind => solid(kind),
                 };
                 let values: Vec<_> = (0..1280).map(value).collect();
-                let cells = Cells::from_values(&values);
+                let cells = Cells::from_values(values.iter().copied());
                 for count in [1, 5, 16, 31, 32, 48, 64] {
                     for first in (0..values.len() - count).step_by(count) {
                         let wanted = (0..count)
@@ -690,7 +693,7 @@ mod tests {
     #[test]
     fn a_row_reads_alike_from_each_way_of_holding_it() {
         let values: Vec<_> = [0, 0, 3, 3, 3, 1, 0, 0].map(solid).into();
-        let named = Cells::from_values(&values);
+        let named = Cells::from_values(values.iter().copied());
         let rows = [named.row(1, 6), CellRow::of(&values).columns(1..7)];
         for row in rows {
             assert_eq!(row.len(), 6);
