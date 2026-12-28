@@ -829,8 +829,10 @@ fn mouths(pockets: &Pockets, water: &Water) -> Vec<Mouth> {
 fn over_kerb(pockets: &Pockets, space: &Space, from: NodeId, mouth: &Mouth) -> Option<Mouth> {
     let edge = space.edge();
     let voxel = |at: f32| (at / edge).round() as usize;
+    // An opening may lie right under the place's top, or in it.
+    let top = pockets.dims()[1] * pockets.side();
     let inside = |at: [usize; 3]| {
-        let pocket = pockets.pocket_at(at);
+        let pocket = (at[1] < top).then(|| pockets.pocket_at(at)).flatten();
         pocket.is_some_and(|pocket| space.id(pocket) == from)
     };
     let [low, high] = [mouth.min.map(voxel), mouth.max.map(voxel)];

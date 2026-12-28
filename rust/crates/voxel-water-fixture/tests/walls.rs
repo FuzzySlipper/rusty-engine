@@ -255,3 +255,84 @@ fn a_door_that_went_goes_again_only_when_another_is_set() {
     assert_eq!(run.given.len(), 1);
     assert_eq!(run.given[0].1.pieces[0].piece, 7);
 }
+
+/// A wall as thick as any that is pushed out, with a room behind it that
+/// comes apart into others while the water stands before the wall.
+#[test]
+fn a_room_behind_a_thick_wall_can_change() {
+    for from in [16, 17, 20, 23] {
+        let mut grid = Grid::filled([48, 32, 16], ROCK);
+        grid.fill(CellBox::new([1, 1, 1], [47, 25, 15]), 0);
+        grid.fill(CellBox::new([from, 1, 1], [from + 8, 25, 15]), GLASS);
+        // Shelves that part the air behind the wall into several rooms.
+        for y in [4, 8, 12] {
+            grid.fill(CellBox::new([from + 8, y, 1], [47, y + 1, 15]), ROCK);
+        }
+        let mut run = Run::new(&Scene {
+            name: "thick",
+            grid,
+            water: vec![CellBox::new([1, 1, 1], [from, 20, 15])],
+            acts: vec![],
+            rooms: vec![],
+            seconds: 1.0,
+        });
+        let mut stands = [f32::INFINITY; 256];
+        stands[usize::from(GLASS)] = 2_500.0;
+        run.walls.set_stands(&run.pockets, stands);
+        run.advance(1.0);
+        // The shelves go, but not beside the wall's own cells.
+        run.perform(&Act::Fill(CellBox::new([from + 8, 1, 1], [47, 25, 15]), 0));
+        feed(&mut run);
+        run.advance(3.0);
+    }
+}
+
+/// Boxes of glass, rock and air anywhere in a small place, with water let in
+/// between: whatever changes, the water, its surface and what it presses on go
+/// by the rooms there are.
+#[test]
+fn whatever_changes_the_water_goes_by_the_rooms_there_are() {
+    // In 51 a wall was remembered with a room behind it that was gone, and in
+    // 466 an opening lies right under the place's top.
+    for run in [0, 1, 2, 51, 466] {
+        let mut state = 0x9e37_79b9_u32.wrapping_mul(run + 1);
+        let mut any = |below: u32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state % below
+        };
+        let mut place = Run::with(
+            &Scene {
+                name: "any",
+                grid: Grid::filled([48, 32, 32], 0),
+                water: vec![],
+                acts: vec![],
+                rooms: vec![],
+                seconds: 1.0,
+            },
+            [4, 8, 16][run as usize % 3],
+        );
+        let mut stands = [f32::INFINITY; 256];
+        stands[usize::from(GLASS)] = 2_500.0;
+        stands[usize::from(BRICK)] = 25_000.0;
+        place.walls.set_stands(&place.pockets, stands);
+        for _ in 0..40 {
+            // Half of them as thick and as they lie in most games.
+            let step = [1, 4][any(2) as usize];
+            let size = [0; 3].map(|_| (1 + any(12 / step)) * step);
+            let min = [48, 32, 32].map(|edge| any(edge / step) * step);
+            let max = [0, 1, 2].map(|k| (min[k] + size[k]).min([48, 32, 32][k]));
+            let within = CellBox::new(min, max);
+            let kind = [0, 0, ROCK, GLASS, GLASS, BRICK][any(6) as usize];
+            place.perform(&Act::Fill(within, kind));
+            if any(3) == 0 {
+                let [min, max] = [min, max].map(|at| at.map(|along| along as usize));
+                place.water.pour(&place.pockets, min, max, 1.5);
+            }
+            place.advance(place.time() + 0.15);
+            place.read();
+        }
+        assert!(place.balance().abs() < 1.0e-5, "{run}: {}", place.balance());
+    }
+}

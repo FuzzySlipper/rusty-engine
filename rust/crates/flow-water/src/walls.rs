@@ -220,10 +220,10 @@ impl Walls {
         self.again.extend(&change.cells);
     }
 
-    /// How many cells away what stands about one reaches: through a wall, and
-    /// up and down it.
+    /// How many cells away what stands about one reaches: through a wall to the
+    /// air behind it, and up and down it.
     fn reach(&self, pockets: &Pockets) -> usize {
-        THROUGH.max(self.bears()).div_ceil(pockets.side())
+        (THROUGH + 1).max(self.bears()).div_ceil(pockets.side())
     }
 
     /// The voxels up a wall that bear a load.
