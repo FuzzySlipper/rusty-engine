@@ -203,7 +203,11 @@ impl Floor {
             let least = |face: &Face| radius.min(face.most) * PASSES;
             (known.faces.iter()).all(|face| between(line, face.ends) >= least(face))
         };
-        if !passes(walker.cell) {
+        let middle = flat(ground.middle(walker.cell));
+        let line = [at, to].map(|at| [at[0] - middle[0], at[1] - middle[1]]);
+        let enters = crossings(line, ground.size() * 0.5)[0];
+        let comes_in = |enters| ground.comes_in(walker.cell, [line[0], enters]);
+        if !enters.is_none_or(comes_in) || !passes(walker.cell) {
             return None;
         }
         ground.line(walker.cell, at, to, |cell| may(cell) && passes(cell))
@@ -284,6 +288,19 @@ impl Floor {
         cells.next().unwrap_or(NONE)
     }
 
+    /// How much of a metre along the ground is level, for who goes some way from a
+    /// point: less the steeper it is, up or down.
+    pub(super) fn level(&self, cell: u32, at: [f32; 2], way: [f32; 2]) -> f32 {
+        /// Metres over which the slope is taken.
+        const OVER: f32 = 0.1;
+        let Some((way, _)) = unit(way) else {
+            return 1.0;
+        };
+        let on = [0, 1].map(|axis| at[axis] + way[axis] * OVER);
+        let rise = self.ground.floor(cell, on) - self.ground.floor(cell, at);
+        OVER / OVER.hypot(rise)
+    }
+
     /// Where the ground's own body stands in a cell: steps lead from there to
     /// where it stands in the next.
     pub(super) fn stand(&self, cell: u32) -> [f32; 2] {
@@ -356,14 +373,19 @@ impl Crowd {
             if known.is_none_or(|known| known.walls != floor.faces.walls) {
                 let cells = floor.ground.cells();
                 let ways = (0..WAYS.len()).map(|way| floor.ground.step(cell, way));
-                let open = ways.filter(|to| *to != NONE);
-                let open: Vec<[i32; 3]> = open.map(|to| cells[to as usize]).collect();
+                let open: Vec<u32> = ways.filter(|to| *to != NONE).collect();
+                // A wall in the cell beside may reach a body in one that is open
+                // to all sides.
+                let shut =
+                    |cell: u32| (0..WAYS.len()).any(|way| floor.ground.step(cell, way) == NONE);
+                let walled = open.len() < WAYS.len() || open.iter().any(|to| shut(*to));
+                let open: Vec<[i32; 3]> = open.iter().map(|to| cells[*to as usize]).collect();
                 let mut known = Known {
                     walls: floor.faces.walls,
                     stand: floor.ground.stand(cell),
                     faces: Vec::new(),
                 };
-                if open.len() < WAYS.len() {
+                if walled {
                     if asks == 0 {
                         continue;
                     }

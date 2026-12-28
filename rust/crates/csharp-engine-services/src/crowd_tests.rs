@@ -1076,6 +1076,57 @@ fn a_slope_is_walked_however_far_it_rises_from_cell_to_cell() {
     }
 }
 
+/// `Speed` is along the ground, as somebody walks (#13074).
+#[test]
+fn a_slope_is_walked_as_fast_as_the_level() {
+    for (cell, degrees) in [
+        (0.5, 0.0f32),
+        (0.5, 20.0),
+        (0.5, 30.0),
+        (0.5, 44.0),
+        (1.0, 30.0),
+    ] {
+        let rise = degrees.to_radians().tan();
+        let slope = [[
+            [0.0, 0.0, 0.0],
+            [0.0, 16.0 * rise, 16.0],
+            [6.0, 16.0 * rise, 16.0],
+            [6.0, 0.0, 0.0],
+        ]];
+        let (mut place, _) = laid(&slope, [6.0, 16.0], |config| {
+            let half = cell / 2.0 * std::f64::consts::SQRT_2 * 50.0f64.to_radians().tan();
+            config.cell_size = cell;
+            config.vertical_search_cells = 3;
+            (config.snap_above, config.snap_below) = (half, half);
+        });
+        let on = |z: f32| NativeVec3 {
+            y: z * rise,
+            ..at(1.5, z)
+        };
+        // Up, down and slantwise.
+        for (from, to) in [
+            (on(2.0), on(14.0)),
+            (on(14.0), on(2.0)),
+            (on(2.0), NativeVec3 { x: 4.5, ..on(12.0) }),
+        ] {
+            place.remove(&[1]);
+            let mut lone = slim(1, [from.x, from.z]);
+            (lone.position, lone.speed, lone.acceleration) = (from, 1.3, 30.0);
+            let mut goal = go(1, to.x, to.z);
+            goal.point = to;
+            place.set(&[lone], &[goal]);
+            let was = place.run(1.0)[0].position;
+            let is = place.run(3.0)[0].position;
+            let far = [is.x - was.x, is.y - was.y, is.z - was.z];
+            let pace = far.iter().map(|far| far * far).sum::<f32>().sqrt() / 3.0;
+            assert!(
+                (pace - 1.3).abs() < 0.03,
+                "{degrees} degrees, cells of {cell}: {pace} m/s"
+            );
+        }
+    }
+}
+
 /// A floor of 20 by 20 m about nothing with boxes 3 m high on it, each from x and z
 /// to x and z, and a grid for one of 30 cm.
 fn among(boxes: &[[f32; 4]], cell: f64, diagonals: bool) -> Place {
@@ -1138,10 +1189,20 @@ impl Walk {
 /// Walks one alone, who cannot turn sideways, until it says that it stands, comes
 /// no further or had a minute.
 fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> Walk {
+    alone_at([1.3, 4.0], place, from, to)
+}
+
+/// The same at a speed, and gaining it at so many m/s².
+fn alone_at(
+    [speed, acceleration]: [f32; 2],
+    place: &mut Place,
+    from: [f32; 2],
+    to: [f32; 2],
+) -> Walk {
     let lone = NativeCrowdBody {
         grid_id: 2,
-        speed: 1.3,
-        acceleration: 4.0,
+        speed,
+        acceleration,
         narrows: 1.0,
         room: 0.1,
         ..body(1, from[0], from[1])
@@ -1438,6 +1499,229 @@ impl DotNetRandom {
 
     fn point(&mut self) -> [f32; 2] {
         [(); 2].map(|_| self.between(-8.0, 8.0))
+    }
+}
+
+/// A floor with one wall on it from x and z to x and z, 3 m high and without
+/// thickness, and a grid for one of 30 cm.
+fn by_a_sheet([a, b]: [[f32; 2]; 2], cell: f64, diagonals: bool) -> Place {
+    let up = |[x, z]: [f32; 2], y: f32| [x, y, z];
+    let sheet = [up(a, -1.0), up(b, -1.0), up(b, 3.0), up(a, 3.0)];
+    let mut faces = block([-20.0, -0.5, -20.0], [20.0, 0.0, 20.0]).to_vec();
+    faces.extend([sheet, [sheet[3], sheet[2], sheet[1], sheet[0]]]);
+    let (place, _) = laid_from(&faces, [-16.0; 2], [16.0; 2], |config| {
+        config.cell_size = cell;
+        config.diagonal_neighbors = diagonals;
+        config.character.shape.radius = 0.3;
+    });
+    place
+}
+
+/// Metres from a point to the line between two.
+fn off_line([a, b]: [[f32; 2]; 2], at: [f32; 2]) -> f32 {
+    let along = [b[0] - a[0], b[1] - a[1]];
+    let to = [at[0] - a[0], at[1] - a[1]];
+    let share = (to[0] * along[0] + to[1] * along[1]) / (along[0].powi(2) + along[1].powi(2));
+    let share = share.clamp(0.0, 1.0);
+    (to[0] - along[0] * share).hypot(to[1] - along[1] * share)
+}
+
+/// Metres from the line of a wall at which a walk across it ends.
+const ANYWHERE: [f32; 2] = [0.5, 4.0];
+const CLOSE_BY: [f32; 2] = [0.31, 0.66];
+
+/// A wall of 2 to 6 m at any angle, and a walk from one side of it to the other.
+fn across_a_sheet(
+    random: &mut DotNetRandom,
+    ends: [f32; 2],
+) -> ([[f32; 2]; 2], [f32; 2], [f32; 2]) {
+    let (yaw, half) = (
+        random.between(0.0, std::f32::consts::PI),
+        random.between(1.0, 3.0),
+    );
+    let middle = [(); 2].map(|_| random.between(-1.0, 1.0));
+    let (sin, cos) = yaw.sin_cos();
+    let mut beside = |side: f32, [least, most]: [f32; 2]| {
+        let (along, off) = (
+            random.between(-1.2, 1.2) * half,
+            random.between(least, most) * side,
+        );
+        [
+            middle[0] + cos * along - sin * off,
+            middle[1] + sin * along + cos * off,
+        ]
+    };
+    let (from, to) = (beside(1.0, ANYWHERE), beside(-1.0, ends));
+    let end = |way: f32| [middle[0] + cos * half * way, middle[1] + sin * half * way];
+    ([end(-1.0), end(1.0)], from, to)
+}
+
+/// Round the end of a wall at any angle, no nearer to it than it fits (#13033).
+#[test]
+fn one_alone_goes_round_the_end_of_a_wall_at_any_angle() {
+    // What it is held off a wall without getting nearer than one who steps from
+    // way point to way point.
+    const NEAREST: f32 = 0.28;
+    let mut random = DotNetRandom::new(7);
+    let mut plots: Vec<_> = (0..300)
+        .map(|_| across_a_sheet(&mut random, ANYWHERE))
+        .collect();
+    let mut random = DotNetRandom::new(11);
+    plots.extend((0..1500).map(|_| across_a_sheet(&mut random, ANYWHERE)));
+    // From another count: its look went over a corner of a cell, and it did not.
+    plots.push((
+        [[-2.575909, -2.167399], [1.6900747, 1.3501956]],
+        [0.95896626, 2.8794293],
+        [0.29947752, -2.3686838],
+    ));
+    // Those are the ones that stepped to and fro there or cut the end.
+    let known: [(f64, &[usize]); 3] = [
+        (0.5, &[300 + 1162]),
+        (
+            0.8,
+            &[
+                23,
+                30,
+                300 + 47,
+                300 + 76,
+                300 + 386,
+                300 + 443,
+                300 + 1019,
+                300 + 1449,
+            ],
+        ),
+        (
+            1.0,
+            &[
+                85,
+                139,
+                162,
+                226,
+                238,
+                239,
+                245,
+                300 + 174,
+                300 + 200,
+                300 + 330,
+                300 + 399,
+                300 + 471,
+                300 + 558,
+                300 + 691,
+                300 + 865,
+                300 + 1079,
+                1800,
+            ],
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (cell, known) in known {
+        for plot in known.iter().copied().chain(0..12) {
+            let (wall, from, to) = plots[plot];
+            let mut place = by_a_sheet(wall, cell, true);
+            for pace in PACES {
+                let (near, walk) = round_a_sheet(&mut place, pace, wall, from, to);
+                if walk.stuck || walk.left > 0.9 || near < NEAREST || walk.leap() > pace[0] * 0.02 {
+                    let at = walk.walker.position;
+                    bad.push(format!(
+                        "{plot}, cells of {cell}, {pace:?}: {:?} at {:.3} {:.3}, {near:.3} m from the wall, {:.3} m in a step",
+                        walk.walker.state, at.x, at.z, walk.leap()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// The speeds and accelerations one walks at round a sheet.
+const PACES: [[f32; 2]; 4] = [[1.3, 30.0], [1.3, 4.0], [4.0, 30.0], [4.0, 4.0]];
+
+/// Walks one from one side of a sheet to the other. Gives the least metres to it on
+/// the way too; it is stuck if it says it is there and the wall is between.
+fn round_a_sheet(
+    place: &mut Place,
+    pace: [f32; 2],
+    wall: [[f32; 2]; 2],
+    from: [f32; 2],
+    to: [f32; 2],
+) -> (f32, Walk) {
+    let mut walk = alone_at(pace, place, from, to);
+    let is = [walk.walker.position.x, walk.walker.position.z];
+    let side = |[a, b]: [[f32; 2]; 2], at: [f32; 2]| {
+        (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0])
+    };
+    let parts = |line: [[f32; 2]; 2], by| side(by, line[0]) * side(by, line[1]) < 0.0;
+    walk.stuck |= parts([is, to], wall) && parts(wall, [is, to]);
+    let near = walk.trail.iter().map(|at| off_line(wall, *at));
+    (near.fold(f32::INFINITY, f32::min), walk)
+}
+
+/// How many walks round a wall at any angle end on their way, and how near the
+/// wall they go. One who steps from way point to way point keeps 29 cm off.
+#[test]
+#[ignore = "a measurement"]
+fn measure_one_alone_round_a_sheet() {
+    for (seed, plots, ends) in [
+        (7, 300, ANYWHERE),
+        (11, 1500, ANYWHERE),
+        (12, 1500, CLOSE_BY),
+    ] {
+        let mut random = DotNetRandom::new(seed);
+        let plots: Vec<_> = (0..plots)
+            .map(|_| across_a_sheet(&mut random, ends))
+            .collect();
+        for (cell, diagonals) in [0.25, 0.5, 0.8, 1.0]
+            .into_iter()
+            .flat_map(|cell| [(cell, true), (cell, false)])
+        {
+            let walks: Vec<_> = std::thread::scope(|scope| {
+                let plots = &plots;
+                let parts = [0, 1, 2, 3, 4, 5].map(|part| {
+                    scope.spawn(move || {
+                        let mine = (0..plots.len()).filter(|plot| plot % 6 == part);
+                        mine.map(|plot| {
+                            let (wall, from, to) = plots[plot];
+                            let mut place = by_a_sheet(wall, cell, diagonals);
+                            let walks =
+                                PACES.map(|pace| round_a_sheet(&mut place, pace, wall, from, to));
+                            (plot, walks)
+                        })
+                        .collect::<Vec<_>>()
+                    })
+                });
+                (parts.into_iter())
+                    .flat_map(|part| part.join().unwrap())
+                    .collect()
+            });
+            for (at, pace) in PACES.iter().enumerate() {
+                let walks: Vec<_> = walks.iter().map(|(plot, all)| (plot, &all[at])).collect();
+                let count = |is: &dyn Fn(&(f32, Walk)) -> bool| {
+                    walks.iter().filter(|(_, walk)| is(walk)).count()
+                };
+                let no_way = |walk: &Walk| walk.walker.state == NativeCrowdState::NoWay;
+                println!(
+                    "round a sheet, seed {seed}, ends {ends:?} off, cells of {cell} m, diagonals {diagonals}, {pace:?}: {} of {} stuck, {} no way, {} under 25 cm, {} under 20 cm, {:.3} m to the wall at least, {:.3} m in a step at most",
+                    count(&|(_, walk)| !no_way(walk) && (walk.stuck || walk.left > 0.9)),
+                    walks.len(),
+                    count(&|(_, walk)| no_way(walk)),
+                    count(&|(near, _)| *near < 0.25),
+                    count(&|(near, _)| *near < 0.2),
+                    walks.iter().map(|(_, walk)| walk.0).fold(f32::INFINITY, f32::min),
+                    walks.iter().map(|(_, walk)| walk.1.leap()).fold(0.0, f32::max),
+                );
+                let bad = walks.iter().filter(|(_, (near, walk))| {
+                    !no_way(walk) && (walk.stuck || walk.left > 0.9 || *near < 0.25)
+                });
+                for (plot, (near, walk)) in bad.take(6) {
+                    let (wall, from, to) = plots[**plot];
+                    let at = walk.walker.position;
+                    println!(
+                        "  ({cell:?}, {diagonals}, {pace:?}, {wall:?}, {from:?}, {to:?}), // {plot}: {:?} {:.3} {:.3}, {near:.3} m",
+                        walk.walker.state, at.x, at.z
+                    );
+                }
+            }
+        }
     }
 }
 

@@ -25,6 +25,9 @@ const LEAN: f32 = 0.25;
 pub(crate) const BESIDE: f32 = 0.2;
 const BESIDE_LEAST: f32 = 0.08;
 
+/// Metres between two sides of a cell within which a line goes over their corner.
+const AT_CORNER: f32 = 0.01;
+
 /// Cells looked ahead for walls.
 const FAR_WALL: u8 = 12;
 
@@ -732,6 +735,30 @@ impl Ground {
         })
     }
 
+    /// Whether one who goes on a straight line from a point beyond a closed side of
+    /// its cell to one on the edge of it stays on a way over that corner, both from
+    /// the middle of the cell.
+    pub(crate) fn comes_in(&self, cell: u32, line: [[f32; 2]; 2]) -> bool {
+        let line = line.map(|at| at.map(|along| along / self.size));
+        let beyond = |axis: usize| {
+            let off = line[0][axis];
+            let side = if axis == 0 {
+                (off.signum() as i32, 0)
+            } else {
+                (0, off.signum() as i32)
+            };
+            off.abs() > 0.501 && self.step(cell, way_of(side.0, side.1)) == NONE
+        };
+        !(beyond(0) || beyond(1))
+            || (0..WAYS.len()).any(|way| {
+                let on = |at| {
+                    self.on_way(cell, way, at, true)
+                        .is_some_and(|(_, near)| near == at)
+                };
+                line.into_iter().all(on)
+            })
+    }
+
     fn within_sides(&self, cell: u32, x: f32, z: f32) -> (f32, f32) {
         let open = |way: usize| self.step(cell, way) != NONE;
         let limit = |along: f32, up: usize, down: usize| {
@@ -819,7 +846,10 @@ impl Ground {
             let (mut ox, mut oz) = (over(x), over(z));
             if (ox, oz) != (0, 0) {
                 let mut to = self.step(cell, way_of(ox, oz));
-                if let Some((on, past)) = self.past_corner(cell, [x, z], [ox, oz]) {
+                // Who is on that way and comes back stays in the cell it is in.
+                let on = |(on, _): &([i32; 2], u32)| dx * on[0] as f32 + dz * on[1] as f32 >= 0.0;
+                let past = self.past_corner(cell, [x, z], [ox, oz]);
+                if let Some((on, past)) = past.filter(on) {
                     ([ox, oz], to) = (on, past);
                 }
                 if to == NONE && ox != 0 && oz != 0 {
@@ -894,17 +924,37 @@ impl Ground {
             let mut next = NONE;
             if share[other] - share[axis] < close && share[other] <= 1.0 {
                 next = self.step(cell, way_of(sign[0], sign[1]));
+                // Unless it goes over the very corner, it goes through a bit of the
+                // cell between, which has to lead on.
+                let one = |axis: usize| match axis {
+                    0 => way_of(sign[0], 0),
+                    _ => way_of(0, sign[1]),
+                };
+                let between = self.step(cell, one(axis));
+                let on = between != NONE && self.step(between, one(other)) != NONE;
+                let far = (share[other] - share[axis]) * way[0].hypot(way[1]);
+                if between != NONE && !on && far > AT_CORNER {
+                    next = NONE;
+                }
             }
             if next == NONE && self.step(cell, way_of(sign[0], sign[1])) != NONE {
-                let over = |at: usize| {
-                    let at = from[at] + way[at] * share[axis] - (column[at] as f32 + 0.5) * size;
-                    at / size
+                let over = |share: f32| {
+                    [0, 1].map(|at| {
+                        let at = from[at] + way[at] * share - (column[at] as f32 + 0.5) * size;
+                        at / size
+                    })
                 };
                 let mut side = [0, 0];
                 side[axis] = sign[axis];
-                let past = self.past_corner(cell, [over(0), over(1)], side);
+                let past = self.past_corner(cell, over(share[axis]), side);
+                // Past the corner it has to stay on that way.
+                let on = over(share[other].min(1.0));
+                let stays = || {
+                    let on_way = self.on_way(cell, way_of(sign[0], sign[1]), on, false);
+                    on_way.is_some_and(|(_, near)| near == on)
+                };
                 next = past
-                    .filter(|(on, _)| *on == sign)
+                    .filter(|(on, _)| *on == sign && stays())
                     .map_or(NONE, |(_, to)| to);
             }
             if next != NONE {

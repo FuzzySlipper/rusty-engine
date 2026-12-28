@@ -105,6 +105,8 @@ const SAME_WALL: f64 = 0.01;
 const COVERS: f64 = 0.02;
 /// Walls kept for a cell, the nearest first: what is by a statue is many.
 const CELL_WALLS: usize = 24;
+/// How far out of its cell one may be who goes over a corner of it, in cells.
+const OVER_CORNER: f64 = 0.3;
 
 type Stretch = [[f64; 2]; 2];
 
@@ -152,7 +154,7 @@ impl RuntimeSpatialBridge {
             feet.y = feet.y.max(to.y);
             ways.push([stand_at, from_middle(to)]);
         }
-        let reach = 0.5 * grid.voxel_size() + f64::from(walls.body.shape.radius);
+        let reach = (0.5 + OVER_CORNER) * grid.voxel_size() + f64::from(walls.body.shape.radius);
         let feet = Vec3::new(middle[0] as f32, feet.y as f32, middle[1] as f32);
         let post = walls.post([feet; 2]);
         let tall = post.half_height + post.radius;

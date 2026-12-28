@@ -69,7 +69,7 @@ pub struct Body {
     /// Metres from its front to its back; up to twice the radius it is round.
     pub length: f32,
     pub height: f32,
-    /// Metres a second it walks when nothing hinders it.
+    /// Metres a second along the ground it walks when nothing hinders it.
     pub speed: f32,
     /// How much others make way for it, against 1.
     pub weight: f32,
@@ -2686,6 +2686,9 @@ impl Crowd {
                 }
                 None => walker.wanted,
             };
+            let floor = self.floor(walker.body.ground);
+            let level = floor.map_or(1.0, |floor| floor.level(stand.cell, stand.at, wanted));
+            let wanted = wanted.map(|along| along * level);
             let change = at_most(
                 [
                     wanted[0] - walker.velocity[0],
@@ -2700,7 +2703,7 @@ impl Crowd {
             if to == stand.at {
                 return;
             }
-            if let Some(floor) = self.floor(walker.body.ground) {
+            if let Some(floor) = floor {
                 (stand.cell, stand.at) = floor.go(stand.cell, stand.at, to, stand.radius);
             }
         });
