@@ -1761,7 +1761,7 @@ impl Crowd {
         thought.lost = self.lost(floor, walker);
         let lost = thought.lost != NONE;
         if lost {
-            thought.over = floor.over(walker);
+            thought.over = floor.over(walker.cell, at, walker.radius());
         }
         if let Some(aim) = self.aims(walker, to).filter(|_| !lost) {
             thought.field = aim.field;
@@ -1780,12 +1780,13 @@ impl Crowd {
         let (mut seen, mut straight) = (None, false);
         if toward.any.is_none() {
             let cell = toward.side.cell(ground, to, LEADS, LEADS);
-            let Some(cell) = cell.filter(|cell| ground.joined(walker.cell, *cell, leaps)) else {
+            let Some(own) = cell.filter(|cell| ground.joined(walker.cell, *cell, leaps)) else {
                 thought.state = State::NoWay;
                 return None;
             };
+            let cell;
+            (cell, end) = floor.end(walker, own, flat(to));
             goal = End::Cell(cell);
-            end = floor.within(cell, flat(to), walker.body.radius);
             far = apart(at, end);
             // Straight there, if nothing is in the way.
             let mut look = || {

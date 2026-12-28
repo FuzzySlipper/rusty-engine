@@ -1103,6 +1103,20 @@ struct Walk {
 }
 
 impl Walk {
+    /// Whether one of the boxes is between it and where it was to go.
+    fn behind(&self, boxes: &[[f32; 4]], to: [f32; 2]) -> bool {
+        let at = [self.walker.position.x, self.walker.position.z];
+        let on = |share: f32| [0, 1].map(|axis| at[axis] + (to[axis] - at[axis]) * share);
+        (0..=100).map(|part| on(part as f32 * 0.01)).any(|on| {
+            let within = |wall: &[f32; 4]| {
+                [0, 1]
+                    .iter()
+                    .all(|axis| (wall[*axis]..wall[axis + 2]).contains(&on[*axis]))
+            };
+            boxes.iter().any(within)
+        })
+    }
+
     /// The most metres it went in a step.
     fn leap(&self) -> f32 {
         let steps = self.trail.windows(2);
@@ -1121,10 +1135,9 @@ impl Walk {
     }
 }
 
-/// Walks one alone, who cannot turn sideways, until it is there, stands still or
-/// had a minute.
+/// Walks one alone, who cannot turn sideways, until it says that it stands, comes
+/// no further or had a minute.
 fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> Walk {
-    const THERE: f32 = 0.9;
     let lone = NativeCrowdBody {
         grid_id: 2,
         speed: 1.3,
@@ -1146,11 +1159,12 @@ fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> Walk {
         let is = [walker.position.x, walker.position.z];
         let left = (is[0] - to[0]).hypot(is[1] - to[1]);
         let still = (is[0] - was[0]).hypot(is[1] - was[1]) < 0.1 || round == 20;
-        if left < THERE || still {
+        let stands = walker.state == NativeCrowdState::Stands;
+        if stands || still {
             return Walk {
                 left,
                 walker,
-                stuck: left >= THERE,
+                stuck: !stands,
                 trail,
             };
         }
@@ -1164,10 +1178,12 @@ fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> Walk {
 type Scene<'a> = (f64, bool, &'a [[f32; 4]], [f32; 2], [f32; 2]);
 
 fn all_come_there(scenes: &[Scene]) {
+    // A goal asks for 0.3 m; some lie a little nearer a wall than one stands.
+    const NEAR: f32 = 0.6;
     let mut stuck = Vec::new();
     for &(cell, diagonals, boxes, from, to) in scenes {
         let walk = alone(&mut among(boxes, cell, diagonals), from, to);
-        if walk.stuck {
+        if walk.stuck || walk.left > NEAR || walk.behind(boxes, to) {
             let at = walk.walker.position;
             stuck.push(format!(
                 "cells of {cell} {diagonals} {boxes:?}, {from:?} to {to:?}: {:?} at {:.3} {:.3}",
@@ -1748,7 +1764,47 @@ fn one_alone_goes_on_along_a_wall_to_its_end() {
             [5.7390995, 1.4836655],
             [-0.8866503, -0.63315696],
         ),
+        (
+            1.0,
+            true,
+            &[[1.8859959, -0.58612823, 4.4734817, -0.42562595]],
+            [-6.522258, 3.4689379],
+            [4.322282, -0.92320913],
+        ),
+        (
+            1.0,
+            false,
+            &[[1.8859959, -0.58612823, 4.4734817, -0.42562595]],
+            [-6.522258, 3.4689379],
+            [4.322282, -0.92320913],
+        ),
     ]);
+}
+
+#[test]
+fn one_whose_goal_is_behind_a_gap_too_narrow_for_it_does_not_walk_on_for_good() {
+    let mut ends = Vec::new();
+    for gap in [0.2, 0.3, 0.4, 0.5, 0.55] {
+        // A room that is closed but for the gap.
+        let room = [
+            [-2.5, 1.35, 0.45, 1.55],
+            [-2.5, -2.0, -2.3, 1.55],
+            [-2.5, -2.0, 2.5, -1.8],
+            [2.3, -2.0, 2.5, 1.55],
+            [0.45 + gap, 1.35, 2.5, 1.55],
+        ];
+        for diagonals in [true, false] {
+            for to in [[0.35, 1.0], [0.2, 1.0], [0.35, 1.02], [0.6, 1.0]] {
+                let walk = alone(&mut among(&room, 1.0, diagonals), [0.45, 5.0], to);
+                let at = walk.walker.position;
+                if ![NativeCrowdState::Stands, NativeCrowdState::NoWay].contains(&walk.walker.state)
+                {
+                    ends.push(format!("{gap} {diagonals} {to:?}: {at:?}"));
+                }
+            }
+        }
+    }
+    assert!(ends.is_empty(), "{ends:#?}");
 }
 
 /// How many walks to a goal close by a single wall end on their way.
@@ -1787,7 +1843,7 @@ fn measure_one_alone_by_a_wall() {
                 let walk = alone(&mut place, from, to);
                 leap = leap.max(walk.leap());
                 near = near.min(walk.nearest(&[wall]));
-                if walk.stuck && walk.walker.state != NativeCrowdState::Stands {
+                if walk.stuck || walk.behind(&[wall], to) {
                     let at = walk.walker.position;
                     stuck.push(format!(
                         "  ({cell:?}, {diagonals}, &[{wall:?}], {from:?}, {to:?}), // {:?} {:.3} {:.3}",

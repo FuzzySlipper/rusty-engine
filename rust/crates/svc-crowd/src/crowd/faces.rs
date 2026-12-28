@@ -209,12 +209,48 @@ impl Floor {
         ground.line(walker.cell, at, to, |cell| may(cell) && passes(cell))
     }
 
+    /// Whether a wall that is known in or by a cell is between two points.
+    pub(super) fn parts(&self, cell: u32, line: [[f32; 2]; 2]) -> bool {
+        let middle = flat(self.ground.middle(cell));
+        let line = line.map(|at| [at[0] - middle[0], at[1] - middle[1]]);
+        let known = self.faces.cells.get(&cell);
+        known.is_some_and(|known| known.faces.iter().any(|face| parted(line, face.ends)))
+    }
+
+    /// The cell in which somebody stands who goes to a point of a cell, and where,
+    /// as near the point as can be. A point on the edge of its cell may be behind a
+    /// wall from all of that: then it is in the cell beside, if a way leads there.
+    pub(super) fn end(&self, walker: &Walker, cell: u32, point: [f32; 2]) -> (u32, [f32; 2]) {
+        let (radius, leaps) = (walker.body.radius, walker.body.leaps);
+        let half = self.ground.size() * 0.5;
+        let end = |cell: u32| {
+            let (at, middle) = (
+                self.within(cell, point, radius),
+                flat(self.ground.middle(cell)),
+            );
+            [0, 1].map(|axis| at[axis].clamp(middle[axis] - half, middle[axis] + half))
+        };
+        let own = end(cell);
+        if self.parts(cell, [own, point]) {
+            let over = self.over(cell, point, radius);
+            if over != NONE && self.ground.joined(walker.cell, over, leaps) {
+                let there = end(over);
+                if ![cell, over]
+                    .iter()
+                    .any(|by| self.parts(*by, [there, point]))
+                {
+                    return (over, there);
+                }
+            }
+        }
+        (cell, own)
+    }
+
     /// The cell beside its own in which somebody stands, a little over the edge of
     /// that and with a wall between it and where one stands there. Who goes round
     /// the end of a wall may come over such an edge.
-    pub(super) fn over(&self, walker: &Walker) -> u32 {
-        let (ground, at) = (&self.ground, flat(walker.at));
-        let own = walker.cell;
+    pub(super) fn over(&self, own: u32, at: [f32; 2], radius: f32) -> u32 {
+        let ground = &self.ground;
         let clear = |cell: u32| {
             let line = [at, self.stand(cell)];
             [own, cell].into_iter().all(|by| {
@@ -222,7 +258,7 @@ impl Floor {
                 let line = line.map(|at| [at[0] - middle[0], at[1] - middle[1]]);
                 let known = self.faces.cells.get(&by);
                 let mut faces = known.into_iter().flat_map(|known| &known.faces);
-                let least = |face: &Face| walker.radius().min(face.most) * PASSES;
+                let least = |face: &Face| radius.min(face.most) * PASSES;
                 faces.all(|face| between(line, face.ends) >= least(face))
             })
         };
@@ -231,6 +267,7 @@ impl Floor {
         }
         let middle = flat(ground.middle(own));
         let [x, y, z] = ground.cells()[own as usize];
+        let floor = ground.middle(own)[1];
         let near = |(dx, dz): (i32, i32)| {
             let off = (at[0] - middle[0]) * dx as f32 + (at[1] - middle[1]) * dz as f32;
             off > ground.size() * (0.5 - BESIDE)
@@ -241,7 +278,7 @@ impl Floor {
         let mut cells = cells.filter(|cell| {
             *cell != NONE
                 && !ground.closed(*cell)
-                && (ground.middle(*cell)[1] - walker.at[1]).abs() < LEVEL
+                && (ground.middle(*cell)[1] - floor).abs() < LEVEL
                 && clear(*cell)
         });
         cells.next().unwrap_or(NONE)

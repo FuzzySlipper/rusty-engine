@@ -214,10 +214,18 @@ impl Crowd {
     /// there, or nobody can stand there, so that it is only gone up to.
     pub(super) fn comes_to(&self, floor: &Floor, walker: &Walker, to: Toward) -> bool {
         let ground = &floor.ground;
+        let point = flat(to.point);
         let end = match to.side {
-            Side::Here => (ground.nearest(to.point, 0.0, LEADS)).map(|_| flat(to.point)),
+            Side::Here => ground.nearest(to.point, 0.0, LEADS).map(|cell| {
+                let (over, end) = floor.end(walker, cell, point);
+                if over == cell {
+                    point
+                } else {
+                    end
+                }
+            }),
             side => (side.cell(ground, to.point, LEADS, LEADS))
-                .map(|cell| floor.within(cell, flat(to.point), walker.body.radius)),
+                .map(|cell| floor.end(walker, cell, point).1),
         };
         end.is_none_or(|end| {
             let line = ground.line(walker.cell, flat(walker.at), end, |_| true);
