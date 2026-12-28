@@ -587,12 +587,14 @@ fn laid(
     let mut config = unsafe { config.assume_init() };
     config.grid_id = 2;
     set(&mut config);
+    let top = faces.iter().flatten().map(|corner| corner[1]);
+    let top = top.fold(2.5, f32::max) + 2.5;
     place.call(|place, api| {
         let request = NativeCollisionNavigationReplaceRequest {
             session: place.session,
             world_min: at(0.0, 0.0),
             world_max: NativeVec3 {
-                y: 5.0,
+                y: top,
                 ..at(wide, deep)
             },
             config,
@@ -1007,6 +1009,60 @@ fn a_stair_or_a_ramp_is_no_wall_for_who_climbs_it() {
         let up = |walker: &&NativeCrowdWalker| walker.position.y > top - 0.1;
         let count = walkers.iter().filter(up).count();
         assert_eq!(count, 12, "{stair} {cell} {walkers:#?}");
+    }
+}
+
+#[test]
+fn a_slope_is_walked_however_far_it_rises_from_cell_to_cell() {
+    // 8 m of slope between two floors, by rises of up to 49 degrees.
+    let (foot, far) = (4.0f32, 12.0f32);
+    for (step, cell) in [(0.4, 0.5), (0.4, 1.0), (0.75, 0.8), (0.75, 1.0)] {
+        for rise in [0.45f32, 0.8, 1.0, 1.15] {
+            let top = (far - foot) * rise;
+            let faces = [
+                [
+                    [0.0, 0.0, 0.0],
+                    [0.0, 0.0, foot],
+                    [6.0, 0.0, foot],
+                    [6.0, 0.0, 0.0],
+                ],
+                [
+                    [0.0, 0.0, foot],
+                    [0.0, top, far],
+                    [6.0, top, far],
+                    [6.0, 0.0, foot],
+                ],
+                [
+                    [0.0, top, far],
+                    [0.0, top, 16.0],
+                    [6.0, top, 16.0],
+                    [6.0, top, far],
+                ],
+            ];
+            let (mut place, _) = laid(&faces, [6.0, 16.0], |config| {
+                let half = cell / 2.0 * std::f64::consts::SQRT_2 * 50.0f64.to_radians().tan();
+                config.cell_size = cell;
+                config.character.surface.maximum_step_height = step;
+                config.maximum_drop = f64::from(step);
+                config.vertical_search_cells = 3;
+                (config.snap_above, config.snap_below) = (half, half);
+            });
+            let bodies = [slim(1, [1.5, 1.5]), {
+                let mut above = slim(2, [4.5, 14.5]);
+                above.position.y = top;
+                above
+            }];
+            let mut up = go(1, 1.5, 14.5);
+            up.point.y = top;
+            place.set(&bodies, &[up, go(2, 4.5, 1.5)]);
+            let walkers = place.run(20.0);
+            let there = [[1.5, top, 14.5], [4.5, 0.0, 1.5]];
+            for (walker, [x, y, z]) in walkers.iter().zip(there) {
+                let at = walker.position;
+                let off = (at.x - x).hypot(at.z - z).max((at.y - y).abs());
+                assert!(off < 0.3, "step {step} cell {cell} rise {rise}: {walker:?}");
+            }
+        }
     }
 }
 

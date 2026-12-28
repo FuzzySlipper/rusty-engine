@@ -3557,7 +3557,8 @@ mod tests {
         );
     }
 
-    /// Routes from the first to the last column of row z = 2 and back.
+    /// Routes from the first to the last column of row z = 2 and back, over a
+    /// grid that lets nobody drop further than they step.
     fn route_both_ways(
         scene: VoxelCollisionScene,
         config: NativeCollisionNavigationConfig,
@@ -3574,6 +3575,22 @@ mod tests {
         let (low, high) = (feet(&mut bridge, 0), feet(&mut bridge, 7));
         let state = &bridge.sessions[&session.value];
         let navigation = state.grid(0).unwrap();
+        let edges = navigation.edge_admission.as_ref().unwrap();
+        let height = |cell| {
+            let vertical = navigation.vertical_mapping.as_ref().unwrap();
+            vertical.height(cell).unwrap()
+        };
+        for from in navigation.projection.walkable_cells() {
+            for to in edges.from(from) {
+                let rise = height(to) - height(from);
+                let kind = navigation.edge_kind(from, to, rise);
+                assert_eq!(
+                    kind,
+                    NativeNavigationEdgeKind::Walk,
+                    "{from:?} to {to:?}, {rise} m"
+                );
+            }
+        }
         [(low, high), (high, low)].map(|(from, target)| {
             evaluate_navigation_step_facts(
                 state,

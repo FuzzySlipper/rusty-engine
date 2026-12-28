@@ -157,7 +157,7 @@ impl RuntimeSpatialBridge {
             let support = supports.and_then(|supports| supports.height(cell));
             support.unwrap_or_else(|| spec.voxel_center_world(cell).y)
         };
-        let step_height = grid.edge_kinds.as_ref().map(|kinds| kinds.step_height);
+        let kinds = grid.edge_kinds.as_ref();
         let beside = |cell: VoxelCoord, way: usize, rise: i64| {
             let (x, z) = WAYS[way];
             VoxelCoord::new(cell.x + i64::from(x), cell.y + rise, cell.z + i64::from(z))
@@ -166,12 +166,14 @@ impl RuntimeSpatialBridge {
             if let Some(admission) = &grid.edge_admission {
                 let mut rises = admission.rises(cell);
                 for (way, rise) in rises.iter_mut().enumerate() {
-                    // What is no step up or down is a jump or a drop.
                     *rise = rise.filter(|rise| {
+                        let to = beside(cell, way, i64::from(*rise));
                         *rise == 0
-                            || step_height.is_none_or(|step| {
-                                let to = height(beside(cell, way, i64::from(*rise)));
-                                (to - floor).abs() <= step + 0.01
+                            || kinds.is_none_or(|kinds| {
+                                let up = height(to) - floor;
+                                kinds.is_step(up)
+                                    || grid.edge_kind(cell, to, up)
+                                        == NativeNavigationEdgeKind::Walk
                             })
                     });
                 }
@@ -227,7 +229,7 @@ impl RuntimeSpatialBridge {
         grid: &NavigationState,
         height: impl Fn(VoxelCoord) -> f64,
     ) -> Vec<LeapIn> {
-        let (Some(kinds), Some(admission)) = (&grid.edge_kinds, &grid.edge_admission) else {
+        let Some(admission) = &grid.edge_admission else {
             return Vec::new();
         };
         let size = grid.projection.grid().voxel_size();
@@ -242,10 +244,11 @@ impl RuntimeSpatialBridge {
             });
             for to in beside.chain(admission.beyond(from)) {
                 let down = floor - height(to);
-                let jump = kinds.is_jump(from, to);
-                if !jump && down <= kinds.step_height + 0.01 {
+                let kind = grid.edge_kind(from, to, -down);
+                if kind == NativeNavigationEdgeKind::Walk {
                     continue;
                 }
+                let jump = kind == NativeNavigationEdgeKind::Jump;
                 let cost = if jump {
                     (admission.extra_cost(from, to) as f64 * size) as f32
                 } else {

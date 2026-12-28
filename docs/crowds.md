@@ -226,7 +226,9 @@ walk on it.
 ## Drops and jumps
 
 A grid [derived](csharp-lifecycle.md) with a `MaximumDrop` over the step height, with
-`JumpLedges` or with `JumpGapCells` holds edges that are no steps. Bodies with `Leaps`
+`JumpLedges` or with `JumpGapCells` holds edges that are no steps. A slope the body can
+climb is none of them: everybody walks it, however far it leads up or down from one cell
+to the next. Bodies with `Leaps`
 take them where that is shorter: a drop counts for a metre of way and two more for
 each metre down, a jump for the grid's `JumpCost`. They leap one after the other, when
 the place where they land is free. Who only stands there is waited for two seconds.

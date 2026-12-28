@@ -465,15 +465,25 @@ pub(super) struct NavigationState {
 
 pub(super) struct NavigationEdgeKinds {
     jumps: BTreeSet<(VoxelCoord, VoxelCoord)>,
-    /// A support lower than this below the one before is a drop.
-    pub(super) step_height: f64,
+    /// A support further than this below the one before is a drop, or down a
+    /// slope.
+    step_height: f64,
 }
 
 impl NavigationEdgeKinds {
     pub(super) fn is_jump(&self, from: VoxelCoord, to: VoxelCoord) -> bool {
         self.jumps.contains(&(from, to))
     }
+
+    /// Whether a support is no further up or down than a step leads.
+    pub(super) fn is_step(&self, rise: f64) -> bool {
+        rise.abs() <= self.step_height + STEP_SLACK
+    }
 }
+
+/// What a step may lead further than the step height, m: an admitted one does
+/// by the controller's own nudge.
+const STEP_SLACK: f64 = 0.01;
 
 pub(super) struct NavigationVerticalMapping {
     pub(super) level_quantum: f64,
@@ -778,28 +788,39 @@ impl NavigationState {
         })
     }
 
+    /// How an admitted edge is taken that leads `rise` metres up.
+    pub(super) fn edge_kind(
+        &self,
+        from: VoxelCoord,
+        to: VoxelCoord,
+        rise: f64,
+    ) -> NativeNavigationEdgeKind {
+        let (Some(kinds), Some(admission)) = (&self.edge_kinds, &self.edge_admission) else {
+            return NativeNavigationEdgeKind::Walk;
+        };
+        // Further up than a step a body walks only over a slope, so what it
+        // could walk up again it walks down.
+        let is_walked_up = || admission.allows(to, from) && !kinds.is_jump(to, from);
+        if kinds.is_jump(from, to) {
+            NativeNavigationEdgeKind::Jump
+        } else if rise >= 0.0 || kinds.is_step(rise) || is_walked_up() {
+            NativeNavigationEdgeKind::Walk
+        } else {
+            NativeNavigationEdgeKind::Drop
+        }
+    }
+
     /// How each cell of `path` is reached from the one before.
     pub(super) fn path_edge_kinds(&self, path: &[VoxelCoord]) -> Box<[NativeNavigationPathEdge]> {
-        let Some(kinds) = &self.edge_kinds else {
-            return vec![NativeNavigationPathEdge::default(); path.len()].into_boxed_slice();
-        };
-        let height = |cell: &VoxelCoord| {
-            self.vertical_mapping
-                .as_ref()
-                .and_then(|vertical| vertical.height(*cell))
+        let height = |cell: VoxelCoord| {
+            let vertical = self.vertical_mapping.as_ref();
+            vertical.and_then(|vertical| vertical.height(cell))
         };
         std::iter::once(NativeNavigationEdgeKind::Walk)
             .chain(path.windows(2).map(|pair| {
-                if kinds.is_jump(pair[0], pair[1]) {
-                    NativeNavigationEdgeKind::Jump
-                } else if height(&pair[0])
-                    .zip(height(&pair[1]))
-                    .is_some_and(|(from, to)| from - to > kinds.step_height)
-                {
-                    NativeNavigationEdgeKind::Drop
-                } else {
-                    NativeNavigationEdgeKind::Walk
-                }
+                let (from, to) = (pair[0], pair[1]);
+                let rise = height(from).zip(height(to)).map(|(from, to)| to - from);
+                self.edge_kind(from, to, rise.unwrap_or(0.0))
             }))
             .take(path.len())
             .map(|kind| NativeNavigationPathEdge { kind })
