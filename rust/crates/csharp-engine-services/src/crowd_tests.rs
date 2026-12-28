@@ -2688,3 +2688,159 @@ fn one_of_those_beside_a_free_doorway_goes_at_once() {
         }
     }
 }
+
+/// Where each of them is after every step.
+type Fight = Vec<Vec<[f32; 2]>>;
+
+/// How six wide ones pass one another at a doorway, each going in to bite somebody
+/// behind it and out again: compare a change of the crowd with what was before (#13092).
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_fight_at_a_doorway() {
+    const FIGHTS: u64 = 64;
+    const STEPS: usize = 1200;
+    const RATS: usize = 6;
+    for (wide, thin, presses) in [1.3, 1.6, 2.4].into_iter().flat_map(|wide| {
+        [(false, false), (true, false), (false, true), (true, true)]
+            .map(|(thin, presses)| (wide, thin, presses))
+    }) {
+        let fights: Vec<_> = std::thread::scope(|scope| {
+            let parts = [0, 1, 2, 3, 4, 5, 6, 7].map(|part| {
+                let mine = (0..FIGHTS).filter(move |fight| fight % 8 == part);
+                scope.spawn(move || {
+                    mine.map(|fight| a_fight(fight, wide, thin, presses))
+                        .collect::<Vec<_>>()
+                })
+            });
+            (parts.into_iter())
+                .flat_map(|part| part.join().unwrap())
+                .collect()
+        });
+        let mean = |of: &dyn Fn(&Fight) -> f32| {
+            let each: Vec<_> = fights.iter().map(of).collect();
+            let mean = each.iter().sum::<f32>() / each.len() as f32;
+            let off = each.iter().map(|one| (one - mean).powi(2)).sum::<f32>();
+            (
+                mean,
+                (off / each.len() as f32).sqrt() / (each.len() as f32).sqrt(),
+            )
+        };
+        let gap = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let pairs = || (0..RATS).flat_map(|one| (0..one).map(move |other| (one, other)));
+        // Who is nearer to the one they bite changes by half a metre.
+        let swaps = mean(&|fight| {
+            let swaps = pairs().map(|(one, other)| {
+                let (mut first, mut swaps) = (0.0, 0);
+                for at in fight {
+                    let ahead = at[one][1] - at[other][1];
+                    if ahead.abs() > 0.5 && ahead.signum() != first {
+                        swaps += usize::from(first != 0.0);
+                        first = ahead.signum();
+                    }
+                }
+                swaps
+            });
+            swaps.sum::<usize>() as f32
+        });
+        let near = mean(&|fight| {
+            let near = pairs().map(|(one, other)| {
+                let gaps = fight.iter().map(|at| gap(at[one], at[other]));
+                gaps.fold(f32::INFINITY, f32::min)
+            });
+            near.sum::<f32>() / pairs().count() as f32
+        });
+        let still = mean(&|fight| {
+            let still = fight.windows(2).flat_map(|at| {
+                (0..RATS)
+                    .map(move |rat| f32::from(u8::from(gap(at[0][rat], at[1][rat]) < 0.2 / 60.0)))
+            });
+            still.sum::<f32>() / ((STEPS - 1) * RATS) as f32 * 100.0
+        });
+        // The same number for the same steps, so that versions compare.
+        let marks = fights.iter().map(|fight| {
+            let bits = fight.iter().flatten().flatten().map(|at| at.to_bits());
+            bits.fold(7u32, |mark, bits| mark.rotate_left(5) ^ bits)
+        });
+        println!(
+            "FIGHT {wide} m thin {thin} presses {presses}: {:.1} swaps +- {:.1}, {:.3} m apart at the nearest +- {:.3}, still {:.1} % +- {:.1}",
+            swaps.0, swaps.1, near.0, near.1, still.0, still.1
+        );
+        println!(
+            "MARKS {wide}/{thin}/{presses} {:08x?}",
+            marks.collect::<Vec<_>>()
+        );
+    }
+}
+
+/// A fight of six at a doorway: they press on, or bite and go out again by turns.
+fn a_fight(seed: u64, wide: f32, thin: bool, presses: bool) -> Fight {
+    let middle = 12.0 + (seed % 4) as f32 * 0.2;
+    let mut faces = block([0.0, -0.5, 0.0], [24.0, 0.0, 24.0]).to_vec();
+    let back = if thin { 11.95 } else { 11.6 };
+    faces.extend(block([0.0, 0.0, back], [middle - wide * 0.5, 3.0, 12.0]));
+    faces.extend(block([middle + wide * 0.5, 0.0, back], [24.0, 3.0, 12.0]));
+    let (mut place, _) = laid(&faces, [24.0, 24.0], |config| {
+        config.cell_size = 0.8;
+        config.character.shape.radius = 0.25;
+    });
+    let mut random = DotNetRandom::new(seed as i32 + 40);
+    let player = [middle, 9.6];
+    let mut bodies = vec![NativeCrowdBody {
+        mover: NativeCrowdMover::Product,
+        radius: 0.35,
+        ..slim(1, player)
+    }];
+    let mut outside = |id: u64| {
+        let row = (id % 2) as f32;
+        let across = (id / 2) as f32 * 1.4 - 2.8;
+        [
+            middle + across + random.between(-0.1, 0.1),
+            13.4 + row * 1.4 + random.between(-0.1, 0.1),
+        ]
+    };
+    let rats: Vec<_> = (2..8).map(|id| (id, outside(id))).collect();
+    let bites = |id: u64| NativeCrowdGoal {
+        distance: if presses { 0.05 } else { 0.3 },
+        whom: 1,
+        at_full_speed: true,
+        ..go(id, player[0], player[1] + if presses { 0.0 } else { 0.9 })
+    };
+    bodies.extend(rats.iter().map(|(id, at)| NativeCrowdBody {
+        radius: 0.58,
+        height: 0.86,
+        speed: 3.0,
+        room: 0.1,
+        narrows: 0.9,
+        acceleration: 30.0,
+        ..slim(*id, *at)
+    }));
+    let goals: Vec<_> = rats.iter().map(|(id, _)| bites(*id)).collect();
+    place.set(&bodies, &goals);
+    let mut waits = [0; 6];
+    let mut inside = [true; 6];
+    let steps = (0..1200).map(|_| {
+        let walkers = place.run(1.01 / 60.0);
+        let mut goals = Vec::new();
+        for (rat, (id, home)) in rats.iter().enumerate() {
+            let walker = walkers.iter().find(|walker| walker.id == *id).unwrap();
+            if walker.state == NativeCrowdState::Stands {
+                waits[rat] += 1;
+            }
+            if waits[rat] > 30 && !presses {
+                waits[rat] = 0;
+                inside[rat] = !inside[rat];
+                goals.push(match inside[rat] {
+                    true => bites(*id),
+                    false => go(*id, home[0], home[1]),
+                });
+            }
+        }
+        if !goals.is_empty() {
+            place.set(&[], &goals);
+        }
+        let at = (2..8).map(|id| walkers.iter().find(|walker| walker.id == id).unwrap());
+        at.map(|walker| [walker.position.x, walker.position.z])
+            .collect()
+    });
+    steps.collect()
+}

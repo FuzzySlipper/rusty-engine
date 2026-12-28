@@ -346,6 +346,7 @@ struct Aim {
     point: [f32; 2],
     field: u32,
     left: f32,
+    parted: bool,
     door: Door,
 }
 
@@ -392,6 +393,8 @@ struct Walker {
     trail: Option<Box<Trail>>,
     flies: Option<Flies>,
     aim: Option<Aim>,
+    /// A wall is between it and the end of its way, however little is left of that.
+    parted: bool,
     /// The cell in which it got nowhere, until it is past it.
     lost: u32,
     feels: Feeling,
@@ -613,6 +616,7 @@ struct Thought {
     /// The leap its way goes on with from here.
     leap: Option<u32>,
     aim: Option<Aim>,
+    parted: bool,
     lost: u32,
     /// The cell beside its own that it stands in, if that is so.
     over: u32,
@@ -1119,6 +1123,7 @@ impl Crowd {
                         trail: None,
                         flies: None,
                         aim: None,
+                        parted: false,
                         lost: NONE,
                         feels: Feeling::default(),
                         afloat: false,
@@ -1775,6 +1780,7 @@ impl Crowd {
         if let Some(aim) = self.aims(walker, to).filter(|_| !lost) {
             thought.field = aim.field;
             thought.left = aim.left;
+            thought.parted = aim.parted;
             if let Some((way, _)) = unit([aim.point[0] - at[0], aim.point[1] - at[1]]) {
                 thought.ahead = way;
             }
@@ -1867,8 +1873,9 @@ impl Crowd {
                 thought.state = State::NoWay;
                 return None;
             }
+            thought.left = left;
             // In the end's own cell a wall may still be between.
-            thought.left = left.max(far);
+            thought.parted = left < far && floor.parts(walker.cell, [at, end]);
             (door, toward) = self.descend(floor, walker, &shared.field, thought);
             if thought.leap.is_some() {
                 return None;
@@ -1882,6 +1889,7 @@ impl Crowd {
             point,
             field: thought.field,
             left: thought.left,
+            parted: thought.parted,
             door,
         });
         thought.wanted = [thought.ahead[0] * speed, thought.ahead[1] * speed];
@@ -2245,6 +2253,7 @@ impl Crowd {
                         point,
                         field: NONE,
                         left: thought.left,
+                        parted: false,
                         door,
                     })
                 };
@@ -3082,6 +3091,7 @@ impl Thought {
             in_ranks: walker.in_ranks,
             leap: None,
             aim: walker.aim,
+            parted: false,
             lost: walker.lost,
             over: NONE,
             ask: Ask::Nothing,
@@ -3194,6 +3204,7 @@ impl Walker {
         self.gap = thought.gap;
         self.in_ranks = thought.in_ranks;
         self.aim = thought.aim;
+        self.parted = thought.parted;
         self.lost = thought.lost;
         if thought.over != NONE {
             self.cell = thought.over;
@@ -3231,7 +3242,7 @@ impl Walker {
         if self.body.mover == Mover::Product || self.afloat {
             return;
         }
-        let walks = self.state == State::Walks && self.left > 0.3;
+        let walks = self.state == State::Walks && (self.left > 0.3 || self.parted);
         let slow = dot(went, self.ahead) < 0.3 * self.body.speed;
         // One who comes at full speed is not there yet while it gets on.
         let gets_on = self.goes_at_full_speed().is_some() && !slow;
