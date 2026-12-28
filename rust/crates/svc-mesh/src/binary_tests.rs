@@ -344,9 +344,25 @@ fn a_body_in_regions_shows_the_faces_of_the_same_scene_chunk() {
 /// its pictures where the grid's origin puts them.
 #[test]
 fn a_grid_meshed_whole_shows_the_faces_of_the_same_scene_chunk() {
+    shows_the_faces_of_a_scene_chunk(&cells_of([70, 21, 130]));
+}
+
+/// The middle region of a wall has rows alike with their halo on both sides:
+/// all 64 bits of a word (#13101).
+#[test]
+fn a_long_wall_of_one_material_has_no_gaps() {
+    for dims in [[187, 9, 3], [3, 187, 9], [9, 3, 187]] {
+        let [width, height, depth] = dims;
+        let dims = ChunkDims::new(width, height, depth).unwrap();
+        let wall = vec![solid(1, 0); dims.volume() as usize];
+        let wall = VoxelChunk::from_values(GridId::new(0), dims, &wall).unwrap();
+        shows_the_faces_of_a_scene_chunk(&wall);
+    }
+}
+
+fn shows_the_faces_of_a_scene_chunk(cells: &VoxelChunk) {
     const CELL: f64 = 0.125;
     const FOOT: [i32; 3] = [33, 2, -5];
-    let cells = cells_of([70, 21, 130]);
     let mut world =
         VoxelWorld::new(VoxelGridSpec::new(GridId::new(0), CELL, cells.dims()).unwrap());
     world.insert(ChunkCoord::ORIGIN, cells.clone());
@@ -355,7 +371,7 @@ fn a_grid_meshed_whole_shows_the_faces_of_the_same_scene_chunk() {
         let scene = mesh_chunk_in_world_with_options(&world, ChunkCoord::ORIGIN, &options)
             .unwrap()
             .unwrap();
-        let mesh = mesh_cube_grid(&cells, FOOT, CELL, &options)
+        let mesh = mesh_cube_grid(cells, FOOT, CELL, &options)
             .unwrap()
             .unwrap();
         assert_eq!(mesh.origin, FOOT.map(i64::from));

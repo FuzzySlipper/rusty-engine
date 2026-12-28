@@ -450,9 +450,13 @@ fn across(dir: Direction6, plane: usize) -> usize {
     }
 }
 
-/// The `count` lowest bits, for a count below [`WORD`].
+/// The `count` lowest bits, up to all of them: a row of the longest box alike
+/// with its halo on both sides.
 fn low_bits(count: usize) -> u64 {
-    (1 << count) - 1
+    match count {
+        0 => 0,
+        _ => u64::MAX >> (WORD - count),
+    }
 }
 
 /// How closed the four corners of a row of faces are, two bits each, from
