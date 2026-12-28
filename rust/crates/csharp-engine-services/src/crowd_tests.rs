@@ -1189,18 +1189,20 @@ impl Walk {
 /// Walks one alone, who cannot turn sideways, until it says that it stands, comes
 /// no further or had a minute.
 fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> Walk {
-    alone_at([1.3, 4.0], place, from, to)
+    alone_at([1.3, 4.0], 0.3, place, from, to)
 }
 
 /// The same at a speed, and gaining it at so many m/s².
 fn alone_at(
     [speed, acceleration]: [f32; 2],
+    radius: f32,
     place: &mut Place,
     from: [f32; 2],
     to: [f32; 2],
 ) -> Walk {
     let lone = NativeCrowdBody {
         grid_id: 2,
+        radius,
         speed,
         acceleration,
         narrows: 1.0,
@@ -1503,8 +1505,8 @@ impl DotNetRandom {
 }
 
 /// A floor with one wall on it from x and z to x and z, 3 m high and without
-/// thickness, and a grid for one of 30 cm.
-fn by_a_sheet([a, b]: [[f32; 2]; 2], cell: f64, diagonals: bool) -> Place {
+/// thickness, and a grid for one of that radius.
+fn by_a_sheet([a, b]: [[f32; 2]; 2], radius: f32, cell: f64, diagonals: bool) -> Place {
     let up = |[x, z]: [f32; 2], y: f32| [x, y, z];
     let sheet = [up(a, -1.0), up(b, -1.0), up(b, 3.0), up(a, 3.0)];
     let mut faces = block([-20.0, -0.5, -20.0], [20.0, 0.0, 20.0]).to_vec();
@@ -1512,7 +1514,7 @@ fn by_a_sheet([a, b]: [[f32; 2]; 2], cell: f64, diagonals: bool) -> Place {
     let (place, _) = laid_from(&faces, [-16.0; 2], [16.0; 2], |config| {
         config.cell_size = cell;
         config.diagonal_neighbors = diagonals;
-        config.character.shape.radius = 0.3;
+        config.character.shape.radius = radius;
     });
     place
 }
@@ -1530,17 +1532,23 @@ fn off_line([a, b]: [[f32; 2]; 2], at: [f32; 2]) -> f32 {
 const ANYWHERE: [f32; 2] = [0.5, 4.0];
 const CLOSE_BY: [f32; 2] = [0.31, 0.66];
 
-/// A wall of 2 to 6 m at any angle, and a walk from one side of it to the other.
+/// A wall of 2 to 6 m, at any angle if it is askew or else along the grid, and a walk
+/// from one side of it to the other.
 fn across_a_sheet(
     random: &mut DotNetRandom,
     ends: [f32; 2],
+    askew: bool,
 ) -> ([[f32; 2]; 2], [f32; 2], [f32; 2]) {
     let (yaw, half) = (
         random.between(0.0, std::f32::consts::PI),
         random.between(1.0, 3.0),
     );
     let middle = [(); 2].map(|_| random.between(-1.0, 1.0));
-    let (sin, cos) = yaw.sin_cos();
+    let (sin, cos) = match askew {
+        true => yaw.sin_cos(),
+        false if yaw < std::f32::consts::FRAC_PI_2 => (0.0, 1.0),
+        false => (1.0, 0.0),
+    };
     let mut beside = |side: f32, [least, most]: [f32; 2]| {
         let (along, off) = (
             random.between(-1.2, 1.2) * half,
@@ -1564,10 +1572,10 @@ fn one_alone_goes_round_the_end_of_a_wall_at_any_angle() {
     const NEAREST: f32 = 0.28;
     let mut random = DotNetRandom::new(7);
     let mut plots: Vec<_> = (0..300)
-        .map(|_| across_a_sheet(&mut random, ANYWHERE))
+        .map(|_| across_a_sheet(&mut random, ANYWHERE, true))
         .collect();
     let mut random = DotNetRandom::new(11);
-    plots.extend((0..1500).map(|_| across_a_sheet(&mut random, ANYWHERE)));
+    plots.extend((0..1500).map(|_| across_a_sheet(&mut random, ANYWHERE, true)));
     // From another count: its look went over a corner of a cell, and it did not.
     plots.push((
         [[-2.575909, -2.167399], [1.6900747, 1.3501956]],
@@ -1617,9 +1625,10 @@ fn one_alone_goes_round_the_end_of_a_wall_at_any_angle() {
     for (cell, known) in known {
         for plot in known.iter().copied().chain(0..12) {
             let (wall, from, to) = plots[plot];
-            let mut place = by_a_sheet(wall, cell, true);
+            let mut place = by_a_sheet(wall, 0.3, cell, true);
             for pace in PACES {
-                let (near, walk) = round_a_sheet(&mut place, pace, wall, from, to);
+                let radius = 0.3;
+                let (near, walk) = round_a_sheet(&mut place, pace, radius, wall, from, to);
                 if walk.stuck || walk.left > 0.9 || near < NEAREST || walk.leap() > pace[0] * 0.02 {
                     let at = walk.walker.position;
                     bad.push(format!(
@@ -1627,6 +1636,64 @@ fn one_alone_goes_round_the_end_of_a_wall_at_any_angle() {
                         walk.walker.state, at.x, at.z, walk.leap()
                     ));
                 }
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A slim one gets further into a cell whose middle is behind a wall (#13085).
+#[test]
+fn a_slim_one_goes_round_the_end_of_a_wall() {
+    const RADIUS: f32 = 0.2;
+    let scenes = [
+        (
+            [[-2.809, -0.522], [0.948, -0.418]],
+            [-2.388, 0.135],
+            [1.239, -1.771],
+        ),
+        (
+            [[-0.64, -1.004], [-0.588, 2.906]],
+            [-1.221, 2.341],
+            [1.344, -0.712],
+        ),
+        (
+            [[-1.966, -0.472], [0.343, -0.472]],
+            [-0.1, 1.585],
+            [-1.125, -1.446],
+        ),
+        (
+            [[-0.574, -1.936], [-0.574, 1.517]],
+            [-2.978, 0.75],
+            [0.258, -1.788],
+        ),
+        (
+            [[-0.845, 0.614], [2.561, 0.614]],
+            [2.144, 2.661],
+            [-0.156, -0.559],
+        ),
+        (
+            [[-1.868, -0.449], [1.961, -0.449]],
+            [0.143, 0.41],
+            [0.072, -2.715],
+        ),
+        (
+            [[-0.637, -2.609], [-0.637, 2.862]],
+            [-2.046, 0.156],
+            [1.026, 3.374],
+        ),
+    ];
+    let mut bad = Vec::new();
+    for (wall, from, to) in scenes {
+        let mut place = by_a_sheet(wall, RADIUS, 1.0, true);
+        for pace in PACES {
+            let (near, walk) = round_a_sheet(&mut place, pace, RADIUS, wall, from, to);
+            if walk.stuck || walk.left > 0.9 || near < RADIUS - 0.02 {
+                let at = walk.walker.position;
+                bad.push(format!(
+                    "{wall:?} {pace:?}: {:?} at {:.3} {:.3}, {near:.3} m from the wall",
+                    walk.walker.state, at.x, at.z
+                ));
             }
         }
     }
@@ -1641,11 +1708,12 @@ const PACES: [[f32; 2]; 4] = [[1.3, 30.0], [1.3, 4.0], [4.0, 30.0], [4.0, 4.0]];
 fn round_a_sheet(
     place: &mut Place,
     pace: [f32; 2],
+    radius: f32,
     wall: [[f32; 2]; 2],
     from: [f32; 2],
     to: [f32; 2],
 ) -> (f32, Walk) {
-    let mut walk = alone_at(pace, place, from, to);
+    let mut walk = alone_at(pace, radius, place, from, to);
     let is = [walk.walker.position.x, walk.walker.position.z];
     let side = |[a, b]: [[f32; 2]; 2], at: [f32; 2]| {
         (b[0] - a[0]) * (at[1] - a[1]) - (b[1] - a[1]) * (at[0] - a[0])
@@ -1661,14 +1729,18 @@ fn round_a_sheet(
 #[test]
 #[ignore = "a measurement"]
 fn measure_one_alone_round_a_sheet() {
-    for (seed, plots, ends) in [
-        (7, 300, ANYWHERE),
-        (11, 1500, ANYWHERE),
-        (12, 1500, CLOSE_BY),
+    for (seed, plots, ends, askew, radius) in [
+        (7, 300, ANYWHERE, true, 0.3),
+        (11, 1500, ANYWHERE, true, 0.3),
+        (12, 1500, CLOSE_BY, true, 0.3),
+        (13, 1500, ANYWHERE, true, 0.2),
+        (15, 1500, ANYWHERE, false, 0.2),
+        (16, 1500, ANYWHERE, false, 0.3),
+        (14, 1500, ANYWHERE, true, 0.45),
     ] {
         let mut random = DotNetRandom::new(seed);
         let plots: Vec<_> = (0..plots)
-            .map(|_| across_a_sheet(&mut random, ends))
+            .map(|_| across_a_sheet(&mut random, ends, askew))
             .collect();
         for (cell, diagonals) in [0.25, 0.5, 0.8, 1.0]
             .into_iter()
@@ -1681,9 +1753,10 @@ fn measure_one_alone_round_a_sheet() {
                         let mine = (0..plots.len()).filter(|plot| plot % 6 == part);
                         mine.map(|plot| {
                             let (wall, from, to) = plots[plot];
-                            let mut place = by_a_sheet(wall, cell, diagonals);
-                            let walks =
-                                PACES.map(|pace| round_a_sheet(&mut place, pace, wall, from, to));
+                            let mut place = by_a_sheet(wall, radius, cell, diagonals);
+                            let walks = PACES.map(|pace| {
+                                round_a_sheet(&mut place, pace, radius, wall, from, to)
+                            });
                             (plot, walks)
                         })
                         .collect::<Vec<_>>()
@@ -1700,17 +1773,16 @@ fn measure_one_alone_round_a_sheet() {
                 };
                 let no_way = |walk: &Walk| walk.walker.state == NativeCrowdState::NoWay;
                 println!(
-                    "round a sheet, seed {seed}, ends {ends:?} off, cells of {cell} m, diagonals {diagonals}, {pace:?}: {} of {} stuck, {} no way, {} under 25 cm, {} under 20 cm, {:.3} m to the wall at least, {:.3} m in a step at most",
+                    "round a sheet, radius {radius} m, seed {seed}, ends {ends:?} off, askew {askew}, cells of {cell} m, diagonals {diagonals}, {pace:?}: {} of {} stuck, {} no way, {} cut it, {:.3} m to the wall at least, {:.3} m in a step at most",
                     count(&|(_, walk)| !no_way(walk) && (walk.stuck || walk.left > 0.9)),
                     walks.len(),
                     count(&|(_, walk)| no_way(walk)),
-                    count(&|(near, _)| *near < 0.25),
-                    count(&|(near, _)| *near < 0.2),
+                    count(&|(near, _)| *near < radius - 0.02),
                     walks.iter().map(|(_, walk)| walk.0).fold(f32::INFINITY, f32::min),
                     walks.iter().map(|(_, walk)| walk.1.leap()).fold(0.0, f32::max),
                 );
                 let bad = walks.iter().filter(|(_, (near, walk))| {
-                    !no_way(walk) && (walk.stuck || walk.left > 0.9 || *near < 0.25)
+                    !no_way(walk) && (walk.stuck || walk.left > 0.9 || *near < radius - 0.02)
                 });
                 for (plot, (near, walk)) in bad.take(6) {
                     let (wall, from, to) = plots[**plot];

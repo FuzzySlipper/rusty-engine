@@ -218,18 +218,17 @@ impl Crowd {
         let end = match to.side {
             Side::Here => ground.nearest(to.point, 0.0, LEADS).map(|cell| {
                 let (over, end) = floor.end(walker, cell, point);
-                if over == cell {
-                    point
-                } else {
-                    end
-                }
+                (if over == cell { point } else { end }, end)
             }),
             side => (side.cell(ground, to.point, LEADS, LEADS))
-                .map(|cell| floor.end(walker, cell, point).1),
+                .map(|cell| floor.end(walker, cell, point).1)
+                .map(|end| (end, end)),
         };
-        end.is_none_or(|end| {
-            let line = ground.line(walker.cell, flat(walker.at), end, |_| true);
-            line.is_some()
+        end.is_none_or(|(to, end)| {
+            let at = flat(walker.at);
+            // The steps of the grid may lead round a wall that is between.
+            let free = |cell: u32| !floor.parts(cell, [at, end]);
+            free(walker.cell) && ground.line(walker.cell, at, to, free).is_some()
         })
     }
 }

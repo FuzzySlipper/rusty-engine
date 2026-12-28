@@ -250,9 +250,9 @@ impl Floor {
         (cell, own)
     }
 
-    /// The cell beside its own in which somebody stands, a little over the edge of
-    /// that and with a wall between it and where one stands there. Who goes round
-    /// the end of a wall may come over such an edge.
+    /// The cell beside its own from which somebody goes on who has a wall between it
+    /// and where one stands in its own. Who goes round the end of a wall may come
+    /// into such a cell, the further the less room it takes.
     pub(super) fn over(&self, own: u32, at: [f32; 2], radius: f32) -> u32 {
         let ground = &self.ground;
         let clear = |cell: u32| {
@@ -274,7 +274,7 @@ impl Floor {
         let floor = ground.middle(own)[1];
         let near = |(dx, dz): (i32, i32)| {
             let off = (at[0] - middle[0]) * dx as f32 + (at[1] - middle[1]) * dz as f32;
-            off > ground.size() * (0.5 - BESIDE)
+            off > 0.0
         };
         let beside = (WAYS[..4].iter()).filter(|way| near(**way));
         let cells = beside

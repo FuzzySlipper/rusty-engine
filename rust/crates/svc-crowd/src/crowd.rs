@@ -1760,9 +1760,18 @@ impl Crowd {
         thought.state = State::Walks;
         thought.lost = self.lost(floor, walker);
         let lost = thought.lost != NONE;
+        let mut over = None;
         if lost {
             thought.over = floor.over(walker.cell, at, walker.radius());
+            if thought.over != NONE {
+                over = Some(Walker {
+                    cell: thought.over,
+                    ..walker.clone()
+                });
+            }
         }
+        // It goes on from that cell at once: its own leads back.
+        let walker = over.as_ref().unwrap_or(walker);
         if let Some(aim) = self.aims(walker, to).filter(|_| !lost) {
             thought.field = aim.field;
             thought.left = aim.left;
@@ -1858,7 +1867,8 @@ impl Crowd {
                 thought.state = State::NoWay;
                 return None;
             }
-            thought.left = left;
+            // In the end's own cell a wall may still be between.
+            thought.left = left.max(far);
             (door, toward) = self.descend(floor, walker, &shared.field, thought);
             if thought.leap.is_some() {
                 return None;
