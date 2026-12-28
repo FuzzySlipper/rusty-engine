@@ -797,6 +797,8 @@ const DEEP: f32 = 0.002;
 const STAYS: usize = 32;
 /// Metres to a point of its way at which one looks for the next.
 const REACHED: f32 = 0.3;
+/// Metres to where a way ends at which one is there.
+const NEAREST: f32 = 0.05;
 /// Steps after which one looks for its way again in the same cell.
 const LOOKS: u64 = 12;
 /// Seconds one waits above for the place where it lands to be free.
@@ -1629,7 +1631,21 @@ impl Crowd {
                 false => (far - within * 0.5).max(0.2) * 2.5,
             };
             let pace = self.pace(walker).min(slows);
-            self.route(floor, walker, toward, pace, thought);
+            let end = self.route(floor, walker, toward, pace, thought);
+            let about = match walker.state {
+                State::Stands => NEAREST * 4.0,
+                _ => NEAREST,
+            };
+            // Where nobody can stand at the point itself, it is there already.
+            if end.is_some_and(|end| {
+                apart(end, flat(to)) > within.max(NEAREST) && apart(end, flat(walker.at)) < about
+            }) {
+                thought.state = State::Stands;
+                thought.left = far;
+                thought.face = yaw;
+                thought.wanted = [0.0; 2];
+                thought.gap = None;
+            }
         }
     }
 
@@ -1711,7 +1727,9 @@ impl Crowd {
         Some((point, way, if going < 0.05 { 0.0 } else { going }))
     }
 
-    /// Wants to go along the way to a point, or to the nearest of several.
+    /// Wants to go along the way to a point, or to the nearest of several. Says
+    /// where that way ends, as near the point as one can stand, if it goes
+    /// straight there.
     fn route(
         &self,
         floor: &Floor,
@@ -1719,7 +1737,7 @@ impl Crowd {
         toward: Toward,
         speed: f32,
         thought: &mut Thought,
-    ) {
+    ) -> Option<[f32; 2]> {
         let (ground, passages) = (&*floor.ground, &floor.passages);
         let at = flat(walker.at);
         let to = toward.point;
@@ -1732,7 +1750,7 @@ impl Crowd {
             }
             thought.wanted = thought.ahead.map(|along| along * speed);
             self.pass(floor, walker, aim.door, speed, thought);
-            return;
+            return None;
         }
         thought.aim = None;
         let leaps = walker.body.leaps;
@@ -1743,7 +1761,7 @@ impl Crowd {
             let cell = toward.side.cell(ground, to, LEADS, LEADS);
             let Some(cell) = cell.filter(|cell| ground.joined(walker.cell, *cell, leaps)) else {
                 thought.state = State::NoWay;
-                return;
+                return None;
             };
             goal = End::Cell(cell);
             end = floor.within(cell, flat(to), walker.body.radius);
@@ -1759,7 +1777,8 @@ impl Crowd {
                 })
             };
             seen = if far < 40.0 { look() } else { None };
-            straight = seen == Some(cell);
+            // The end may be on the edge of the cell it is in.
+            straight = seen == Some(cell) || seen.is_some() && cell == walker.cell;
         }
         let mut toward = None;
         if straight {
@@ -1797,7 +1816,7 @@ impl Crowd {
                         None => {
                             // On as before until there is one.
                             thought.wanted = walker.wanted;
-                            return;
+                            return None;
                         }
                     }
                 }
@@ -1808,16 +1827,16 @@ impl Crowd {
                     thought.ask = Ask::Grow(shared.id);
                 }
                 thought.wanted = walker.wanted;
-                return;
+                return None;
             };
             if left.is_infinite() {
                 thought.state = State::NoWay;
-                return;
+                return None;
             }
             thought.left = left;
             (door, toward) = self.descend(floor, walker, &shared.field, thought);
             if thought.leap.is_some() {
-                return;
+                return None;
             }
         }
         // A goal on the edge of its cell may be seen in the next step.
@@ -1832,6 +1851,7 @@ impl Crowd {
         });
         thought.wanted = [thought.ahead[0] * speed, thought.ahead[1] * speed];
         self.pass(floor, walker, door, speed, thought);
+        straight.then_some(end)
     }
 
     /// Where its way led when it last looked, if that still holds.
@@ -1917,7 +1937,11 @@ impl Crowd {
             look = if look > 3 { look * 2 / 3 } else { look - 1 };
         }
         if count == 0 {
-            thought.ahead = [0.0; 2];
+            // The goal's own cell, and it is not in sight: by where one stands.
+            let to = floor.stand(walker.cell);
+            let way = unit([to[0] - at[0], to[1] - at[1]]);
+            thought.ahead = way.map_or([0.0; 2], |(way, _)| way);
+            toward = way.map(|_| to);
         }
         (door, toward)
     }
@@ -2796,10 +2820,12 @@ impl Crowd {
                     floor.passages.all[passage as usize].inside[walker.came as usize] += 1;
                 }
                 // One narrow place may follow right on another.
-                let wants = walker
-                    .pass
-                    .filter(|(passage, _)| !walker.inside && leaves != Some(*passage));
-                if let Some((passage, side)) = wants {
+                let wants = walker.pass.filter(|(passage, _)| leaves != Some(*passage));
+                if let Some((passage, side)) = wants.filter(|_| walker.inside) {
+                    // It only now came out, and may be back in the next step:
+                    // it keeps its turn.
+                    floor.passages.all[passage as usize].inside[side as usize] += 1;
+                } else if let Some((passage, side)) = wants {
                     let enters = walker.enters(&floor.passages);
                     let passage = &mut floor.passages.all[passage as usize];
                     if enters {

@@ -523,6 +523,16 @@ type Face = [[f32; 3]; 4];
 /// the gravity of the grid's character too.
 fn laid(
     faces: &[Face],
+    size: [f32; 2],
+    set: impl FnOnce(&mut NativeCollisionNavigationConfig),
+) -> (Place, f32) {
+    laid_from(faces, [0.0; 2], size, set)
+}
+
+/// The same with the grid from one corner to another.
+fn laid_from(
+    faces: &[Face],
+    low: [f32; 2],
     [wide, deep]: [f32; 2],
     set: impl FnOnce(&mut NativeCollisionNavigationConfig),
 ) -> (Place, f32) {
@@ -592,7 +602,7 @@ fn laid(
     place.call(|place, api| {
         let request = NativeCollisionNavigationReplaceRequest {
             session: place.session,
-            world_min: at(0.0, 0.0),
+            world_min: at(low[0], low[1]),
             world_max: NativeVec3 {
                 y: top,
                 ..at(wide, deep)
@@ -1066,28 +1076,43 @@ fn a_slope_is_walked_however_far_it_rises_from_cell_to_cell() {
     }
 }
 
-/// A floor of 20 by 20 m about 10, 10 with boxes 3 m high in it, each from x and z to
-/// x and z, for one of half a metre across.
-fn among(boxes: &[[f32; 4]], cell: f64) -> Place {
-    let mut faces = block([0.0, -0.5, 0.0], [20.0, 0.0, 20.0]).to_vec();
+/// A floor of 20 by 20 m about nothing with boxes 3 m high on it, each from x and z
+/// to x and z, and a grid for one of 30 cm.
+fn among(boxes: &[[f32; 4]], cell: f64, diagonals: bool) -> Place {
+    let mut faces = block([-20.0, -0.5, -20.0], [20.0, 0.0, 20.0]).to_vec();
     for [x, z, to_x, to_z] in boxes {
         faces.extend(block([*x, 0.0, *z], [*to_x, 3.0, *to_z]));
     }
-    let (place, _) = laid(&faces, [20.0, 20.0], |config| {
+    let (place, _) = laid_from(&faces, [-10.0; 2], [10.0; 2], |config| {
         config.cell_size = cell;
-        config.diagonal_neighbors = true;
+        config.diagonal_neighbors = diagonals;
         config.character.shape.radius = 0.3;
     });
     place
 }
 
-/// Walks one alone, and gives how far it is from there, where it is and whether
-/// it comes no further, once it is there, stands still or had a minute.
-fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> (f32, NativeCrowdWalker, bool) {
+/// How a walk of one alone ended.
+struct Walk {
+    /// Metres from its goal.
+    left: f32,
+    walker: NativeCrowdWalker,
+    /// Whether it comes no further and is not there.
+    stuck: bool,
+}
+
+/// Walks one alone, who cannot turn sideways, until it is there, stands still or
+/// had a minute.
+fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> Walk {
+    const THERE: f32 = 0.9;
     let lone = NativeCrowdBody {
         grid_id: 2,
+        speed: 1.3,
+        acceleration: 4.0,
+        narrows: 1.0,
+        room: 0.1,
         ..body(1, from[0], from[1])
     };
+    place.remove(&[1]);
     place.set(&[lone], &[go(1, to[0], to[1])]);
     let mut was = from;
     for round in 1.. {
@@ -1095,104 +1120,371 @@ fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> (f32, NativeCrowdWa
         let is = [walker.position.x, walker.position.z];
         let left = (is[0] - to[0]).hypot(is[1] - to[1]);
         let still = (is[0] - was[0]).hypot(is[1] - was[1]) < 0.1 || round == 20;
-        if left < 0.9 || still {
-            return (left, walker, still && left >= 0.9);
+        if left < THERE || still {
+            return Walk {
+                left,
+                walker,
+                stuck: left >= THERE,
+            };
         }
         was = is;
     }
     unreachable!("it had a minute")
 }
 
-#[test]
-fn one_alone_goes_round_the_end_of_a_wall() {
+/// A scene in which one alone stopped: the size of cells, whether the grid has
+/// diagonal neighbours, the boxes, and from where to where it goes.
+type Scene<'a> = (f64, bool, &'a [[f32; 4]], [f32; 2], [f32; 2]);
+
+fn all_come_there(scenes: &[Scene]) {
     let mut stuck = Vec::new();
-    for (wall, from, to) in [
-        ([0.0, 4.3, 0.3, 5.7], [6.3, 0.2], [-1.2, 5.7]),
-        ([0.5, 2.2, 5.2, 2.6], [0.7, 6.9], [7.7, -6.3]),
-        ([3.5, -3.2, 7.6, -2.5], [3.9, -6.5], [7.9, 7.8]),
-        ([1.5, 4.3, 1.9, 8.8], [-1.9, 7.6], [7.2, 1.6]),
-        ([-3.3, -2.0, 0.6, -1.7], [6.9, -7.2], [-6.9, 2.6]),
-    ] {
-        let mut place = among(&[wall.map(|at: f32| at + 10.0)], 1.0);
-        let [from, to] = [from, to].map(|at: [f32; 2]| at.map(|along| along + 10.0));
-        let (_, walker, still) = alone(&mut place, from, to);
-        if still {
-            stuck.push((wall, walker.position, walker.state));
+    for &(cell, diagonals, boxes, from, to) in scenes {
+        let walk = alone(&mut among(boxes, cell, diagonals), from, to);
+        if walk.stuck {
+            let at = walk.walker.position;
+            stuck.push(format!(
+                "cells of {cell} {diagonals} {boxes:?}, {from:?} to {to:?}: {:?} at {:.3} {:.3}",
+                walk.walker.state, at.x, at.z
+            ));
         }
     }
     assert!(stuck.is_empty(), "{stuck:#?}");
 }
 
-/// Between two corners with 3 cm to spare: no cell beside the step is open.
 #[test]
-fn one_alone_goes_slantwise_between_two_corners() {
-    let boxes = [[3.0, 11.0, 8.335, 12.219], [8.787, 12.66, 14.0, 14.18]];
-    let mut place = among(&boxes, 0.25);
-    for (from, to) in [([7.5, 13.5], [9.5, 11.5]), ([9.5, 11.5], [7.5, 13.5])] {
-        let (left, walker, _) = alone(&mut place, from, to);
-        assert!(left < 0.9, "{from:?} {to:?} {walker:?}");
-    }
+fn one_alone_goes_round_the_end_of_a_wall() {
+    all_come_there(&[
+        (1.0, true, &[[0.0, 4.3, 0.3, 5.7]], [6.3, 0.2], [-1.2, 5.7]),
+        (1.0, true, &[[0.5, 2.2, 5.2, 2.6]], [0.7, 6.9], [7.7, -6.3]),
+        (
+            1.0,
+            true,
+            &[[3.5, -3.2, 7.6, -2.5]],
+            [3.9, -6.5],
+            [7.9, 7.8],
+        ),
+        (1.0, true, &[[1.5, 4.3, 1.9, 8.8]], [-1.9, 7.6], [7.2, 1.6]),
+        (
+            1.0,
+            true,
+            &[[-3.3, -2.0, 0.6, -1.7]],
+            [6.9, -7.2],
+            [-6.9, 2.6],
+        ),
+        (
+            0.8,
+            true,
+            &[[-2.6735115, -3.5241182, 0.4868784, -2.902103]],
+            [6.4047394, -6.7649007],
+            [-3.9727898, -0.013865948],
+        ),
+        (
+            0.8,
+            false,
+            &[[-5.0, 1.2, -2.7, 1.7]],
+            [-7.6, -3.3],
+            [2.8, 6.4],
+        ),
+    ]);
 }
 
-/// How many of some hundred walks among boxes end at a wall, for each size of cells.
+/// Two walls with 70 cm to a metre between them.
 #[test]
-#[ignore = "a measurement"]
-fn measure_one_alone_among_boxes() {
-    for cell in [0.25, 0.5, 0.8, 1.0] {
-        let mut state = 0x9e37_79b9_u32;
-        let mut any = |low: f32, high: f32| {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            low + (high - low) * (state >> 8) as f32 / (1u32 << 24) as f32
-        };
-        let (mut walks, mut no_way, mut stuck) = (0, 0, Vec::new());
-        for _ in 0..60 {
-            let boxes: Vec<[f32; 4]> = (0..7)
-                .map(|_| {
-                    let at = [any(3.0, 17.0), any(3.0, 17.0)];
-                    let (long, short) = (any(1.0, 5.0), any(0.2, 1.5));
-                    let size = if any(0.0, 1.0) < 0.5 {
-                        [long, short]
-                    } else {
-                        [short, long]
-                    };
-                    [at[0], at[1], at[0] + size[0], at[1] + size[1]]
-                })
-                .collect();
-            for _ in 0..12 {
-                let [from, to] = [(); 2].map(|_| [any(2.0, 18.0), any(2.0, 18.0)]);
-                let blocked = |at: [f32; 2]| {
-                    boxes.iter().any(|[x, z, to_x, to_z]| {
-                        at[0] > x - 0.4
-                            && at[0] < to_x + 0.4
-                            && at[1] > z - 0.4
-                            && at[1] < to_z + 0.4
-                    })
-                };
-                if blocked(from) || blocked(to) {
-                    continue;
-                }
-                let mut place = among(&boxes, cell);
-                let (left, walker, still) = alone(&mut place, from, to);
-                walks += 1;
-                if still && walker.state == NativeCrowdState::NoWay {
-                    no_way += 1;
-                } else if still {
-                    stuck.push((boxes.clone(), from, to, walker.position, left));
+fn one_alone_goes_through_a_gap() {
+    all_come_there(&[
+        // Between two corners with 3 cm to spare: no cell beside the step is open.
+        (
+            0.25,
+            true,
+            &[[-7.0, 1.0, -1.665, 2.219], [-1.213, 2.66, 4.0, 4.18]],
+            [-2.5, 3.5],
+            [-0.5, 1.5],
+        ),
+        (
+            0.25,
+            true,
+            &[[-7.0, 1.0, -1.665, 2.219], [-1.213, 2.66, 4.0, 4.18]],
+            [-0.5, 1.5],
+            [-2.5, 3.5],
+        ),
+        (
+            0.5,
+            true,
+            &[
+                [2.342927, 1.7762852, 3.6262174, 5.996169],
+                [4.3395233, 0.3934312, 4.894181, 2.0735419],
+            ],
+            [7.534584, 5.0502014],
+            [-7.930166, -0.9523144],
+        ),
+        (
+            0.5,
+            true,
+            &[
+                [0.8767214, -3.9395351, 4.915942, -2.46772],
+                [2.342927, 1.7762852, 3.6262174, 5.996169],
+                [4.3395233, 0.3934312, 4.894181, 2.0735419],
+            ],
+            [-0.40797853, -7.6709056],
+            [6.1332808, 3.2185316],
+        ),
+        (
+            0.8,
+            true,
+            &[
+                [-3.6564026, 1.2624149, -0.45427084, 2.4790652],
+                [0.3983078, 0.61328983, 4.5401583, 1.9357245],
+            ],
+            [3.6177197, -7.74333],
+            [-2.9227943, 3.1687307],
+        ),
+        (
+            1.0,
+            true,
+            &[[-3.7, 1.3, -0.5, 2.5], [0.4, 0.6, 4.5, 1.9]],
+            [3.6, -7.7],
+            [-2.9, 3.2],
+        ),
+        (
+            1.0,
+            true,
+            &[[-1.6, 5.2, -1.4, 7.7], [-1.4, 4.3, 3.1, 4.5]],
+            [1.1, 5.3],
+            [-5.7, -4.4],
+        ),
+        (
+            1.0,
+            true,
+            &[
+                [-1.1, 6.1, -0.7, 9.5],
+                [2.1, 2.0, 3.5, 6.2],
+                [0.1, 4.5, 0.6, 8.7],
+            ],
+            [-2.0, 7.1],
+            [6.1, 6.4],
+        ),
+        (
+            1.0,
+            true,
+            &[
+                [2.1325397, -1.5080929, 5.5868473, -0.28855205],
+                [3.4546585, -3.2262583, 7.6341076, -2.5284336],
+            ],
+            [7.123598, -6.7444215],
+            [5.3076725, -2.1862092],
+        ),
+        (
+            1.0,
+            true,
+            &[[1.5, -3.8, 5.0, -3.5], [3.5, -2.7, 7.2, -1.7]],
+            [7.6, -2.1],
+            [1.3, -4.1],
+        ),
+        (
+            1.0,
+            true,
+            &[[1.5, -3.8, 5.0, -3.5], [3.5, -2.7, 7.2, -1.7]],
+            [0.0, -0.4],
+            [6.2, -3.6],
+        ),
+        (
+            1.0,
+            true,
+            &[[5.5, -0.2, 8.7, 1.2], [0.7, -2.0, 4.6, -0.7]],
+            [7.2, -1.6],
+            [3.3, 5.6],
+        ),
+        (
+            1.0,
+            true,
+            &[
+                [0.1, 0.6, 1.2, 5.4],
+                [-1.8, -0.8, -0.7, -0.2],
+                [-3.8, -0.5, -1.1, 0.5],
+            ],
+            [4.0, -1.1],
+            [-1.0, 4.0],
+        ),
+        (
+            1.0,
+            false,
+            &[[-3.5, -5.4, 0.6, -4.4], [-6.6, -3.5, -1.6, -2.4]],
+            [-0.2, 2.2],
+            [-7.3, -6.1],
+        ),
+        (
+            1.0,
+            false,
+            &[
+                [2.1, -1.5, 5.6, -0.3],
+                [5.5, 4.9, 6.0, 8.6],
+                [3.5, -3.2, 7.6, -2.5],
+            ],
+            [3.9, -6.5],
+            [7.9, 7.8],
+        ),
+        (
+            1.0,
+            false,
+            &[
+                [1.4265118, -6.097478, 4.5176554, -5.402583],
+                [-1.6188602, -4.893253, 0.5500045, -3.6532712],
+            ],
+            [-7.7353525, -6.3270683],
+            [5.1030884, -4.028142],
+        ),
+    ]);
+}
+
+/// The numbers .NET's `Random` gives for a seed, so that this walks where a
+/// game's own test does.
+struct DotNetRandom {
+    seeds: [i32; 56],
+    next: usize,
+}
+
+impl DotNetRandom {
+    fn new(seed: i32) -> Self {
+        let mut seeds = [0i32; 56];
+        let (mut last, mut one) = (161_803_398 - seed, 1);
+        seeds[55] = last;
+        let mut index = 0;
+        for _ in 1..55 {
+            index = (index + 21) % 55;
+            seeds[index] = one;
+            one = last - one;
+            if one < 0 {
+                one += i32::MAX;
+            }
+            last = seeds[index];
+        }
+        for _ in 1..5 {
+            for index in 1..56 {
+                let other = seeds[1 + (index + 30) % 55];
+                seeds[index] = seeds[index].wrapping_sub(other);
+                if seeds[index] < 0 {
+                    seeds[index] += i32::MAX;
                 }
             }
         }
+        Self { seeds, next: 0 }
+    }
+
+    fn unit(&mut self) -> f64 {
+        self.next = self.next % 55 + 1;
+        let other = (self.next + 20) % 55 + 1;
+        let mut drawn = self.seeds[self.next].wrapping_sub(self.seeds[other]);
+        if drawn == i32::MAX {
+            drawn -= 1;
+        }
+        if drawn < 0 {
+            drawn += i32::MAX;
+        }
+        self.seeds[self.next] = drawn;
+        f64::from(drawn) * (1.0 / f64::from(i32::MAX))
+    }
+
+    fn between(&mut self, low: f32, high: f32) -> f32 {
+        low + self.unit() as f32 * (high - low)
+    }
+
+    fn point(&mut self) -> [f32; 2] {
+        [(); 2].map(|_| self.between(-8.0, 8.0))
+    }
+}
+
+/// Nobody can stand outside the grid, though there is floor (#13033).
+#[test]
+fn one_whose_goal_is_beside_the_grid_stands_as_near_as_it_can() {
+    for cell in [0.25, 0.8] {
+        let mut place = among(&[], cell, true);
+        for (from, to) in [
+            ([3.0, 4.0], [3.05, 10.6]),
+            ([-2.0, 9.0], [3.05, 10.6]),
+            ([3.0, -4.0], [-10.7, -10.9]),
+        ] {
+            place.remove(&[1]);
+            place.set(&[body(1, from[0], from[1])], &[go(1, to[0], to[1])]);
+            let there = place.run(25.0)[0];
+            assert_eq!(there.state, NativeCrowdState::Stands, "{there:?}");
+            let left = (there.position.x - to[0]).hypot(there.position.z - to[1]);
+            assert!(left < 1.7, "{left} m from {to:?}");
+            for _ in 0..120 {
+                let on = place.run(1.0 / 60.0)[0];
+                assert_eq!(on.state, NativeCrowdState::Stands, "{on:?}");
+                assert_eq!(on.position.x, there.position.x);
+                assert_eq!(on.position.z, there.position.z);
+            }
+        }
+    }
+}
+
+/// How many of some 600 walks among seven random boxes end at a wall. No goal is
+/// where a body cannot stand.
+#[test]
+#[ignore = "a measurement"]
+fn measure_one_alone_among_boxes() {
+    for (cell, diagonals) in [0.25, 0.5, 0.8, 1.0]
+        .into_iter()
+        .flat_map(|cell| [(cell, true), (cell, false)])
+    {
+        let plot = |seed: i32| {
+            let mut random = DotNetRandom::new(seed);
+            let boxes = [(); 7].map(|_| {
+                let [x, z] = [(); 2].map(|_| random.between(-7.0, 7.0));
+                let along = random.unit() < 0.5;
+                let mut side = |long: bool| match long {
+                    true => random.between(1.0, 5.0),
+                    false => random.between(0.2, 1.5),
+                };
+                let [wide, deep] = [side(along), side(!along)];
+                [x, z, x + wide, z + deep]
+            });
+            let mut place = among(&boxes, cell, diagonals);
+            let mut stuck = Vec::new();
+            let mut walks = 0;
+            for turn in 0..12 {
+                let (from, to) = (random.point(), random.point());
+                if boxes.iter().any(|wall| {
+                    let off =
+                        [0, 1].map(|axis| to[axis] - to[axis].clamp(wall[axis], wall[axis + 2]));
+                    off[0].hypot(off[1]) < 0.3
+                }) {
+                    continue;
+                }
+                let walk = alone(&mut place, from, to);
+                if walk.walker.state == NativeCrowdState::NoWay {
+                    continue;
+                }
+                walks += 1;
+                if walk.stuck {
+                    let at = walk.walker.position;
+                    stuck.push(format!(
+                        "  seed {seed} t {turn}: {from:?} to {to:?} {:?} at {:.3} {:.3}, {:.1} m left",
+                        walk.walker.state, at.x, at.z, walk.left
+                    ));
+                }
+            }
+            (walks, stuck)
+        };
+        let plots: Vec<(usize, Vec<String>)> = std::thread::scope(|scope| {
+            let quarter = |part: i32| move || (0..60).filter(move |seed| seed % 4 == part);
+            let parts = [0, 1, 2, 3].map(|part| {
+                let plot = &plot;
+                scope.spawn(move || quarter(part)().map(plot).collect::<Vec<_>>())
+            });
+            parts
+                .into_iter()
+                .flat_map(|part| part.join().unwrap())
+                .collect()
+        });
+        let walks: usize = plots.iter().map(|plot| plot.0).sum();
+        let stuck: Vec<&String> = plots.iter().flat_map(|plot| &plot.1).collect();
         println!(
-            "cells of {cell} m: {} of {walks} stuck, {no_way} without a way",
+            "cells of {cell} m, diagonals {diagonals}: {} of {walks} stuck",
             stuck.len()
         );
-        for (_, from, to, at, left) in stuck.iter().take(8) {
-            println!(
-                "  {from:?} to {to:?} at {:.3} {:.3}, {left:.1} m left",
-                at.x, at.z
-            );
-        }
+        stuck.iter().for_each(|line| println!("{line}"));
     }
 }
 

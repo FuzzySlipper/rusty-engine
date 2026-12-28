@@ -17,6 +17,11 @@ const HELD_OFF: f32 = 0.15;
 /// How straight against its way that is where it stops it: elsewhere it slides
 /// on along the wall.
 const AGAINST: f32 = 0.8;
+/// The same at the edge of the ground, where the least that it is held off
+/// stops who goes that straight at it.
+const SQUARE: f32 = 0.95;
+/// Metres off its way that are none.
+const GIVES: f32 = 0.001;
 
 /// A stretch of a wall seen from above, in metres from the middle of the cell
 /// it is in.
@@ -177,12 +182,15 @@ impl Floor {
                 let on = [at[0] + middle[0], at[1] + middle[1]];
                 let from = Some(line[0]);
                 let clear = |cell, _, at| self.faces.clear(cell, from, at, radius);
-                let held = ground.within(cell, on, &clear);
-                let off = [held[0] - on[0], held[1] - on[1]];
-                let Some((off, far)) = unit(off) else {
-                    return true;
+                let free = |held: [f32; 2], least: f32, against: f32| {
+                    let off = unit([held[0] - on[0], held[1] - on[1]]);
+                    let hinders = off.filter(|(_, far)| *far > least).zip(way);
+                    hinders.is_none_or(|((off, _), (way, _))| dot(off, way) > -against)
                 };
-                far <= radius * HELD_OFF || way.is_none_or(|(way, _)| dot(off, way) > -AGAINST)
+                let held = ground.within(cell, on, &clear);
+                held == on
+                    || free(held, radius * HELD_OFF, AGAINST)
+                        && free(ground.within(cell, on, &|_, _, at| at), GIVES, SQUARE)
             };
             if !crossings(line, half).into_iter().flatten().all(stays) {
                 return false;

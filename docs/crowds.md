@@ -130,7 +130,8 @@ engine.Crowd.SetGoal(crowd, CrowdGoal.Go(Wolf, reach, whom: Player, atFullSpeed:
 
 `ReadWalkers` gives every body by number: its feet, velocity, yaw, and
 
-- `State`: `Stands` where it wants to be, `Walks`, `Waits` for the other side of a
+- `State`: `Stands` where it wants to be, or as near as the grid goes where nobody can
+  stand at the point itself (`DistanceLeft` says how far that is), `Walks`, `Waits` for the other side of a
   narrow place, `Leaps` through the air, is `Afloat` in water too deep to walk in, or
   has `NoWay` when nothing leads there. It stays put then, and goes on by itself when a
   way opens.

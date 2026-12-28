@@ -20,8 +20,8 @@ pub const WAYS: [(i32, i32); 8] = [
 /// closed, in cells. The grid was derived for a body on the middles.
 const LEAN: f32 = 0.25;
 
-/// How far beside the way over a corner one may still go over it, in cells and
-/// at least in metres.
+/// How far beside the way of a step one is still on it, in cells, and at least
+/// in metres on one over a corner.
 const BESIDE: f32 = 0.2;
 const BESIDE_LEAST: f32 = 0.08;
 
@@ -653,27 +653,28 @@ impl Ground {
     /// towards an open neighbour, a little past the middle towards a wall.
     fn held(&self, cell: u32, x: f32, z: f32) -> (f32, f32) {
         let within = self.within_sides(cell, x, z);
-        // Beside an open side nothing has to be let over a corner.
-        let past_a_side = |way: usize| {
+        // Over a corner between two open sides it goes over one of those.
+        let leads = |way: usize| {
             let (dx, dz) = WAYS[way];
-            [way_of(dx, 0), way_of(0, dz)]
-                .iter()
-                .any(|side| self.step(cell, *side) == NONE)
+            way < 4
+                || [way_of(dx, 0), way_of(0, dz)]
+                    .iter()
+                    .any(|side| self.step(cell, *side) == NONE)
         };
-        let on_a_way = || {
-            (4..8).any(|way| past_a_side(way) && self.by_corner(cell, way, [x, z], true).is_some())
-        };
+        let on_a_way =
+            || (0..8).any(|way| leads(way) && self.on_way(cell, way, [x, z], true).is_some());
         if within != (x, z) && on_a_way() {
             return (x, z);
         }
         within
     }
 
-    /// The cell a step over a corner leads to, or comes from if that counts,
-    /// for who is on that way at `at` from the cell's middle, in cells. A step
-    /// may lead past a wall that closes a side: only the way itself, from where
-    /// one stands to where one stands there, is known to be clear.
-    fn by_corner(&self, cell: u32, way: usize, at: [f32; 2], back: bool) -> Option<u32> {
+    /// The cell a step leads to, or comes from if that counts, for who is on that
+    /// way at `at` from the cell's middle, in cells. Where walls are near, one
+    /// may stand far from the middle, and a step may lead over a corner past a
+    /// wall that closes a side: what is known to be clear there is the way
+    /// itself, from where one stands to where one stands in the next.
+    fn on_way(&self, cell: u32, way: usize, at: [f32; 2], back: bool) -> Option<u32> {
         let mut to = self.step(cell, way);
         if to == NONE && back {
             to = self.back(cell, way);
@@ -691,7 +692,8 @@ impl Ground {
         let long = (along[0] * along[0] + along[1] * along[1]).max(1e-6);
         let share = ((off[0] * along[0] + off[1] * along[1]) / long).clamp(0.0, 1.0);
         let far = (off[0] - along[0] * share).hypot(off[1] - along[1] * share);
-        (far <= BESIDE.max(BESIDE_LEAST / self.size)).then_some(to)
+        let least = if way < 4 { 0.0 } else { BESIDE_LEAST };
+        (far <= BESIDE.max(least / self.size)).then_some(to)
     }
 
     /// The step over a corner that one takes who comes over a side of a cell at
@@ -710,8 +712,7 @@ impl Ground {
             if to == NONE || beside != NONE && self.step(beside, on) == to {
                 return None;
             }
-            self.by_corner(cell, way, at, false)
-                .map(|to| ([dx, dz], to))
+            self.on_way(cell, way, at, false).map(|to| ([dx, dz], to))
         })
     }
 
