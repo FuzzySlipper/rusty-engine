@@ -1140,6 +1140,50 @@ fn a_pane_gives_way_to_the_water_behind_it_and_lets_it_through() {
     assert!(balance(&house.water()).abs() < 1.0e-9);
 }
 
+/// A place goes while its water moves and the room behind a thick wall has just
+/// changed. The next one, on the same worker, gets its water all the same.
+#[test]
+fn a_place_that_replaces_one_whose_water_moves_gets_its_own() {
+    // Glass eight voxels thick, behind which a shelf parts the air in two. Its
+    // sides are three cells apart.
+    let block = |x: std::ops::Range<i64>, y: std::ops::Range<i64>| -> Vec<NativeVoxelAddress> {
+        let across = x.flat_map(|x| y.clone().map(move |y| (x, y)));
+        (across.flat_map(|(x, y)| (-7..7).map(move |z| address(x, y, z)))).collect()
+    };
+    let shelf = block(6..11, 5..6);
+    let mut house = House::new();
+    house.call(|house, api| {
+        house.edit(api, &block(-2..6, 1..11), GLASS);
+        house.edit(api, &shelf, STONE);
+    });
+    house.stands(GLASS, 1_000.0);
+    house.fill(TANK);
+    let still = house.run(40);
+    assert!(still.at_rest && still.broken == 0, "{still:?}");
+
+    house.call(|house, api| {
+        house.edit(api, &shelf, 0);
+        let more = [at(-1.5, 1.7, 0.0), at(0.5, 0.1, 0.5)];
+        assert_eq!(pour(api, house.place, more), ABI_OK);
+    });
+    house.admit(15);
+    // Time for the worker to begin with it, though not always to end.
+    std::thread::sleep(Duration::from_millis(20));
+    house.call(|house, api| {
+        let places = &api.voxel_place;
+        let error = std::ptr::null_mut();
+        let status = unsafe { (places.destroy)(places.context, house.place, error) };
+        assert_eq!(status, ABI_OK);
+        house.place = house.place_of(api);
+    });
+    house.fill(TANK);
+    let water = house.run(40);
+    assert!(water.at_rest && water.time > 0.0, "{water:?}");
+    // The room is nine voxels by fourteen now.
+    let filled = 2.25 * 3.5 * 1.25;
+    assert!(close(water.volume as f32, filled, 0.03), "{water:?}");
+}
+
 /// A shut door is pressed on as a whole, tells of itself once, and a new one in
 /// its place stands or goes by itself.
 #[test]
