@@ -91,7 +91,8 @@ the grid's own body does on its ways. The walls of a cell are looked for when so
 comes into it. For a long body this holds for its middle alone.
 
 The grid may have [`DiagonalNeighbors`](csharp-lifecycle.md) or not. Without them the crowd
-steps over a corner by itself where both ways round it are open.
+steps over a corner by itself where both ways round it are open. With them it also takes the
+steps the grid admits past the corner of a wall or between two, as a route does.
 
 A **goal** stays until another is set:
 

@@ -157,6 +157,11 @@ impl RuntimeSpatialBridge {
             let support = supports.and_then(|supports| supports.height(cell));
             support.unwrap_or_else(|| spec.voxel_center_world(cell).y)
         };
+        let stand = |cell: VoxelCoord| {
+            let middle = spec.voxel_center_world(cell);
+            let center = supports.and_then(|supports| supports.center(cell));
+            center.map_or([0.0; 2], |[x, z]| [x - middle.x, z - middle.z])
+        };
         let kinds = grid.edge_kinds.as_ref();
         let beside = |cell: VoxelCoord, way: usize, rise: i64| {
             let (x, z) = WAYS[way];
@@ -202,6 +207,7 @@ impl RuntimeSpatialBridge {
             CellIn {
                 at: index(cell),
                 floor: floor as f32,
+                stand: stand(cell).map(|off| off as f32),
                 cost: 1.0,
                 rises: rises(cell, floor),
             }

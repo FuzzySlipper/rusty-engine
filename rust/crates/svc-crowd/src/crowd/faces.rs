@@ -11,6 +11,12 @@ const ASKS: usize = 16;
 /// What of its radius a body that looks where to go keeps from walls: who
 /// stands at one still sees along it.
 const PASSES: f32 = 0.9;
+/// What of its radius a step may hold it off its way and still be no hindrance:
+/// a little more than what it does not keep.
+const HELD_OFF: f32 = 0.15;
+/// How straight against its way that is where it stops it: elsewhere it slides
+/// on along the wall.
+const AGAINST: f32 = 0.8;
 
 /// A stretch of a wall seen from above, in metres from the middle of the cell
 /// it is in.
@@ -84,6 +90,26 @@ fn nearest([from, to]: [[f32; 2]; 2], at: [f32; 2]) -> [f32; 2] {
     [0, 1].map(|axis| from[axis] + along[axis] * share.clamp(0.0, 1.0))
 }
 
+/// Where a line comes into a square about nothing and where it leaves it, if it
+/// does.
+fn crossings([from, to]: [[f32; 2]; 2], half: f32) -> [Option<[f32; 2]>; 2] {
+    let (mut enters, mut leaves) = (0.0f32, 1.0f32);
+    for axis in [0, 1] {
+        let way = to[axis] - from[axis];
+        if way != 0.0 {
+            let sides = [-half, half].map(|side| (side - from[axis]) / way);
+            enters = enters.max(sides[0].min(sides[1]));
+            leaves = leaves.min(sides[0].max(sides[1]));
+        }
+    }
+    let at = |share: f32| [0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * share);
+    let crosses = enters <= leaves;
+    [
+        (crosses && enters > 0.0).then(|| at(enters)),
+        (crosses && leaves < 1.0).then(|| at(leaves)),
+    ]
+}
+
 /// What is known of the walls of a ground.
 #[derive(Debug, Default)]
 pub(super) struct Faces {
@@ -140,13 +166,30 @@ impl Floor {
     ) -> Option<u32> {
         let (ground, at) = (&self.ground, flat(walker.at));
         let radius = walker.radius();
+        let way = unit([to[0] - at[0], to[1] - at[1]]);
         let passes = |cell: u32| {
-            let known = self.faces.cells.get(&cell);
-            let Some(known) = known.filter(|known| !known.faces.is_empty()) else {
-                return true;
-            };
             let middle = flat(ground.middle(cell));
             let line = [at, to].map(|at| [at[0] - middle[0], at[1] - middle[1]]);
+            // Where it comes in and goes out, no step may hold it off its way:
+            // it would stay there.
+            let half = ground.size() * 0.5;
+            let stays = |at: [f32; 2]| {
+                let on = [at[0] + middle[0], at[1] + middle[1]];
+                let from = Some(line[0]);
+                let clear = |cell, _, at| self.faces.clear(cell, from, at, radius);
+                let held = ground.within(cell, on, &clear);
+                let off = [held[0] - on[0], held[1] - on[1]];
+                let Some((off, far)) = unit(off) else {
+                    return true;
+                };
+                far <= radius * HELD_OFF || way.is_none_or(|(way, _)| dot(off, way) > -AGAINST)
+            };
+            if !crossings(line, half).into_iter().flatten().all(stays) {
+                return false;
+            }
+            let Some(known) = self.faces.cells.get(&cell) else {
+                return true;
+            };
             let least = |face: &Face| radius.min(face.most) * PASSES;
             (known.faces.iter()).all(|face| between(line, face.ends) >= least(face))
         };
@@ -154,6 +197,15 @@ impl Floor {
             return None;
         }
         ground.line(walker.cell, at, to, |cell| may(cell) && passes(cell))
+    }
+
+    /// Where the ground's own body stands in a cell: steps lead from there to
+    /// where it stands in the next.
+    pub(super) fn stand(&self, cell: u32) -> [f32; 2] {
+        let middle = flat(self.ground.middle(cell));
+        let known = self.faces.cells.get(&cell);
+        let off = known.map_or(self.ground.stand(cell), |known| known.stand);
+        [middle[0] + off[0], middle[1] + off[1]]
     }
 
     /// The point nearest another at which a body may stand in a cell.
@@ -223,7 +275,8 @@ impl Crowd {
                 let open: Vec<[i32; 3]> = open.map(|to| cells[to as usize]).collect();
                 let mut known = Known {
                     walls: floor.faces.walls,
-                    ..Known::default()
+                    stand: floor.ground.stand(cell),
+                    faces: Vec::new(),
                 };
                 if open.len() < WAYS.len() {
                     if asks == 0 {

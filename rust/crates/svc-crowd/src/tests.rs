@@ -1051,6 +1051,7 @@ fn two_cells_of_a_column_that_lead_to_one_both_lead_to_a_goal() {
     let cell = |x: i32, y: i32, on: Option<i8>, down: Option<i8>| CellIn {
         at: [x, y, 0],
         floor: y as f32 * 0.25,
+        stand: [0.0; 2],
         cost: 1.0,
         rises: [on, None, down, None, None, None, None, None],
     };

@@ -20,6 +20,11 @@ pub const WAYS: [(i32, i32); 8] = [
 /// closed, in cells. The grid was derived for a body on the middles.
 const LEAN: f32 = 0.25;
 
+/// How far beside the way over a corner one may still go over it, in cells and
+/// at least in metres.
+const BESIDE: f32 = 0.2;
+const BESIDE_LEAST: f32 = 0.08;
+
 /// Cells looked ahead for walls.
 const FAR_WALL: u8 = 12;
 
@@ -32,6 +37,9 @@ pub type Clear<'a> = &'a dyn Fn(u32, Option<[f32; 2]>, [f32; 2]) -> [f32; 2];
 pub struct CellIn {
     pub at: [i32; 3],
     pub floor: f32,
+    /// Where one stands in it, in metres from its middle: a step leads from
+    /// there to where one stands in the next.
+    pub stand: [f32; 2],
     /// What a metre over it costs, at least 1; infinite where it is closed.
     pub cost: f32,
     /// For each of [`WAYS`], how many levels up the neighbour lies that one
@@ -113,6 +121,7 @@ pub struct Ground {
     columns: Vec<(u32, u32)>,
     at: Vec<[i32; 3]>,
     floor: Vec<f32>,
+    stand: Vec<[f32; 2]>,
     cost: Vec<f32>,
     shut: Shut,
     /// The cell one step on in each way, without the shut ones, and the one a
@@ -169,6 +178,7 @@ impl Ground {
             columns: vec![(0, 0); (span[0] as usize) * (span[1] as usize)],
             at: cells.iter().map(|cell| cell.at).collect(),
             floor: cells.iter().map(|cell| cell.floor).collect(),
+            stand: cells.iter().map(|cell| cell.stand).collect(),
             cost: vec![1.0; count],
             shut: Shut::default(),
             next: vec![[NONE; 8]; count],
@@ -588,6 +598,11 @@ impl Ground {
         ]
     }
 
+    /// Where one stands in a cell, from its middle.
+    pub fn stand(&self, cell: u32) -> [f32; 2] {
+        self.stand[cell as usize]
+    }
+
     /// The columns between two cells, along x and z.
     pub fn apart(&self, a: u32, b: u32) -> [u32; 2] {
         let (a, b) = (self.at[a as usize], self.at[b as usize]);
@@ -637,6 +652,70 @@ impl Ground {
     /// Where from a cell's middle one may stand, in cells: over the side
     /// towards an open neighbour, a little past the middle towards a wall.
     fn held(&self, cell: u32, x: f32, z: f32) -> (f32, f32) {
+        let within = self.within_sides(cell, x, z);
+        // Beside an open side nothing has to be let over a corner.
+        let past_a_side = |way: usize| {
+            let (dx, dz) = WAYS[way];
+            [way_of(dx, 0), way_of(0, dz)]
+                .iter()
+                .any(|side| self.step(cell, *side) == NONE)
+        };
+        let on_a_way = || {
+            (4..8).any(|way| past_a_side(way) && self.by_corner(cell, way, [x, z], true).is_some())
+        };
+        if within != (x, z) && on_a_way() {
+            return (x, z);
+        }
+        within
+    }
+
+    /// The cell a step over a corner leads to, or comes from if that counts,
+    /// for who is on that way at `at` from the cell's middle, in cells. A step
+    /// may lead past a wall that closes a side: only the way itself, from where
+    /// one stands to where one stands there, is known to be clear.
+    fn by_corner(&self, cell: u32, way: usize, at: [f32; 2], back: bool) -> Option<u32> {
+        let mut to = self.step(cell, way);
+        if to == NONE && back {
+            to = self.back(cell, way);
+        }
+        if to == NONE || self.closed(to) {
+            return None;
+        }
+        let (dx, dz) = WAYS[way];
+        let [from, there] = [cell, to].map(|cell| self.stand(cell).map(|off| off / self.size));
+        let along = [
+            dx as f32 + there[0] - from[0],
+            dz as f32 + there[1] - from[1],
+        ];
+        let off = [at[0] - from[0], at[1] - from[1]];
+        let long = (along[0] * along[0] + along[1] * along[1]).max(1e-6);
+        let share = ((off[0] * along[0] + off[1] * along[1]) / long).clamp(0.0, 1.0);
+        let far = (off[0] - along[0] * share).hypot(off[1] - along[1] * share);
+        (far <= BESIDE.max(BESIDE_LEAST / self.size)).then_some(to)
+    }
+
+    /// The step over a corner that one takes who comes over a side of a cell at
+    /// `at`, where the cell beside does not lead there: the columns on, and the
+    /// cell.
+    fn past_corner(&self, cell: u32, at: [f32; 2], [ox, oz]: [i32; 2]) -> Option<([i32; 2], u32)> {
+        (4..8).find_map(|way| {
+            let (dx, dz) = WAYS[way];
+            let (side, on) = match (ox == dx, oz == dz) {
+                (true, false) if oz == 0 => (way_of(dx, 0), way_of(0, dz)),
+                (false, true) if ox == 0 => (way_of(0, dz), way_of(dx, 0)),
+                _ => return None,
+            };
+            let to = self.step(cell, way);
+            let beside = self.step(cell, side);
+            if to == NONE || beside != NONE && self.step(beside, on) == to {
+                return None;
+            }
+            self.by_corner(cell, way, at, false)
+                .map(|to| ([dx, dz], to))
+        })
+    }
+
+    fn within_sides(&self, cell: u32, x: f32, z: f32) -> (f32, f32) {
         let open = |way: usize| self.step(cell, way) != NONE;
         let limit = |along: f32, up: usize, down: usize| {
             along.clamp(
@@ -671,7 +750,10 @@ impl Ground {
         }
         // Clear of the wall itself, however near that side of the cell is.
         let half = self.size * 0.5;
-        off.map(|along| along.clamp(-half, half))
+        [0, 1].map(|axis| {
+            let half = half.max(at[axis].abs());
+            off[axis].clamp(-half, half)
+        })
     }
 
     /// The point nearest another at which one may stand in a cell. `clear` says
@@ -701,6 +783,9 @@ impl Ground {
             let (mut ox, mut oz) = (over(x), over(z));
             if (ox, oz) != (0, 0) {
                 let mut to = self.step(cell, way_of(ox, oz));
+                if let Some((on, past)) = self.past_corner(cell, [x, z], [ox, oz]) {
+                    ([ox, oz], to) = (on, past);
+                }
                 if to == NONE && ox != 0 && oz != 0 {
                     // Not round the corner: along one side of it.
                     to = self.step(cell, way_of(ox, 0));
@@ -764,10 +849,22 @@ impl Ground {
             let mut next = NONE;
             if share[other] - share[axis] < close && share[other] <= 1.0 {
                 next = self.step(cell, way_of(sign[0], sign[1]));
-                if next != NONE {
-                    column[other] += sign[other];
-                    share[other] = cross(other, column[other]);
-                }
+            }
+            if next == NONE && self.step(cell, way_of(sign[0], sign[1])) != NONE {
+                let over = |at: usize| {
+                    let at = from[at] + way[at] * share[axis] - (column[at] as f32 + 0.5) * size;
+                    at / size
+                };
+                let mut side = [0, 0];
+                side[axis] = sign[axis];
+                let past = self.past_corner(cell, [over(0), over(1)], side);
+                next = past
+                    .filter(|(on, _)| *on == sign)
+                    .map_or(NONE, |(_, to)| to);
+            }
+            if next != NONE {
+                column[other] += sign[other];
+                share[other] = cross(other, column[other]);
             }
             if next == NONE {
                 let (dx, dz) = if axis == 0 {
@@ -868,6 +965,7 @@ pub(crate) mod plans {
                 cells.push(CellIn {
                     at: [x, y, z],
                     floor: y as f32 * 0.25,
+                    stand: [0.0; 2],
                     cost: if rows[z as usize].as_bytes()[x as usize] == b'~' {
                         5.0
                     } else {
@@ -936,6 +1034,7 @@ pub(crate) mod plans {
                     cells.push(CellIn {
                         at: [x, 0, z],
                         floor: 0.0,
+                        stand: [0.0; 2],
                         cost: 1.0,
                         rises: std::array::from_fn(|way| {
                             let (dx, dz) = WAYS[way];
@@ -977,6 +1076,7 @@ pub(crate) mod plans {
                 cells.push(CellIn {
                     at: [x, y, z],
                     floor: y as f32 * 0.25,
+                    stand: [0.0; 2],
                     cost: 1.0,
                     rises: std::array::from_fn(|way| {
                         let (dx, dz) = WAYS[way];

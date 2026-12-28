@@ -1066,6 +1066,136 @@ fn a_slope_is_walked_however_far_it_rises_from_cell_to_cell() {
     }
 }
 
+/// A floor of 20 by 20 m about 10, 10 with boxes 3 m high in it, each from x and z to
+/// x and z, for one of half a metre across.
+fn among(boxes: &[[f32; 4]], cell: f64) -> Place {
+    let mut faces = block([0.0, -0.5, 0.0], [20.0, 0.0, 20.0]).to_vec();
+    for [x, z, to_x, to_z] in boxes {
+        faces.extend(block([*x, 0.0, *z], [*to_x, 3.0, *to_z]));
+    }
+    let (place, _) = laid(&faces, [20.0, 20.0], |config| {
+        config.cell_size = cell;
+        config.diagonal_neighbors = true;
+        config.character.shape.radius = 0.3;
+    });
+    place
+}
+
+/// Walks one alone, and gives how far it is from there, where it is and whether
+/// it comes no further, once it is there, stands still or had a minute.
+fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> (f32, NativeCrowdWalker, bool) {
+    let lone = NativeCrowdBody {
+        grid_id: 2,
+        ..body(1, from[0], from[1])
+    };
+    place.set(&[lone], &[go(1, to[0], to[1])]);
+    let mut was = from;
+    for round in 1.. {
+        let walker = place.run(3.0)[0];
+        let is = [walker.position.x, walker.position.z];
+        let left = (is[0] - to[0]).hypot(is[1] - to[1]);
+        let still = (is[0] - was[0]).hypot(is[1] - was[1]) < 0.1 || round == 20;
+        if left < 0.9 || still {
+            return (left, walker, still && left >= 0.9);
+        }
+        was = is;
+    }
+    unreachable!("it had a minute")
+}
+
+#[test]
+fn one_alone_goes_round_the_end_of_a_wall() {
+    let mut stuck = Vec::new();
+    for (wall, from, to) in [
+        ([0.0, 4.3, 0.3, 5.7], [6.3, 0.2], [-1.2, 5.7]),
+        ([0.5, 2.2, 5.2, 2.6], [0.7, 6.9], [7.7, -6.3]),
+        ([3.5, -3.2, 7.6, -2.5], [3.9, -6.5], [7.9, 7.8]),
+        ([1.5, 4.3, 1.9, 8.8], [-1.9, 7.6], [7.2, 1.6]),
+        ([-3.3, -2.0, 0.6, -1.7], [6.9, -7.2], [-6.9, 2.6]),
+    ] {
+        let mut place = among(&[wall.map(|at: f32| at + 10.0)], 1.0);
+        let [from, to] = [from, to].map(|at: [f32; 2]| at.map(|along| along + 10.0));
+        let (_, walker, still) = alone(&mut place, from, to);
+        if still {
+            stuck.push((wall, walker.position, walker.state));
+        }
+    }
+    assert!(stuck.is_empty(), "{stuck:#?}");
+}
+
+/// Between two corners with 3 cm to spare: no cell beside the step is open.
+#[test]
+fn one_alone_goes_slantwise_between_two_corners() {
+    let boxes = [[3.0, 11.0, 8.335, 12.219], [8.787, 12.66, 14.0, 14.18]];
+    let mut place = among(&boxes, 0.25);
+    for (from, to) in [([7.5, 13.5], [9.5, 11.5]), ([9.5, 11.5], [7.5, 13.5])] {
+        let (left, walker, _) = alone(&mut place, from, to);
+        assert!(left < 0.9, "{from:?} {to:?} {walker:?}");
+    }
+}
+
+/// How many of some hundred walks among boxes end at a wall, for each size of cells.
+#[test]
+#[ignore = "a measurement"]
+fn measure_one_alone_among_boxes() {
+    for cell in [0.25, 0.5, 0.8, 1.0] {
+        let mut state = 0x9e37_79b9_u32;
+        let mut any = |low: f32, high: f32| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            low + (high - low) * (state >> 8) as f32 / (1u32 << 24) as f32
+        };
+        let (mut walks, mut no_way, mut stuck) = (0, 0, Vec::new());
+        for _ in 0..60 {
+            let boxes: Vec<[f32; 4]> = (0..7)
+                .map(|_| {
+                    let at = [any(3.0, 17.0), any(3.0, 17.0)];
+                    let (long, short) = (any(1.0, 5.0), any(0.2, 1.5));
+                    let size = if any(0.0, 1.0) < 0.5 {
+                        [long, short]
+                    } else {
+                        [short, long]
+                    };
+                    [at[0], at[1], at[0] + size[0], at[1] + size[1]]
+                })
+                .collect();
+            for _ in 0..12 {
+                let [from, to] = [(); 2].map(|_| [any(2.0, 18.0), any(2.0, 18.0)]);
+                let blocked = |at: [f32; 2]| {
+                    boxes.iter().any(|[x, z, to_x, to_z]| {
+                        at[0] > x - 0.4
+                            && at[0] < to_x + 0.4
+                            && at[1] > z - 0.4
+                            && at[1] < to_z + 0.4
+                    })
+                };
+                if blocked(from) || blocked(to) {
+                    continue;
+                }
+                let mut place = among(&boxes, cell);
+                let (left, walker, still) = alone(&mut place, from, to);
+                walks += 1;
+                if still && walker.state == NativeCrowdState::NoWay {
+                    no_way += 1;
+                } else if still {
+                    stuck.push((boxes.clone(), from, to, walker.position, left));
+                }
+            }
+        }
+        println!(
+            "cells of {cell} m: {} of {walks} stuck, {no_way} without a way",
+            stuck.len()
+        );
+        for (_, from, to, at, left) in stuck.iter().take(8) {
+            println!(
+                "  {from:?} to {to:?} at {:.3} {:.3}, {left:.1} m left",
+                at.x, at.z
+            );
+        }
+    }
+}
+
 #[test]
 fn who_is_pressed_against_a_shut_leaf_stays_out_of_it() {
     // A leaf of 2 m in the middle of the floor, at any angle.

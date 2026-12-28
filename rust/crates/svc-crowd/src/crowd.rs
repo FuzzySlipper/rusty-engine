@@ -1860,6 +1860,8 @@ impl Crowd {
         thought: &mut Thought,
     ) -> (Door, Option<[f32; 2]>) {
         const STRETCH: usize = 20;
+        /// How far along the way to the next cell one goes for it, in cells.
+        const AHEAD: f32 = 0.75;
         let (ground, passages) = (&*floor.ground, &floor.passages);
         let at = flat(walker.at);
         let mut door = Door::new(ground, walker);
@@ -1887,13 +1889,25 @@ impl Crowd {
         let mut look = count;
         let mut toward = None;
         while look > 0 {
-            let middle = flat(ground.middle(cells[look - 1]));
-            let to = floor.within(cells[look - 1], middle, walker.radius());
+            let stand = floor.stand(cells[look - 1]);
+            let mut to = floor.within(cells[look - 1], stand, walker.radius());
             // The line may end on another storey, over or under that cell.
-            let seen = look == 1
-                || floor.sees(walker, to, |cell| {
-                    ground.cost(cell) <= ground.cost(walker.cell).max(1.0)
-                }) == Some(cells[look - 1]);
+            let mut seen = floor.sees(walker, to, |cell| {
+                ground.cost(cell) <= ground.cost(walker.cell).max(1.0)
+            }) == Some(cells[look - 1]);
+            if look == 1 && !seen {
+                // A step leads there from where one stands in this cell: onto
+                // that way first, and along it the nearer it is.
+                let from = floor.stand(walker.cell);
+                let along = [to[0] - from[0], to[1] - from[1]];
+                let long = dot(along, along).max(1e-6);
+                let off = [at[0] - from[0], at[1] - from[1]];
+                let share = (dot(off, along) / long).clamp(0.0, 1.0);
+                let by = |share: f32| [0, 1].map(|axis| from[axis] + along[axis] * share);
+                let on = (ground.size() * AHEAD - apart(by(share), at)).max(0.0);
+                to = by((share + on / long.sqrt()).min(1.0));
+                seen = true;
+            }
             let way = unit([to[0] - at[0], to[1] - at[1]]).filter(|_| seen);
             if let Some((way, _)) = way {
                 thought.ahead = way;
