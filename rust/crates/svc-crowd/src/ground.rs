@@ -22,7 +22,7 @@ const LEAN: f32 = 0.25;
 
 /// How far beside the way of a step one is still on it, in cells, and at least
 /// in metres on one over a corner.
-const BESIDE: f32 = 0.2;
+pub(crate) const BESIDE: f32 = 0.2;
 const BESIDE_LEAST: f32 = 0.08;
 
 /// Cells looked ahead for walls.
@@ -649,37 +649,45 @@ impl Ground {
         best.map(|(_, _, cell)| cell)
     }
 
-    /// Where from a cell's middle one may stand, in cells: over the side
-    /// towards an open neighbour, a little past the middle towards a wall.
+    /// Where from a cell's middle one may stand, in cells, nearest to a point:
+    /// over the side towards an open neighbour, a little past the middle towards
+    /// a wall, or on the way of a step.
     fn held(&self, cell: u32, x: f32, z: f32) -> (f32, f32) {
         let within = self.within_sides(cell, x, z);
-        // Over a corner between two open sides it goes over one of those.
-        let leads = |way: usize| {
-            let (dx, dz) = WAYS[way];
-            way < 4
-                || [way_of(dx, 0), way_of(0, dz)]
-                    .iter()
-                    .any(|side| self.step(cell, *side) == NONE)
-        };
-        let on_a_way =
-            || (0..8).any(|way| leads(way) && self.on_way(cell, way, [x, z], true).is_some());
-        if within != (x, z) && on_a_way() {
-            return (x, z);
+        if within == (x, z) {
+            return within;
         }
-        within
+        let off = |at: [f32; 2]| (at[0] - x).hypot(at[1] - z);
+        let ways = (0..8).filter_map(|way| self.on_way(cell, way, [x, z], true));
+        let [x, z] = (ways.map(|(_, at)| at)).fold(within.into(), |best, at| {
+            if off(at) < off(best) {
+                at
+            } else {
+                best
+            }
+        });
+        (x, z)
     }
 
-    /// The cell a step leads to, or comes from if that counts, for who is on that
-    /// way at `at` from the cell's middle, in cells. Where walls are near, one
-    /// may stand far from the middle, and a step may lead over a corner past a
-    /// wall that closes a side: what is known to be clear there is the way
+    /// Whether a step over a corner goes past a side that a wall closes. Between
+    /// open sides it goes over one of those.
+    fn past_a_side(&self, cell: u32, to: u32, way: usize) -> bool {
+        let (dx, dz) = WAYS[way];
+        let shut = |cell: u32, dx: i32, dz: i32| self.step(cell, way_of(dx, dz)) == NONE;
+        shut(cell, dx, 0) || shut(cell, 0, dz) || shut(to, -dx, 0) || shut(to, 0, -dz)
+    }
+
+    /// The cell a step leads to, or comes from if that counts, and the point on
+    /// that way nearest `at`, from the cell's middle in cells. Where walls are
+    /// near, one may stand far from the middle, and a step may lead over a corner
+    /// past a wall that closes a side: what is known to be clear there is the way
     /// itself, from where one stands to where one stands in the next.
-    fn on_way(&self, cell: u32, way: usize, at: [f32; 2], back: bool) -> Option<u32> {
+    fn on_way(&self, cell: u32, way: usize, at: [f32; 2], back: bool) -> Option<(u32, [f32; 2])> {
         let mut to = self.step(cell, way);
         if to == NONE && back {
             to = self.back(cell, way);
         }
-        if to == NONE || self.closed(to) {
+        if to == NONE || self.closed(to) || way >= 4 && !self.past_a_side(cell, to, way) {
             return None;
         }
         let (dx, dz) = WAYS[way];
@@ -691,9 +699,15 @@ impl Ground {
         let off = [at[0] - from[0], at[1] - from[1]];
         let long = (along[0] * along[0] + along[1] * along[1]).max(1e-6);
         let share = ((off[0] * along[0] + off[1] * along[1]) / long).clamp(0.0, 1.0);
-        let far = (off[0] - along[0] * share).hypot(off[1] - along[1] * share);
+        let on = [0, 1].map(|axis| from[axis] + along[axis] * share);
+        let far = (at[0] - on[0]).hypot(at[1] - on[1]);
         let least = if way < 4 { 0.0 } else { BESIDE_LEAST };
-        (far <= BESIDE.max(least / self.size)).then_some(to)
+        let beside = BESIDE.max(least / self.size);
+        if far <= beside {
+            return Some((to, at));
+        }
+        let near = [0, 1].map(|axis| on[axis] + (at[axis] - on[axis]) * (beside / far));
+        Some((to, near))
     }
 
     /// The step over a corner that one takes who comes over a side of a cell at
@@ -712,7 +726,9 @@ impl Ground {
             if to == NONE || beside != NONE && self.step(beside, on) == to {
                 return None;
             }
-            self.on_way(cell, way, at, false).map(|to| ([dx, dz], to))
+            let on = self.on_way(cell, way, at, false);
+            on.filter(|(_, near)| *near == at)
+                .map(|(to, _)| ([dx, dz], to))
         })
     }
 
@@ -741,20 +757,39 @@ impl Ground {
     }
 
     /// Where one may stand in a cell that is to be at `x`, `z` from its middle,
-    /// in cells, and is no further than `clear` lets it.
-    fn rests(&self, cell: u32, from: Option<[f32; 2]>, [x, z]: [f32; 2], clear: Clear) -> [f32; 2] {
-        let (x, z) = self.held(cell, x, z);
-        let at = [x * self.size, z * self.size];
+    /// in cells, and is no further than `clear` lets it. Says also over which
+    /// sides that would hold it off.
+    fn rests(
+        &self,
+        cell: u32,
+        from: Option<[f32; 2]>,
+        [x, z]: [f32; 2],
+        clear: Clear,
+    ) -> ([f32; 2], [i32; 2]) {
+        let held = self.held(cell, x, z);
+        let mut at = [held.0 * self.size, held.1 * self.size];
+        if let Some(from) = from {
+            // Who came in where the cell itself would not let it stand comes back
+            // to where it may step by step.
+            let step = (x * self.size - from[0]).hypot(z * self.size - from[1]);
+            let far = (at[0] - from[0]).hypot(at[1] - from[1]);
+            if far > step {
+                at = [0, 1].map(|axis| from[axis] + (at[axis] - from[axis]) * (step / far));
+            }
+        }
         let off = clear(cell, from, at);
         if off == at {
-            return at;
+            return (at, [0; 2]);
         }
         // Clear of the wall itself, however near that side of the cell is.
         let half = self.size * 0.5;
-        [0, 1].map(|axis| {
-            let half = half.max(at[axis].abs());
-            off[axis].clamp(-half, half)
-        })
+        let halves = at.map(|at| half.max(at.abs()));
+        let over = [0, 1].map(|axis| match off[axis].abs() > halves[axis] {
+            true => off[axis].signum() as i32,
+            false => 0,
+        });
+        let at = [0, 1].map(|axis| off[axis].clamp(-halves[axis], halves[axis]));
+        (at, over)
     }
 
     /// The point nearest another at which one may stand in a cell. `clear` says
@@ -763,7 +798,7 @@ impl Ground {
         let [mx, _, mz] = self.middle(cell);
         let along = |at: f32, middle: f32| (at - middle) / self.size;
         let to = [along(point[0], mx), along(point[1], mz)];
-        let [x, z] = self.rests(cell, None, to, clear);
+        let ([x, z], _) = self.rests(cell, None, to, clear);
         [mx + x, mz + z]
     }
 
@@ -806,8 +841,17 @@ impl Ground {
             let [mx, _, mz] = self.middle(cell);
             let from = [at[0] - mx, at[1] - mz];
             let to = [x - ox as f32, z - oz as f32];
-            let [x, z] = self.rests(cell, Some(from), to, clear);
+            let ([x, z], [ox, oz]) = self.rests(cell, Some(from), to, clear);
             at = [mx + x, mz + z];
+            // A wall holds it off over an open side: it goes on from there.
+            if (ox, oz) != (0, 0) {
+                let to = self.step(cell, way_of(ox, oz));
+                // Who is on a way over a corner may be past the other side.
+                let there = [x - ox as f32 * size, z - oz as f32 * size];
+                if to != NONE && there.iter().all(|at| at.abs() <= size * 0.501) {
+                    cell = to;
+                }
+            }
         }
         (cell, at)
     }

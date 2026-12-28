@@ -1098,6 +1098,27 @@ struct Walk {
     walker: NativeCrowdWalker,
     /// Whether it comes no further and is not there.
     stuck: bool,
+    /// Where it was after each step.
+    trail: Vec<[f32; 2]>,
+}
+
+impl Walk {
+    /// The most metres it went in a step.
+    fn leap(&self) -> f32 {
+        let steps = self.trail.windows(2);
+        let far = steps.map(|at| (at[1][0] - at[0][0]).hypot(at[1][1] - at[0][1]));
+        far.fold(0.0, f32::max)
+    }
+
+    /// The least metres to one of the boxes.
+    fn nearest(&self, boxes: &[[f32; 4]]) -> f32 {
+        let off = |at: &[f32; 2], wall: &[f32; 4]| {
+            let off = [0, 1].map(|axis| at[axis] - at[axis].clamp(wall[axis], wall[axis + 2]));
+            off[0].hypot(off[1])
+        };
+        let all = (self.trail.iter()).flat_map(|at| boxes.iter().map(move |wall| off(at, wall)));
+        all.fold(f32::INFINITY, f32::min)
+    }
 }
 
 /// Walks one alone, who cannot turn sideways, until it is there, stands still or
@@ -1115,8 +1136,13 @@ fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> Walk {
     place.remove(&[1]);
     place.set(&[lone], &[go(1, to[0], to[1])]);
     let mut was = from;
+    let mut trail = Vec::new();
     for round in 1.. {
-        let walker = place.run(3.0)[0];
+        let mut walker = place.read()[0];
+        for _ in 0..180 {
+            walker = place.run(0.017)[0];
+            trail.push([walker.position.x, walker.position.z]);
+        }
         let is = [walker.position.x, walker.position.z];
         let left = (is[0] - to[0]).hypot(is[1] - to[1]);
         let still = (is[0] - was[0]).hypot(is[1] - was[1]) < 0.1 || round == 20;
@@ -1125,6 +1151,7 @@ fn alone(place: &mut Place, from: [f32; 2], to: [f32; 2]) -> Walk {
                 left,
                 walker,
                 stuck: left >= THERE,
+                trail,
             };
         }
         was = is;
@@ -1147,6 +1174,11 @@ fn all_come_there(scenes: &[Scene]) {
                 walk.walker.state, at.x, at.z
             ));
         }
+        assert!(
+            walk.leap() < 0.2,
+            "{} m in a step of {from:?} to {to:?}",
+            walk.leap()
+        );
     }
     assert!(stuck.is_empty(), "{stuck:#?}");
 }
@@ -1416,6 +1448,376 @@ fn one_whose_goal_is_beside_the_grid_stands_as_near_as_it_can() {
                 assert_eq!(on.position.z, there.position.z);
             }
         }
+    }
+}
+
+#[test]
+fn one_alone_goes_on_along_a_wall_to_its_end() {
+    all_come_there(&[
+        (
+            1.0,
+            true,
+            &[[-2.35, 1.35, 1.05, 1.55]],
+            [-2.7, -3.0],
+            [-0.3, 1.9],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.5, 2.55, 1.8, 2.7]],
+            [3.9, 4.5],
+            [0.55, 2.2],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.55, 1.45, 0.35, 1.55]],
+            [0.8, 4.5],
+            [-1.25, 1.1],
+        ),
+        (
+            0.8,
+            true,
+            &[[-2.3800406, 2.5181932, 2.0629582, 2.6731267]],
+            [3.4444122, 0.746274],
+            [-0.9864397, 3.219476],
+        ),
+        (
+            1.0,
+            true,
+            &[[-0.29678655, -0.662884, -0.14121613, 2.5318074]],
+            [1.2239628, -3.7941675],
+            [-0.6418036, 1.3769219],
+        ),
+        (
+            1.0,
+            true,
+            &[[1.5371752, 1.3553634, 5.5546436, 1.5052466]],
+            [-6.6185927, -6.001545],
+            [2.2311335, 1.9027467],
+        ),
+        (
+            1.0,
+            true,
+            &[[0.5404773, -0.19124532, 0.6606508, 2.4367208]],
+            [3.049694, 4.2819204],
+            [0.21874389, 0.65732974],
+        ),
+        (
+            1.0,
+            true,
+            &[[0.44578385, 1.3169851, 2.766855, 1.4644024]],
+            [-6.507926, -2.1046214],
+            [2.0087357, 1.8309047],
+        ),
+        (
+            1.0,
+            true,
+            &[[2.3343458, 0.7302127, 2.5097623, 2.5288177]],
+            [2.3183994, 6.2154474],
+            [1.9886847, 0.3127966],
+        ),
+        (
+            1.0,
+            true,
+            &[[0.59024143, -1.5623289, 5.5387583, -1.4400079]],
+            [-6.463417, 4.256035],
+            [3.0985367, -2.0363002],
+        ),
+        (
+            1.0,
+            true,
+            &[[2.129983, -0.20760965, 2.269684, 1.6484236]],
+            [-7.1426487, 2.8014326],
+            [2.6388206, 0.30525213],
+        ),
+        (
+            1.0,
+            true,
+            &[[2.9174824, 1.6351128, 5.8862395, 1.7372694]],
+            [-6.5107355, -0.13477325],
+            [5.2486744, 2.125289],
+        ),
+        (
+            1.0,
+            false,
+            &[[2.9174824, 1.6351128, 5.8862395, 1.7372694]],
+            [-6.5107355, -0.13477325],
+            [5.2486744, 2.125289],
+        ),
+        (
+            1.0,
+            true,
+            &[[2.234817, -2.5276198, 3.3923204, -2.3564985]],
+            [4.2448893, 0.10958958],
+            [3.2098484, -3.1434486],
+        ),
+        (
+            1.0,
+            true,
+            &[[-1.0891217, -1.27167, 0.65863943, -1.110094]],
+            [3.073739, -0.8290472],
+            [-1.5505812, -1.5986264],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.6042154, -1.1399777, -2.3067389, 3.6974614]],
+            [-1.9801378, -6.934873],
+            [-2.9442122, 3.9944181],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.4, 2.3, 1.8, 2.5]],
+            [3.1, -3.0],
+            [-1.6, 2.85],
+        ),
+        (
+            1.0,
+            false,
+            &[[-2.4, 2.3, 1.8, 2.5]],
+            [3.1, -3.0],
+            [-1.6, 2.85],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.1, 2.3, 0.8, 2.55]],
+            [3.6, -3.0],
+            [-1.25, 2.9],
+        ),
+        (
+            1.0,
+            false,
+            &[[-2.1, 2.3, 0.8, 2.55]],
+            [3.6, -3.0],
+            [-1.25, 2.9],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.35, 1.35, 1.05, 1.55]],
+            [-2.7, -3.0],
+            [-0.3, 1.9],
+        ),
+        (
+            1.0,
+            false,
+            &[[-2.35, 1.35, 1.05, 1.55]],
+            [-2.7, -3.0],
+            [-0.3, 1.9],
+        ),
+        (
+            1.0,
+            true,
+            &[[-1.85, 1.35, 1.25, 1.5]],
+            [2.0, -3.0],
+            [-0.3, 1.85],
+        ),
+        (
+            1.0,
+            false,
+            &[[-1.85, 1.35, 1.25, 1.5]],
+            [2.0, -3.0],
+            [-0.3, 1.85],
+        ),
+        (
+            1.0,
+            true,
+            &[[-1.25, 2.35, 1.45, 2.45]],
+            [-1.9, -3.0],
+            [0.25, 2.8],
+        ),
+        (
+            1.0,
+            false,
+            &[[-1.25, 2.35, 1.45, 2.45]],
+            [-1.9, -3.0],
+            [0.25, 2.8],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.5, 2.55, 1.8, 2.7]],
+            [3.9, 4.5],
+            [0.55, 2.2],
+        ),
+        (
+            1.0,
+            false,
+            &[[-2.5, 2.55, 1.8, 2.7]],
+            [3.9, 4.5],
+            [0.55, 2.2],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.55, 1.45, 0.35, 1.55]],
+            [0.8, 4.5],
+            [-1.25, 1.1],
+        ),
+        (
+            1.0,
+            false,
+            &[[-2.55, 1.45, 0.35, 1.55]],
+            [0.8, 4.5],
+            [-1.25, 1.1],
+        ),
+        (
+            1.0,
+            true,
+            &[[-1.35, 1.35, 0.85, 1.5]],
+            [-4.0, -3.0],
+            [0.1, 1.85],
+        ),
+        (
+            1.0,
+            false,
+            &[[-1.35, 1.35, 0.85, 1.5]],
+            [-4.0, -3.0],
+            [0.1, 1.85],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.5, 1.35, 0.45, 1.55]],
+            [0.45, -3.0],
+            [0.35, 1.0],
+        ),
+        (
+            1.0,
+            false,
+            &[[-2.5, 1.35, 0.45, 1.55]],
+            [0.45, -3.0],
+            [0.35, 1.0],
+        ),
+        (
+            1.0,
+            true,
+            &[[-2.3, 2.4, 1.5, 2.55]],
+            [-3.9, -3.0],
+            [1.85, 2.3],
+        ),
+        (
+            1.0,
+            false,
+            &[[-2.3, 2.4, 1.5, 2.55]],
+            [-3.9, -3.0],
+            [1.85, 2.3],
+        ),
+        (
+            1.0,
+            true,
+            &[[1.5366211, 0.53484774, 5.263749, 0.6820369]],
+            [-0.9386449, -5.767905],
+            [4.20444, 1.0671253],
+        ),
+        (
+            1.0,
+            true,
+            &[[1.4477024, -1.8786709, 1.6448472, 2.5280926]],
+            [1.2466078, 4.9693155],
+            [2.0241308, -0.17108154],
+        ),
+        (
+            1.0,
+            true,
+            &[[1.4578438, -2.6904502, 4.8591824, -2.4346414]],
+            [-7.5714045, -2.150395],
+            [4.266948, -3.0330133],
+        ),
+        (
+            1.0,
+            true,
+            &[[-0.08579373, 0.50095415, 2.7261465, 0.6990173]],
+            [5.163496, -5.693549],
+            [0.33564144, 1.0233116],
+        ),
+        (
+            1.0,
+            true,
+            &[[-0.5336735, 0.84070635, -0.35493797, 2.7676895]],
+            [-5.446957, 3.1243935],
+            [0.24969697, 1.4641771],
+        ),
+        (
+            1.0,
+            true,
+            &[[-0.48390937, -0.5303774, 3.7636244, -0.3494943]],
+            [5.7390995, 1.4836655],
+            [-0.8866503, -0.63315696],
+        ),
+    ]);
+}
+
+/// How many walks to a goal close by a single wall end on their way.
+#[test]
+#[ignore = "a measurement"]
+fn measure_one_alone_by_a_wall() {
+    const PLOTS: i32 = 1000;
+    for (cell, diagonals) in [0.25, 0.5, 0.8, 1.0]
+        .into_iter()
+        .flat_map(|cell| [(cell, true), (cell, false)])
+    {
+        let plot = |seed: i32| {
+            let mut random = DotNetRandom::new(seed);
+            let [x, z] = [(); 2].map(|_| random.between(-3.0, 3.0));
+            let sides = [random.between(1.0, 5.0), random.between(0.1, 0.4)];
+            let [wide, deep] = match random.unit() < 0.5 {
+                true => sides,
+                false => [sides[1], sides[0]],
+            };
+            let wall = [x, z, x + wide, z + deep];
+            let mut place = among(&[wall], cell, diagonals);
+            let mut stuck = Vec::new();
+            let (mut walks, mut leap, mut near) = (0, 0.0f32, f32::INFINITY);
+            while walks < 6 {
+                let from = random.point();
+                let to = [0, 1].map(|axis| random.between(wall[axis] - 0.7, wall[axis + 2] + 0.7));
+                let off = |at: [f32; 2]| {
+                    let off =
+                        [0, 1].map(|axis| at[axis] - at[axis].clamp(wall[axis], wall[axis + 2]));
+                    off[0].hypot(off[1])
+                };
+                if off(from) < 0.31 || !(0.31..0.66).contains(&off(to)) {
+                    continue;
+                }
+                walks += 1;
+                let walk = alone(&mut place, from, to);
+                leap = leap.max(walk.leap());
+                near = near.min(walk.nearest(&[wall]));
+                if walk.stuck && walk.walker.state != NativeCrowdState::Stands {
+                    let at = walk.walker.position;
+                    stuck.push(format!(
+                        "  ({cell:?}, {diagonals}, &[{wall:?}], {from:?}, {to:?}), // {:?} {:.3} {:.3}",
+                        walk.walker.state, at.x, at.z
+                    ));
+                }
+            }
+            (stuck, leap, near)
+        };
+        let plots: Vec<(Vec<String>, f32, f32)> = std::thread::scope(|scope| {
+            let plot = &plot;
+            let parts = [0, 1, 2, 3, 4, 5].map(|part| {
+                scope.spawn(move || {
+                    let mine = (0..PLOTS).filter(|seed| seed % 6 == part);
+                    mine.map(plot).collect::<Vec<_>>()
+                })
+            });
+            (parts.into_iter())
+                .flat_map(|part| part.join().unwrap())
+                .collect()
+        });
+        let stuck: Vec<&String> = plots.iter().flat_map(|plot| &plot.0).collect();
+        println!(
+            "by a wall, cells of {cell} m, diagonals {diagonals}: {} of {} stuck, {:.3} m in a step at most, {:.3} m to the wall at least",
+            stuck.len(),
+            PLOTS * 6,
+            plots.iter().map(|plot| plot.1).fold(0.0, f32::max),
+            plots.iter().map(|plot| plot.2).fold(f32::INFINITY, f32::min),
+        );
+        stuck.iter().take(8).for_each(|line| println!("{line}"));
     }
 }
 

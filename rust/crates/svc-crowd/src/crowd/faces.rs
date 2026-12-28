@@ -20,6 +20,8 @@ const AGAINST: f32 = 0.8;
 /// The same at the edge of the ground, where the least that it is held off
 /// stops who goes that straight at it.
 const SQUARE: f32 = 0.95;
+/// Metres up or down to a cell beside its own that somebody may stand in.
+const LEVEL: f32 = 0.5;
 /// Metres off its way that are none.
 const GIVES: f32 = 0.001;
 
@@ -205,6 +207,44 @@ impl Floor {
             return None;
         }
         ground.line(walker.cell, at, to, |cell| may(cell) && passes(cell))
+    }
+
+    /// The cell beside its own in which somebody stands, a little over the edge of
+    /// that and with a wall between it and where one stands there. Who goes round
+    /// the end of a wall may come over such an edge.
+    pub(super) fn over(&self, walker: &Walker) -> u32 {
+        let (ground, at) = (&self.ground, flat(walker.at));
+        let own = walker.cell;
+        let clear = |cell: u32| {
+            let line = [at, self.stand(cell)];
+            [own, cell].into_iter().all(|by| {
+                let middle = flat(ground.middle(by));
+                let line = line.map(|at| [at[0] - middle[0], at[1] - middle[1]]);
+                let known = self.faces.cells.get(&by);
+                let mut faces = known.into_iter().flat_map(|known| &known.faces);
+                let least = |face: &Face| walker.radius().min(face.most) * PASSES;
+                faces.all(|face| between(line, face.ends) >= least(face))
+            })
+        };
+        if clear(own) {
+            return NONE;
+        }
+        let middle = flat(ground.middle(own));
+        let [x, y, z] = ground.cells()[own as usize];
+        let near = |(dx, dz): (i32, i32)| {
+            let off = (at[0] - middle[0]) * dx as f32 + (at[1] - middle[1]) * dz as f32;
+            off > ground.size() * (0.5 - BESIDE)
+        };
+        let beside = (WAYS[..4].iter()).filter(|way| near(**way));
+        let cells = beside
+            .flat_map(|(dx, dz)| [0, 1, -1].map(|rise| ground.cell_at(x + dx, y + rise, z + dz)));
+        let mut cells = cells.filter(|cell| {
+            *cell != NONE
+                && !ground.closed(*cell)
+                && (ground.middle(*cell)[1] - walker.at[1]).abs() < LEVEL
+                && clear(*cell)
+        });
+        cells.next().unwrap_or(NONE)
     }
 
     /// Where the ground's own body stands in a cell: steps lead from there to

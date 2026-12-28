@@ -4,7 +4,7 @@ mod faces;
 mod side;
 
 use crate::field::{Down, Field, Flight};
-use crate::ground::{Air, Ground, Leap, Shut, NONE};
+use crate::ground::{Air, Ground, Leap, Shut, BESIDE, NONE};
 use crate::near::{Squares, Stood};
 use crate::passage::Passages;
 use crate::steer::{self, Near, Walls};
@@ -392,6 +392,8 @@ struct Walker {
     trail: Option<Box<Trail>>,
     flies: Option<Flies>,
     aim: Option<Aim>,
+    /// The cell in which it got nowhere, until it is past it.
+    lost: u32,
     feels: Feeling,
     afloat: bool,
     /// Put somewhere, and not yet on the ground there: it may be in water.
@@ -611,6 +613,9 @@ struct Thought {
     /// The leap its way goes on with from here.
     leap: Option<u32>,
     aim: Option<Aim>,
+    lost: u32,
+    /// The cell beside its own that it stands in, if that is so.
+    over: u32,
     ask: Ask,
 }
 
@@ -797,6 +802,13 @@ const DEEP: f32 = 0.002;
 const STAYS: usize = 32;
 /// Metres to a point of its way at which one looks for the next.
 const REACHED: f32 = 0.3;
+/// Seconds after which one whom nobody hinders and who gets nowhere leaves off
+/// looking ahead: while it stands, and while it goes to and fro.
+const LOST: [f32; 2] = [0.5, 1.0];
+/// Metres a second at which one stands.
+const STILL: f32 = 0.1;
+/// Metres between two bodies at which neither hinders the other.
+const LEAVES_ALONE: f32 = 0.3;
 /// Metres to where a way ends at which one is there.
 const NEAREST: f32 = 0.05;
 /// Steps after which one looks for its way again in the same cell.
@@ -880,6 +892,9 @@ impl Crowd {
                 self.walkers[index].looked = (id, NONE);
                 self.locate(index);
                 self.walkers[index].fresh = true;
+                if !same {
+                    self.walkers[index].lost = NONE;
+                }
                 self.walkers[index].pass = None;
             }
         }
@@ -1104,6 +1119,7 @@ impl Crowd {
                         trail: None,
                         flies: None,
                         aim: None,
+                        lost: NONE,
                         feels: Feeling::default(),
                         afloat: false,
                         put: false,
@@ -1742,7 +1758,12 @@ impl Crowd {
         let at = flat(walker.at);
         let to = toward.point;
         thought.state = State::Walks;
-        if let Some(aim) = self.aims(walker, to) {
+        thought.lost = self.lost(floor, walker);
+        let lost = thought.lost != NONE;
+        if lost {
+            thought.over = floor.over(walker);
+        }
+        if let Some(aim) = self.aims(walker, to).filter(|_| !lost) {
             thought.field = aim.field;
             thought.left = aim.left;
             if let Some((way, _)) = unit([aim.point[0] - at[0], aim.point[1] - at[1]]) {
@@ -1779,6 +1800,9 @@ impl Crowd {
             seen = if far < 40.0 { look() } else { None };
             // The end may be on the edge of the cell it is in.
             straight = seen == Some(cell) || seen.is_some() && cell == walker.cell;
+            if lost && !(cell == walker.cell && apart(at, floor.stand(cell)) < REACHED) {
+                straight = false;
+            }
         }
         let mut toward = None;
         if straight {
@@ -1854,6 +1878,38 @@ impl Crowd {
         straight.then_some(end)
     }
 
+    /// The cell in which it got nowhere, if it is not past that yet. A look tells
+    /// where a line leads, not how walls and the ground hold off together who
+    /// slides along them: the steps are known to lead on.
+    fn lost(&self, floor: &Floor, walker: &Walker) -> u32 {
+        let at = flat(walker.at);
+        let speed = walker.velocity[0].hypot(walker.velocity[1]);
+        let lost = if walker.lost != NONE {
+            walker.lost
+        } else if walker.held > LOST[usize::from(speed > STILL)]
+            && (speed < STILL || walker.gap.is_none())
+        {
+            walker.cell
+        } else {
+            return NONE;
+        };
+        if walker.cell != lost && apart(at, floor.stand(walker.cell)) < REACHED {
+            return NONE;
+        }
+        // In a press it is others who hold it.
+        let mut alone = true;
+        self.squares.around(at, 1.5, |stood| {
+            let other = &self.walkers[stood.who as usize];
+            let near = walker.body.radius + other.body.radius + LEAVES_ALONE;
+            alone &= other.id == walker.id || apart(flat(other.at), at) > near;
+        });
+        if alone {
+            lost
+        } else {
+            NONE
+        }
+    }
+
     /// Where its way led when it last looked, if that still holds.
     fn aims(&self, walker: &Walker, to: [f32; 3]) -> Option<Aim> {
         walker.aim.filter(|aim| {
@@ -1906,7 +1962,10 @@ impl Crowd {
             count += 1;
             cell = next;
         }
-        let mut look = count;
+        let mut look = match thought.lost {
+            NONE => count,
+            _ => count.min(1),
+        };
         let mut toward = None;
         while look > 0 {
             let stand = floor.stand(cells[look - 1]);
@@ -1914,7 +1973,8 @@ impl Crowd {
             // The line may end on another storey, over or under that cell.
             let mut seen = floor.sees(walker, to, |cell| {
                 ground.cost(cell) <= ground.cost(walker.cell).max(1.0)
-            }) == Some(cells[look - 1]);
+            }) == Some(cells[look - 1])
+                && thought.lost == NONE;
             if look == 1 && !seen {
                 // A step leads there from where one stands in this cell: onto
                 // that way first, and along it the nearer it is.
@@ -1926,6 +1986,9 @@ impl Crowd {
                 let by = |share: f32| [0, 1].map(|axis| from[axis] + along[axis] * share);
                 let on = (ground.size() * AHEAD - apart(by(share), at)).max(0.0);
                 to = by((share + on / long.sqrt()).min(1.0));
+                if apart(by(share), at) > ground.size() * BESIDE {
+                    to = self.onto(floor, walker, to);
+                }
                 seen = true;
             }
             let way = unit([to[0] - at[0], to[1] - at[1]]).filter(|_| seen);
@@ -1938,12 +2001,36 @@ impl Crowd {
         }
         if count == 0 {
             // The goal's own cell, and it is not in sight: by where one stands.
-            let to = floor.stand(walker.cell);
+            let to = self.onto(floor, walker, floor.stand(walker.cell));
             let way = unit([to[0] - at[0], to[1] - at[1]]);
             thought.ahead = way.map_or([0.0; 2], |(way, _)| way);
             toward = way.map(|_| to);
         }
         (door, toward)
+    }
+
+    /// Where one goes to get to a point of its cell. A wall may end between them,
+    /// where one came in past the end of it: the steps that lead into the cell go
+    /// round that, so it goes onto one of those, as far along as is in sight.
+    fn onto(&self, floor: &Floor, walker: &Walker, to: [f32; 2]) -> [f32; 2] {
+        let sees = |to: [f32; 2]| floor.sees(walker, to, |_| true).is_some();
+        if sees(to) {
+            return to;
+        }
+        let (ground, at) = (&*floor.ground, flat(walker.at));
+        let stand = floor.stand(walker.cell);
+        for share in [1.0, 0.75, 0.5, 0.25, 0.0] {
+            let ways = (0..crate::WAYS.len()).map(|way| ground.back(walker.cell, way));
+            let points = ways
+                .filter(|from| *from != NONE && !ground.closed(*from))
+                .map(|from| mix(floor.stand(from), stand, share))
+                .filter(|point| sees(*point));
+            let near = points.min_by(|a, b| apart(*a, at).total_cmp(&apart(*b, at)));
+            if let Some(point) = near {
+                return point;
+            }
+        }
+        to
     }
 
     /// Asks for its turn at a narrow place and keeps out of the way until
@@ -2981,6 +3068,8 @@ impl Thought {
             in_ranks: walker.in_ranks,
             leap: None,
             aim: walker.aim,
+            lost: walker.lost,
+            over: NONE,
             ask: Ask::Nothing,
         }
     }
@@ -3091,6 +3180,10 @@ impl Walker {
         self.gap = thought.gap;
         self.in_ranks = thought.in_ranks;
         self.aim = thought.aim;
+        self.lost = thought.lost;
+        if thought.over != NONE {
+            self.cell = thought.over;
+        }
         self.fresh = false;
     }
 
