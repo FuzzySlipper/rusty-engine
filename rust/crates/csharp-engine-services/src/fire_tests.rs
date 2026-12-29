@@ -1791,3 +1791,208 @@ fn who_stands_in_a_flooded_house_is_afloat() {
     assert_eq!((all[0].position.x, all[0].position.y), (swims.x, swims.y));
     assert!(readout.afloat >= 1);
 }
+
+#[test]
+fn danger_surcharge_on_dear_cells_and_water_under_closed_areas_work_end_to_end() {
+    // Part 1: A Dear(8) area covers the whole house while a fire burns beside
+    // the nearer exit. With a modest glare weight (surcharge < 7), applying
+    // danger BEFORE max(_, 8) would swallow the glare completely and send the
+    // default walker to the burning near exit. Applying danger AFTER Dear(8)
+    // raises the burning side above 8 so both the default walker and one
+    // ignoring the Dear area pick the safe far exit.
+    const AREA: u64 = 51;
+    let (mut world, place) = house(true);
+    let fire_crowd = crowd(&mut world, &[walker(1, 2.4, 1.6), walker(2, 2.4, 2.2)]);
+    world.call(|world, api| {
+        let dear = NativeNavigationArea {
+            id: AREA,
+            min: at(0.0, 0.0, 0.0),
+            max: at(6.0, 3.0, 4.5),
+            kind: NativeNavigationAreaKind::Dear,
+            traversal_cost: 8,
+            ..Default::default()
+        };
+        let request = NativeNavigationAreasRequest {
+            session: world.session,
+            areas: &dear,
+            areas_len: 1,
+            removed: std::ptr::null(),
+            removed_len: 0,
+            grid_id: 1,
+        };
+        ask!(api.spatial, set_navigation_areas, &request);
+        let ignored = NativeCrowdIgnoredAreasRequest {
+            crowd: fire_crowd,
+            id: 1,
+            areas: &AREA,
+            areas_len: 1,
+        };
+        ask!(api.crowd, set_ignored_areas, &ignored);
+        let dangers = NativeCrowdDangersRequest {
+            crowd: fire_crowd,
+            places: &place,
+            places_len: 1,
+            fires: &world.fire,
+            fires_len: 1,
+            smoke_metres: 40.0,
+            glare_metres: 5.0,
+            water_metres: 20.0,
+            wades_metres: 1.2,
+        };
+        ask!(api.crowd, set_dangers, &dangers);
+    });
+    world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+    for _ in 0..600 {
+        world.run(0.1);
+        if walkers(&mut world, fire_crowd).0[0].glare > 300.0 {
+            break;
+        }
+    }
+    for _ in 0..30 {
+        world.run(0.1);
+    }
+    world.call(|_, api| {
+        let points = [at(1.0, 0.375, 0.8), at(4.6, 0.375, 2.0)];
+        let request = NativeCrowdPointsRequest {
+            crowd: fire_crowd,
+            id: 3,
+            points: points.as_ptr(),
+            points_len: points.len(),
+        };
+        ask!(api.crowd, set_points, &request);
+        let goals = [1u64, 2].map(|id| NativeCrowdGoal {
+            id,
+            aim: NativeCrowdAim::Nearest,
+            whom: 3,
+            distance: 0.3,
+            ..NativeCrowdGoal::default()
+        });
+        let request = NativeCrowdGoalsRequest {
+            crowd: fire_crowd,
+            goals: goals.as_ptr(),
+            goals_len: goals.len(),
+        };
+        ask!(api.crowd, set_goals, &request);
+    });
+    for _ in 0..80 {
+        world.run(0.1);
+    }
+    let (all, readout) = walkers(&mut world, fire_crowd);
+    assert!(readout.danger_cells > 10, "{readout:?}");
+    for one in &all {
+        assert_eq!(one.state, NativeCrowdState::Stands, "{one:?}");
+        assert!(
+            one.position.x > 4.0,
+            "walker {} went to the burning exit instead of the safe one: {one:?}",
+            one.id
+        );
+    }
+
+    // Part 2: Closed area across a house flooded to ~0.70 m with wades = 0.76 m
+    // (inside the (0.85 * wades, wades] = (0.646, 0.76] hysteresis band).
+    // The default walker is blocked by the Closed area, while a walker leaving
+    // out the Closed area must NOT inherit default's INFINITY for the 0.85
+    // threshold and must walk across to the far side.
+    let (mut world, place) = house(false);
+    let water_crowd = crowd(&mut world, &[walker(1, 1.2, 1.6), walker(2, 1.2, 2.4)]);
+    world.call(|world, api| {
+        let closed = NativeNavigationArea {
+            id: AREA,
+            min: at(2.0, 0.0, 0.0),
+            max: at(3.8, 3.0, 4.5),
+            kind: NativeNavigationAreaKind::Closed,
+            traversal_cost: 1,
+            ..Default::default()
+        };
+        let request = NativeNavigationAreasRequest {
+            session: world.session,
+            areas: &closed,
+            areas_len: 1,
+            removed: std::ptr::null(),
+            removed_len: 0,
+            grid_id: 1,
+        };
+        ask!(api.spatial, set_navigation_areas, &request);
+        let ignored = NativeCrowdIgnoredAreasRequest {
+            crowd: water_crowd,
+            id: 1,
+            areas: &AREA,
+            areas_len: 1,
+        };
+        ask!(api.crowd, set_ignored_areas, &ignored);
+        let dangers = NativeCrowdDangersRequest {
+            crowd: water_crowd,
+            places: &place,
+            places_len: 1,
+            fires: std::ptr::null(),
+            fires_len: 0,
+            smoke_metres: 0.0,
+            glare_metres: 0.0,
+            water_metres: 20.0,
+            wades_metres: 0.76,
+        };
+        ask!(api.crowd, set_dangers, &dangers);
+        let tank = NativePlaceWaterBox {
+            center: at(2.75, 0.85, 2.25),
+            half_extents: at(2.5, 0.475, 2.0),
+        };
+        let fill = NativePlaceWaterFillRequest {
+            place,
+            boxes: &tank,
+            boxes_len: 1,
+        };
+        ask!(api.place_water, fill, &fill);
+    });
+    for _ in 0..200 {
+        world.run(0.1);
+        std::thread::sleep(Duration::from_millis(2));
+        if walkers(&mut world, water_crowd).0[0].water_depth > 0.66 {
+            break;
+        }
+    }
+    let depth = walkers(&mut world, water_crowd).0[0].water_depth;
+    assert!(
+        (0.66..0.75).contains(&depth),
+        "expected water depth inside (0.85 * 0.76, 0.76), got {depth}"
+    );
+    // Let danger pricing settle past LOOKS_OVER updates before walking.
+    for _ in 0..25 {
+        world.run(0.1);
+    }
+    world.call(|_, api| {
+        let goals = [
+            NativeCrowdGoal {
+                id: 1,
+                aim: NativeCrowdAim::Go,
+                point: at(4.4, 0.375, 1.6),
+                distance: 0.3,
+                ..NativeCrowdGoal::default()
+            },
+            NativeCrowdGoal {
+                id: 2,
+                aim: NativeCrowdAim::Go,
+                point: at(4.4, 0.375, 2.4),
+                distance: 0.3,
+                ..NativeCrowdGoal::default()
+            },
+        ];
+        let request = NativeCrowdGoalsRequest {
+            crowd: water_crowd,
+            goals: goals.as_ptr(),
+            goals_len: goals.len(),
+        };
+        ask!(api.crowd, set_goals, &request);
+    });
+    for _ in 0..100 {
+        world.run(0.1);
+    }
+    let (all, _) = walkers(&mut world, water_crowd);
+    assert_eq!(all[0].state, NativeCrowdState::Stands, "{:?}", all[0]);
+    assert!(
+        all[0].position.x > 4.0,
+        "ignoring walker should wade through {depth:.2} m water: {:?}",
+        all[0]
+    );
+    assert_eq!(all[1].state, NativeCrowdState::NoWay, "{:?}", all[1]);
+    assert!(all[1].position.x < 2.2, "{:?}", all[1]);
+}

@@ -6,7 +6,7 @@
 use std::{collections::HashMap, sync::Mutex};
 
 use csharp_engine_abi::NativeCrowdDangersRequest;
-use svc_crowd::{Feeling, Ground, Threads};
+use svc_crowd::{dearer_by, DangerCell, DangerCosts, Feeling, Ground, Threads};
 
 use crate::{fire::Blaze, voxel_place::PlaceMoment};
 
@@ -15,12 +15,6 @@ use crate::{fire::Blaze, voxel_place::PlaceMoment};
 const OVER: f32 = 0.1;
 const BREATHES: f32 = 0.88;
 const SHONE_ON: f32 = 0.6;
-/// What a way costs by a danger that is not worth telling.
-const NOTHING: f32 = 0.4;
-/// The part of the depth one walks in at which a cell is open again.
-const OPENS: f32 = 0.85;
-/// The dearest a danger makes a metre; a way takes none for more.
-const DEAREST: f32 = 64.0;
 /// Cells one thread looks at in one go.
 const PIECE: usize = 2_048;
 
@@ -125,7 +119,11 @@ impl Dangers {
                 let feet = ground.middle(cell);
                 let (smoke, water) = self.place(feet, TALL);
                 let was = ground.cost(cell);
-                let least = if was.is_infinite() { OPENS } else { 1.0 };
+                let least = if was.is_infinite() {
+                    DangerCosts::OPENS
+                } else {
+                    1.0
+                };
                 if water > self.worth.wades * least {
                     *cost = f32::INFINITY;
                     *dearer += 1;
@@ -141,7 +139,7 @@ impl Dangers {
                 let more = smoke * self.worth.smoke
                     + glare * glare * self.worth.glare
                     + water * self.worth.water;
-                if more > NOTHING {
+                if more > DangerCosts::NOTHING {
                     *cost = dearer_by(*cost, more, was);
                     *dearer += 1;
                 }
@@ -154,20 +152,66 @@ impl Dangers {
         drop(pieces);
         (cost, dearer)
     }
-}
 
-/// What a cell costs with a danger that is worth so much, and that was priced
-/// before: never less than without it.
-fn dearer_by(cost: f32, more: f32, was: f32) -> f32 {
-    stepped((cost + more).min(DEAREST), was).max(cost)
-}
-
-/// The nearest step to a cost, or the one there was while it is about right.
-fn stepped(cost: f32, was: f32) -> f32 {
-    if was > 1.0 && (0.75..1.34).contains(&(cost / was)) {
-        was
-    } else {
-        ((cost.log2() * 2.0).round() * 0.5).exp2()
+    /// Samples danger readings over every cell not closed by `base` (rows and
+    /// solid areas), so both the default view and any omitted-area view apply
+    /// dangers on top of their own effective area costs and previous state.
+    pub(crate) fn sample(
+        &self,
+        ground: &Ground,
+        base: &[f32],
+        threads: &dyn Threads,
+    ) -> DangerCosts {
+        /// Of a grown person, for whom all are found.
+        const TALL: f32 = 1.75;
+        let chunks: Vec<&[f32]> = base.chunks(PIECE).collect();
+        let results: Vec<Mutex<Vec<DangerCell>>> =
+            (0..chunks.len()).map(|_| Mutex::new(Vec::new())).collect();
+        threads.each(chunks.len(), &|index| {
+            let mut local = Vec::new();
+            let mut glares = HashMap::new();
+            for (within, &rule_cost) in chunks[index].iter().enumerate() {
+                if rule_cost.is_infinite() {
+                    continue;
+                }
+                let cell = (index * PIECE + within) as u32;
+                let feet = ground.middle(cell);
+                let (smoke, water) = self.place(feet, TALL);
+                if water > self.worth.wades {
+                    local.push(DangerCell {
+                        cell,
+                        water,
+                        more: 0.0,
+                    });
+                    continue;
+                }
+                let glare = if self.fires.is_empty() {
+                    0.0
+                } else {
+                    let near = feet.map(|along| (along * 2.0).floor() as i32);
+                    *(glares.entry(near)).or_insert_with(|| self.glare(feet, TALL))
+                };
+                let more = smoke * self.worth.smoke
+                    + glare * glare * self.worth.glare
+                    + water * self.worth.water;
+                if water > self.worth.wades * DangerCosts::OPENS || more > DangerCosts::NOTHING {
+                    local.push(DangerCell { cell, water, more });
+                }
+            }
+            *results[index].lock().unwrap_or_else(|bad| bad.into_inner()) = local;
+        });
+        let total: usize = results
+            .iter()
+            .map(|piece| piece.lock().unwrap_or_else(|bad| bad.into_inner()).len())
+            .sum();
+        let mut cells = Vec::with_capacity(total);
+        for piece in results {
+            cells.extend(piece.into_inner().unwrap_or_else(|bad| bad.into_inner()));
+        }
+        DangerCosts {
+            wades: self.worth.wades,
+            cells,
+        }
     }
 }
 
@@ -189,11 +233,11 @@ mod tests {
 
     #[test]
     fn a_cost_that_flickers_keeps_its_step() {
-        let first = stepped(9.0, 1.0);
+        let first = dearer_by(1.0, 8.0, 1.0);
         assert!((8.0..11.4).contains(&first));
-        for cost in [8.2, 9.9, 10.5, 7.9] {
-            assert_eq!(stepped(cost, first), first);
+        for more in [7.2, 8.9, 9.5, 6.9] {
+            assert_eq!(dearer_by(1.0, more, first), first);
         }
-        assert!(stepped(20.0, first) > first && stepped(3.0, first) < first);
+        assert!(dearer_by(1.0, 19.0, first) > first && dearer_by(1.0, 2.0, first) < first);
     }
 }

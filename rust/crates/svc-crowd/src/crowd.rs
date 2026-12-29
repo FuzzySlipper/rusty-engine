@@ -538,11 +538,76 @@ struct Variant {
     faces: Option<Faces>,
 }
 
+/// Per-cell danger readings for pricing a ground view against its own previous
+/// costs (reopening threshold and cost-step hysteresis).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DangerCell {
+    pub cell: u32,
+    pub water: f32,
+    pub more: f32,
+}
+
+/// Danger readings over the open cells of a ground, independent of which
+/// navigation areas an individual body leaves out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DangerCosts {
+    pub wades: f32,
+    pub cells: Vec<DangerCell>,
+}
+
+impl DangerCosts {
+    /// What a way costs by a danger that is not worth telling.
+    pub const NOTHING: f32 = 0.4;
+    /// The part of the depth one walks in at which a cell is open again.
+    pub const OPENS: f32 = 0.85;
+    /// The dearest a danger makes a metre; a way takes none for more.
+    pub const DEAREST: f32 = 64.0;
+
+    /// Applies these danger readings to `cost`, using `was(cell)` as that view's
+    /// previous cost for reopening hysteresis and cost-step smoothing. Returns
+    /// how many open cells were made dearer or closed.
+    pub fn apply(&self, cost: &mut [f32], was: impl Fn(u32) -> f32) -> u32 {
+        let mut dearer = 0;
+        for cell in &self.cells {
+            let slot = &mut cost[cell.cell as usize];
+            if slot.is_infinite() {
+                continue;
+            }
+            let prev = was(cell.cell);
+            let least = if prev.is_infinite() { Self::OPENS } else { 1.0 };
+            if cell.water > self.wades * least {
+                *slot = f32::INFINITY;
+                dearer += 1;
+            } else if cell.more > Self::NOTHING {
+                *slot = dearer_by(*slot, cell.more, prev);
+                dearer += 1;
+            }
+        }
+        dearer
+    }
+}
+
+/// What a cell costs with a danger that is worth so much, and that was priced
+/// before: never less than without it.
+pub fn dearer_by(cost: f32, more: f32, was: f32) -> f32 {
+    stepped((cost + more).min(DangerCosts::DEAREST), was).max(cost)
+}
+
+/// The nearest step to a cost, or the one there was while it is about right.
+fn stepped(cost: f32, was: f32) -> f32 {
+    if was > 1.0 && (0.75..1.34).contains(&(cost / was)) {
+        was
+    } else {
+        ((cost.log2() * 2.0).round() * 0.5).exp2()
+    }
+}
+
 struct Floor {
     id: u64,
     default: View,
     base_cost: Option<Vec<f32>>,
     areas: Vec<Area>,
+    dangers: Option<DangerCosts>,
     variants: Vec<Variant>,
     next_view: u32,
 }
@@ -564,6 +629,7 @@ impl Floor {
         faces: Faces,
         base_cost: Option<Vec<f32>>,
         areas: Vec<Area>,
+        dangers: Option<DangerCosts>,
     ) -> Self {
         Self {
             id,
@@ -574,6 +640,7 @@ impl Floor {
             },
             base_cost,
             areas,
+            dangers,
             variants: Vec::new(),
             next_view: 0,
         }
@@ -652,7 +719,7 @@ impl Floor {
         effective
     }
 
-    fn cost_without(&self, effective: &[u64]) -> Vec<f32> {
+    fn cost_without(&self, effective: &[u64], prior: Option<&Ground>) -> Vec<f32> {
         let mut cost = self
             .base_cost
             .as_ref()
@@ -666,6 +733,11 @@ impl Floor {
                 let slot = &mut cost[cell as usize];
                 *slot = slot.max(area.cost);
             }
+        }
+        if let Some(dangers) = &self.dangers {
+            dangers.apply(&mut cost, |cell| {
+                prior.map_or(1.0, |ground| ground.cost(cell))
+            });
         }
         cost
     }
@@ -683,8 +755,8 @@ impl Floor {
         {
             return variant.id;
         }
-        let cost = self.cost_without(&effective);
-        if self.default.ground.same_costs(&cost) {
+        let cost = self.cost_without(&effective, None);
+        if self.dangers.is_none() && self.default.ground.same_costs(&cost) {
             return 0;
         }
         let (ground, closed) = self.default.ground.with_costs(cost);
@@ -729,6 +801,8 @@ pub struct Plan {
     base_cost: Option<Vec<f32>>,
     /// The `Dear` and `Closed` navigation areas on this ground.
     areas: Vec<Area>,
+    /// Danger readings applied on top of each view's applicable areas.
+    dangers: Option<DangerCosts>,
 }
 
 impl Plan {
@@ -738,6 +812,7 @@ impl Plan {
             ground: Arc::new(ground),
             base_cost: None,
             areas: Vec::new(),
+            dangers: None,
         }
     }
 
@@ -753,6 +828,7 @@ impl Plan {
                 passages: None,
                 base_cost: None,
                 areas: Vec::new(),
+                dangers: None,
             }
         }
     }
@@ -763,6 +839,14 @@ impl Plan {
         if !areas.is_empty() {
             self.base_cost = Some(base_cost);
             self.areas = areas;
+        }
+        self
+    }
+
+    /// Danger readings applied on top of each view's effective area costs.
+    pub fn with_dangers(mut self, dangers: DangerCosts) -> Self {
+        if !dangers.cells.is_empty() {
+            self.dangers = Some(dangers);
         }
         self
     }
@@ -1083,9 +1167,10 @@ impl Crowd {
             passages,
             base_cost,
             areas,
+            dangers,
         } = plan;
         let Some(passages) = passages else {
-            self.reprice(id, ground, base_cost, areas);
+            self.reprice(id, ground, base_cost, areas, dangers);
             return;
         };
         let (same, old_variants) = match self.floors.iter_mut().find(|floor| floor.id == id) {
@@ -1099,7 +1184,7 @@ impl Crowd {
                 }
                 let old_variants = std::mem::take(&mut floor.variants);
                 let next_view = floor.next_view;
-                *floor = Floor::new(id, ground, passages, faces, base_cost, areas);
+                *floor = Floor::new(id, ground, passages, faces, base_cost, areas, dangers);
                 floor.next_view = next_view;
                 (same, old_variants)
             }
@@ -1111,6 +1196,7 @@ impl Crowd {
                     Faces::default(),
                     base_cost,
                     areas,
+                    dangers,
                 ));
                 (false, Vec::new())
             }
@@ -1159,6 +1245,7 @@ impl Crowd {
         ground: Arc<Ground>,
         base_cost: Option<Vec<f32>>,
         areas: Vec<Area>,
+        dangers: Option<DangerCosts>,
     ) {
         let Some(floor) = self.floors.iter_mut().find(|floor| floor.id == id) else {
             return;
@@ -1166,6 +1253,7 @@ impl Crowd {
         floor.default.ground = ground;
         floor.base_cost = base_cost;
         floor.areas = areas;
+        floor.dangers = dangers;
         let old_variants = std::mem::take(&mut floor.variants);
         let reopened = self.rebuild_variants(id, old_variants, true, false);
         self.escapes.retain(|escape| escape.ground != id);
@@ -1224,19 +1312,22 @@ impl Crowd {
             {
                 existing.id
             } else {
-                let cost = floor.cost_without(&effective);
-                if floor.default.ground.same_costs(&cost) {
+                let prior = same_cells
+                    .then(|| {
+                        old_variants
+                            .iter()
+                            .position(|variant| variant.ignored.as_ref() == effective.as_slice())
+                    })
+                    .flatten()
+                    .map(|pos| old_variants.swap_remove(pos));
+                let cost = floor.cost_without(
+                    &effective,
+                    prior.as_ref().map(|variant| variant.ground.as_ref()),
+                );
+                if floor.dangers.is_none() && floor.default.ground.same_costs(&cost) {
                     0
                 } else {
                     let (ground, closed_vs_default) = floor.default.ground.with_costs(cost);
-                    let prior = same_cells
-                        .then(|| {
-                            old_variants.iter().position(|variant| {
-                                variant.ignored.as_ref() == effective.as_slice()
-                            })
-                        })
-                        .flatten()
-                        .map(|pos| old_variants.swap_remove(pos));
                     let (view_id, passages, faces) = match prior {
                         Some(old) => {
                             let same_open = old.ground.same_open(&ground);
@@ -1443,6 +1534,17 @@ impl Crowd {
     /// The navigation areas on a ground now.
     pub fn areas(&self, id: u64) -> &[Area] {
         self.floor(id).map_or(&[], |floor| &floor.areas)
+    }
+
+    /// What each cell of a ground costs before `Dear` and `Closed` areas, if
+    /// the ground carries any.
+    pub fn base_cost(&self, id: u64) -> Option<&[f32]> {
+        self.floor(id).and_then(|floor| floor.base_cost.as_deref())
+    }
+
+    /// Danger readings carried by a ground for omitted-area views.
+    pub fn dangers(&self, id: u64) -> Option<&DangerCosts> {
+        self.floor(id).and_then(|floor| floor.dangers.as_ref())
     }
 
     /// Moves everybody and every ground by a vector: positions are measured

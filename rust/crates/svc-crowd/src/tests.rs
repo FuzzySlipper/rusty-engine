@@ -2046,3 +2046,201 @@ fn a_body_waiting_before_a_closed_area_walks_through_once_it_leaves_it_out() {
     assert_eq!(through[1].state, State::Stands, "{:?}", through[1]);
     assert!(off(&through[1], 6.5, 2.5) < 0.5, "{:?}", through[1]);
 }
+
+#[test]
+fn danger_surcharges_and_water_hysteresis_follow_each_views_applicable_areas() {
+    const AREA: u64 = 31;
+
+    // Part A: Dear(8) + smoke surcharge 7 rounds to 16 on the default view (so
+    // the 3 m straight lane costs ~58 m and detours round the ~41 m lower loop),
+    // while leaving out Dear(8) pays dearer_by(1, 7, 1) = 8 (~34 m < 41 m) and
+    // goes straight, matching an area-free ground with the same danger.
+    let base_ground = plan(0.5, 32, 36, |x, z| {
+        (6..26).contains(&x) && (6..28).contains(&z)
+    });
+    let zone_cells: Vec<u32> = (0..base_ground.len() as u32)
+        .filter(|&cell| {
+            let [x, _, z] = base_ground.cells()[cell as usize];
+            (12..18).contains(&x) && z >= 28
+        })
+        .collect();
+    let smoke = DangerCosts {
+        wades: 1.2,
+        cells: zone_cells
+            .iter()
+            .map(|&cell| DangerCell {
+                cell,
+                water: 0.0,
+                more: 7.0,
+            })
+            .collect(),
+    };
+
+    // Build default costs exactly as Making::make does: areas first, then danger.
+    let base_cost = vec![1.0f32; base_ground.len()];
+    let mut default_cost = base_cost.clone();
+    for &cell in &zone_cells {
+        default_cost[cell as usize] = 8.0;
+    }
+    let dearer = smoke.apply(&mut default_cost, |_| 1.0);
+    assert_eq!(dearer as usize, zone_cells.len());
+    assert_eq!(default_cost[zone_cells[0] as usize], 16.0);
+
+    let mut ground = base_ground.clone();
+    ground.set_costs(default_cost.clone(), Shut::default());
+    let mut crowd = Crowd::new();
+    crowd.set_ground(
+        0,
+        Plan::new(ground)
+            .with_areas(
+                base_cost.clone(),
+                vec![Area {
+                    id: AREA,
+                    cost: 8.0,
+                    cells: zone_cells.clone(),
+                }],
+            )
+            .with_dangers(smoke.clone()),
+    );
+    crowd.set(1, Body::default(), [1.5, 0.0, 16.0], 0.0);
+    crowd.set(2, Body::default(), [1.5, 0.0, 15.2], 0.0);
+    crowd.set_ignored_areas(1, &[AREA]);
+    crowd.set_goal(1, go(14.5, 16.0));
+    crowd.set_goal(2, go(14.5, 16.0));
+
+    // Area-free reference crowd with the exact same smoke surcharge.
+    let mut area_free_cost = base_cost.clone();
+    smoke.apply(&mut area_free_cost, |_| 1.0);
+    assert_eq!(area_free_cost[zone_cells[0] as usize], 8.0);
+    let mut area_free_ground = base_ground.clone();
+    area_free_ground.set_costs(area_free_cost, Shut::default());
+    let mut reference = Crowd::new();
+    reference.set_ground(0, Plan::new(area_free_ground));
+    reference.set(1, Body::default(), [1.5, 0.0, 16.0], 0.0);
+    reference.set_goal(1, go(14.5, 16.0));
+
+    let (mut min_z_ignored, mut min_z_default, mut min_z_ref) =
+        (f32::INFINITY, f32::INFINITY, f32::INFINITY);
+    for _ in 0..45 * 60 {
+        crowd.step(DT, &Alone);
+        reference.step(DT, &Alone);
+        let all: Vec<_> = crowd.read().collect();
+        min_z_ignored = min_z_ignored.min(all[0].at[2]);
+        min_z_default = min_z_default.min(all[1].at[2]);
+        min_z_ref = min_z_ref.min(first(&reference).at[2]);
+    }
+    let all: Vec<_> = crowd.read().collect();
+    assert_eq!(all[0].state, State::Stands, "{:?}", all[0]);
+    assert_eq!(all[1].state, State::Stands, "{:?}", all[1]);
+    assert_eq!(first(&reference).state, State::Stands);
+    assert!(
+        min_z_default < 3.5,
+        "default walker with Dear(8) + smoke 7 (cost 16) must detour (min_z={min_z_default})"
+    );
+    assert!(
+        min_z_ignored > 13.5 && min_z_ref > 13.5,
+        "ignoring walker (min_z={min_z_ignored}) must match area-free route (min_z={min_z_ref})"
+    );
+
+    // Part B: Closed area + water in the (0.85 * wades, wades] band (1.1 m with
+    // wades = 1.2 m). Default ground is Closed (INFINITY), but the ignoring view
+    // must NOT inherit default's INFINITY for the 0.85 reopening threshold.
+    let corridor = plan(0.5, 32, 8, |_, _| false);
+    let mid_cells: Vec<u32> = (0..corridor.len() as u32)
+        .filter(|&cell| (12..20).contains(&corridor.cells()[cell as usize][0]))
+        .collect();
+    let corridor_base = vec![1.0f32; corridor.len()];
+    let mut corridor_closed = corridor_base.clone();
+    for &cell in &mid_cells {
+        corridor_closed[cell as usize] = f32::INFINITY;
+    }
+    let water_dangers = |depth: f32| DangerCosts {
+        wades: 1.2,
+        cells: mid_cells
+            .iter()
+            .map(|&cell| DangerCell {
+                cell,
+                water: depth,
+                more: depth * 20.0,
+            })
+            .collect(),
+    };
+    let area = Area {
+        id: AREA,
+        cost: f32::INFINITY,
+        cells: mid_cells.clone(),
+    };
+
+    let mut ground = corridor.clone();
+    ground.set_costs(corridor_closed.clone(), Shut::default());
+    let mut water_crowd = Crowd::new();
+    water_crowd.set_ground(
+        0,
+        Plan::new(ground.clone())
+            .with_areas(corridor_base.clone(), vec![area.clone()])
+            .with_dangers(water_dangers(1.1)),
+    );
+    water_crowd.set(1, Body::default(), [2.0, 0.0, 1.5], 0.0);
+    water_crowd.set(2, Body::default(), [2.0, 0.0, 2.5], 0.0);
+    water_crowd.set_ignored_areas(1, &[AREA]);
+    water_crowd.set_goal(1, go(14.0, 1.5));
+    water_crowd.set_goal(2, go(14.0, 2.5));
+
+    // Area-free reference at 1.1 m water: open (1.1 <= 1.2).
+    let mut ref_cost = corridor_base.clone();
+    water_dangers(1.1).apply(&mut ref_cost, |_| 1.0);
+    assert!(ref_cost[mid_cells[0] as usize].is_finite());
+    let mut ref_ground = corridor.clone();
+    ref_ground.set_costs(ref_cost, Shut::default());
+    let mut water_ref = Crowd::new();
+    water_ref.set_ground(0, Plan::new(ref_ground));
+    water_ref.set(1, Body::default(), [2.0, 0.0, 1.5], 0.0);
+    water_ref.set_goal(1, go(14.0, 1.5));
+
+    for _ in 0..15 * 60 {
+        water_crowd.step(DT, &Alone);
+        water_ref.step(DT, &Alone);
+    }
+    let all: Vec<_> = water_crowd.read().collect();
+    assert_eq!(all[0].state, State::Stands, "{:?}", all[0]);
+    assert!(
+        off(&all[0], 14.0, 1.5) < 0.5 && off(&first(&water_ref), 14.0, 1.5) < 0.5,
+        "ignoring walker must cross 1.1 m water like area-free route: {:?} vs {:?}",
+        all[0],
+        first(&water_ref)
+    );
+    assert_eq!(all[1].state, State::NoWay, "{:?}", all[1]);
+
+    // Raise water above wades (1.3 m): ignoring walker's own view closes.
+    water_crowd.place(1, [2.0, 0.0, 1.5], [0.0; 2], 0.0);
+    let reprice_water = |crowd: &mut Crowd, depth: f32| {
+        let current = (**crowd.ground(0).unwrap()).clone();
+        let plan = Plan::with_costs(current, corridor_closed.clone(), Shut::default())
+            .with_areas(corridor_base.clone(), vec![area.clone()])
+            .with_dangers(water_dangers(depth));
+        crowd.set_ground(0, plan);
+    };
+    reprice_water(&mut water_crowd, 1.3);
+    for _ in 0..3 * 60 {
+        water_crowd.step(DT, &Alone);
+    }
+    assert_eq!(first(&water_crowd).state, State::NoWay);
+
+    // Recede back into the 0.85 hysteresis band (1.1 m > 1.02 m): now the
+    // ignoring walker's own previous view WAS closed, so it stays closed.
+    reprice_water(&mut water_crowd, 1.1);
+    for _ in 0..3 * 60 {
+        water_crowd.step(DT, &Alone);
+    }
+    assert_eq!(first(&water_crowd).state, State::NoWay);
+
+    // Recede below 0.85 * wades (0.9 m < 1.02 m): reopens and crosses.
+    reprice_water(&mut water_crowd, 0.9);
+    for _ in 0..15 * 60 {
+        water_crowd.step(DT, &Alone);
+    }
+    let all: Vec<_> = water_crowd.read().collect();
+    assert_eq!(all[0].state, State::Stands, "{:?}", all[0]);
+    assert!(off(&all[0], 14.0, 1.5) < 0.5, "{:?}", all[0]);
+    assert_eq!(all[1].state, State::NoWay, "{:?}", all[1]);
+}

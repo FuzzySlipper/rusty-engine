@@ -3288,3 +3288,123 @@ fn crowd_bodies_can_leave_out_dear_and_closed_navigation_areas() {
         "{arrived:?}"
     );
 }
+
+#[test]
+fn an_ignoring_walker_follows_traversal_row_changes_beneath_a_closed_area() {
+    let mut place = Place::new();
+    // Replace grid 1 with a single 1-cell-wide corridor (16 × 1, 1 m cells).
+    place.call(|place, api| {
+        let cells: Vec<_> = (0..16i64)
+            .map(|x| NativePlanarNavCell { x, y: 0, z: 0 })
+            .collect();
+        let request = NativeNavigationReplaceRequest {
+            session: place.session,
+            config: NativePlanarNavConfig {
+                grid_id: 1,
+                cell_size: 1.0,
+                chunk_size: 16,
+                max_step_cells: 1,
+            },
+            cells: cells.as_ptr(),
+            cells_len: cells.len(),
+        };
+        let mut receipt = NativeNavigationReplaceReceipt::default();
+        ask!(api.spatial, replace_navigation, &request, &mut receipt);
+    });
+
+    const AREA: u64 = 41;
+    let closed_area = NativeNavigationArea {
+        id: AREA,
+        min: NativeVec3 {
+            x: 6.0,
+            y: -1.0,
+            z: 0.0,
+        },
+        max: NativeVec3 {
+            x: 10.0,
+            y: 2.0,
+            z: 1.0,
+        },
+        kind: NativeNavigationAreaKind::Closed,
+        traversal_cost: 1,
+        ..Default::default()
+    };
+    place.set_areas(1, &[closed_area], &[]);
+
+    let b1 = NativeCrowdBody {
+        grid_id: 1,
+        ..body(1, 1.5, 0.5)
+    };
+    let b2 = NativeCrowdBody {
+        grid_id: 1,
+        ..body(2, 2.5, 0.5)
+    };
+    place.set(&[b1, b2], &[go(1, 14.5, 0.5), go(2, 14.5, 0.5)]);
+    place.set_ignored_areas(1, &[AREA]);
+
+    // Body 1 walks through the ignored Closed area; body 2 stays NoWay.
+    let walkers = place.run(14.0);
+    let w1 = walkers.iter().find(|w| w.id == 1).unwrap();
+    let w2 = walkers.iter().find(|w| w.id == 2).unwrap();
+    assert_eq!(w1.state, NativeCrowdState::Stands, "{w1:?}");
+    assert!(w1.position.x > 13.5, "{w1:?}");
+    assert_eq!(w2.state, NativeCrowdState::NoWay, "{w2:?}");
+    assert!(w2.position.x < 6.0, "{w2:?}");
+
+    // Put body 1 back at the start and close an underlying cell (x = 8) beneath
+    // the Closed area via ReplaceNavigationTraversal. Default costs and area
+    // list stay identical, so the refresh must still detect base_cost changed.
+    place.put(1, [1.5, 0.5]);
+    place.call(|place, api| {
+        let cell = NativeNavigationTraversalCell {
+            cell: NativePlanarNavCell { x: 8, y: 0, z: 0 },
+            allowed: false,
+            traversal_cost: 1,
+        };
+        let request = NativeNavigationTraversalReplaceRequest {
+            session: place.session,
+            grid_id: 1,
+            cells: &cell,
+            cells_len: 1,
+        };
+        let mut receipt = NativeNavigationTraversalReplaceReceipt::default();
+        ask!(
+            api.spatial,
+            replace_navigation_traversal,
+            &request,
+            &mut receipt
+        );
+    });
+    let blocked = place.run(2.5);
+    let w1 = blocked.iter().find(|w| w.id == 1).unwrap();
+    let w2 = blocked.iter().find(|w| w.id == 2).unwrap();
+    assert_eq!(w1.state, NativeCrowdState::NoWay, "{w1:?}");
+    assert!(w1.position.x < 8.0, "{w1:?}");
+    assert_eq!(w2.state, NativeCrowdState::NoWay, "{w2:?}");
+    assert!(w2.position.x < 6.0, "{w2:?}");
+
+    // Removing the underlying row closure reopens the ignoring walker's route
+    // while the default route remains Closed.
+    place.call(|place, api| {
+        let request = NativeNavigationTraversalReplaceRequest {
+            session: place.session,
+            grid_id: 1,
+            cells: std::ptr::null(),
+            cells_len: 0,
+        };
+        let mut receipt = NativeNavigationTraversalReplaceReceipt::default();
+        ask!(
+            api.spatial,
+            replace_navigation_traversal,
+            &request,
+            &mut receipt
+        );
+    });
+    let reopened = place.run(15.0);
+    let w1 = reopened.iter().find(|w| w.id == 1).unwrap();
+    let w2 = reopened.iter().find(|w| w.id == 2).unwrap();
+    assert_eq!(w1.state, NativeCrowdState::Stands, "{w1:?}");
+    assert!(w1.position.x > 13.5, "{w1:?}");
+    assert_eq!(w2.state, NativeCrowdState::NoWay, "{w2:?}");
+    assert!(w2.position.x < 6.0, "{w2:?}");
+}

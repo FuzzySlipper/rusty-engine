@@ -165,6 +165,8 @@ struct Making {
     from: From,
     costs: Arc<CellCosts>,
     had_areas: Vec<svc_crowd::Area>,
+    had_base: Option<Vec<f32>>,
+    had_dangers: Option<svc_crowd::DangerCosts>,
     corner: [f64; 3],
     dangers: Option<Arc<Dangers>>,
 }
@@ -183,6 +185,8 @@ impl Making {
             from,
             costs,
             had_areas,
+            had_base,
+            had_dangers,
             corner,
             dangers,
         } = self;
@@ -198,16 +202,16 @@ impl Making {
             ground.set_origin(origin);
             Arc::new(ground)
         };
-        let mut base = costs.base_price(&ground);
-        let started = Instant::now();
-        let mut dearer = 0;
-        if let Some(dangers) = &dangers {
-            (base, dearer) = dangers.price(&ground, base, threads_for(true));
-        }
-        let took = started.elapsed();
+        let base = costs.base_price(&ground);
         let areas = costs.crowd_areas(&ground);
-        let (cost, base) = if areas.is_empty() {
-            (base, None)
+        let started = Instant::now();
+        let (cost, base, cell_dangers, dearer) = if areas.is_empty() {
+            let mut cost = base;
+            let mut dearer = 0;
+            if let Some(dangers) = &dangers {
+                (cost, dearer) = dangers.price(&ground, cost, threads_for(true));
+            }
+            (cost, None, None, dearer)
         } else {
             let mut cost = base.clone();
             for area in &areas {
@@ -216,10 +220,21 @@ impl Making {
                     *slot = slot.max(area.cost);
                 }
             }
-            (cost, Some(base))
+            let (cell_dangers, dearer) = if let Some(dangers) = &dangers {
+                let sampled = dangers.sample(&ground, &base, threads_for(true));
+                let dearer = sampled.apply(&mut cost, |cell| ground.cost(cell));
+                ((!sampled.cells.is_empty()).then_some(sampled), dearer)
+            } else {
+                (None, 0)
+            };
+            (cost, Some(base), cell_dangers, dearer)
         };
+        let took = started.elapsed();
         let shut = costs.shut(&ground);
-        let same = ground.has(&cost, &shut) && had_areas == areas;
+        let same = ground.has(&cost, &shut)
+            && had_areas == areas
+            && had_base.as_deref() == base.as_deref()
+            && had_dangers == cell_dangers;
         let plan = if new {
             let mut ground = Arc::unwrap_or_clone(ground);
             if !ground.has(&cost, &shut) {
@@ -229,11 +244,17 @@ impl Making {
             if let Some(base) = base {
                 plan = plan.with_areas(base, areas);
             }
+            if let Some(cell_dangers) = cell_dangers {
+                plan = plan.with_dangers(cell_dangers);
+            }
             Some(plan)
         } else if !same {
             let mut plan = Plan::with_costs(Arc::unwrap_or_clone(ground), cost, shut);
             if let Some(base) = base {
                 plan = plan.with_areas(base, areas);
+            }
+            if let Some(cell_dangers) = cell_dangers {
+                plan = plan.with_dangers(cell_dangers);
             }
             Some(plan)
         } else {
@@ -475,6 +496,16 @@ impl Walkers {
             } else {
                 Vec::new()
             };
+            let had_base = if same {
+                crowd.base_cost(id).map(<[f32]>::to_vec)
+            } else {
+                None
+            };
+            let had_dangers = if same {
+                crowd.dangers(id).cloned()
+            } else {
+                None
+            };
             // The first is taken in at once: nobody walks without it. What is
             // dangerous there comes after.
             let dangers = dangers.clone().filter(|_| had);
@@ -482,6 +513,8 @@ impl Walkers {
                 from,
                 costs: costs.clone(),
                 had_areas,
+                had_base,
+                had_dangers,
                 corner,
                 dangers: dangers.clone(),
             };
