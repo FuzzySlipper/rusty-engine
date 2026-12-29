@@ -1299,6 +1299,35 @@ fn one_alone_goes_round_the_end_of_a_wall() {
     ]);
 }
 
+/// Without diagonal steps a wall sitting over a corner of four open cells must
+/// not be cut through (#13061).
+#[test]
+fn nobody_walks_through_a_wall_over_a_corner() {
+    for (wall, from, to) in [
+        (
+            [2.4638, -0.1034, 3.5611, 0.2567],
+            [-0.925, 1.766],
+            [3.904, -0.101],
+        ),
+        (
+            [2.7580, 0.5601, 3.0951, 1.5727],
+            [-2.615, 3.933],
+            [3.666, 1.224],
+        ),
+    ] {
+        let walk = alone(&mut among(&[wall], 1.0, false), from, to);
+        let near = walk.nearest(&[wall]);
+        assert!(
+            !walk.stuck && walk.left < 0.6 && !walk.behind(&[wall], to) && near > 0.28,
+            "{wall:?}: {:?} at {:?}, left {:.3}, nearest {:.3} m",
+            walk.walker.state,
+            walk.walker.position,
+            walk.left,
+            near
+        );
+    }
+}
+
 /// Two walls with 70 cm to a metre between them.
 #[test]
 fn one_alone_goes_through_a_gap() {

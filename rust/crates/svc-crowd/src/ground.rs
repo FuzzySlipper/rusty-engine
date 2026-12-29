@@ -405,16 +405,33 @@ impl Ground {
     }
 
     /// Steps over each corner that both ways round lead past, to one cell.
+    /// Where a wall sitting at the corner pushed opposite standing places away
+    /// from it, the two ways go round that wall while the straight corner cuts it.
     fn cut_corners(&mut self) {
+        let away = |cell: u32, sx: i32, sz: i32| {
+            let [x, z] = self.stand[cell as usize];
+            x * (sx as f32) + z * (sz as f32) < 0.0
+        };
         for cell in 0..self.next.len() as u32 {
             for (way, &(dx, dz)) in WAYS.iter().enumerate().skip(4) {
-                let round = |first: usize, then: usize| match self.step(cell, first) {
-                    NONE => NONE,
-                    beside => self.step(beside, then),
-                };
                 let (across, along) = (way_of(dx, 0), way_of(0, dz));
-                let to = round(across, along);
-                let to = if to == round(along, across) { to } else { NONE };
+                let a = self.step(cell, across);
+                let b = self.step(cell, along);
+                let to = match (a, b) {
+                    (NONE, _) | (_, NONE) => NONE,
+                    (a, b) => {
+                        let first = self.step(a, along);
+                        if first != NONE
+                            && first == self.step(b, across)
+                            && !(away(cell, dx, dz) && away(first, -dx, -dz)
+                                || away(a, -dx, dz) && away(b, dx, -dz))
+                        {
+                            first
+                        } else {
+                            NONE
+                        }
+                    }
+                };
                 self.next[cell as usize][way] = to;
             }
         }
@@ -1232,5 +1249,65 @@ mod tests {
         );
         assert_eq!(ground.width(cell(&ground, 1.0, 0.6)), 0.5);
         assert!(ground.width(cell(&ground, 1.0, 0.1)) > 0.9);
+    }
+
+    #[test]
+    fn a_corner_whose_standing_places_shift_away_from_it_gets_no_diagonal_step() {
+        // Four open 1 m cells around (1, 1) with cardinal steps only: their standing
+        // places are pushed away from the shared corner by a wall sitting on it.
+        let mut cells = Vec::new();
+        for x in 0..2 {
+            for z in 0..2 {
+                let stand = [
+                    if x == 0 { -0.375 } else { 0.375 },
+                    if z == 0 { -0.25 } else { 0.25 },
+                ];
+                let rises = std::array::from_fn(|way| {
+                    let (dx, dz) = WAYS[way];
+                    let (nx, nz) = (x + dx, z + dz);
+                    (way < 4 && (0..2).contains(&nx) && (0..2).contains(&nz)).then_some(0)
+                });
+                cells.push(CellIn {
+                    at: [x, 0, z],
+                    floor: 0.0,
+                    stand,
+                    cost: 1.0,
+                    rises,
+                });
+            }
+        }
+        let ground = Ground::new(1.0, cells);
+        let sw = ground.cell_at(0, 0, 0);
+        let ne = ground.cell_at(1, 0, 1);
+        assert_eq!(ground.step(sw, way_of(1, 1)), NONE);
+        assert_eq!(ground.step(ne, way_of(-1, -1)), NONE);
+        // The cardinal steps round the wall stay open.
+        assert_ne!(ground.step(sw, way_of(1, 0)), NONE);
+        assert_ne!(ground.step(sw, way_of(0, 1)), NONE);
+
+        // An external wall shifts all four standing places in the same direction,
+        // never pushing opposite corners apart, so the diagonal step stays open.
+        let mut outside = Vec::new();
+        for x in 0..2 {
+            for z in 0..2 {
+                let rises = std::array::from_fn(|way| {
+                    let (dx, dz) = WAYS[way];
+                    let (nx, nz) = (x + dx, z + dz);
+                    (way < 4 && (0..2).contains(&nx) && (0..2).contains(&nz)).then_some(0)
+                });
+                outside.push(CellIn {
+                    at: [x, 0, z],
+                    floor: 0.0,
+                    stand: [-0.25, -0.25],
+                    cost: 1.0,
+                    rises,
+                });
+            }
+        }
+        let open = Ground::new(1.0, outside);
+        let sw = open.cell_at(0, 0, 0);
+        let ne = open.cell_at(1, 0, 1);
+        assert_eq!(open.step(sw, way_of(1, 1)), ne);
+        assert_eq!(open.step(ne, way_of(-1, -1)), sw);
     }
 }

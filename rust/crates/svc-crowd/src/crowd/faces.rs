@@ -38,7 +38,10 @@ pub struct Face {
 impl Face {
     /// Between two points of a wall, for a cell with those straight ways.
     pub fn new(ends: [[f32; 2]; 2], ways: &[[[f32; 2]; 2]]) -> Self {
-        let near = ways.iter().map(|way| between(*way, ends));
+        let near = ways
+            .iter()
+            .map(|way| between(*way, ends))
+            .filter(|far| *far > 0.0);
         let most = near.fold(f32::INFINITY, f32::min);
         Self { ends, most }
     }
@@ -201,7 +204,8 @@ impl Floor {
                 return true;
             };
             let least = |face: &Face| radius.min(face.most) * PASSES;
-            (known.faces.iter()).all(|face| between(line, face.ends) >= least(face))
+            (known.faces.iter())
+                .all(|face| !parted(line, face.ends) && between(line, face.ends) >= least(face))
         };
         let middle = flat(ground.middle(walker.cell));
         let line = [at, to].map(|at| [at[0] - middle[0], at[1] - middle[1]]);
@@ -375,10 +379,15 @@ impl Crowd {
                 let ways = (0..WAYS.len()).map(|way| floor.ground.step(cell, way));
                 let open: Vec<u32> = ways.filter(|to| *to != NONE).collect();
                 // A wall in the cell beside may reach a body in one that is open
-                // to all sides.
-                let shut =
-                    |cell: u32| (0..WAYS.len()).any(|way| floor.ground.step(cell, way) == NONE);
-                let walled = open.len() < WAYS.len() || open.iter().any(|to| shut(*to));
+                // to all sides, or have shifted where one stands without closing
+                // any step.
+                let shut = |cell: u32| {
+                    floor.ground.stand(cell) != [0.0, 0.0]
+                        || (0..WAYS.len()).any(|way| floor.ground.step(cell, way) == NONE)
+                };
+                let walled = open.len() < WAYS.len()
+                    || floor.ground.stand(cell) != [0.0, 0.0]
+                    || open.iter().any(|to| shut(*to));
                 let open: Vec<[i32; 3]> = open.iter().map(|to| cells[*to as usize]).collect();
                 let mut known = Known {
                     walls: floor.faces.walls,
