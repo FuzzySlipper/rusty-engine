@@ -42,7 +42,7 @@ fn collision_navigation_projects_retained_collision_and_evaluation_reuses_overla
     let mut evaluated = NativeNavigationStepResult::default();
     assert_eq!(
         unsafe {
-            (api.evaluate_navigation_step)(api.context, step, &mut evaluated, std::ptr::null_mut())
+            (api.evaluate_navigation_step)(api.context, &step, &mut evaluated, std::ptr::null_mut())
         },
         ABI_OK
     );
@@ -91,7 +91,7 @@ fn collision_navigation_projects_retained_collision_and_evaluation_reuses_overla
     );
     assert_eq!(
         unsafe {
-            (api.evaluate_navigation_step)(api.context, step, &mut evaluated, std::ptr::null_mut())
+            (api.evaluate_navigation_step)(api.context, &step, &mut evaluated, std::ptr::null_mut())
         },
         ABI_OK
     );
@@ -233,6 +233,7 @@ fn collision_navigation_connects_an_offset_quarter_meter_step_with_character_edg
         goal: NativePlanarNavCell { x: 2, y: 0, z: 0 },
         max_visited: 32,
         grid_id: 0,
+        ..Default::default()
     };
     let path = bridge.request_navigation_path(request).unwrap();
     assert_eq!(path.outcome, NativeNavigationPathOutcome::Reached);
@@ -243,6 +244,7 @@ fn collision_navigation_connects_an_offset_quarter_meter_step_with_character_edg
             goal: request.goal,
             max_visited: request.max_visited,
             grid_id: 0,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(weighted.outcome, NativeNavigationPathOutcome::Reached);
@@ -498,7 +500,7 @@ fn collision_navigation_uses_retained_static_mesh_support_and_wall_clearance() {
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                low_step,
+                &low_step,
                 &mut low_receipt,
                 std::ptr::null_mut(),
             )
@@ -556,7 +558,7 @@ fn collision_navigation_uses_retained_static_mesh_support_and_wall_clearance() {
     let mut evaluated = NativeNavigationStepResult::default();
     assert_eq!(
         unsafe {
-            (api.evaluate_navigation_step)(api.context, step, &mut evaluated, std::ptr::null_mut())
+            (api.evaluate_navigation_step)(api.context, &step, &mut evaluated, std::ptr::null_mut())
         },
         ABI_OK
     );
@@ -572,6 +574,7 @@ fn collision_navigation_uses_retained_static_mesh_support_and_wall_clearance() {
             goal: NativePlanarNavCell { x: 2, y: 0, z: 0 },
             max_visited: 32,
             grid_id: 0,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(path.outcome, NativeNavigationPathOutcome::NoPath);
@@ -582,6 +585,7 @@ fn collision_navigation_uses_retained_static_mesh_support_and_wall_clearance() {
             goal: NativePlanarNavCell { x: 2, y: 0, z: 0 },
             max_visited: 32,
             grid_id: 0,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(weighted.outcome, NativeNavigationPathOutcome::NoPath);
@@ -762,13 +766,14 @@ fn navigation_step(
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                NativeNavigationStepRequest {
+                &NativeNavigationStepRequest {
                     session,
                     from: vec3(from),
                     target: vec3(target),
                     max_step_units: 0.5,
                     max_visited: 64,
                     grid_id: 0,
+                    ..Default::default()
                 },
                 &mut step,
                 std::ptr::null_mut(),

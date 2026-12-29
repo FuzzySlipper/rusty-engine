@@ -828,8 +828,14 @@ impl NavigationState {
     }
 
     /// Whether a body may be in a cell.
+    #[cfg(test)]
     pub(super) fn is_open(&self, cell: VoxelCoord) -> bool {
-        self.projection.is_walkable(cell) && self.traversal().is_allowed(cell)
+        self.is_open_under(cell, self.traversal())
+    }
+
+    /// Whether a body may be in a cell under `overlay`.
+    pub(super) fn is_open_under(&self, cell: VoxelCoord, overlay: &NavTraversalOverlay) -> bool {
+        self.projection.is_walkable(cell) && overlay.is_allowed(cell)
     }
 
     pub(super) fn cell_center(&self, cell: VoxelCoord) -> Vec3 {

@@ -334,6 +334,7 @@ fn a_deferred_grid_installs_at_a_later_call_and_planar_requests_refuse_it() {
             goal: NativePlanarNavCell { x: -2, y: 1, z: 0 },
             max_visited: 100,
             grid_id,
+            ..Default::default()
         })
     };
     let refused = planar_path(&mut bridge, GRID).unwrap_err();

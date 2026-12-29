@@ -164,7 +164,7 @@ impl Faces {
     }
 }
 
-impl Floor {
+impl FloorView<'_> {
     /// The cell a straight line from a point in a cell to another ends in, if a
     /// body can go along it past the walls that are known and `may` go into
     /// each cell on it.
@@ -174,7 +174,7 @@ impl Floor {
         to: [f32; 2],
         mut may: impl FnMut(u32) -> bool,
     ) -> Option<u32> {
-        let (ground, at) = (&self.ground, flat(walker.at));
+        let (ground, at) = (self.ground, flat(walker.at));
         let radius = walker.radius();
         let way = unit([to[0] - at[0], to[1] - at[1]]);
         let passes = |cell: u32| {
@@ -289,7 +289,7 @@ impl Floor {
     /// and where one stands in its own. Who goes round the end of a wall may come
     /// into such a cell, the further the less room it takes.
     pub(super) fn over(&self, own: u32, at: [f32; 2], radius: f32) -> u32 {
-        let ground = &self.ground;
+        let ground = self.ground;
         let clear = |cell: u32| {
             let line = [at, self.stand(cell)];
             [own, cell].into_iter().all(|by| {
@@ -359,7 +359,7 @@ impl Floor {
         to: [f32; 2],
         radius: f32,
     ) -> (u32, [f32; 2]) {
-        let ground = &self.ground;
+        let ground = self.ground;
         let clear = |cell: u32, from: Option<[f32; 2]>, at: [f32; 2]| {
             if self.faces.cells.contains_key(&cell) {
                 return self.faces.clear(cell, from, at, radius);
@@ -393,36 +393,42 @@ impl Crowd {
     /// Asks for the walls of cells somebody has come into.
     pub(super) fn mind_faces(&mut self, walls: &mut dyn Collision) {
         let mut asks = ASKS;
-        let mut asked: Vec<(u64, u32)> = Vec::new();
+        let mut asked: Vec<(u64, u32, u32)> = Vec::new();
         let mut put = Vec::new();
         for (index, walker) in self.walkers.iter_mut().enumerate() {
-            let (ground, cell) = (walker.body.ground, walker.cell);
-            if (ground, cell) == walker.looked || walker.body.mover != Mover::Crowd {
+            let (ground, view, cell) = (walker.body.ground, walker.view, walker.cell);
+            if walker.body.mover != Mover::Crowd
+                || (view == 0 && (ground, 0, cell) == walker.looked)
+            {
                 continue;
             }
             let floor = self.floors.iter_mut().find(|floor| floor.id == ground);
             let Some(floor) = floor.filter(|_| cell != NONE) else {
                 continue;
             };
-            let known = floor.faces.cells.get(&cell);
-            if known.is_none_or(|known| known.walls != floor.faces.walls) {
-                let cells = floor.ground.cells();
-                let ways = (0..WAYS.len()).map(|way| floor.ground.step(cell, way));
+            let (view_ground, faces, faces_id) = floor.ground_and_faces_mut(view);
+            if (ground, faces_id, cell) == walker.looked {
+                continue;
+            }
+            let known = faces.cells.get(&cell);
+            if known.is_none_or(|known| known.walls != faces.walls) {
+                let cells = view_ground.cells();
+                let ways = (0..WAYS.len()).map(|way| view_ground.step(cell, way));
                 let open: Vec<u32> = ways.filter(|to| *to != NONE).collect();
                 // A wall in the cell beside may reach a body in one that is open
                 // to all sides, or have shifted where one stands without closing
                 // any step.
                 let shut = |cell: u32| {
-                    floor.ground.stand(cell) != [0.0, 0.0]
-                        || (0..WAYS.len()).any(|way| floor.ground.step(cell, way) == NONE)
+                    view_ground.stand(cell) != [0.0, 0.0]
+                        || (0..WAYS.len()).any(|way| view_ground.step(cell, way) == NONE)
                 };
                 let walled = open.len() < WAYS.len()
-                    || floor.ground.stand(cell) != [0.0, 0.0]
+                    || view_ground.stand(cell) != [0.0, 0.0]
                     || open.iter().any(|to| shut(*to));
                 let open: Vec<[i32; 3]> = open.iter().map(|to| cells[*to as usize]).collect();
                 let mut known = Known {
-                    walls: floor.faces.walls,
-                    stand: floor.ground.stand(cell),
+                    walls: faces.walls,
+                    stand: view_ground.stand(cell),
                     faces: Vec::new(),
                 };
                 if walled {
@@ -432,14 +438,14 @@ impl Crowd {
                     asks -= 1;
                     let at = cells[cell as usize];
                     known.stand = walls.faces(ground, at, &open, &mut known.faces);
-                    asked.push((ground, cell));
+                    asked.push((ground, faces_id, cell));
                 }
-                floor.faces.cells.insert(cell, known);
+                faces.cells.insert(cell, known);
             }
-            if walker.looked.1 == NONE {
+            if walker.looked.2 == NONE {
                 put.push(index);
             }
-            walker.looked = (ground, cell);
+            walker.looked = (ground, faces_id, cell);
         }
         if asked.is_empty() {
             return;
@@ -447,24 +453,24 @@ impl Crowd {
         // Who only stands there is moved by nothing else.
         for index in 0..self.walkers.len() {
             let walker = &self.walkers[index];
-            let on = (walker.body.ground, walker.cell);
-            if walker.body.mover != Mover::Crowd
-                || walker.flies.is_some()
-                || walker.afloat
-                || !asked.contains(&on)
-            {
+            if walker.body.mover != Mover::Crowd || walker.flies.is_some() || walker.afloat {
                 continue;
             }
-            let Some(floor) = self.floor(on.0) else {
+            let Some(floor) = self.floor(walker.body.ground) else {
                 continue;
             };
+            let on = (walker.body.ground, floor.faces_of(walker.view), walker.cell);
+            if !asked.contains(&on) {
+                continue;
+            }
+            let view = floor.view(walker.view);
             let (at, radius) = (flat(walker.at), walker.radius());
             let [x, z] = if put.contains(&index) {
-                floor.within(on.1, at, radius)
+                view.within(on.2, at, radius)
             } else {
-                floor.go(on.1, at, at, radius).1
+                view.go(on.2, at, at, radius).1
             };
-            let at = [x, floor.ground.floor(on.1, [x, z]), z];
+            let at = [x, view.ground.floor(on.2, [x, z]), z];
             if flat(walker.at) != [x, z] {
                 self.walkers[index].at = at;
             }

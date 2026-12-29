@@ -229,6 +229,19 @@ pub struct NativeCrowdPointsRequest {
     pub points_len: usize,
 }
 
+/// `Dear` and `Closed` navigation areas that a body takes no notice of,
+/// instead of those it left out before. Without any, every area of its grid
+/// counts. May be changed while the body walks.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCrowdIgnoredAreasRequest {
+    pub crowd: NativeCrowdHandle,
+    /// The body's number.
+    pub id: u64,
+    pub areas: *const u64,
+    pub areas_len: usize,
+}
+
 #[repr(u32)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NativeCrowdState {
@@ -366,6 +379,12 @@ pub type NativeSetCrowdPoints = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeSetCrowdIgnoredAreas = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeCrowdIgnoredAreasRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeStepCrowd = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeCrowdStepRequest,
@@ -402,6 +421,7 @@ pub struct NativeCrowdApi {
     pub set_focus: NativeSetCrowdFocus,
     pub set_dangers: NativeSetCrowdDangers,
     pub set_points: NativeSetCrowdPoints,
+    pub set_ignored_areas: NativeSetCrowdIgnoredAreas,
     pub step: NativeStepCrowd,
     pub read_walkers: NativeReadCrowdWalkers,
     pub read: NativeReadCrowd,

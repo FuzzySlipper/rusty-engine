@@ -47,7 +47,7 @@ fn evaluate_navigation_step_returns_typed_facts_without_retained_state_mutation(
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                navigation_step_request(session, 32),
+                &navigation_step_request(session, 32),
                 &mut step,
                 std::ptr::null_mut(),
             )
@@ -74,7 +74,7 @@ fn evaluate_navigation_step_returns_typed_facts_without_retained_state_mutation(
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                navigation_step_request(session, 32),
+                &navigation_step_request(session, 32),
                 &mut receipt,
                 std::ptr::null_mut(),
             )
@@ -89,7 +89,7 @@ fn evaluate_navigation_step_returns_typed_facts_without_retained_state_mutation(
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                non_finite,
+                &non_finite,
                 &mut receipt,
                 std::ptr::null_mut(),
             )
@@ -107,7 +107,7 @@ fn evaluate_navigation_step_returns_typed_facts_without_retained_state_mutation(
             unsafe {
                 (api.evaluate_navigation_step)(
                     api.context,
-                    invalid_step,
+                    &invalid_step,
                     &mut receipt,
                     std::ptr::null_mut(),
                 )
@@ -122,7 +122,7 @@ fn evaluate_navigation_step_returns_typed_facts_without_retained_state_mutation(
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                navigation_step_request(session, 0),
+                &navigation_step_request(session, 0),
                 &mut receipt,
                 std::ptr::null_mut(),
             )
@@ -135,7 +135,7 @@ fn evaluate_navigation_step_returns_typed_facts_without_retained_state_mutation(
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                navigation_step_request(session, 2),
+                &navigation_step_request(session, 2),
                 &mut receipt,
                 std::ptr::null_mut(),
             )
@@ -148,7 +148,7 @@ fn evaluate_navigation_step_returns_typed_facts_without_retained_state_mutation(
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                navigation_step_request(session, 1),
+                &navigation_step_request(session, 1),
                 &mut receipt,
                 std::ptr::null_mut(),
             )
@@ -162,7 +162,7 @@ fn evaluate_navigation_step_returns_typed_facts_without_retained_state_mutation(
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                navigation_step_request(invalid_session, 32),
+                &navigation_step_request(invalid_session, 32),
                 &mut receipt,
                 std::ptr::null_mut(),
             )
@@ -189,7 +189,7 @@ fn evaluate_navigation_step_reports_no_path_and_missing_projection_without_state
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                navigation_step_request(session, 32),
+                &navigation_step_request(session, 32),
                 &mut receipt,
                 std::ptr::null_mut(),
             )
@@ -209,7 +209,7 @@ fn evaluate_navigation_step_reports_no_path_and_missing_projection_without_state
         unsafe {
             (api.evaluate_navigation_step)(
                 api.context,
-                navigation_step_request(no_navigation, 32),
+                &navigation_step_request(no_navigation, 32),
                 &mut receipt,
                 std::ptr::null_mut(),
             )
@@ -297,6 +297,7 @@ fn a_non_finite_intermediate_cell_centre_refuses_the_step() {
                 max_step_units: 0.5,
                 max_visited: 32,
                 grid_id: 0,
+                ..Default::default()
             })
             .expect("step evaluates")
     };
@@ -405,6 +406,7 @@ fn a_step_weighs_what_cells_cost() {
                     goal: ends[1],
                     max_visited: 4096,
                     grid_id: 0,
+                    ..Default::default()
                 })
                 .unwrap();
             let cheapest =
@@ -545,4 +547,414 @@ fn the_nearest_place_is_on_the_walkers_side_of_closed_cells() {
         let there = go(answer.nearest);
         assert_eq!(there.outcome, NativeNavigationPathOutcome::Reached);
     }
+}
+
+#[test]
+fn a_search_can_leave_out_dear_and_closed_navigation_areas() {
+    let mut bridge = RuntimeSpatialBridge::new();
+    let api = api(&mut bridge);
+    let session = create_session(&api);
+
+    // 16 × 10 grid (1 m cells): straight way along z = 7..10, longer detour
+    // along z = 0..3, separated by an unwalkable wall at x = 3..13, z = 3..7.
+    let mut cells = Vec::new();
+    for x in 0..16i64 {
+        for z in 0..10i64 {
+            if (3..13).contains(&x) && (3..7).contains(&z) {
+                continue;
+            }
+            cells.push(NativePlanarNavCell { x, y: 0, z });
+        }
+    }
+    replace_navigation(&api, session, &cells);
+
+    let set_areas = |areas: &[NativeNavigationArea], removed: &[u64]| {
+        let status = unsafe {
+            (api.set_navigation_areas)(
+                api.context,
+                &NativeNavigationAreasRequest {
+                    session,
+                    areas: areas.as_ptr(),
+                    areas_len: areas.len(),
+                    removed: removed.as_ptr(),
+                    removed_len: removed.len(),
+                    grid_id: 0,
+                },
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(status, ABI_OK);
+    };
+
+    let area_box = |id: u64, kind: NativeNavigationAreaKind, cost: u64| NativeNavigationArea {
+        id,
+        min: NativeVec3 {
+            x: 6.0,
+            y: -1.0,
+            z: 7.0,
+        },
+        max: NativeVec3 {
+            x: 10.0,
+            y: 2.0,
+            z: 10.0,
+        },
+        kind,
+        traversal_cost: cost,
+        ..Default::default()
+    };
+
+    let start_cell = NativePlanarNavCell { x: 1, y: 0, z: 8 };
+    let goal_cell = NativePlanarNavCell { x: 14, y: 0, z: 8 };
+    let start_pos = NativeVec3 {
+        x: 1.5,
+        y: 0.5,
+        z: 8.5,
+    };
+    let goal_pos = NativeVec3 {
+        x: 14.5,
+        y: 0.5,
+        z: 8.5,
+    };
+
+    let step_path = |bridge: &mut RuntimeSpatialBridge,
+                     from: NativeVec3,
+                     target: NativeVec3,
+                     ignored: &[u64]| {
+        let request = NativeNavigationStepRequest {
+            session,
+            from,
+            target,
+            max_step_units: 0.5,
+            max_visited: 4096,
+            grid_id: 0,
+            ignored_areas: ignored.as_ptr(),
+            ignored_areas_len: ignored.len(),
+        };
+        assert_waypoint_matches_step(bridge, request);
+        let res = bridge.evaluate_navigation(request).unwrap();
+        let path = if res.path_len == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(res.path, res.path_len) }
+                .iter()
+                .map(|c| [c.x, c.y, c.z])
+                .collect()
+        };
+        (res.outcome, path)
+    };
+
+    let unweighted_path = |bridge: &mut RuntimeSpatialBridge, ignored: &[u64]| {
+        let res = bridge
+            .request_navigation_path(NativeNavigationPathRequest {
+                session,
+                start: start_cell,
+                goal: goal_cell,
+                max_visited: 4096,
+                grid_id: 0,
+                ignored_areas: ignored.as_ptr(),
+                ignored_areas_len: ignored.len(),
+            })
+            .unwrap();
+        let path = if res.path_len == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(res.path, res.path_len) }
+                .iter()
+                .map(|c| [c.x, c.y, c.z])
+                .collect()
+        };
+        (res.outcome, path)
+    };
+
+    let weighted_path = |bridge: &mut RuntimeSpatialBridge, ignored: &[u64]| {
+        let res = bridge
+            .request_weighted_navigation_path(NativeNavigationWeightedPathRequest {
+                session,
+                start: start_cell,
+                goal: goal_cell,
+                max_visited: 4096,
+                grid_id: 0,
+                ignored_areas: ignored.as_ptr(),
+                ignored_areas_len: ignored.len(),
+            })
+            .unwrap();
+        let path = if res.path_len == 0 {
+            Vec::new()
+        } else {
+            unsafe { std::slice::from_raw_parts(res.path, res.path_len) }
+                .iter()
+                .map(|c| [c.x, c.y, c.z])
+                .collect()
+        };
+        (res.outcome, path, res.total_traversal_cost)
+    };
+
+    // Baseline with no areas at all.
+    let (base_out, base_step) = step_path(&mut bridge, start_pos, goal_pos, &[]);
+    assert_eq!(base_out, NativeNavigationPathOutcome::Reached);
+    assert!(base_step.iter().all(|c| c[2] >= 7));
+    let (_, base_weighted, base_cost) = weighted_path(&mut bridge, &[]);
+
+    // 1. Dear area across the straight way: default detours; leaving it out
+    // takes the exact baseline straight way at the baseline cost.
+    const DEAR: u64 = 11;
+    set_areas(&[area_box(DEAR, NativeNavigationAreaKind::Dear, 20)], &[]);
+
+    let (def_out, def_step) = step_path(&mut bridge, start_pos, goal_pos, &[]);
+    let (ign_out, ign_step) = step_path(&mut bridge, start_pos, goal_pos, &[DEAR]);
+    assert_eq!(def_out, NativeNavigationPathOutcome::Reached);
+    assert_eq!(ign_out, NativeNavigationPathOutcome::Reached);
+    assert!(def_step.iter().any(|c| c[2] <= 2), "{def_step:?}");
+    assert_eq!(ign_step, base_step);
+
+    let (def_w_out, def_w, _) = weighted_path(&mut bridge, &[]);
+    let (ign_w_out, ign_w, ign_w_cost) = weighted_path(&mut bridge, &[DEAR]);
+    assert_eq!(def_w_out, NativeNavigationPathOutcome::Reached);
+    assert_eq!(ign_w_out, NativeNavigationPathOutcome::Reached);
+    assert!(def_w.iter().any(|c| c[2] <= 2), "{def_w:?}");
+    assert_eq!(ign_w, base_weighted);
+    assert_eq!(ign_w_cost, base_cost);
+
+    // 2. Closed area across the straight way: default detours for all three
+    // request kinds; leaving it out takes the straight way.
+    const CLOSED: u64 = 12;
+    set_areas(
+        &[area_box(CLOSED, NativeNavigationAreaKind::Closed, 1)],
+        &[DEAR],
+    );
+
+    let (_, def_step) = step_path(&mut bridge, start_pos, goal_pos, &[]);
+    let (_, ign_step) = step_path(&mut bridge, start_pos, goal_pos, &[CLOSED]);
+    assert!(def_step.iter().any(|c| c[2] <= 2), "{def_step:?}");
+    assert_eq!(ign_step, base_step);
+
+    let (_, def_p) = unweighted_path(&mut bridge, &[]);
+    let (_, ign_p) = unweighted_path(&mut bridge, &[CLOSED]);
+    assert!(def_p.iter().any(|c| c[2] <= 2), "{def_p:?}");
+    assert!(ign_p.iter().all(|c| c[2] >= 7), "{ign_p:?}");
+
+    let (_, def_w, _) = weighted_path(&mut bridge, &[]);
+    let (_, ign_w, ign_w_cost) = weighted_path(&mut bridge, &[CLOSED]);
+    assert!(def_w.iter().any(|c| c[2] <= 2), "{def_w:?}");
+    assert_eq!(ign_w, base_weighted);
+    assert_eq!(ign_w_cost, base_cost);
+
+    // Starting or targeting inside an omitted Closed area succeeds, while
+    // default rejects it.
+    let inside_closed = NativeVec3 {
+        x: 7.5,
+        y: 0.5,
+        z: 8.5,
+    };
+    let (blocked_goal, _) = step_path(&mut bridge, start_pos, inside_closed, &[]);
+    let (open_goal, _) = step_path(&mut bridge, start_pos, inside_closed, &[CLOSED]);
+    assert_eq!(blocked_goal, NativeNavigationPathOutcome::GoalBlocked);
+    assert_eq!(open_goal, NativeNavigationPathOutcome::Reached);
+    let (blocked_start, _) = step_path(&mut bridge, inside_closed, goal_pos, &[]);
+    let (open_start, _) = step_path(&mut bridge, inside_closed, goal_pos, &[CLOSED]);
+    assert_eq!(blocked_start, NativeNavigationPathOutcome::StartBlocked);
+    assert_eq!(open_start, NativeNavigationPathOutcome::Reached);
+
+    // 3. Overlapping Closed + Dear areas on the same cells: leaving out only
+    // Closed still respects Dear; leaving out both takes the straight way.
+    const OVERLAP_DEAR: u64 = 13;
+    set_areas(
+        &[area_box(OVERLAP_DEAR, NativeNavigationAreaKind::Dear, 20)],
+        &[],
+    );
+    let (_, only_closed_step) = step_path(&mut bridge, start_pos, goal_pos, &[CLOSED]);
+    assert!(
+        only_closed_step.iter().any(|c| c[2] <= 2),
+        "overlapping Dear area must still count: {only_closed_step:?}"
+    );
+    let (_, only_closed_unweighted) = unweighted_path(&mut bridge, &[CLOSED]);
+    assert!(
+        only_closed_unweighted.iter().all(|c| c[2] >= 7),
+        "unweighted ignores Dear cost once Closed is left out: {only_closed_unweighted:?}"
+    );
+    let (_, both_step) = step_path(&mut bridge, start_pos, goal_pos, &[CLOSED, OVERLAP_DEAR]);
+    assert_eq!(both_step, base_step);
+
+    // 4. Solid areas cannot be left out.
+    const SOLID: u64 = 14;
+    set_areas(
+        &[area_box(SOLID, NativeNavigationAreaKind::Solid, 1)],
+        &[CLOSED, OVERLAP_DEAR],
+    );
+    let (_, solid_ignored_step) = step_path(&mut bridge, start_pos, goal_pos, &[SOLID]);
+    assert!(
+        solid_ignored_step.iter().any(|c| c[2] <= 2),
+        "Solid area must stay closed even if listed in ignored_areas: {solid_ignored_step:?}"
+    );
+}
+
+/// What a planar search costs when nothing is left out, against calling the
+/// pathfinder directly on the grid's default overlay, and when leaving an area out:
+/// `cargo test --release -p csharp-engine-services --lib measure_navigation_search_without_ignored_areas -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing measurement"]
+fn measure_navigation_search_without_ignored_areas() {
+    use std::time::Instant;
+
+    let mut bridge = RuntimeSpatialBridge::new();
+    let api = api(&mut bridge);
+    let session = create_session(&api);
+    let mut cells = Vec::with_capacity(64 * 64);
+    for x in 0..64i64 {
+        for z in 0..64i64 {
+            if (10..54).contains(&x) && (28..34).contains(&z) {
+                continue;
+            }
+            cells.push(NativePlanarNavCell { x, y: 0, z });
+        }
+    }
+    replace_navigation(&api, session, &cells);
+
+    let area = NativeNavigationArea {
+        id: 7,
+        min: NativeVec3 {
+            x: 28.0,
+            y: -1.0,
+            z: 34.0,
+        },
+        max: NativeVec3 {
+            x: 34.0,
+            y: 2.0,
+            z: 64.0,
+        },
+        kind: NativeNavigationAreaKind::Dear,
+        traversal_cost: 20,
+        ..Default::default()
+    };
+    let status = unsafe {
+        (api.set_navigation_areas)(
+            api.context,
+            &NativeNavigationAreasRequest {
+                session,
+                areas: &area,
+                areas_len: 1,
+                removed: std::ptr::null(),
+                removed_len: 0,
+                grid_id: 0,
+            },
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+
+    const ROUNDS: usize = 500;
+    let start = NativePlanarNavCell { x: 4, y: 0, z: 48 };
+    let goal = NativePlanarNavCell { x: 58, y: 0, z: 48 };
+    let from = NativeVec3 {
+        x: 4.5,
+        y: 0.5,
+        z: 48.5,
+    };
+    let target = NativeVec3 {
+        x: 58.5,
+        y: 0.5,
+        z: 48.5,
+    };
+    let ignored = [7u64];
+
+    let measure = |label: &str, f: &mut dyn FnMut()| {
+        for _ in 0..20 {
+            f();
+        }
+        let mut samples = Vec::with_capacity(ROUNDS);
+        for _ in 0..ROUNDS {
+            let t0 = Instant::now();
+            f();
+            samples.push(t0.elapsed().as_nanos() as u64);
+        }
+        samples.sort_unstable();
+        println!(
+            "{label}: median {:.2} µs, p95 {:.2} µs",
+            samples[ROUNDS / 2] as f64 / 1e3,
+            samples[ROUNDS * 95 / 100] as f64 / 1e3
+        );
+    };
+
+    let direct_start = VoxelCoord::new(start.x, start.y, start.z);
+    let direct_goal = VoxelCoord::new(goal.x, goal.y, goal.z);
+    measure(
+        "direct find_weighted_path_with_policy (default overlay)",
+        &mut || {
+            let nav = bridge.sessions[&session.value].grid(0).unwrap();
+            let res = svc_pathfinding::find_weighted_path_with_policy(
+                &nav.projection,
+                nav.traversal(),
+                svc_pathfinding::NavPathQuery {
+                    start: direct_start,
+                    goal: direct_goal,
+                    max_visited: 8192,
+                },
+                nav.policy,
+            )
+            .unwrap();
+            std::hint::black_box(res.outcome);
+        },
+    );
+    measure(
+        "request_weighted_navigation_path (ignored = [])",
+        &mut || {
+            let res = bridge
+                .request_weighted_navigation_path(NativeNavigationWeightedPathRequest {
+                    session,
+                    start,
+                    goal,
+                    max_visited: 8192,
+                    grid_id: 0,
+                    ..Default::default()
+                })
+                .unwrap();
+            std::hint::black_box(res.outcome);
+        },
+    );
+    measure(
+        "request_weighted_navigation_path (ignored = [7])",
+        &mut || {
+            let res = bridge
+                .request_weighted_navigation_path(NativeNavigationWeightedPathRequest {
+                    session,
+                    start,
+                    goal,
+                    max_visited: 8192,
+                    grid_id: 0,
+                    ignored_areas: ignored.as_ptr(),
+                    ignored_areas_len: ignored.len(),
+                })
+                .unwrap();
+            std::hint::black_box(res.outcome);
+        },
+    );
+    measure("evaluate_navigation_waypoint (ignored = [])", &mut || {
+        let res = bridge
+            .evaluate_navigation_waypoint(NativeNavigationStepRequest {
+                session,
+                from,
+                target,
+                max_step_units: 0.5,
+                max_visited: 8192,
+                grid_id: 0,
+                ..Default::default()
+            })
+            .unwrap();
+        std::hint::black_box(res.outcome);
+    });
+    measure("evaluate_navigation_waypoint (ignored = [7])", &mut || {
+        let res = bridge
+            .evaluate_navigation_waypoint(NativeNavigationStepRequest {
+                session,
+                from,
+                target,
+                max_step_units: 0.5,
+                max_visited: 8192,
+                grid_id: 0,
+                ignored_areas: ignored.as_ptr(),
+                ignored_areas_len: ignored.len(),
+            })
+            .unwrap();
+        std::hint::black_box(res.outcome);
+    });
 }

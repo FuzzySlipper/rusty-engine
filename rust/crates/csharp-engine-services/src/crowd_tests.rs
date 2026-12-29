@@ -3092,3 +3092,199 @@ fn a_fight(seed: u64, wide: f32, thin: bool, presses: bool) -> Fight {
     });
     steps.collect()
 }
+
+impl Place {
+    fn set_areas(&mut self, grid_id: u64, areas: &[NativeNavigationArea], removed: &[u64]) {
+        self.call(|place, api| {
+            let request = NativeNavigationAreasRequest {
+                session: place.session,
+                areas: areas.as_ptr(),
+                areas_len: areas.len(),
+                removed: removed.as_ptr(),
+                removed_len: removed.len(),
+                grid_id,
+            };
+            ask!(api.spatial, set_navigation_areas, &request);
+        });
+    }
+
+    fn set_ignored_areas(&mut self, id: u64, areas: &[u64]) {
+        self.call(|place, api| {
+            let request = NativeCrowdIgnoredAreasRequest {
+                crowd: place.crowd,
+                id,
+                areas: areas.as_ptr(),
+                areas_len: areas.len(),
+            };
+            ask!(api.crowd, set_ignored_areas, &request);
+        });
+    }
+}
+
+#[test]
+fn crowd_bodies_can_leave_out_dear_and_closed_navigation_areas() {
+    // 16 m × 10 m floor with a physical divider wall at x = 3..13 m, z = 3..6 m:
+    // straight top corridor z = 6..10 m, longer bottom detour z = 0..3 m.
+    let mut faces = block([0.0, -0.5, 0.0], [16.0, 0.0, 10.0]).to_vec();
+    faces.extend(block([3.0, 0.0, 3.0], [13.0, 2.5, 6.0]));
+    let (mut place, _) = laid(&faces, [16.0, 10.0], |config| {
+        config.cell_size = 0.5;
+        config.character.shape.radius = SLIM;
+    });
+    const GRID: u64 = 2;
+
+    const AREA: u64 = 21;
+    const OTHER: u64 = 22;
+    let zone = |id: u64, kind: NativeNavigationAreaKind, cost: u64| NativeNavigationArea {
+        id,
+        min: NativeVec3 {
+            x: 6.0,
+            y: -0.5,
+            z: 6.0,
+        },
+        max: NativeVec3 {
+            x: 10.0,
+            y: 2.0,
+            z: 10.0,
+        },
+        kind,
+        traversal_cost: cost,
+        ..Default::default()
+    };
+
+    for (label, area) in [
+        ("dear", zone(AREA, NativeNavigationAreaKind::Dear, 20)),
+        ("closed", zone(AREA, NativeNavigationAreaKind::Closed, 1)),
+    ] {
+        place.set_areas(GRID, &[area], &[AREA, OTHER]);
+        place.remove(&[1, 2]);
+        place.set(
+            &[slim(1, [1.5, 8.2]), slim(2, [1.5, 7.4])],
+            &[go(1, 14.5, 8.0), go(2, 14.5, 8.0)],
+        );
+        place.set_ignored_areas(1, &[AREA]);
+
+        // Advance in 0.25 s slices so we observe their actual trajectories and
+        // separation while both walk.
+        let (mut min_z_1, mut min_z_2, mut min_gap) = (f32::INFINITY, f32::INFINITY, f32::INFINITY);
+        for _ in 0..100 {
+            let walkers = place.run(0.25);
+            let w1 = walkers.iter().find(|w| w.id == 1).unwrap();
+            let w2 = walkers.iter().find(|w| w.id == 2).unwrap();
+            min_z_1 = min_z_1.min(w1.position.z);
+            min_z_2 = min_z_2.min(w2.position.z);
+            let gap = (w1.position.x - w2.position.x).hypot(w1.position.z - w2.position.z);
+            min_gap = min_gap.min(gap);
+        }
+        let end = place.read();
+        let w1 = end.iter().find(|w| w.id == 1).unwrap();
+        let w2 = end.iter().find(|w| w.id == 2).unwrap();
+        assert_eq!(w1.state, NativeCrowdState::Stands, "{label}: {w1:?}");
+        assert_eq!(w2.state, NativeCrowdState::Stands, "{label}: {w2:?}");
+        assert!(
+            (w1.position.x - 14.5).hypot(w1.position.z - 8.0) < 1.2,
+            "{label}: {w1:?}"
+        );
+        assert!(
+            (w2.position.x - 14.5).hypot(w2.position.z - 8.0) < 1.2,
+            "{label}: {w2:?}"
+        );
+        assert!(
+            min_z_1 > 5.8,
+            "{label}: ignored walker detoured (z={min_z_1})"
+        );
+        assert!(
+            min_z_2 < 3.0,
+            "{label}: default walker did not detour (z={min_z_2})"
+        );
+        assert!(
+            min_gap > 0.48,
+            "{label}: bodies clipped (min_gap={min_gap})"
+        );
+
+        // Head-on on the shared corridor: both make way for each other.
+        place.remove(&[1, 2]);
+        place.set(
+            &[slim(1, [1.5, 8.0]), slim(2, [4.8, 8.0])],
+            &[go(1, 14.5, 8.0), go(2, 1.5, 8.0)],
+        );
+        place.set_ignored_areas(1, &[AREA]);
+        let (mut min_gap, mut max_lateral) = (f32::INFINITY, 0.0f32);
+        for _ in 0..80 {
+            let walkers = place.run(0.2);
+            let w1 = walkers.iter().find(|w| w.id == 1).unwrap();
+            let w2 = walkers.iter().find(|w| w.id == 2).unwrap();
+            let gap = (w1.position.x - w2.position.x).hypot(w1.position.z - w2.position.z);
+            min_gap = min_gap.min(gap);
+            max_lateral = max_lateral
+                .max((w1.position.z - 8.0).abs())
+                .max((w2.position.z - 8.0).abs());
+        }
+        let end = place.read();
+        let w1 = end.iter().find(|w| w.id == 1).unwrap();
+        let w2 = end.iter().find(|w| w.id == 2).unwrap();
+        assert_eq!(
+            w1.state,
+            NativeCrowdState::Stands,
+            "{label} head-on: {w1:?}"
+        );
+        assert_eq!(
+            w2.state,
+            NativeCrowdState::Stands,
+            "{label} head-on: {w2:?}"
+        );
+        assert!(
+            min_gap > 0.5 && max_lateral > 0.2,
+            "{label} head-on: min_gap={min_gap}, max_lateral={max_lateral}"
+        );
+    }
+
+    // Waiting before a sealed Closed area, then beginning to leave it out
+    // (including an overlapping second Closed area).
+    let faces = block([0.0, -0.5, 0.0], [16.0, 0.0, 4.0]).to_vec();
+    let (mut corridor, _) = laid(&faces, [16.0, 4.0], |config| {
+        config.cell_size = 0.5;
+        config.character.shape.radius = SLIM;
+    });
+    let seal = |id: u64| NativeNavigationArea {
+        id,
+        min: NativeVec3 {
+            x: 6.0,
+            y: -0.5,
+            z: 0.0,
+        },
+        max: NativeVec3 {
+            x: 10.0,
+            y: 2.0,
+            z: 4.0,
+        },
+        kind: NativeNavigationAreaKind::Closed,
+        traversal_cost: 1,
+        ..Default::default()
+    };
+    corridor.set_areas(GRID, &[seal(AREA), seal(OTHER)], &[]);
+    corridor.set(&[slim(1, [2.0, 2.0])], &[go(1, 14.0, 2.0)]);
+
+    let waiting = corridor.run(2.5);
+    assert_eq!(waiting[0].state, NativeCrowdState::NoWay, "{waiting:?}");
+    assert!(waiting[0].position.x < 6.0, "{waiting:?}");
+
+    // Leaving out only one of the two overlapping Closed areas still blocks it.
+    corridor.set_ignored_areas(1, &[AREA]);
+    let still_waiting = corridor.run(2.0);
+    assert_eq!(
+        still_waiting[0].state,
+        NativeCrowdState::NoWay,
+        "{still_waiting:?}"
+    );
+    assert!(still_waiting[0].position.x < 6.0, "{still_waiting:?}");
+
+    // Leaving out both lets the waiting body walk straight through to its goal.
+    corridor.set_ignored_areas(1, &[AREA, OTHER]);
+    let arrived = corridor.run(14.0);
+    assert_eq!(arrived[0].state, NativeCrowdState::Stands, "{arrived:?}");
+    assert!(
+        (arrived[0].position.x - 14.0).hypot(arrived[0].position.z - 2.0) < 0.5,
+        "{arrived:?}"
+    );
+}

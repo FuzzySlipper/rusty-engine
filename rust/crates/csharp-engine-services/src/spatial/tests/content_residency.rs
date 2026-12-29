@@ -638,6 +638,7 @@ fn artifact_positions_map_within_a_step_of_their_height() {
                     max_step_units: 0.5,
                     max_visited: 64,
                     grid_id: 0,
+                    ..Default::default()
                 })
                 .unwrap();
             let first = (result.path_len > 0)

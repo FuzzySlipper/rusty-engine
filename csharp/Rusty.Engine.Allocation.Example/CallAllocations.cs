@@ -53,6 +53,18 @@ internal static class CallAllocations
                 throw new InvalidOperationException($"The step to {cells} cells away answered {step}, and its waypoint {waypoint}.");
             Allocation.Require($"EvaluateNavigationWaypoint, {cells} cells", () => engine.Spatial.EvaluateNavigationWaypoint(request));
         }
+
+        const ulong Barrier = 42;
+        engine.Spatial.SetNavigationArea(session, NavigationArea.Closed(Barrier, new(10, -1, -1), new(12, 2, 2)));
+        ulong[] ignored = [Barrier];
+        NavigationStepRequest blocked = new(session, new(0.5f), new(RouteCells - 0.5f, 0.5f, 0.5f), 0.5f, RouteCells * 2);
+        NavigationStepRequest through = blocked with { IgnoredAreas = ignored };
+        if (engine.Spatial.EvaluateNavigationWaypoint(blocked).Outcome != NavigationPathOutcome.NoPath)
+            throw new InvalidOperationException("The closed area did not block the default search.");
+        NavigationWaypointReadout ignoredWaypoint = engine.Spatial.EvaluateNavigationWaypoint(through);
+        if (ignoredWaypoint.Outcome != NavigationPathOutcome.Reached || ignoredWaypoint.PathCells != RouteCells)
+            throw new InvalidOperationException($"The search leaving out area {Barrier} answered {ignoredWaypoint}.");
+        Allocation.Require("EvaluateNavigationWaypoint, leaving out an area", () => engine.Spatial.EvaluateNavigationWaypoint(through));
     }
 
     /// <summary>A crowd the product steps walks in this host too, where no time is admitted, and a step makes no memory.</summary>
@@ -69,6 +81,12 @@ internal static class CallAllocations
         CrowdWalker walker = engine.Crowd.ReadWalkers(crowd).Span[0];
         if (walker.State != CrowdState.Stands || walker.Position.X < 5) throw new InvalidOperationException($"After five seconds of steps the walker is {walker}.");
         Allocation.Require("Crowd.Step", () => engine.Crowd.Step(crowd, StepSeconds));
+        const ulong Barrier = 99;
+        engine.Spatial.SetNavigationArea(session, NavigationArea.Closed(Barrier, new(8, -1, -1), new(10, 2, 2)));
+        ulong[] ignored = [Barrier];
+        Allocation.Require("Crowd.SetIgnoredAreas", () => engine.Crowd.SetIgnoredAreas(crowd, Walker, ignored));
+        engine.Crowd.SetIgnoredAreas(crowd, Walker, default);
+        engine.Spatial.RemoveNavigationAreas(session, ignored);
         AttackInCrowd(engine, crowd);
     }
 

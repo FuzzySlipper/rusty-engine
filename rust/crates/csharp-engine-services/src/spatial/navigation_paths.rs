@@ -13,6 +13,13 @@ impl RuntimeSpatialBridge {
         &mut self,
         request: NativeNavigationPathRequest,
     ) -> Result<NativeNavigationPathResult, CsharpEngineServicesError> {
+        let ignored = unsafe {
+            borrowed_slice(
+                request.ignored_areas,
+                request.ignored_areas_len,
+                "navigation path ignored areas",
+            )
+        }?;
         let session = self.planar_session(request.session, request.grid_id)?;
         let Some(navigation) = session.grid_mut(request.grid_id) else {
             return Ok(NativeNavigationPathResult {
@@ -26,9 +33,10 @@ impl RuntimeSpatialBridge {
             max_visited: request.max_visited as usize,
         };
         let edges = navigation.edge_admission.as_ref();
+        let overlay = navigation.traversal_without(ignored);
         let result = find_shortest_open_path(
             &navigation.projection,
-            navigation.traversal(),
+            &overlay,
             edges.map(|edges| (edges, navigation.components.as_ref())),
             query,
             navigation.policy,
@@ -65,6 +73,13 @@ impl RuntimeSpatialBridge {
         &mut self,
         request: NativeNavigationWeightedPathRequest,
     ) -> Result<NativeNavigationWeightedPathResult, CsharpEngineServicesError> {
+        let ignored = unsafe {
+            borrowed_slice(
+                request.ignored_areas,
+                request.ignored_areas_len,
+                "weighted navigation path ignored areas",
+            )
+        }?;
         let session = self.planar_session(request.session, request.grid_id)?;
         let Some(navigation) = session.grid_mut(request.grid_id) else {
             return Ok(NativeNavigationWeightedPathResult {
@@ -77,11 +92,12 @@ impl RuntimeSpatialBridge {
             goal: nav_cell(request.goal),
             max_visited: request.max_visited as usize,
         };
+        let overlay = navigation.traversal_without(ignored);
         let result = navigation.edge_admission.as_ref().map_or_else(
             || {
                 find_weighted_path_with_policy(
                     &navigation.projection,
-                    navigation.traversal(),
+                    &overlay,
                     query,
                     navigation.policy,
                 )
@@ -89,7 +105,7 @@ impl RuntimeSpatialBridge {
             |edges| {
                 find_weighted_path_with_edge_admission(
                     &navigation.projection,
-                    navigation.traversal(),
+                    &overlay,
                     edges,
                     navigation.components.as_ref(),
                     query,
@@ -266,6 +282,13 @@ impl RuntimeSpatialBridge {
         &mut self,
         request: NativeNavigationStepRequest,
     ) -> Result<NativeNavigationStepResult, CsharpEngineServicesError> {
+        let ignored = unsafe {
+            borrowed_slice(
+                request.ignored_areas,
+                request.ignored_areas_len,
+                "navigation step ignored areas",
+            )
+        }?;
         let session = self.planar_session(request.session, request.grid_id)?;
         let Some(navigation) = session.grid(request.grid_id) else {
             return Ok(NativeNavigationStepResult {
@@ -273,7 +296,8 @@ impl RuntimeSpatialBridge {
                 ..Default::default()
             });
         };
-        let (mut result, path_cells) = evaluate_navigation_step_facts(session, navigation, request);
+        let (mut result, path_cells) =
+            evaluate_navigation_step_facts_with(session, navigation, request, ignored);
         let edge_kinds = navigation.path_edge_kinds(&path_cells);
         let path = native_path(&path_cells);
         result.path = path.as_ptr();
@@ -296,6 +320,13 @@ impl RuntimeSpatialBridge {
         &mut self,
         request: NativeNavigationStepRequest,
     ) -> Result<NativeNavigationWaypointReadout, CsharpEngineServicesError> {
+        let ignored = unsafe {
+            borrowed_slice(
+                request.ignored_areas,
+                request.ignored_areas_len,
+                "navigation waypoint ignored areas",
+            )
+        }?;
         let session = self.planar_session(request.session, request.grid_id)?;
         let Some(navigation) = session.grid(request.grid_id) else {
             return Ok(NativeNavigationWaypointReadout {
@@ -303,7 +334,8 @@ impl RuntimeSpatialBridge {
                 ..Default::default()
             });
         };
-        let (step, path) = evaluate_navigation_step_facts(session, navigation, request);
+        let (step, path) =
+            evaluate_navigation_step_facts_with(session, navigation, request, ignored);
         let next = &path[..path.len().min(2)];
         let (next_edge_kind, next_jump_departure) = next_edge(
             session,
@@ -365,10 +397,28 @@ pub(super) fn next_jump_departure(
     Ok(plan.departure as f32)
 }
 
+#[cfg(test)]
 pub(super) fn evaluate_navigation_step_facts(
     session: &SpatialSession,
     navigation: &NavigationState,
     request: NativeNavigationStepRequest,
+) -> (NativeNavigationStepResult, Vec<VoxelCoord>) {
+    let ignored = unsafe {
+        borrowed_slice(
+            request.ignored_areas,
+            request.ignored_areas_len,
+            "navigation step ignored areas",
+        )
+    }
+    .unwrap_or(&[]);
+    evaluate_navigation_step_facts_with(session, navigation, request, ignored)
+}
+
+fn evaluate_navigation_step_facts_with(
+    session: &SpatialSession,
+    navigation: &NavigationState,
+    request: NativeNavigationStepRequest,
+    ignored: &[u64],
 ) -> (NativeNavigationStepResult, Vec<VoxelCoord>) {
     let from = native_vec3_value(request.from);
     let target = native_vec3_value(request.target);
@@ -384,10 +434,11 @@ pub(super) fn evaluate_navigation_step_facts(
             Vec::new(),
         );
     }
+    let overlay = navigation.traversal_without(ignored);
     let [start, goal] = [from, target]
-        .map(|end| navigation_ends::route_end(session, navigation, request.grid_id, end));
+        .map(|end| navigation_ends::route_end(session, navigation, request.grid_id, &overlay, end));
     let failed = |outcome| NativeNavigationStepResult {
-        start: starting_place(navigation, start),
+        start: starting_place(navigation, &overlay, start),
         ..navigation_step_failure(navigation, outcome)
     };
     // Evaluation is the read-only route used by assisted movement. It must use
@@ -402,7 +453,7 @@ pub(super) fn evaluate_navigation_step_facts(
         || {
             find_path_with_traversal_policy(
                 &navigation.projection,
-                navigation.traversal(),
+                &overlay,
                 query,
                 navigation.policy,
             )
@@ -410,7 +461,7 @@ pub(super) fn evaluate_navigation_step_facts(
         |edges| {
             find_path_with_traversal_and_edge_admission(
                 &navigation.projection,
-                navigation.traversal(),
+                &overlay,
                 edges,
                 navigation.components.as_ref(),
                 query,
@@ -460,7 +511,7 @@ pub(super) fn evaluate_navigation_step_facts(
             visited: path.visited as u32,
             navigation_revision: navigation.revision,
             projection_hash: navigation.projection_hash(),
-            start: starting_place(navigation, start),
+            start: starting_place(navigation, &overlay, start),
             ..Default::default()
         },
         path.path,
@@ -468,8 +519,12 @@ pub(super) fn evaluate_navigation_step_facts(
 }
 
 /// Where a body stands in the cell a route starts in, if that is open.
-fn starting_place(navigation: &NavigationState, start: VoxelCoord) -> NativeVec3 {
-    if navigation.is_open(start) {
+fn starting_place(
+    navigation: &NavigationState,
+    overlay: &NavTraversalOverlay,
+    start: VoxelCoord,
+) -> NativeVec3 {
+    if navigation.is_open_under(start, overlay) {
         native_vec3(navigation.cell_center(start))
     } else {
         NativeVec3::default()
@@ -478,7 +533,7 @@ fn starting_place(navigation: &NavigationState, start: VoxelCoord) -> NativeVec3
 
 pub(super) unsafe extern "C" fn request_navigation_path(
     context: *mut c_void,
-    request: NativeNavigationPathRequest,
+    request: *const NativeNavigationPathRequest,
     readout: *mut NativeNavigationPathResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
@@ -486,13 +541,13 @@ pub(super) unsafe extern "C" fn request_navigation_path(
         context,
         readout,
         error,
-        |bridge: &mut RuntimeSpatialBridge| bridge.request_navigation_path(request),
+        |bridge: &mut RuntimeSpatialBridge| bridge.request_navigation_path(*request),
     )
 }
 
 pub(super) unsafe extern "C" fn request_weighted_navigation_path(
     context: *mut c_void,
-    request: NativeNavigationWeightedPathRequest,
+    request: *const NativeNavigationWeightedPathRequest,
     readout: *mut NativeNavigationWeightedPathResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
@@ -500,7 +555,7 @@ pub(super) unsafe extern "C" fn request_weighted_navigation_path(
         context,
         readout,
         error,
-        |bridge: &mut RuntimeSpatialBridge| bridge.request_weighted_navigation_path(request),
+        |bridge: &mut RuntimeSpatialBridge| bridge.request_weighted_navigation_path(*request),
     )
 }
 
@@ -536,7 +591,7 @@ pub(super) unsafe extern "C" fn request_weighted_volumetric_navigation_path(
 
 pub(super) unsafe extern "C" fn evaluate_navigation_step(
     context: *mut c_void,
-    request: NativeNavigationStepRequest,
+    request: *const NativeNavigationStepRequest,
     receipt: *mut NativeNavigationStepResult,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
@@ -544,13 +599,13 @@ pub(super) unsafe extern "C" fn evaluate_navigation_step(
         context,
         receipt,
         error,
-        |bridge: &mut RuntimeSpatialBridge| bridge.evaluate_navigation(request),
+        |bridge: &mut RuntimeSpatialBridge| bridge.evaluate_navigation(*request),
     )
 }
 
 pub(super) unsafe extern "C" fn evaluate_navigation_waypoint(
     context: *mut c_void,
-    request: NativeNavigationStepRequest,
+    request: *const NativeNavigationStepRequest,
     readout: *mut NativeNavigationWaypointReadout,
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
@@ -558,7 +613,7 @@ pub(super) unsafe extern "C" fn evaluate_navigation_waypoint(
         context,
         readout,
         error,
-        |bridge: &mut RuntimeSpatialBridge| bridge.evaluate_navigation_waypoint(request),
+        |bridge: &mut RuntimeSpatialBridge| bridge.evaluate_navigation_waypoint(*request),
     )
 }
 

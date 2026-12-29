@@ -76,13 +76,13 @@ impl Spot {
     }
 
     /// The cell it is in, on a ground.
-    pub(super) fn cell(&self, floor: &Floor) -> Option<u32> {
+    pub(super) fn cell(&self, floor: FloorView<'_>) -> Option<u32> {
         let side = self.side(floor.id);
-        side.cell(&floor.ground, self.at, LEADS, LEADS)
+        side.cell(floor.ground, self.at, LEADS, LEADS)
     }
 
     /// Whether a way that ends in a cell ends on its side.
-    pub(super) fn has(&self, floor: &Floor, cell: u32) -> bool {
+    pub(super) fn has(&self, floor: FloorView<'_>, cell: u32) -> bool {
         self.side(floor.id) == Side::Here || self.cell(floor) == Some(cell)
     }
 
@@ -97,8 +97,8 @@ impl Spot {
 /// What a crowd asks of what stands on its grounds.
 pub trait Collision {
     /// From where the cell is looked for around a point of a ground, no more
-    /// than `reach` metres away.
-    fn side(&mut self, ground: u64, at: [f32; 3], reach: f32) -> Side;
+    /// than `reach` metres away, leaving out `ignored` navigation areas.
+    fn side(&mut self, ground: u64, at: [f32; 3], reach: f32, ignored: &[u64]) -> Side;
 
     /// The walls in and by a cell from which steps lead to those in `open`.
     /// Returns where the ground's own body stands in it, from its middle.
@@ -116,12 +116,25 @@ impl Crowd {
     /// the `changed` grounds, and the walls of cells somebody has come into.
     pub fn mind_walls(&mut self, changed: &[u64], walls: &mut dyn Collision) {
         // Many have the same goal.
-        let mut known = HashMap::new();
-        let mut side = |ground: u64, at: [f32; 3], reach: f32| {
-            let key = (ground, at.map(f32::to_bits), reach.to_bits());
-            *known
-                .entry(key)
-                .or_insert_with(|| walls.side(ground, at, reach))
+        let mut known_default = HashMap::new();
+        let mut known_ignored = HashMap::new();
+        let mut side = |ground: u64, at: [f32; 3], reach: f32, ignored: &[u64]| {
+            if ignored.is_empty() {
+                let key = (ground, at.map(f32::to_bits), reach.to_bits());
+                *known_default
+                    .entry(key)
+                    .or_insert_with(|| walls.side(ground, at, reach, &[]))
+            } else {
+                let key = (
+                    ground,
+                    at.map(f32::to_bits),
+                    reach.to_bits(),
+                    Box::<[u64]>::from(ignored),
+                );
+                *known_ignored
+                    .entry(key)
+                    .or_insert_with(|| walls.side(ground, at, reach, ignored))
+            }
         };
         let mut again = AGAIN;
         let grounds: Vec<u64> = self.floors.iter().map(|floor| floor.id).collect();
@@ -143,13 +156,13 @@ impl Crowd {
                 again -= usize::from(walker.asks == Asks::Again);
                 walker.asks = Asks::Never;
                 let of_goal = match walker.goal {
-                    Goal::Go { to, .. } => side(ground, to, LEADS),
+                    Goal::Go { to, .. } => side(ground, to, LEADS, &walker.ignored),
                     // Where it was put, as a rule: asked for in the same way.
-                    Goal::Stand => side(ground, walker.spot, STANDS),
+                    Goal::Stand => side(ground, walker.spot, STANDS, &walker.ignored),
                     Goal::Flee {
                         from: Danger::At(at),
                         ..
-                    } => side(ground, at, STANDS),
+                    } => side(ground, at, STANDS, &walker.ignored),
                     _ => Side::Here,
                 };
                 if of_goal != walker.goal_side {
@@ -159,7 +172,7 @@ impl Crowd {
             }
             if let Some(at) = walker.lands.take() {
                 let was = walker.side;
-                walker.side = side(ground, at, STANDS);
+                walker.side = side(ground, at, STANDS, &walker.ignored);
                 if walker.side != Side::Here || was != Side::Here {
                     walker.at = at;
                     walker.fresh = true;
@@ -178,7 +191,7 @@ impl Crowd {
                     if had.is_some() && !changed.contains(ground) {
                         continue;
                     }
-                    let now = side(*ground, spot.at, LEADS);
+                    let now = side(*ground, spot.at, LEADS, &[]);
                     match had {
                         Some(had) => {
                             others |= spot.sides[had].1 != now;
@@ -204,7 +217,7 @@ impl Crowd {
     pub(super) fn goes_on(&self, index: usize, at: [f32; 3]) -> bool {
         let walker = &self.walkers[index];
         let far = apart(flat(walker.at), flat(at));
-        let floor = self.floor(walker.body.ground);
+        let floor = self.view_of(walker);
         let floor = floor.filter(|_| walker.cell != NONE && far < walker.body.radius);
         let tall = walker.body.height.max(1.0);
         floor.is_some_and(|floor| floor.ground.nearest(at, STANDS, tall) == Some(walker.cell))
@@ -212,8 +225,8 @@ impl Crowd {
 
     /// Whether nothing is between a walker and a point: it can go straight
     /// there, or nobody can stand there, so that it is only gone up to.
-    pub(super) fn comes_to(&self, floor: &Floor, walker: &Walker, to: Toward) -> bool {
-        let ground = &floor.ground;
+    pub(super) fn comes_to(&self, floor: FloorView<'_>, walker: &Walker, to: Toward) -> bool {
+        let ground = floor.ground;
         let point = flat(to.point);
         let end = match to.side {
             Side::Here => ground.nearest(to.point, 0.0, LEADS).map(|cell| {

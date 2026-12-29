@@ -100,7 +100,7 @@ fn content_backed_spatial_replacement_is_identified_and_fail_atomic() {
         unsafe {
             (api.spatial.evaluate_navigation_step)(
                 api.spatial.context,
-                NativeNavigationStepRequest {
+                &NativeNavigationStepRequest {
                     session,
                     from: NativeVec3 {
                         x: 0.4,
@@ -115,6 +115,7 @@ fn content_backed_spatial_replacement_is_identified_and_fail_atomic() {
                     max_step_units: 0.5,
                     max_visited: 32,
                     grid_id: 0,
+                    ..Default::default()
                 },
                 &mut step,
                 std::ptr::null_mut(),
@@ -309,7 +310,7 @@ fn content_backed_spatial_replacement_is_identified_and_fail_atomic() {
         unsafe {
             (api.spatial.evaluate_navigation_step)(
                 api.spatial.context,
-                NativeNavigationStepRequest {
+                &NativeNavigationStepRequest {
                     session,
                     from: NativeVec3 {
                         x: 0.4,
@@ -324,6 +325,7 @@ fn content_backed_spatial_replacement_is_identified_and_fail_atomic() {
                     max_step_units: 0.5,
                     max_visited: 32,
                     grid_id: 0,
+                    ..Default::default()
                 },
                 &mut removed,
                 std::ptr::null_mut(),
@@ -439,13 +441,14 @@ fn content_artifact_navigation_follows_world_origin_commits() {
             unsafe {
                 (api.spatial.evaluate_navigation_step)(
                     api.spatial.context,
-                    NativeNavigationStepRequest {
+                    &NativeNavigationStepRequest {
                         session,
                         from: vec3(from),
                         target: vec3(target),
                         max_step_units: 0.5,
                         max_visited: 32,
                         grid_id: 0,
+                        ..Default::default()
                     },
                     &mut step,
                     std::ptr::null_mut(),
@@ -701,13 +704,14 @@ fn placed_content_artifacts_compose_and_unload_independently() {
             unsafe {
                 (api.spatial.evaluate_navigation_step)(
                     api.spatial.context,
-                    NativeNavigationStepRequest {
+                    &NativeNavigationStepRequest {
                         session,
                         from: vec3(from),
                         target: vec3(target),
                         max_step_units: 0.5,
                         max_visited: 64,
                         grid_id: 0,
+                        ..Default::default()
                     },
                     &mut step,
                     std::ptr::null_mut(),
@@ -1237,13 +1241,14 @@ fn measure_composed_navigation_step() {
             unsafe {
                 (api.spatial.evaluate_navigation_step)(
                     api.spatial.context,
-                    NativeNavigationStepRequest {
+                    &NativeNavigationStepRequest {
                         session,
                         from: vec3(from),
                         target: vec3(target),
                         max_step_units: 0.5,
                         max_visited: 64,
                         grid_id: 0,
+                        ..Default::default()
                     },
                     &mut step,
                     std::ptr::null_mut(),

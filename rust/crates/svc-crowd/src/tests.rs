@@ -1824,3 +1824,225 @@ fn measure_changing_sides() {
         }
     });
 }
+
+#[test]
+fn bodies_can_leave_out_dear_and_closed_areas_and_still_make_way() {
+    // 16 m × 10 m floor (0.5 m cells): straight top lane (z = 6..10 m), longer
+    // bottom detour (z = 0..3 m), divided by a wall at x = 3..13 m, z = 3..6 m.
+    let base_ground = plan(0.5, 32, 20, |x, z| {
+        (6..26).contains(&x) && (6..12).contains(&z)
+    });
+    let area_cells: Vec<u32> = (0..base_ground.len() as u32)
+        .filter(|&cell| {
+            let [x, _, z] = base_ground.cells()[cell as usize];
+            (12..20).contains(&x) && z >= 12
+        })
+        .collect();
+    assert!(!area_cells.is_empty());
+
+    const AREA: u64 = 11;
+    const OTHER: u64 = 12;
+
+    for (label, area_cost) in [("dear", 20.0f32), ("closed", f32::INFINITY)] {
+        let base_cost = vec![1.0f32; base_ground.len()];
+        let mut combined = base_cost.clone();
+        for &cell in &area_cells {
+            combined[cell as usize] = area_cost;
+        }
+        let mut ground = base_ground.clone();
+        ground.set_costs(combined, Shut::default());
+        let plan = Plan::new(ground).with_areas(
+            base_cost,
+            vec![Area {
+                id: AREA,
+                cost: area_cost,
+                cells: area_cells.clone(),
+            }],
+        );
+
+        let mut crowd = Crowd::new();
+        crowd.set_ground(0, plan);
+        crowd.set(1, Body::default(), [1.5, 0.0, 8.0], 0.0);
+        crowd.set(2, Body::default(), [1.5, 0.0, 7.2], 0.0);
+        crowd.set_ignored_areas(1, &[AREA]);
+        crowd.set_goal(1, go(14.5, 8.0));
+        crowd.set_goal(2, go(14.5, 8.0));
+
+        let (mut min_z_1, mut min_z_2, mut worst_deep) = (f32::INFINITY, f32::INFINITY, 0.0f32);
+        for _ in 0..30 * 60 {
+            crowd.step(DT, &Alone);
+            worst_deep = worst_deep.max(deepest(&crowd, 0.3));
+            let all: Vec<_> = crowd.read().collect();
+            min_z_1 = min_z_1.min(all[0].at[2]);
+            min_z_2 = min_z_2.min(all[1].at[2]);
+        }
+        let all: Vec<_> = crowd.read().collect();
+        assert_eq!(all[0].state, State::Stands, "{label}: {:?}", all[0]);
+        assert_eq!(all[1].state, State::Stands, "{label}: {:?}", all[1]);
+        assert!(off(&all[0], 14.5, 8.0) < 1.0, "{label}: {:?}", all[0]);
+        assert!(off(&all[1], 14.5, 8.0) < 1.0, "{label}: {:?}", all[1]);
+        assert!(
+            min_z_1 > 5.5,
+            "{label}: walker ignoring area detoured to z={min_z_1}"
+        );
+        assert!(
+            min_z_2 < 3.5,
+            "{label}: default walker did not detour (min z={min_z_2})"
+        );
+        assert!(
+            worst_deep < 0.12,
+            "{label}: walkers did not make way for each other (deepest={worst_deep})"
+        );
+
+        // Two walkers meeting head-on on the shared corridor make way for each other.
+        let mut head_on = Crowd::new();
+        let base_cost = vec![1.0f32; base_ground.len()];
+        let mut combined = base_cost.clone();
+        for &cell in &area_cells {
+            combined[cell as usize] = area_cost;
+        }
+        let mut ground = base_ground.clone();
+        ground.set_costs(combined, Shut::default());
+        head_on.set_ground(
+            0,
+            Plan::new(ground).with_areas(
+                base_cost,
+                vec![Area {
+                    id: AREA,
+                    cost: area_cost,
+                    cells: area_cells.clone(),
+                }],
+            ),
+        );
+        head_on.set(1, Body::default(), [1.5, 0.0, 8.0], 0.0);
+        head_on.set(2, Body::default(), [5.0, 0.0, 8.0], 0.0);
+        head_on.set_ignored_areas(1, &[AREA]);
+        head_on.set_goal(1, go(14.5, 8.0));
+        head_on.set_goal(2, go(1.5, 8.0));
+        let (mut min_gap, mut max_lateral) = (f32::INFINITY, 0.0f32);
+        for _ in 0..20 * 60 {
+            head_on.step(DT, &Alone);
+            let all: Vec<_> = head_on.read().collect();
+            let gap = (all[0].at[0] - all[1].at[0]).hypot(all[0].at[2] - all[1].at[2]);
+            min_gap = min_gap.min(gap);
+            max_lateral = max_lateral
+                .max((all[0].at[2] - 8.0).abs())
+                .max((all[1].at[2] - 8.0).abs());
+        }
+        let all: Vec<_> = head_on.read().collect();
+        assert_eq!(all[0].state, State::Stands, "{label} head-on: {:?}", all[0]);
+        assert_eq!(all[1].state, State::Stands, "{label} head-on: {:?}", all[1]);
+        assert!(
+            min_gap > 0.55 && max_lateral > 0.25,
+            "{label} head-on: min_gap={min_gap}, max_lateral={max_lateral}"
+        );
+    }
+
+    // Overlapping areas: leaving out only one leaves the second counting.
+    let base_cost = vec![1.0f32; base_ground.len()];
+    let mut combined = base_cost.clone();
+    for &cell in &area_cells {
+        combined[cell as usize] = f32::INFINITY;
+    }
+    let mut ground = base_ground.clone();
+    ground.set_costs(combined, Shut::default());
+    let mut overlap = Crowd::new();
+    overlap.set_ground(
+        0,
+        Plan::new(ground).with_areas(
+            base_cost,
+            vec![
+                Area {
+                    id: AREA,
+                    cost: f32::INFINITY,
+                    cells: area_cells.clone(),
+                },
+                Area {
+                    id: OTHER,
+                    cost: 20.0,
+                    cells: area_cells.clone(),
+                },
+            ],
+        ),
+    );
+    overlap.set(1, Body::default(), [1.5, 0.0, 8.0], 0.0);
+    overlap.set(2, Body::default(), [1.5, 0.0, 7.2], 0.0);
+    overlap.set_ignored_areas(1, &[AREA]);
+    overlap.set_ignored_areas(2, &[AREA, OTHER]);
+    overlap.set_goal(1, go(14.5, 8.0));
+    overlap.set_goal(2, go(14.5, 8.0));
+    let (mut min_z_1, mut min_z_2) = (f32::INFINITY, f32::INFINITY);
+    for _ in 0..30 * 60 {
+        overlap.step(DT, &Alone);
+        let all: Vec<_> = overlap.read().collect();
+        min_z_1 = min_z_1.min(all[0].at[2]);
+        min_z_2 = min_z_2.min(all[1].at[2]);
+    }
+    assert!(
+        min_z_1 < 3.5,
+        "leaving out only AREA should still detour around OTHER (min_z={min_z_1})"
+    );
+    assert!(
+        min_z_2 > 5.5,
+        "leaving out both AREA and OTHER should go straight (min_z={min_z_2})"
+    );
+}
+
+#[test]
+fn a_body_waiting_before_a_closed_area_walks_through_once_it_leaves_it_out() {
+    // Single corridor (16 m × 4 m) with no detour, sealed in the middle by a Closed area.
+    let base_ground = plan(0.5, 32, 8, |_, _| false);
+    let area_cells: Vec<u32> = (0..base_ground.len() as u32)
+        .filter(|&cell| (12..20).contains(&base_ground.cells()[cell as usize][0]))
+        .collect();
+    const AREA: u64 = 7;
+
+    let base_cost = vec![1.0f32; base_ground.len()];
+    let mut combined = base_cost.clone();
+    for &cell in &area_cells {
+        combined[cell as usize] = f32::INFINITY;
+    }
+    let mut ground = base_ground.clone();
+    ground.set_costs(combined, Shut::default());
+
+    let mut crowd = Crowd::new();
+    crowd.set_ground(
+        0,
+        Plan::new(ground).with_areas(
+            base_cost,
+            vec![Area {
+                id: AREA,
+                cost: f32::INFINITY,
+                cells: area_cells,
+            }],
+        ),
+    );
+    // Body 1 wants the far side (NoWay); body 2 wants inside the closed area
+    // (walks up to the border and enters Stands).
+    crowd.set(1, Body::default(), [2.0, 0.0, 1.5], 0.0);
+    crowd.set(2, Body::default(), [5.2, 0.0, 2.5], 0.0);
+    crowd.set_goal(1, go(14.0, 1.5));
+    crowd.set_goal(2, go(6.5, 2.5));
+
+    for _ in 0..3 * 60 {
+        crowd.step(DT, &Alone);
+    }
+    let waiting: Vec<_> = crowd.read().collect();
+    assert_eq!(waiting[0].state, State::NoWay, "{:?}", waiting[0]);
+    assert!(waiting[0].at[0] < 6.0, "{:?}", waiting[0]);
+    assert_eq!(waiting[1].state, State::Stands, "{:?}", waiting[1]);
+    assert!(waiting[1].at[0] < 6.0, "{:?}", waiting[1]);
+
+    // Both begin leaving the closed area out while waiting before it.
+    crowd.set_ignored_areas(1, &[AREA]);
+    crowd.set_ignored_areas(2, &[AREA]);
+
+    for _ in 0..15 * 60 {
+        crowd.step(DT, &Alone);
+    }
+    let through: Vec<_> = crowd.read().collect();
+    assert_eq!(through[0].state, State::Stands, "{:?}", through[0]);
+    assert!(off(&through[0], 14.0, 1.5) < 0.5, "{:?}", through[0]);
+    assert_eq!(through[1].state, State::Stands, "{:?}", through[1]);
+    assert!(off(&through[1], 6.5, 2.5) < 0.5, "{:?}", through[1]);
+}

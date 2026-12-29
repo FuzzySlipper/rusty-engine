@@ -39,8 +39,9 @@ impl CellCosts {
         ground.shut(self.shut.iter().copied())
     }
 
-    /// What a metre over each cell of a ground costs.
-    pub(crate) fn price(&self, ground: &Ground) -> Vec<f32> {
+    /// What a metre over each cell of a ground costs before `Dear` and `Closed`
+    /// navigation areas (rows and solid areas still apply).
+    pub(crate) fn base_price(&self, ground: &Ground) -> Vec<f32> {
         let mut cost = vec![1.0f32; ground.len()];
         let mut put = |cell: u32, dear: f32| {
             let cost = &mut cost[cell as usize];
@@ -53,7 +54,7 @@ impl CellCosts {
             }
         }
         let size = f64::from(ground.size());
-        for area in self.areas.iter() {
+        for area in self.areas.iter().filter(|area| area.is_solid()) {
             let [low, high] = area.columns([0.0; 3], size);
             for cell in ground.within_columns(low, high) {
                 let [x, _, z] = ground.cells()[cell as usize].map(i64::from);
@@ -64,6 +65,31 @@ impl CellCosts {
             }
         }
         cost
+    }
+
+    /// The `Dear` and `Closed` navigation areas mapped onto `ground`'s cells.
+    pub(crate) fn crowd_areas(&self, ground: &Ground) -> Vec<svc_crowd::Area> {
+        let size = f64::from(ground.size());
+        let mut out = Vec::new();
+        for area in self.areas.iter().filter(|area| !area.is_solid()) {
+            let [low, high] = area.columns([0.0; 3], size);
+            let mut cells = Vec::new();
+            for cell in ground.within_columns(low, high) {
+                let [x, _, z] = ground.cells()[cell as usize].map(i64::from);
+                let height = f64::from(ground.middle(cell)[1] - ground.origin()[1]);
+                if area.holds(height) && area.takes([0.0; 3], size, [x, z]) {
+                    cells.push(cell);
+                }
+            }
+            if !cells.is_empty() {
+                out.push(svc_crowd::Area {
+                    id: area.id,
+                    cost: area.dear(),
+                    cells,
+                });
+            }
+        }
+        out
     }
 }
 

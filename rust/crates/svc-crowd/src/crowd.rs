@@ -359,8 +359,12 @@ struct Walker {
     spot: [f32; 3],
     at: [f32; 3],
     cell: u32,
-    /// The ground and the cell whose walls it has asked for.
-    looked: (u64, u32),
+    /// The ground, the view's faces cache, and the cell whose walls it has asked for.
+    looked: (u64, u32, u32),
+    /// Navigation area numbers this body leaves out, sorted and unique.
+    ignored: Box<[u64]>,
+    /// The view of its ground it walks on (0 is the default).
+    view: u32,
     velocity: [f32; 2],
     wanted: [f32; 2],
     /// Toward the next stretch of its way.
@@ -466,9 +470,19 @@ enum End {
     Any(u64),
 }
 
+/// A navigation area on a ground that individual bodies may leave out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Area {
+    pub id: u64,
+    /// What a metre over its cells costs, or infinite when it closes them.
+    pub cost: f32,
+    pub cells: Vec<u32>,
+}
+
 struct Shared {
     id: u32,
     ground: u64,
+    view: u32,
     goal: End,
     /// For those who take drops and jumps.
     leaps: bool,
@@ -495,6 +509,7 @@ enum Key {
 struct Escape {
     key: Key,
     ground: u64,
+    view: u32,
     leaps: bool,
     /// Whether the danger comes over drops and jumps too.
     comes: bool,
@@ -504,11 +519,204 @@ struct Escape {
     used: u64,
 }
 
-struct Floor {
-    id: u64,
+struct View {
     ground: Arc<Ground>,
     passages: Passages,
     faces: Faces,
+}
+
+struct Variant {
+    id: u32,
+    /// Area numbers present on this floor that this view leaves out, sorted and unique.
+    ignored: Box<[u64]>,
+    ground: Arc<Ground>,
+    /// Own passages when leaving out closed areas changed which cells are open;
+    /// None shares the floor's default passages.
+    passages: Option<Passages>,
+    /// Own faces when leaving out closed areas changed which cells are open;
+    /// None shares the floor's default faces.
+    faces: Option<Faces>,
+}
+
+struct Floor {
+    id: u64,
+    default: View,
+    base_cost: Option<Vec<f32>>,
+    areas: Vec<Area>,
+    variants: Vec<Variant>,
+    next_view: u32,
+}
+
+#[derive(Clone, Copy)]
+struct FloorView<'a> {
+    id: u64,
+    view: u32,
+    ground: &'a Ground,
+    passages: &'a Passages,
+    faces: &'a Faces,
+}
+
+impl Floor {
+    fn new(
+        id: u64,
+        ground: Arc<Ground>,
+        passages: Passages,
+        faces: Faces,
+        base_cost: Option<Vec<f32>>,
+        areas: Vec<Area>,
+    ) -> Self {
+        Self {
+            id,
+            default: View {
+                ground,
+                passages,
+                faces,
+            },
+            base_cost,
+            areas,
+            variants: Vec::new(),
+            next_view: 0,
+        }
+    }
+
+    fn view(&self, view: u32) -> FloorView<'_> {
+        if view != 0 {
+            if let Some(variant) = self.variants.iter().find(|variant| variant.id == view) {
+                return FloorView {
+                    id: self.id,
+                    view,
+                    ground: &variant.ground,
+                    passages: variant.passages.as_ref().unwrap_or(&self.default.passages),
+                    faces: variant.faces.as_ref().unwrap_or(&self.default.faces),
+                };
+            }
+        }
+        FloorView {
+            id: self.id,
+            view: 0,
+            ground: &self.default.ground,
+            passages: &self.default.passages,
+            faces: &self.default.faces,
+        }
+    }
+
+    /// Which faces cache a view uses (0 for default and cost-only variants).
+    fn faces_of(&self, view: u32) -> u32 {
+        if view != 0
+            && self
+                .variants
+                .iter()
+                .any(|variant| variant.id == view && variant.faces.is_some())
+        {
+            view
+        } else {
+            0
+        }
+    }
+
+    /// Mutable access to a view's ground and its faces cache.
+    fn ground_and_faces_mut(&mut self, view: u32) -> (&Ground, &mut Faces, u32) {
+        if view != 0 {
+            if let Some(index) = self.variants.iter().position(|variant| variant.id == view) {
+                let variant = &mut self.variants[index];
+                if let Some(faces) = &mut variant.faces {
+                    return (&variant.ground, faces, view);
+                }
+                return (&variant.ground, &mut self.default.faces, 0);
+            }
+        }
+        (&self.default.ground, &mut self.default.faces, 0)
+    }
+
+    fn has_view(&self, view: u32) -> bool {
+        view == 0 || self.variants.iter().any(|variant| variant.id == view)
+    }
+
+    fn effective_ignored(&self, ignored: &[u64]) -> Vec<u64> {
+        if ignored.is_empty()
+            || self.areas.is_empty()
+            || self.base_cost.is_none()
+            || !self
+                .areas
+                .iter()
+                .any(|area| ignored.binary_search(&area.id).is_ok())
+        {
+            return Vec::new();
+        }
+        let mut effective = Vec::new();
+        for &id in ignored {
+            if self.areas.iter().any(|area| area.id == id) {
+                effective.push(id);
+            }
+        }
+        effective
+    }
+
+    fn cost_without(&self, effective: &[u64]) -> Vec<f32> {
+        let mut cost = self
+            .base_cost
+            .as_ref()
+            .expect("base cost with areas")
+            .clone();
+        for area in &self.areas {
+            if effective.binary_search(&area.id).is_ok() {
+                continue;
+            }
+            for &cell in &area.cells {
+                let slot = &mut cost[cell as usize];
+                *slot = slot.max(area.cost);
+            }
+        }
+        cost
+    }
+
+    /// Finds or builds the view leaving out `ignored` (sorted and unique).
+    fn resolve(&mut self, ignored: &[u64]) -> u32 {
+        let effective = self.effective_ignored(ignored);
+        if effective.is_empty() {
+            return 0;
+        }
+        if let Some(variant) = self
+            .variants
+            .iter()
+            .find(|variant| variant.ignored.as_ref() == effective.as_slice())
+        {
+            return variant.id;
+        }
+        let cost = self.cost_without(&effective);
+        if self.default.ground.same_costs(&cost) {
+            return 0;
+        }
+        let (ground, closed) = self.default.ground.with_costs(cost);
+        let (passages, faces) = if closed {
+            (Some(Passages::new(&ground)), Some(Faces::default()))
+        } else {
+            (None, None)
+        };
+        self.next_view += 1;
+        let id = self.next_view;
+        self.variants.push(Variant {
+            id,
+            ignored: effective.into_boxed_slice(),
+            ground: Arc::new(ground),
+            passages,
+            faces,
+        });
+        id
+    }
+
+    fn shift(&mut self, by: [f32; 3]) {
+        let ground = Arc::make_mut(&mut self.default.ground);
+        ground.set_origin(moved(ground.origin(), by));
+        self.default.passages.shift([by[0], by[2]]);
+        for variant in &mut self.variants {
+            let ground = Arc::make_mut(&mut variant.ground);
+            ground.set_origin(moved(ground.origin(), by));
+            if let Some(passages) = &mut variant.passages {
+                passages.shift([by[0], by[2]]);
+            }
+        }
+    }
 }
 
 /// A ground with its narrow places found, ready for a crowd.
@@ -517,6 +725,10 @@ pub struct Plan {
     ground: Arc<Ground>,
     /// None where they are those the crowd has.
     passages: Option<Passages>,
+    /// What each cell costs before `Dear` and `Closed` navigation areas.
+    base_cost: Option<Vec<f32>>,
+    /// The `Dear` and `Closed` navigation areas on this ground.
+    areas: Vec<Area>,
 }
 
 impl Plan {
@@ -524,6 +736,8 @@ impl Plan {
         Self {
             passages: Some(Passages::new(&ground)),
             ground: Arc::new(ground),
+            base_cost: None,
+            areas: Vec::new(),
         }
     }
 
@@ -537,8 +751,20 @@ impl Plan {
             Self {
                 ground: Arc::new(ground),
                 passages: None,
+                base_cost: None,
+                areas: Vec::new(),
             }
         }
+    }
+
+    /// What each cell costs before `Dear` and `Closed` navigation areas, and
+    /// the areas that individual bodies may leave out.
+    pub fn with_areas(mut self, base_cost: Vec<f32>, areas: Vec<Area>) -> Self {
+        if !areas.is_empty() {
+            self.base_cost = Some(base_cost);
+            self.areas = areas;
+        }
+        self
     }
 
     /// Moves it as [`Crowd::shift`] does everything else.
@@ -590,7 +816,7 @@ impl From<[f32; 3]> for Toward {
 }
 
 /// The cells a field to an end grows from.
-fn seeds(end: End, points: &BTreeMap<u64, Vec<Spot>>, floor: &Floor) -> Vec<(u32, f32)> {
+fn seeds(end: End, points: &BTreeMap<u64, Vec<Spot>>, floor: FloorView<'_>) -> Vec<(u32, f32)> {
     match end {
         End::Cell(cell) => vec![(cell, 0.0)],
         End::Any(of) => (points.get(&of).into_iter().flatten())
@@ -844,43 +1070,61 @@ impl Crowd {
         self.floors.iter().find(|floor| floor.id == id)
     }
 
+    fn view_of(&self, walker: &Walker) -> Option<FloorView<'_>> {
+        self.floor(walker.body.ground)
+            .map(|floor| floor.view(walker.view))
+    }
+
     /// The ground bodies with this number walk on. Where only costs and doors
     /// changed, ways are followed on until new ones are found.
     pub fn set_ground(&mut self, id: u64, plan: Plan) {
-        let Plan { ground, passages } = plan;
+        let Plan {
+            ground,
+            passages,
+            base_cost,
+            areas,
+        } = plan;
         let Some(passages) = passages else {
-            self.reprice(id, ground);
+            self.reprice(id, ground, base_cost, areas);
             return;
         };
-        let same = match self.floors.iter_mut().find(|floor| floor.id == id) {
+        let (same, old_variants) = match self.floors.iter_mut().find(|floor| floor.id == id) {
             Some(floor) => {
-                let same = floor.ground.cells() == ground.cells();
-                let mut faces = std::mem::take(&mut floor.faces);
+                let same = floor.default.ground.cells() == ground.cells();
+                let mut faces = std::mem::take(&mut floor.default.faces);
                 if same {
                     faces.renew();
                 } else {
                     faces = Faces::default();
                 }
-                *floor = Floor {
-                    id,
-                    ground,
-                    passages,
-                    faces,
-                };
-                same
+                let old_variants = std::mem::take(&mut floor.variants);
+                let next_view = floor.next_view;
+                *floor = Floor::new(id, ground, passages, faces, base_cost, areas);
+                floor.next_view = next_view;
+                (same, old_variants)
             }
             None => {
-                self.floors.push(Floor {
+                self.floors.push(Floor::new(
                     id,
                     ground,
                     passages,
-                    faces: Faces::default(),
-                });
-                false
+                    Faces::default(),
+                    base_cost,
+                    areas,
+                ));
+                (false, Vec::new())
             }
         };
+        self.rebuild_variants(id, old_variants, same, true);
         self.escapes.retain(|escape| escape.ground != id);
         if same {
+            let floor = self
+                .floors
+                .iter()
+                .find(|floor| floor.id == id)
+                .expect("just updated");
+            self.fields
+                .retain(|field| field.ground != id || floor.has_view(field.view));
             for field in self.fields.iter_mut().filter(|field| field.ground == id) {
                 field.stale = true;
                 field.again = false;
@@ -892,8 +1136,11 @@ impl Crowd {
         }
         for index in 0..self.walkers.len() {
             if self.walkers[index].body.ground == id {
+                let faces_id = self
+                    .floor(id)
+                    .map_or(0, |floor| floor.faces_of(self.walkers[index].view));
                 self.walkers[index].leaves = None;
-                self.walkers[index].looked = (id, NONE);
+                self.walkers[index].looked = (id, faces_id, NONE);
                 self.locate(index);
                 self.walkers[index].fresh = true;
                 if !same {
@@ -906,18 +1153,190 @@ impl Crowd {
 
     /// The same cells open, at other costs: nobody has to look where he is, and
     /// a way that is being found goes on.
-    fn reprice(&mut self, id: u64, ground: Arc<Ground>) {
+    fn reprice(
+        &mut self,
+        id: u64,
+        ground: Arc<Ground>,
+        base_cost: Option<Vec<f32>>,
+        areas: Vec<Area>,
+    ) {
         let Some(floor) = self.floors.iter_mut().find(|floor| floor.id == id) else {
             return;
         };
-        floor.ground = ground;
+        floor.default.ground = ground;
+        floor.base_cost = base_cost;
+        floor.areas = areas;
+        let old_variants = std::mem::take(&mut floor.variants);
+        let reopened = self.rebuild_variants(id, old_variants, true, false);
         self.escapes.retain(|escape| escape.ground != id);
+        let floor = self
+            .floors
+            .iter()
+            .find(|floor| floor.id == id)
+            .expect("still present");
+        self.fields
+            .retain(|field| field.ground != id || floor.has_view(field.view));
         for field in self.fields.iter_mut().filter(|field| field.ground == id) {
-            field.leads |= !field.stale;
-            field.stale = true;
-            field.next.take_if(|next| !next.bears(&floor.ground));
-            field.again = field.next.is_some();
+            if reopened.contains(&field.view) {
+                field.stale = true;
+                field.again = false;
+                field.leads = false;
+                field.next = None;
+            } else {
+                let view_ground = floor.view(field.view).ground;
+                field.leads |= !field.stale;
+                field.stale = true;
+                field.next.take_if(|next| !next.bears(view_ground));
+                field.again = field.next.is_some();
+            }
         }
+    }
+
+    /// Rebuilds the active area-omission views on `id`, re-resolving every
+    /// walker on it. Returns view IDs whose open cells changed.
+    fn rebuild_variants(
+        &mut self,
+        id: u64,
+        mut old_variants: Vec<Variant>,
+        same_cells: bool,
+        default_topology_changed: bool,
+    ) -> Vec<u32> {
+        let mut reopened = Vec::new();
+        let mut relocate = Vec::new();
+        let Some(floor_index) = self.floors.iter().position(|floor| floor.id == id) else {
+            return reopened;
+        };
+        for index in 0..self.walkers.len() {
+            if self.walkers[index].body.ground != id {
+                continue;
+            }
+            if self.walkers[index].ignored.is_empty() && self.walkers[index].view == 0 {
+                continue;
+            }
+            let floor = &mut self.floors[floor_index];
+            let effective = floor.effective_ignored(&self.walkers[index].ignored);
+            let new_view = if effective.is_empty() {
+                0
+            } else if let Some(existing) = floor
+                .variants
+                .iter()
+                .find(|variant| variant.ignored.as_ref() == effective.as_slice())
+            {
+                existing.id
+            } else {
+                let cost = floor.cost_without(&effective);
+                if floor.default.ground.same_costs(&cost) {
+                    0
+                } else {
+                    let (ground, closed_vs_default) = floor.default.ground.with_costs(cost);
+                    let prior = same_cells
+                        .then(|| {
+                            old_variants.iter().position(|variant| {
+                                variant.ignored.as_ref() == effective.as_slice()
+                            })
+                        })
+                        .flatten()
+                        .map(|pos| old_variants.swap_remove(pos));
+                    let (view_id, passages, faces) = match prior {
+                        Some(old) => {
+                            let same_open = old.ground.same_open(&ground);
+                            if !same_open {
+                                reopened.push(old.id);
+                            }
+                            let passages = if closed_vs_default {
+                                if same_open && old.passages.is_some() {
+                                    old.passages
+                                } else {
+                                    Some(Passages::new(&ground))
+                                }
+                            } else {
+                                None
+                            };
+                            let faces = if closed_vs_default {
+                                let mut faces = old.faces.unwrap_or_default();
+                                if !same_open || default_topology_changed {
+                                    faces.renew();
+                                }
+                                Some(faces)
+                            } else {
+                                None
+                            };
+                            (old.id, passages, faces)
+                        }
+                        None => {
+                            floor.next_view += 1;
+                            let view_id = floor.next_view;
+                            reopened.push(view_id);
+                            let (passages, faces) = if closed_vs_default {
+                                (Some(Passages::new(&ground)), Some(Faces::default()))
+                            } else {
+                                (None, None)
+                            };
+                            (view_id, passages, faces)
+                        }
+                    };
+                    floor.variants.push(Variant {
+                        id: view_id,
+                        ignored: effective.into_boxed_slice(),
+                        ground: Arc::new(ground),
+                        passages,
+                        faces,
+                    });
+                    view_id
+                }
+            };
+            let faces_id = floor.faces_of(new_view);
+            let walker = &mut self.walkers[index];
+            let changed = walker.view != new_view || reopened.contains(&new_view);
+            walker.view = new_view;
+            if changed {
+                walker.field = NONE;
+                walker.aim = None;
+                walker.fresh = true;
+                walker.pass = None;
+                walker.leaves = None;
+                walker.inside = false;
+                walker.looked = (id, faces_id, NONE);
+                walker.asks = Asks::Now;
+                walker.goal_side = Side::Here;
+                walker.side = Side::Here;
+                walker.lands = Some(walker.at);
+                if walker.goal != Goal::Stand
+                    && matches!(walker.state, State::NoWay | State::Stands)
+                {
+                    walker.state = State::Walks;
+                    walker.since = 0.0;
+                }
+                if !default_topology_changed {
+                    relocate.push(index);
+                }
+            }
+        }
+        for index in relocate {
+            self.locate(index);
+        }
+        reopened
+    }
+
+    fn prune_views(&mut self, ground_id: u64) {
+        let Some(floor) = self.floors.iter_mut().find(|floor| floor.id == ground_id) else {
+            return;
+        };
+        if floor.variants.is_empty() {
+            return;
+        }
+        let walkers = &self.walkers;
+        floor.variants.retain(|variant| {
+            walkers
+                .iter()
+                .any(|walker| walker.body.ground == ground_id && walker.view == variant.id)
+        });
+        let has_view =
+            |view: u32| view == 0 || floor.variants.iter().any(|variant| variant.id == view);
+        self.fields
+            .retain(|field| field.ground != ground_id || has_view(field.view));
+        self.escapes
+            .retain(|escape| escape.ground != ground_id || has_view(escape.view));
     }
 
     pub fn remove_ground(&mut self, id: u64) {
@@ -927,6 +1346,7 @@ impl Crowd {
         for walker in &mut self.walkers {
             if walker.body.ground == id {
                 walker.cell = NONE;
+                walker.view = 0;
             }
         }
     }
@@ -1017,16 +1437,19 @@ impl Crowd {
 
     /// The ground a number stands for now.
     pub fn ground(&self, id: u64) -> Option<&Arc<Ground>> {
-        self.floor(id).map(|floor| &floor.ground)
+        self.floor(id).map(|floor| &floor.default.ground)
+    }
+
+    /// The navigation areas on a ground now.
+    pub fn areas(&self, id: u64) -> &[Area] {
+        self.floor(id).map_or(&[], |floor| &floor.areas)
     }
 
     /// Moves everybody and every ground by a vector: positions are measured
     /// from elsewhere now.
     pub fn shift(&mut self, by: [f32; 3]) {
         for floor in &mut self.floors {
-            let ground = Arc::make_mut(&mut floor.ground);
-            ground.set_origin(moved(ground.origin(), by));
-            floor.passages.shift([by[0], by[2]]);
+            floor.shift(by);
         }
         let moved = |at: [f32; 3]| moved(at, by);
         for walker in &mut self.walkers {
@@ -1079,12 +1502,29 @@ impl Crowd {
                     walker.field = NONE;
                     walker.fresh = true;
                     if was.ground != body.ground {
+                        let old_view = walker.view;
                         walker.lands = Some(walker.at);
                         walker.asks = Asks::Now;
+                        walker.goal_side = Side::Here;
+                        walker.side = Side::Here;
                         // Its narrow places are those of the other ground.
                         walker.pass = None;
                         walker.leaves = None;
                         walker.inside = false;
+                        let (new_view, faces_id) =
+                            match self.floors.iter_mut().find(|floor| floor.id == body.ground) {
+                                Some(floor) => {
+                                    let view = floor.resolve(&self.walkers[index].ignored);
+                                    (view, floor.faces_of(view))
+                                }
+                                None => (0, 0),
+                            };
+                        let walker = &mut self.walkers[index];
+                        walker.view = new_view;
+                        walker.looked = (body.ground, faces_id, NONE);
+                        if old_view != 0 {
+                            self.prune_views(was.ground);
+                        }
                     }
                     self.locate(index);
                 }
@@ -1109,7 +1549,9 @@ impl Crowd {
                         held: 0.0,
                         close: 0.0,
                         slim: 0.0,
-                        looked: (0, NONE),
+                        looked: (0, 0, NONE),
+                        ignored: Box::new([]),
+                        view: 0,
                         left: 0.0,
                         field: NONE,
                         pass: None,
@@ -1141,7 +1583,58 @@ impl Crowd {
 
     pub fn remove(&mut self, id: u64) {
         if let Ok(index) = self.find(id) {
-            self.walkers.remove(index);
+            let walker = self.walkers.remove(index);
+            if walker.view != 0 {
+                self.prune_views(walker.body.ground);
+            }
+        }
+    }
+
+    /// Navigation area numbers this body leaves out; empty means none.
+    pub fn set_ignored_areas(&mut self, id: u64, areas: &[u64]) {
+        let Ok(index) = self.find(id) else { return };
+        let mut ignored: Vec<u64> = areas.to_vec();
+        ignored.sort_unstable();
+        ignored.dedup();
+        if self.walkers[index].ignored.as_ref() == ignored.as_slice() {
+            return;
+        }
+        self.walkers[index].ignored = ignored.into_boxed_slice();
+        let ground_id = self.walkers[index].body.ground;
+        let old_view = self.walkers[index].view;
+        let (new_view, faces_id) = match self.floors.iter_mut().find(|floor| floor.id == ground_id)
+        {
+            Some(floor) => {
+                let view = floor.resolve(&self.walkers[index].ignored);
+                (view, floor.faces_of(view))
+            }
+            None => (0, 0),
+        };
+        if new_view != old_view {
+            let walker = &mut self.walkers[index];
+            walker.view = new_view;
+            walker.field = NONE;
+            walker.aim = None;
+            walker.fresh = true;
+            walker.held = 0.0;
+            walker.close = 0.0;
+            walker.lost = NONE;
+            walker.pass = None;
+            walker.leaves = None;
+            walker.inside = false;
+            walker.looked = (ground_id, faces_id, NONE);
+            walker.asks = Asks::Now;
+            walker.goal_side = Side::Here;
+            walker.side = Side::Here;
+            walker.lands = Some(walker.at);
+            if walker.goal != Goal::Stand && matches!(walker.state, State::NoWay | State::Stands) {
+                walker.state = State::Walks;
+                walker.since = 0.0;
+            }
+            self.locate(index);
+            if old_view != 0 {
+                self.prune_views(ground_id);
+            }
         }
     }
 
@@ -1207,18 +1700,18 @@ impl Crowd {
 
     #[cfg(test)]
     pub(crate) fn passages(&self) -> &Passages {
-        &self.floors[0].passages
+        &self.floors[0].default.passages
     }
 
     /// Finds the cell a body stands in or nearest to.
     fn locate(&mut self, index: usize) {
         let walker = &self.walkers[index];
-        let cell = self.floor(walker.body.ground).and_then(|floor| {
+        let cell = self.view_of(walker).and_then(|floor| {
             let tall = walker.body.height.max(1.0);
-            (walker.side).cell(&floor.ground, walker.at, STANDS, tall)
+            (walker.side).cell(floor.ground, walker.at, STANDS, tall)
         });
         let moves = walker.body.mover == Mover::Crowd && walker.flies.is_none() && !walker.afloat;
-        let floor = self.floor(walker.body.ground);
+        let floor = self.view_of(walker);
         let at = match (cell, floor) {
             (Some(cell), Some(floor)) if moves => {
                 let on = floor.within(cell, flat(walker.at), walker.body.radius);
@@ -1297,7 +1790,15 @@ impl Crowd {
             passages: self
                 .floors
                 .iter()
-                .map(|floor| floor.passages.all.len() as u32)
+                .map(|floor| {
+                    let extra: usize = floor
+                        .variants
+                        .iter()
+                        .filter_map(|variant| variant.passages.as_ref())
+                        .map(|passages| passages.all.len())
+                        .sum();
+                    (floor.default.passages.all.len() + extra) as u32
+                })
                 .sum(),
             cells: self.cells,
         }
@@ -1365,14 +1866,14 @@ impl Crowd {
                 continue;
             };
             let walker = &self.walkers[index];
-            let Some(floor) = self.floor(walker.body.ground) else {
+            let Some(floor) = self.view_of(walker) else {
                 continue;
             };
             let landing = landing.get_or_insert_with(|| {
                 let flying = |walker: &Walker| Some((walker.flies?.to, walker.body.radius));
                 self.walkers.iter().filter_map(flying).collect()
             });
-            let (ground, air) = (&floor.ground, floor.ground.air());
+            let (ground, air) = (floor.ground, floor.ground.air());
             let leap = ground.leap(leap);
             let (from, to) = (ground.middle(leap.from), ground.middle(leap.to));
             let point = [0, 2].map(|axis| to[axis] + walker.at[axis] - from[axis]);
@@ -1472,7 +1973,7 @@ impl Crowd {
         thought.in_ranks = false;
         thought.leap = None;
         thought.gap = None;
-        let Some(floor) = self.floor(walker.body.ground) else {
+        let Some(floor) = self.view_of(walker) else {
             thought.state = State::NoWay;
             return thought;
         };
@@ -1634,7 +2135,7 @@ impl Crowd {
     #[allow(clippy::too_many_arguments)]
     fn arrive(
         &self,
-        floor: &Floor,
+        floor: FloorView<'_>,
         index: usize,
         toward: Toward,
         within: f32,
@@ -1674,7 +2175,7 @@ impl Crowd {
     }
 
     /// Whether it is near enough to a point to stand there, with nothing between.
-    fn arrived(&self, floor: &Floor, index: usize, toward: Toward, within: f32) -> bool {
+    fn arrived(&self, floor: FloorView<'_>, index: usize, toward: Toward, within: f32) -> bool {
         let walker = &self.walkers[index];
         let to = toward.point;
         let far = apart(flat(to), flat(walker.at));
@@ -1688,13 +2189,13 @@ impl Crowd {
     }
 
     /// Whether the way ends at somebody who has arrived at the same point.
-    fn crowded(&self, floor: &Floor, index: usize, toward: Toward) -> bool {
+    fn crowded(&self, floor: FloorView<'_>, index: usize, toward: Toward) -> bool {
         let walker = &self.walkers[index];
         let to = toward.point;
         // What it wants may be another point, beyond a wall.
         let is_there = |other: &Walker, theirs: [f32; 3]| {
             theirs == to
-                || (self.floor(other.body.ground))
+                || (self.view_of(other))
                     .is_some_and(|on| other.cell != NONE && self.comes_to(on, other, toward))
         };
         let mut crowded = false;
@@ -1715,8 +2216,9 @@ impl Crowd {
                 && ((floor.ground)
                     .line(walker.cell, flat(walker.at), flat(other.at), |_| true)
                     .is_some()
-                    // One of another ground may stand where this one has no cell.
-                    || other.body.ground != floor.id && self.comes_to(floor, walker, toward))
+                    // One of another ground or view may stand where this one has no cell.
+                    || (other.body.ground, other.view) != (floor.id, floor.view)
+                        && self.comes_to(floor, walker, toward))
                 && is_there(other, theirs);
         });
         crowded
@@ -1726,7 +2228,7 @@ impl Crowd {
     /// a wall is in the way the ranks draw in toward where the leader went.
     fn slot(
         &self,
-        floor: &Floor,
+        floor: FloorView<'_>,
         whom: u64,
         back: f32,
         right: f32,
@@ -1736,7 +2238,7 @@ impl Crowd {
         let (at, yaw) = (flat(leader.at), leader.yaw);
         let (middle, way) = trail.place(at, yaw, back, 0.0);
         let mut point = trail.place(at, yaw, back, right).0;
-        let ground = &floor.ground;
+        let ground = floor.ground;
         let level = [middle[0], leader.at[1], middle[1]];
         if let Some(cell) = ground.nearest(level, 0.5, 3.0) {
             for share in [1.0, 0.75, 0.5, 0.25, 0.0] {
@@ -1756,13 +2258,13 @@ impl Crowd {
     /// straight there.
     fn route(
         &self,
-        floor: &Floor,
+        floor: FloorView<'_>,
         walker: &Walker,
         toward: Toward,
         speed: f32,
         thought: &mut Thought,
     ) -> Option<[f32; 2]> {
-        let (ground, passages) = (&*floor.ground, &floor.passages);
+        let (ground, passages) = (floor.ground, floor.passages);
         let at = flat(walker.at);
         let to = toward.point;
         thought.state = State::Walks;
@@ -1832,8 +2334,9 @@ impl Crowd {
             }
         } else {
             let fits = |shared: &&Shared| {
-                // The cells of another ground are not this one's.
+                // The cells of another ground or view are not this one's.
                 shared.ground == floor.id
+                    && shared.view == floor.view
                     && shared.leaps == leaps
                     && match (shared.goal, goal) {
                         (End::Cell(theirs), End::Cell(goal)) => {
@@ -1859,7 +2362,9 @@ impl Crowd {
                 Some(shared) => shared,
                 None => {
                     thought.ask = Ask::Field(goal);
-                    match own.filter(|shared| shared.ground == floor.id) {
+                    match own
+                        .filter(|shared| shared.ground == floor.id && shared.view == floor.view)
+                    {
                         Some(shared) => shared,
                         None => {
                             // On as before until there is one.
@@ -1908,7 +2413,7 @@ impl Crowd {
     /// The cell in which it got nowhere, if it is not past that yet. A look tells
     /// where a line leads, not how walls and the ground hold off together who
     /// slides along them: the steps are known to lead on.
-    fn lost(&self, floor: &Floor, walker: &Walker) -> u32 {
+    fn lost(&self, floor: FloorView<'_>, walker: &Walker) -> u32 {
         let at = flat(walker.at);
         let speed = walker.velocity[0].hypot(walker.velocity[1]);
         let lost = if walker.lost != NONE {
@@ -1957,7 +2462,7 @@ impl Crowd {
     /// stretch that is in sight.
     fn descend(
         &self,
-        floor: &Floor,
+        floor: FloorView<'_>,
         walker: &Walker,
         field: &Field,
         thought: &mut Thought,
@@ -1965,7 +2470,7 @@ impl Crowd {
         const STRETCH: usize = 20;
         /// How far along the way to the next cell one goes for it, in cells.
         const AHEAD: f32 = 0.75;
-        let (ground, passages) = (&*floor.ground, &floor.passages);
+        let (ground, passages) = (floor.ground, floor.passages);
         let at = flat(walker.at);
         let mut door = Door::new(ground, walker);
         let mut cells = [NONE; STRETCH];
@@ -2039,12 +2544,12 @@ impl Crowd {
     /// Where one goes to get to a point of its cell. A wall may end between them,
     /// where one came in past the end of it: the steps that lead into the cell go
     /// round that, so it goes onto one of those, as far along as is in sight.
-    fn onto(&self, floor: &Floor, walker: &Walker, to: [f32; 2]) -> [f32; 2] {
+    fn onto(&self, floor: FloorView<'_>, walker: &Walker, to: [f32; 2]) -> [f32; 2] {
         let sees = |to: [f32; 2]| floor.sees(walker, to, |_| true).is_some();
         if sees(to) {
             return to;
         }
-        let (ground, at) = (&*floor.ground, flat(walker.at));
+        let (ground, at) = (floor.ground, flat(walker.at));
         let stand = floor.stand(walker.cell);
         for share in [1.0, 0.75, 0.5, 0.25, 0.0] {
             let ways = (0..crate::WAYS.len()).map(|way| ground.back(walker.cell, way));
@@ -2062,10 +2567,17 @@ impl Crowd {
 
     /// Asks for its turn at a narrow place and keeps out of the way until
     /// then.
-    fn pass(&self, floor: &Floor, walker: &Walker, door: Door, speed: f32, thought: &mut Thought) {
-        let passages = &floor.passages;
+    fn pass(
+        &self,
+        floor: FloorView<'_>,
+        walker: &Walker,
+        door: Door,
+        speed: f32,
+        thought: &mut Thought,
+    ) {
+        let passages = floor.passages;
         let at = flat(walker.at);
-        thought.gap = door.gap(&floor.ground, walker.cell, at);
+        thought.gap = door.gap(floor.ground, walker.cell, at);
         if let Some(passage) = passages.of(walker.cell) {
             let mouths = &passages.all[passage as usize].mouths;
             let side = match walker.pass {
@@ -2169,20 +2681,21 @@ impl Crowd {
 
     fn flee(
         &self,
-        floor: &Floor,
+        floor: FloorView<'_>,
         walker: &Walker,
         from: Danger,
         distance: f32,
         thought: &mut Thought,
     ) {
-        let ground = &*floor.ground;
+        let ground = floor.ground;
         let at = flat(walker.at);
         // What only happens at a point reaches as far as who flees it can go.
         let (danger, key, comes, stands) = match from {
             Danger::One(id) => match self.find(id) {
                 Ok(index) => {
                     let who = &self.walkers[index];
-                    let stands = who.body.ground == floor.id && who.cell != NONE;
+                    let stands =
+                        who.body.ground == floor.id && who.cell != NONE && !ground.closed(who.cell);
                     let stands = stands.then_some(who.cell);
                     (who.at, Some(Key::One(id)), who.body.leaps, stands)
                 }
@@ -2222,6 +2735,7 @@ impl Crowd {
         let reach = distance + 2.0;
         let escape = self.escapes.iter().find(|escape| {
             escape.ground == floor.id
+                && escape.view == floor.view
                 && escape.leaps == walker.body.leaps
                 && escape.comes == comes
                 && escape.key == key
@@ -2288,7 +2802,7 @@ impl Crowd {
     }
 
     /// Bends the wanted velocity round those who are near.
-    fn go_round(&self, floor: &Floor, index: usize, top: f32, thought: &mut Thought) {
+    fn go_round(&self, floor: FloorView<'_>, index: usize, top: f32, thought: &mut Thought) {
         let walker = &self.walkers[index];
         let at = flat(walker.at);
         let still = thought.wanted == [0.0; 2];
@@ -2507,7 +3021,7 @@ impl Crowd {
     fn grow(&mut self, thoughts: &[Thought], threads: &dyn Threads) {
         let clock = self.clock;
         for (walker, thought) in self.walkers.iter().zip(thoughts) {
-            let (ground, leaps) = (walker.body.ground, walker.body.leaps);
+            let (ground, view, leaps) = (walker.body.ground, walker.view, walker.body.leaps);
             let by_id = |shared: &Shared| shared.id;
             if let Ok(index) = self.fields.binary_search_by_key(&thought.field, by_id) {
                 self.fields[index].used = clock;
@@ -2521,7 +3035,8 @@ impl Crowd {
                 }
                 Ask::Field(goal) => {
                     let had = self.fields.iter_mut().find(|shared| {
-                        (shared.ground, shared.goal, shared.leaps) == (ground, goal, leaps)
+                        (shared.ground, shared.view, shared.goal, shared.leaps)
+                            == (ground, view, goal, leaps)
                     });
                     if let Some(shared) = had {
                         shared.wanted.push(walker.cell);
@@ -2531,14 +3046,16 @@ impl Crowd {
                     let Some(floor) = self.floors.iter().find(|floor| floor.id == ground) else {
                         continue;
                     };
+                    let floor = floor.view(view);
                     let id = self.next_field;
                     self.next_field += 1;
                     self.fields.push(Shared {
                         id,
                         ground,
+                        view,
                         goal,
                         leaps,
-                        field: Field::new(&floor.ground, &seeds(goal, &self.points, floor), leaps),
+                        field: Field::new(floor.ground, &seeds(goal, &self.points, floor), leaps),
                         next: None,
                         stale: false,
                         again: false,
@@ -2551,6 +3068,7 @@ impl Crowd {
                 Ask::Flight(key, comes, from, reach) => {
                     let had = self.escapes.iter_mut().find(|escape| {
                         escape.ground == ground
+                            && escape.view == view
                             && escape.leaps == leaps
                             && escape.comes == comes
                             && escape.key == key
@@ -2562,9 +3080,10 @@ impl Crowd {
                         }
                         let reach = escape.reach.max(reach);
                         if let Some(floor) = self.floors.iter().find(|floor| floor.id == ground) {
+                            let floor = floor.view(view);
                             escape.flight = Flight::new(
-                                &floor.ground,
-                                &floor.passages,
+                                floor.ground,
+                                floor.passages,
                                 from,
                                 reach,
                                 leaps,
@@ -2575,16 +3094,18 @@ impl Crowd {
                         }
                     } else if let Some(floor) = self.floors.iter().find(|floor| floor.id == ground)
                     {
+                        let floor = floor.view(view);
                         self.escapes.push(Escape {
                             key,
                             ground,
+                            view,
                             leaps,
                             comes,
                             from,
                             reach,
                             flight: Flight::new(
-                                &floor.ground,
-                                &floor.passages,
+                                floor.ground,
+                                floor.passages,
                                 from,
                                 reach,
                                 leaps,
@@ -2650,7 +3171,8 @@ impl Crowd {
             let Some(floor) = floors.iter().find(|floor| floor.id == shared.ground) else {
                 return;
             };
-            let (ground, passages) = (&*floor.ground, &floor.passages);
+            let floor = floor.view(shared.view);
+            let (ground, passages) = (floor.ground, floor.passages);
             if shared.stale {
                 let reach = shared.field.reach(ground);
                 let (goal, leaps) = (shared.goal, shared.leaps);
@@ -2713,7 +3235,7 @@ impl Crowd {
                 }
                 None => walker.wanted,
             };
-            let floor = self.floor(walker.body.ground);
+            let floor = self.view_of(walker);
             let level = floor.map_or(1.0, |floor| floor.level(stand.cell, stand.at, wanted));
             let wanted = wanted.map(|along| along * level);
             let change = at_most(
@@ -2851,7 +3373,7 @@ impl Crowd {
                 let part = 1.3 / (1.0 + 0.3 * (count - 1.0));
                 let push = at_most([push[0] * part, push[1] * part], 0.1);
                 let to = [stand.at[0] + push[0], stand.at[1] + push[1]];
-                if let Some(floor) = self.floor(self.walkers[index].body.ground) {
+                if let Some(floor) = self.view_of(&self.walkers[index]) {
                     (stand.cell, stand.at) = floor.go(stand.cell, stand.at, to, stand.radius);
                 }
             });
@@ -2899,73 +3421,119 @@ impl Crowd {
     /// Counts who is in and before narrow places and gives turns.
     fn turns(&mut self, dt: f32) {
         for floor in &mut self.floors {
-            if floor.passages.all.is_empty() {
-                continue;
-            }
-            for passage in &mut floor.passages.all {
-                passage.inside = [0; 2];
-                passage.want = [0; 2];
-            }
-            for walker in &mut self.walkers {
-                if walker.body.ground != floor.id
-                    || walker.flies.is_some()
-                    || walker.afloat
-                    || walker.body.mover == Mover::Product
-                    || matches!(walker.state, State::Stands | State::NoWay)
-                {
-                    continue;
-                }
-                let within = (walker.cell != NONE)
-                    .then(|| floor.passages.of(walker.cell))
-                    .flatten();
-                let at = flat(walker.at);
-                if let Some(passage) = within {
-                    walker.leaves = Some((passage, at));
-                    let side = walker.pass.map_or(0, |(_, side)| side);
-                    walker.came = side;
-                    floor.passages.all[passage as usize].inside[side as usize] += 1;
-                    continue;
-                }
-                walker.leaves = walker.leaves.filter(|(_, from)| apart(*from, at) < PAST);
-                // Who was pushed out again and goes back in waits its turn as
-                // the others do, or it would wait for itself.
-                let again = walker.pass.map(|(passage, _)| passage);
-                let clears = |(passage, from): &(u32, [f32; 2])| {
-                    apart(*from, at) < CLEARS && walker.held < 1.0 && again != Some(*passage)
-                };
-                let leaves = walker.leaves.filter(clears).map(|(passage, _)| passage);
-                if let Some(passage) = leaves {
-                    floor.passages.all[passage as usize].inside[walker.came as usize] += 1;
-                }
-                // One narrow place may follow right on another.
-                let wants = walker.pass.filter(|(passage, _)| leaves != Some(*passage));
-                if let Some((passage, side)) = wants.filter(|_| walker.inside) {
-                    // It only now came out, and may be back in the next step:
-                    // it keeps its turn.
-                    floor.passages.all[passage as usize].inside[side as usize] += 1;
-                } else if let Some((passage, side)) = wants {
-                    let enters = walker.enters(&floor.passages);
-                    let passage = &mut floor.passages.all[passage as usize];
-                    if enters {
-                        passage.inside[side as usize] += 1;
-                    }
-                    passage.want[side as usize] += 1;
-                }
-            }
-            if floor.passages.turn(dt) {
-                for shared in self
-                    .fields
-                    .iter_mut()
-                    .filter(|shared| shared.ground == floor.id)
-                {
+            let shared_views: Vec<u32> = floor
+                .variants
+                .iter()
+                .filter(|variant| variant.passages.is_none())
+                .map(|variant| variant.id)
+                .collect();
+            let floor_id = floor.id;
+            if step_passages(
+                &mut floor.default.passages,
+                &mut self.walkers,
+                |walker| {
+                    walker.body.ground == floor_id
+                        && (walker.view == 0 || shared_views.contains(&walker.view))
+                },
+                dt,
+            ) {
+                for shared in self.fields.iter_mut().filter(|shared| {
+                    shared.ground == floor_id
+                        && (shared.view == 0 || shared_views.contains(&shared.view))
+                }) {
                     shared.leads |= !shared.stale;
                     shared.stale = true;
                     shared.again = false;
                     shared.next = None;
                 }
             }
+            for variant in &mut floor.variants {
+                let Some(passages) = &mut variant.passages else {
+                    continue;
+                };
+                let view = variant.id;
+                if step_passages(
+                    passages,
+                    &mut self.walkers,
+                    |walker| walker.body.ground == floor_id && walker.view == view,
+                    dt,
+                ) {
+                    for shared in self
+                        .fields
+                        .iter_mut()
+                        .filter(|shared| shared.ground == floor_id && shared.view == view)
+                    {
+                        shared.leads |= !shared.stale;
+                        shared.stale = true;
+                        shared.again = false;
+                        shared.next = None;
+                    }
+                }
+            }
         }
     }
+}
+
+fn step_passages(
+    passages: &mut Passages,
+    walkers: &mut [Walker],
+    matches: impl Fn(&Walker) -> bool,
+    dt: f32,
+) -> bool {
+    if passages.all.is_empty() {
+        return false;
+    }
+    for passage in &mut passages.all {
+        passage.inside = [0; 2];
+        passage.want = [0; 2];
+    }
+    for walker in walkers {
+        if !matches(walker)
+            || walker.flies.is_some()
+            || walker.afloat
+            || walker.body.mover == Mover::Product
+            || matches!(walker.state, State::Stands | State::NoWay)
+        {
+            continue;
+        }
+        let within = (walker.cell != NONE)
+            .then(|| passages.of(walker.cell))
+            .flatten();
+        let at = flat(walker.at);
+        if let Some(passage) = within {
+            walker.leaves = Some((passage, at));
+            let side = walker.pass.map_or(0, |(_, side)| side);
+            walker.came = side;
+            passages.all[passage as usize].inside[side as usize] += 1;
+            continue;
+        }
+        walker.leaves = walker.leaves.filter(|(_, from)| apart(*from, at) < PAST);
+        // Who was pushed out again and goes back in waits its turn as
+        // the others do, or it would wait for itself.
+        let again = walker.pass.map(|(passage, _)| passage);
+        let clears = |(passage, from): &(u32, [f32; 2])| {
+            apart(*from, at) < CLEARS && walker.held < 1.0 && again != Some(*passage)
+        };
+        let leaves = walker.leaves.filter(clears).map(|(passage, _)| passage);
+        if let Some(passage) = leaves {
+            passages.all[passage as usize].inside[walker.came as usize] += 1;
+        }
+        // One narrow place may follow right on another.
+        let wants = walker.pass.filter(|(passage, _)| leaves != Some(*passage));
+        if let Some((passage, side)) = wants.filter(|_| walker.inside) {
+            // It only now came out, and may be back in the next step:
+            // it keeps its turn.
+            passages.all[passage as usize].inside[side as usize] += 1;
+        } else if let Some((passage, side)) = wants {
+            let enters = walker.enters(passages);
+            let passage = &mut passages.all[passage as usize];
+            if enters {
+                passage.inside[side as usize] += 1;
+            }
+            passage.want[side as usize] += 1;
+        }
+    }
+    passages.turn(dt)
 }
 
 /// Whether one goes before another where only one of them can be at a time, if
@@ -3166,7 +3734,7 @@ impl Walker {
         }
         let ground = floors.iter().find(|floor| floor.id == self.body.ground);
         if let Some(floor) = ground.filter(|_| lands) {
-            let cell = floor.ground.nearest(self.at, 1.0, 1.5);
+            let cell = floor.view(self.view).ground.nearest(self.at, 1.0, 1.5);
             self.cell = cell.unwrap_or(NONE);
         }
     }
@@ -3241,7 +3809,7 @@ impl Walker {
             if let Some(floor) = ground {
                 self.at = [
                     stand.at[0],
-                    floor.ground.floor(stand.cell, stand.at),
+                    floor.view(self.view).ground.floor(stand.cell, stand.at),
                     stand.at[1],
                 ];
             }

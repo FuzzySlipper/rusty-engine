@@ -243,6 +243,7 @@ fn route(bridge: &mut RuntimeSpatialBridge, session: NativeSpatialSessionHandle)
             max_step_units: 0.5,
             max_visited: 1 << 16,
             grid_id: GRID,
+            ..Default::default()
         })
         .unwrap();
     assert_eq!(result.outcome, NativeNavigationPathOutcome::Reached);

@@ -1493,6 +1493,7 @@ impl Default for NativeNavigationGridsResult {
 /// fewest steps over what listed cells and areas leave open, whatever the open
 /// ones cost.
 /// `max_visited` bounds both the owner search and the retained indexed result.
+/// `ignored_areas` is borrowed only for the duration of the call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeNavigationPathRequest {
@@ -1502,6 +1503,24 @@ pub struct NativeNavigationPathRequest {
     pub max_visited: u32,
     /// The grid to read; 0 is the one published last.
     pub grid_id: u64,
+    /// Numbers of `Dear` or `Closed` navigation areas on this grid that do not
+    /// count for this search; empty leaves nothing out.
+    pub ignored_areas: *const u64,
+    pub ignored_areas_len: usize,
+}
+
+impl Default for NativeNavigationPathRequest {
+    fn default() -> Self {
+        Self {
+            session: NativeSpatialSessionHandle::default(),
+            start: NativePlanarNavCell::default(),
+            goal: NativePlanarNavCell::default(),
+            max_visited: 0,
+            grid_id: 0,
+            ignored_areas: std::ptr::null(),
+            ignored_areas_len: 0,
+        }
+    }
 }
 
 /// Borrowed result of one path request. `path` lists the path cells from
@@ -1541,7 +1560,8 @@ impl Default for NativeNavigationPathResult {
 }
 
 /// A bounded full planar minimum-cost path request over the session's
-/// projection and retained traversal overlay.
+/// projection and retained traversal overlay. `ignored_areas` is borrowed only
+/// for the duration of the call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeNavigationWeightedPathRequest {
@@ -1551,6 +1571,24 @@ pub struct NativeNavigationWeightedPathRequest {
     pub max_visited: u32,
     /// The grid to read; 0 is the one published last.
     pub grid_id: u64,
+    /// Numbers of `Dear` or `Closed` navigation areas on this grid that do not
+    /// count for this search; empty leaves nothing out.
+    pub ignored_areas: *const u64,
+    pub ignored_areas_len: usize,
+}
+
+impl Default for NativeNavigationWeightedPathRequest {
+    fn default() -> Self {
+        Self {
+            session: NativeSpatialSessionHandle::default(),
+            start: NativePlanarNavCell::default(),
+            goal: NativePlanarNavCell::default(),
+            max_visited: 0,
+            grid_id: 0,
+            ignored_areas: std::ptr::null(),
+            ignored_areas_len: 0,
+        }
+    }
 }
 
 /// Borrowed result of one weighted planar path request; `path` is borrowed
@@ -2711,6 +2749,25 @@ pub struct NativeNavigationStepRequest {
     pub max_visited: u32,
     /// The grid to read; 0 is the one published last.
     pub grid_id: u64,
+    /// Numbers of `Dear` or `Closed` navigation areas on this grid that do not
+    /// count for this search; empty leaves nothing out.
+    pub ignored_areas: *const u64,
+    pub ignored_areas_len: usize,
+}
+
+impl Default for NativeNavigationStepRequest {
+    fn default() -> Self {
+        Self {
+            session: NativeSpatialSessionHandle::default(),
+            from: NativeVec3::default(),
+            target: NativeVec3::default(),
+            max_step_units: 0.0,
+            max_visited: 0,
+            grid_id: 0,
+            ignored_areas: std::ptr::null(),
+            ignored_areas_len: 0,
+        }
+    }
 }
 
 /// Borrowed result of one navigation step evaluation. `path` is the full

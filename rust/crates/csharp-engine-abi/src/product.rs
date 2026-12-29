@@ -453,13 +453,13 @@ pub type NativeReadNavigationProjection = unsafe extern "C" fn(
 ) -> i32;
 pub type NativeRequestNavigationPath = unsafe extern "C" fn(
     *mut c_void,
-    NativeNavigationPathRequest,
+    *const NativeNavigationPathRequest,
     *mut NativeNavigationPathResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeRequestWeightedNavigationPath = unsafe extern "C" fn(
     *mut c_void,
-    NativeNavigationWeightedPathRequest,
+    *const NativeNavigationWeightedPathRequest,
     *mut NativeNavigationWeightedPathResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
@@ -552,13 +552,13 @@ pub type NativeReadCharacterController = unsafe extern "C" fn(
 ) -> i32;
 pub type NativeEvaluateNavigationStep = unsafe extern "C" fn(
     *mut c_void,
-    NativeNavigationStepRequest,
+    *const NativeNavigationStepRequest,
     *mut NativeNavigationStepResult,
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeEvaluateNavigationWaypoint = unsafe extern "C" fn(
     *mut c_void,
-    NativeNavigationStepRequest,
+    *const NativeNavigationStepRequest,
     *mut NativeNavigationWaypointReadout,
     *mut NativeOperationErrorReceipt,
 ) -> i32;

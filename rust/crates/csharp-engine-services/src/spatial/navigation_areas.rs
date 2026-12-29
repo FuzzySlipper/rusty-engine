@@ -5,8 +5,13 @@
 use super::collision_navigation::Lane;
 use super::navigation_solids::Solids;
 use super::*;
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::ops::Deref;
+use std::sync::{Mutex, OnceLock};
 use svc_pathfinding::NavTraversalCell;
+
+/// Maximum per-grid omitted-area overlays cached at once.
+const CACHED_WITHOUT: usize = 64;
 
 /// Metres by which feet may stand below an area or above it and still be in
 /// it: a derived support lies a little off the floor it stands on.
@@ -18,6 +23,7 @@ const TOUCHES: f64 = 0.01;
 /// A box in the session's frame.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct NavigationArea {
+    pub(super) id: u64,
     min: [f64; 3],
     max: [f64; 3],
     /// Radians it is turned about the vertical through its middle, from +z
@@ -166,6 +172,7 @@ impl NavigationAreas {
         for area in areas {
             let [one, other] = [area.min, area.max].map(|at| [at.x, at.y, at.z].map(f64::from));
             let area_here = NavigationArea {
+                id: area.id,
                 min: [0, 1, 2].map(|axis| one[axis].min(other[axis])),
                 max: [0, 1, 2].map(|axis| one[axis].max(other[axis])),
                 turn: f64::from(area.turn),
@@ -186,6 +193,33 @@ impl NavigationAreas {
     }
 }
 
+/// The cells covered by one `Dear` or `Closed` area on a grid.
+#[derive(Debug)]
+struct AreaCells {
+    id: u64,
+    allowed: bool,
+    cost: u64,
+    cells: Box<[VoxelCoord]>,
+}
+
+/// A borrowed default traversal overlay or a cached overlay with some areas
+/// left out.
+pub(super) enum TraversalOverlay<'a> {
+    Borrowed(&'a NavTraversalOverlay),
+    Shared(Arc<NavTraversalOverlay>),
+}
+
+impl Deref for TraversalOverlay<'_> {
+    type Target = NavTraversalOverlay;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Borrowed(overlay) => overlay,
+            Self::Shared(overlay) => overlay,
+        }
+    }
+}
+
 /// The rules of one grid as it is.
 #[derive(Debug, Default)]
 pub(super) struct NavigationRules {
@@ -196,6 +230,12 @@ pub(super) struct NavigationRules {
     solids: Option<Solids>,
     /// All together, once somebody asks for a cell.
     all: OnceLock<NavTraversalOverlay>,
+    /// Cells of each non-solid area, computed once when a query first leaves
+    /// an area out.
+    area_cells: OnceLock<Box<[AreaCells]>>,
+    /// Cached overlays when some `Dear` or `Closed` areas on this grid are
+    /// left out, keyed by their sorted ids.
+    without: Mutex<HashMap<Box<[u64]>, Arc<NavTraversalOverlay>>>,
 }
 
 impl NavigationRules {
@@ -207,14 +247,20 @@ impl NavigationRules {
         &self.areas
     }
 
+    fn invalidate(&mut self) {
+        self.all = OnceLock::new();
+        self.area_cells = OnceLock::new();
+        self.without = Mutex::new(HashMap::new());
+    }
+
     pub(super) fn set_rows(&mut self, rows: NavTraversalOverlay) {
         self.rows = rows;
-        self.all = OnceLock::new();
+        self.invalidate();
     }
 
     pub(super) fn set_areas(&mut self, areas: Arc<[NavigationArea]>) {
         self.areas = areas;
-        self.all = OnceLock::new();
+        self.invalidate();
     }
 
     pub(super) fn solids(&self) -> Option<&Solids> {
@@ -227,11 +273,102 @@ impl NavigationRules {
 
     pub(super) fn set_solids(&mut self, solids: Option<Solids>) {
         self.solids = solids;
-        self.all = OnceLock::new();
+        self.invalidate();
     }
 }
 
 impl NavigationState {
+    /// What each cell costs and whether it is open, leaving out the `Dear` and
+    /// `Closed` areas named in `ignored`. Leaving out nothing returns the
+    /// default overlay directly at no extra cost.
+    pub(super) fn traversal_without(&self, ignored: &[u64]) -> TraversalOverlay<'_> {
+        let rules = &self.traversal;
+        if ignored.is_empty() || rules.areas.is_empty() {
+            return TraversalOverlay::Borrowed(self.traversal());
+        }
+        let omitted = |area: &NavigationArea| !area.is_solid() && ignored.contains(&area.id);
+        if !rules.areas.iter().any(omitted) {
+            return TraversalOverlay::Borrowed(self.traversal());
+        }
+        // `rules.areas` comes from a BTreeMap keyed by id, so `key` is sorted
+        // and deduplicated.
+        let key: Box<[u64]> = rules
+            .areas
+            .iter()
+            .filter(|area| omitted(area))
+            .map(|a| a.id)
+            .collect();
+        let mut cache = rules
+            .without
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(overlay) = cache.get(&key) {
+            return TraversalOverlay::Shared(Arc::clone(overlay));
+        }
+        let area_cells = rules.area_cells.get_or_init(|| {
+            rules
+                .areas
+                .iter()
+                .filter(|area| !area.is_solid())
+                .map(|area| {
+                    let mut cells = Vec::new();
+                    self.cells_in(area, &mut |coord| cells.push(coord));
+                    AreaCells {
+                        id: area.id,
+                        allowed: area.allowed(),
+                        cost: area.cost,
+                        cells: cells.into_boxed_slice(),
+                    }
+                })
+                .collect()
+        });
+        let mut cells: Vec<NavTraversalCell> = rules.rows.cells().copied().collect();
+        for area in area_cells.iter() {
+            if key.binary_search(&area.id).is_ok() {
+                continue;
+            }
+            cells.extend(area.cells.iter().map(|&coord| NavTraversalCell {
+                coord,
+                allowed: area.allowed,
+                cost: area.cost,
+            }));
+        }
+        if rules.solids.is_none() {
+            for area in rules.areas.iter().filter(|area| area.is_solid()) {
+                self.cells_in(area, &mut |coord| {
+                    cells.push(NavTraversalCell {
+                        coord,
+                        allowed: false,
+                        cost: area.cost,
+                    });
+                });
+            }
+        }
+        let solids = rules.solids.iter();
+        cells.extend(
+            solids
+                .clone()
+                .flat_map(Solids::closed)
+                .map(|coord| NavTraversalCell {
+                    coord,
+                    allowed: false,
+                    cost: 1,
+                }),
+        );
+        // The last row for a cell is the one that counts.
+        cells.sort_unstable_by_key(|cell| (cell.coord, !cell.allowed, cell.cost));
+        let overlay = Arc::new(
+            NavTraversalOverlay::from_cells(cells)
+                .expect("a cost is at least one")
+                .without_steps(solids.flat_map(Solids::steps).copied()),
+        );
+        if cache.len() >= CACHED_WITHOUT {
+            cache.clear();
+        }
+        cache.insert(key, Arc::clone(&overlay));
+        TraversalOverlay::Shared(overlay)
+    }
+
     /// What each cell costs and whether it is open. Where rules meet, closed
     /// wins and else the highest cost.
     pub(super) fn traversal(&self) -> &NavTraversalOverlay {
@@ -390,6 +527,7 @@ mod tests {
 
     fn area(min: f32, max: f32) -> NavigationArea {
         NavigationArea {
+            id: 0,
             min: [f64::from(min), 0.0, 0.0],
             max: [f64::from(max), 1.0, 1.0],
             turn: 0.0,

@@ -79,6 +79,13 @@ public static class CrowdConvenience
         crowds.SetPoints(new CrowdPointsRequest(crowd, id, points));
 
     /// <summary>
+    /// <see cref="NavigationAreaKind.Dear"/> and <see cref="NavigationAreaKind.Closed"/> navigation areas that a body takes no
+    /// notice of, instead of those it left out before. May be changed while the body walks.
+    /// </summary>
+    public static void SetIgnoredAreas(this ICrowdService crowds, Crowd crowd, ulong id, ReadOnlyMemory<ulong> areas) =>
+        crowds.SetIgnoredAreas(new CrowdIgnoredAreasRequest(crowd, id, areas));
+
+    /// <summary>
     /// A crowd over the navigation grids of a session. It is stepped after each update by the time that admitted, or with
     /// <see cref="CrowdStepping.Product"/> only by <see cref="Step"/>.
     /// </summary>

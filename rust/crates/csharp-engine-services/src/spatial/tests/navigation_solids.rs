@@ -487,6 +487,7 @@ fn assert_says_where_cells_are_stood_in(
             max_step_units: 1.0,
             max_visited: 8192,
             grid_id: GRID,
+            ..Default::default()
         };
         let refused = assert_waypoint_matches_step(bridge, request);
         assert_ne!(refused.outcome, NativeNavigationPathOutcome::Reached);
@@ -543,6 +544,7 @@ fn every_way_that_is_asked_for_goes_round_a_leaf() {
             goal,
             max_visited: 10_000,
             grid_id: GRID,
+            ..Default::default()
         };
         let path = bridge.request_navigation_path(request).unwrap().outcome;
         let request = NativeNavigationWeightedPathRequest {
@@ -551,6 +553,7 @@ fn every_way_that_is_asked_for_goes_round_a_leaf() {
             goal,
             max_visited: 10_000,
             grid_id: GRID,
+            ..Default::default()
         };
         let weighted = bridge.request_weighted_navigation_path(request).unwrap();
         let at = |z: f32| NativeVec3 { x: 2.75, y: 0.0, z };
@@ -588,7 +591,14 @@ fn every_way_that_is_asked_for_goes_round_a_leaf() {
 fn ground(bridge: &RuntimeSpatialBridge, session: NativeSpatialSessionHandle) -> svc_crowd::Ground {
     let mut ground = bridge.crowd_cells(session, GRID).unwrap().ground();
     let costs = bridge.crowd_costs(session, GRID);
-    let (cost, shut) = (costs.price(&ground), costs.shut(&ground));
+    let mut cost = costs.base_price(&ground);
+    for area in costs.crowd_areas(&ground) {
+        for cell in area.cells {
+            let slot = &mut cost[cell as usize];
+            *slot = slot.max(area.cost);
+        }
+    }
+    let shut = costs.shut(&ground);
     ground.set_costs(cost, shut);
     ground
 }
@@ -713,6 +723,7 @@ fn route(
         max_step_units: 100.0,
         max_visited: 8192,
         grid_id: GRID,
+        ..Default::default()
     };
     let grid = session_state.grid(GRID).unwrap();
     let (step, path) = evaluate_navigation_step_facts(session_state, grid, request);
@@ -940,7 +951,7 @@ fn a_slope_parts_no_place_from_its_cell() {
                 let own = grid.world_cell(at);
                 if grid.projection.is_walkable(own) {
                     looked += 1;
-                    let end = navigation_ends::route_end(state, grid, GRID, at);
+                    let end = navigation_ends::route_end(state, grid, GRID, grid.traversal(), at);
                     assert_eq!(end, own, "{at:?} {step}");
                 }
             }

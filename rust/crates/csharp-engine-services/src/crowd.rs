@@ -164,6 +164,7 @@ impl Worker {
 struct Making {
     from: From,
     costs: Arc<CellCosts>,
+    had_areas: Vec<svc_crowd::Area>,
     corner: [f64; 3],
     dangers: Option<Arc<Dangers>>,
 }
@@ -181,6 +182,7 @@ impl Making {
         let Self {
             from,
             costs,
+            had_areas,
             corner,
             dangers,
         } = self;
@@ -196,23 +198,46 @@ impl Making {
             ground.set_origin(origin);
             Arc::new(ground)
         };
-        let mut cost = costs.price(&ground);
+        let mut base = costs.base_price(&ground);
         let started = Instant::now();
         let mut dearer = 0;
         if let Some(dangers) = &dangers {
-            (cost, dearer) = dangers.price(&ground, cost, threads_for(true));
+            (base, dearer) = dangers.price(&ground, base, threads_for(true));
         }
         let took = started.elapsed();
+        let areas = costs.crowd_areas(&ground);
+        let (cost, base) = if areas.is_empty() {
+            (base, None)
+        } else {
+            let mut cost = base.clone();
+            for area in &areas {
+                for &cell in &area.cells {
+                    let slot = &mut cost[cell as usize];
+                    *slot = slot.max(area.cost);
+                }
+            }
+            (cost, Some(base))
+        };
         let shut = costs.shut(&ground);
-        let same = ground.has(&cost, &shut);
+        let same = ground.has(&cost, &shut) && had_areas == areas;
         let plan = if new {
             let mut ground = Arc::unwrap_or_clone(ground);
-            if !same {
+            if !ground.has(&cost, &shut) {
                 ground.set_costs(cost, shut);
             }
-            Some(Plan::new(ground))
+            let mut plan = Plan::new(ground);
+            if let Some(base) = base {
+                plan = plan.with_areas(base, areas);
+            }
+            Some(plan)
+        } else if !same {
+            let mut plan = Plan::with_costs(Arc::unwrap_or_clone(ground), cost, shut);
+            if let Some(base) = base {
+                plan = plan.with_areas(base, areas);
+            }
+            Some(plan)
         } else {
-            (!same).then(|| Plan::with_costs(Arc::unwrap_or_clone(ground), cost, shut))
+            None
         };
         Made { plan, dearer, took }
     }
@@ -225,8 +250,9 @@ struct Standing<'a> {
 }
 
 impl svc_crowd::Collision for Standing<'_> {
-    fn side(&mut self, ground: u64, at: [f32; 3], reach: f32) -> svc_crowd::Side {
-        self.spatial.crowd_side(self.session, ground, at, reach)
+    fn side(&mut self, ground: u64, at: [f32; 3], reach: f32, ignored: &[u64]) -> svc_crowd::Side {
+        self.spatial
+            .crowd_side(self.session, ground, at, reach, ignored)
     }
 
     fn faces(
@@ -444,12 +470,18 @@ impl Walkers {
             } else {
                 continue;
             };
+            let had_areas = if same {
+                crowd.areas(id).to_vec()
+            } else {
+                Vec::new()
+            };
             // The first is taken in at once: nobody walks without it. What is
             // dangerous there comes after.
             let dangers = dangers.clone().filter(|_| had);
             let making = Making {
                 from,
                 costs: costs.clone(),
+                had_areas,
                 corner,
                 dangers: dangers.clone(),
             };
@@ -806,6 +838,22 @@ impl RuntimeCrowdBridge {
         Ok(())
     }
 
+    fn set_ignored_areas(
+        &mut self,
+        request: &NativeCrowdIgnoredAreasRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let areas = unsafe {
+            borrowed_slice(
+                request.areas,
+                request.areas_len,
+                "crowd ignored navigation areas",
+            )?
+        };
+        let crowd = self.crowd(request.crowd)?.here()?;
+        crowd.set_ignored_areas(request.id, areas);
+        Ok(())
+    }
+
     fn read_walkers(
         &mut self,
         crowd: NativeCrowdHandle,
@@ -852,6 +900,7 @@ pub(crate) fn api(bridge: &mut RuntimeCrowdBridge) -> NativeCrowdApi {
         set_focus,
         set_dangers,
         set_points,
+        set_ignored_areas,
         step,
         read_walkers,
         read,
@@ -904,6 +953,7 @@ calls! {
     set_focus(NativeCrowdFocusRequest);
     set_dangers(NativeCrowdDangersRequest);
     set_points(NativeCrowdPointsRequest);
+    set_ignored_areas(NativeCrowdIgnoredAreasRequest);
     step(NativeCrowdStepRequest);
 }
 

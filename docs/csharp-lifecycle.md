@@ -1298,6 +1298,10 @@ may not enter belong in the planar traversal overlay: as boxes that stay under t
 grid's id whatever is laid there later (`SetNavigationAreas`,
 [an example](crowds.md#doors-and-narrow-places)), or as cells of the grid that is there
 (`ReplaceNavigationTraversal`). Every query keeps out of what the overlay closes.
+A step (`NavigationStepRequest`) or planar path request (`NavigationPathRequest`,
+`NavigationWeightedPathRequest`) can name `Dear` and `Closed` navigation areas in
+`IgnoredAreas` that do not count for that search; other areas on the same cells and
+`Solid` areas still apply, and leaving `IgnoredAreas` empty costs nothing more.
 `RequestNavigationPath` takes the fewest steps whatever open cells cost;
 read-only evaluation honors their costs too:
 while an allowed cell has a `TraversalCost` above one, a step follows the

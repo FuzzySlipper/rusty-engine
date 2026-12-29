@@ -2420,6 +2420,7 @@ mod tests {
                 max_step_units: 1.0,
                 max_visited: 4096,
                 grid_id: 0,
+                ..Default::default()
             },
         );
         assert_eq!(step.outcome, NativeNavigationPathOutcome::Reached);
@@ -2544,6 +2545,7 @@ mod tests {
                 max_step_units: 1000.0,
                 max_visited: 4096,
                 grid_id,
+                ..Default::default()
             })
             .unwrap();
         if result.outcome != NativeNavigationPathOutcome::Reached {
@@ -2633,6 +2635,7 @@ mod tests {
                 max_step_units: 1000.0,
                 max_visited: 4096,
                 grid_id: 2,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(wide_step.outcome, NativeNavigationPathOutcome::NoPath);
@@ -3138,6 +3141,7 @@ mod tests {
                 max_step_units: 1.0,
                 max_visited: 4096,
                 grid_id: 0,
+                ..Default::default()
             },
         )
         .0
@@ -3231,6 +3235,7 @@ mod tests {
                 goal: cell(goal),
                 max_visited: 256,
                 grid_id: 0,
+                ..Default::default()
             })
             .unwrap();
         assert_eq!(result.edges_len, result.path_len);
@@ -3309,6 +3314,7 @@ mod tests {
             max_step_units: 1.0,
             max_visited: 256,
             grid_id: 0,
+            ..Default::default()
         };
         let before = bridge.evaluate_navigation(jump).unwrap();
         assert_eq!(before.next_edge_kind, NativeNavigationEdgeKind::Jump);
@@ -3390,6 +3396,7 @@ mod tests {
             max_step_units: 1.0,
             max_visited: 256,
             grid_id: 0,
+            ..Default::default()
         };
         let step = bridge.evaluate_navigation(request).unwrap();
         assert_eq!(step.next_edge_kind, NativeNavigationEdgeKind::Jump);
@@ -3616,6 +3623,7 @@ mod tests {
                     max_step_units: 1.0,
                     max_visited: 4096,
                     grid_id: 0,
+                    ..Default::default()
                 },
             )
             .0
@@ -4040,6 +4048,7 @@ mod tests {
                 max_step_units: 1.0,
                 max_visited: 4096,
                 grid_id: 0,
+                ..Default::default()
             },
         );
         assert_eq!(step.outcome, NativeNavigationPathOutcome::Reached);
@@ -4098,6 +4107,7 @@ mod tests {
                     max_step_units: 1.0,
                     max_visited: 4096,
                     grid_id: 0,
+                    ..Default::default()
                 },
             )
             .0
@@ -4182,6 +4192,7 @@ mod tests {
                 max_step_units: 1.0,
                 max_visited: 4096,
                 grid_id: 0,
+                ..Default::default()
             },
         );
         step.outcome == NativeNavigationPathOutcome::Reached
@@ -4453,6 +4464,7 @@ mod tests {
                 max_step_units: 1.0,
                 max_visited: 4096,
                 grid_id: 0,
+                ..Default::default()
             },
         );
         assert_eq!(step.outcome, NativeNavigationPathOutcome::NoPath);

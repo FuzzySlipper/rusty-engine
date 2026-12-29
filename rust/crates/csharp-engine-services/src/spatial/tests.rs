@@ -70,6 +70,7 @@ fn navigation_step_request(
         max_step_units: 0.5,
         max_visited,
         grid_id: 0,
+        ..Default::default()
     }
 }
 

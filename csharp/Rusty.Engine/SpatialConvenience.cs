@@ -72,7 +72,13 @@ public readonly partial record struct NavigationStepRequest
 {
     /// <summary>A request of the grid published last.</summary>
     public NavigationStepRequest(SpatialSession session, Vector3 from, Vector3 target, float maxStepUnits, uint maxVisited)
-        : this(session, from, target, maxStepUnits, maxVisited, 0)
+        : this(session, from, target, maxStepUnits, maxVisited, 0, default)
+    {
+    }
+
+    /// <summary>A request on a grid without leaving out any navigation area.</summary>
+    public NavigationStepRequest(SpatialSession session, Vector3 from, Vector3 target, float maxStepUnits, uint maxVisited, ulong gridId)
+        : this(session, from, target, maxStepUnits, maxVisited, gridId, default)
     {
     }
 }
@@ -81,7 +87,13 @@ public readonly partial record struct NavigationPathRequest
 {
     /// <summary>A request of the grid published last.</summary>
     public NavigationPathRequest(SpatialSession session, PlanarNavCell start, PlanarNavCell goal, uint maxVisited)
-        : this(session, start, goal, maxVisited, 0)
+        : this(session, start, goal, maxVisited, 0, default)
+    {
+    }
+
+    /// <summary>A request on a grid without leaving out any navigation area.</summary>
+    public NavigationPathRequest(SpatialSession session, PlanarNavCell start, PlanarNavCell goal, uint maxVisited, ulong gridId)
+        : this(session, start, goal, maxVisited, gridId, default)
     {
     }
 }
@@ -90,7 +102,13 @@ public readonly partial record struct NavigationWeightedPathRequest
 {
     /// <summary>A request of the grid published last.</summary>
     public NavigationWeightedPathRequest(SpatialSession session, PlanarNavCell start, PlanarNavCell goal, uint maxVisited)
-        : this(session, start, goal, maxVisited, 0)
+        : this(session, start, goal, maxVisited, 0, default)
+    {
+    }
+
+    /// <summary>A request on a grid without leaving out any navigation area.</summary>
+    public NavigationWeightedPathRequest(SpatialSession session, PlanarNavCell start, PlanarNavCell goal, uint maxVisited, ulong gridId)
+        : this(session, start, goal, maxVisited, gridId, default)
     {
     }
 }

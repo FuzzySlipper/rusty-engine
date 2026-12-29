@@ -201,6 +201,19 @@ about the vertical. It belongs to the grid's id: it stays when the grid is repla
 deferred or not, and moves along with the world's origin. Only its removal or
 `ClearNavigation` ends it.
 
+A body that does not mind a `Dear` or `Closed` area — a fireproof creature over burning
+oil, or a mage through his own ward — leaves it out by number with `SetIgnoredAreas`, and
+may change which areas it leaves out while it walks:
+
+```csharp
+engine.Crowd.SetIgnoredAreas(crowd, Walker, new[] { OilFire });
+```
+
+Leaving an area out is as if that area were not there for that body alone; other areas on
+the same cells and physical `Solid` areas still count, and bodies with different ignored
+areas on the same grid still make way for one another. Leaving nothing out costs nothing
+more.
+
 Things of small cubes and other loose bodies of voxels are in the way by themselves, and out
 of it once they are stirred: `VoxelUpkeepRules.Obstructs`
 ([cube objects](cube-objects.md#who-walks-in-the-room)).

@@ -660,6 +660,7 @@ fn a_heightfield_grid_stands_beside_an_artifact_composition() {
                 max_step_units: 0.5,
                 max_visited: 64,
                 grid_id: TOWN,
+                ..Default::default()
             })
             .unwrap()
             .outcome
@@ -862,6 +863,7 @@ fn a_grid_follows_a_walker_over_ground_that_comes_and_goes() {
             max_step_units: 0.5,
             max_visited: 4096,
             grid_id: GRID,
+            ..Default::default()
         };
         let step = walk.bridge.evaluate_navigation(step).unwrap();
         assert_eq!(step.outcome, NativeNavigationPathOutcome::Reached, "{x}");

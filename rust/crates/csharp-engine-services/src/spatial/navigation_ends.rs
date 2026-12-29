@@ -17,13 +17,14 @@ pub(super) fn route_end(
     session: &SpatialSession,
     navigation: &NavigationState,
     grid_id: u64,
+    overlay: &NavTraversalOverlay,
     position: Vec3,
 ) -> VoxelCoord {
     let cell = navigation.world_cell(position);
-    if !navigation.is_open(cell) {
+    if !navigation.is_open_under(cell, overlay) {
         return cell;
     }
-    beside_walls(session, navigation, grid_id, position, cell, None).unwrap_or(cell)
+    beside_walls(session, navigation, grid_id, overlay, position, cell, None).unwrap_or(cell)
 }
 
 /// The nearest open cell that nothing parts from `position`, up to `reach` or
@@ -34,6 +35,7 @@ fn beside_walls(
     session: &SpatialSession,
     navigation: &NavigationState,
     grid_id: u64,
+    overlay: &NavTraversalOverlay,
     position: Vec3,
     cell: VoxelCoord,
     reach: Option<f64>,
@@ -45,45 +47,55 @@ fn beside_walls(
     }
     let nearest = |reach| {
         navigation.nearest_support(position, Some(reach), |cell| {
-            navigation.is_open(cell) && !is_parted(cell)
+            navigation.is_open_under(cell, overlay) && !is_parted(cell)
         })
     };
     // Each cell on the way to the nearest costs a sweep: as a rule one close
     // by is found with few.
     let size = session.grid_cache(grid_id)?.key().policy.cell_size;
     let near = nearest(size);
-    let further = reach.filter(|reach| *reach > size && !navigation.is_open(near));
-    Some(further.map_or(near, nearest)).filter(|cell| navigation.is_open(*cell))
+    let further = reach.filter(|reach| *reach > size && !navigation.is_open_under(near, overlay));
+    Some(further.map_or(near, nearest)).filter(|cell| navigation.is_open_under(*cell, overlay))
 }
 
 impl RuntimeSpatialBridge {
     /// From where a crowd looks for the cell of what comes in at a point of one
-    /// of its grids, no more than `reach` metres away.
+    /// of its grids, no more than `reach` metres away, leaving out the areas
+    /// named in `ignored`.
     pub(crate) fn crowd_side(
         &self,
         session: NativeSpatialSessionHandle,
         grid_id: u64,
         at: [f32; 3],
         reach: f32,
+        ignored: &[u64],
     ) -> svc_crowd::Side {
         let session = self.sessions.get(&session.value);
         let grid = session.and_then(|session| Some((session, session.grid(grid_id)?)));
         let Some((session, navigation)) = grid else {
             return svc_crowd::Side::Here;
         };
+        let overlay = navigation.traversal_without(ignored);
         let (position, reach) = (Vec3::new(at[0], at[1], at[2]), f64::from(reach));
         let mut cell = navigation.world_cell(position);
-        let closed = !navigation.is_open(cell);
+        let closed = !navigation.is_open_under(cell, &overlay);
         if closed {
-            let is_open = |cell| navigation.is_open(cell);
+            let is_open = |cell| navigation.is_open_under(cell, &overlay);
             cell = navigation.nearest_support(position, Some(reach), is_open);
-            if !navigation.is_open(cell) {
+            if !navigation.is_open_under(cell, &overlay) {
                 return svc_crowd::Side::Here;
             }
         }
         let there = |cell| svc_crowd::Side::There(navigation.cell_center(cell).to_array());
-        if let Some(cell) = beside_walls(session, navigation, grid_id, position, cell, Some(reach))
-        {
+        if let Some(cell) = beside_walls(
+            session,
+            navigation,
+            grid_id,
+            &overlay,
+            position,
+            cell,
+            Some(reach),
+        ) {
             return there(cell);
         }
         // A position beside a wall that closes its cell has a side as well. One
@@ -134,7 +146,7 @@ impl RuntimeSpatialBridge {
         let Some(walls) = Walls::of(session, navigation, grid_id) else {
             return [0.0; 2];
         };
-        if !navigation.is_open(cell) {
+        if !navigation.projection.is_walkable(cell) {
             return [0.0; 2];
         }
         let grid = navigation.projection.grid();
