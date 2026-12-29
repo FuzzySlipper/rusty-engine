@@ -1022,6 +1022,10 @@ pub struct NativeAuthoredMaterialAppearanceRequest {
     /// A water surface, as in `NativeMaterialRequest`; the authored material
     /// must blend.
     pub water: NativeMaterialWater,
+    /// Thin glass refraction strength (`0..1`; `0` off), as in
+    /// `NativeMaterialRequest`; the authored material must blend and not be
+    /// water.
+    pub refraction: f32,
 }
 
 /// A material blending voxel surface materials by a voxel mesh's terrain

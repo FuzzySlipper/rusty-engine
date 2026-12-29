@@ -1326,3 +1326,198 @@ fn glass_gpu_pass_timings_on_hardware() {
         true,
     );
 }
+
+/// Ray-traced direct light preserves an independent glass transmission per
+/// selected directional light slot — both among the exact slots (`0..4`) and
+/// in the reservoir-sampled slot (`4`) — so an unobstructed sun stays white
+/// when another sun passes through stained glass, and reversing their
+/// brightness never erases the glass tint.
+#[test]
+fn ray_traced_direct_light_preserves_per_light_sun_tint() {
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() || gpu.ray_refusal().is_some() {
+        return;
+    }
+
+    let eye = camera([0.0, 5.0, 5.0], 0.0, -45.0);
+    let spot = [0.0, 0.0, 0.0];
+    let (px, py) = project_pixel(&eye, spot);
+    // Average a 16x16 patch on the matte floor around (0, 0, 0) so the Monte
+    // Carlo offline reference (which samples one light row per path) has
+    // negligible variance while every pixel still lies inside the red wall's
+    // shadow for Sun A and clear for Sun B.
+    let patch_mean = |picture: &[[f32; 3]]| -> [f32; 3] {
+        let mut sum = [0.0f64; 3];
+        let mut count = 0u32;
+        for y in (py - 8)..(py + 8) {
+            for x in (px - 8)..(px + 8) {
+                let p = picture[(y * WIDTH + x) as usize];
+                for c in 0..3 {
+                    sum[c] += f64::from(p[c]);
+                }
+                count += 1;
+            }
+        }
+        sum.map(|s| (s / f64::from(count)) as f32)
+    };
+
+    let run = |lights: Vec<RenderDiff>| -> ([f32; 3], [f32; 3]) {
+        let mut harness = Harness::on(
+            gpu.clone(),
+            RendererOptions {
+                default_world_lights: false,
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    ray_traced_direct_light: true,
+                    antialiasing: Antialiasing::Off,
+                    specular_antialiasing: false,
+                    screen_reflections: ScreenReflectionsQuality::Off,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
+        );
+        harness.target = OffscreenTarget::new(&gpu, WIDTH, HEIGHT, harness.renderer.samples());
+
+        let mut floor_mat = material("material/floor", [0.85, 0.85, 0.85, 1.0], None);
+        floor_mat.roughness = 1.0;
+
+        let mut red_mat = material("material/red-glass", [0.95, 0.05, 0.05, 0.25], None);
+        red_mat.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+        red_mat.roughness = 0.08;
+        red_mat.shadow_transmission = [0.95, 0.05, 0.05];
+
+        // Red glass wall standing at x in [-2.5, -1.5], y in [0, 4], z in [-3, 3]:
+        // - Sun A shining in direction (+1, -1, 0) from (-X, +Y) passes through
+        //   the red glass to hit (0, 0, 0) at (x = -2, y = 2).
+        // - Sun B shining in direction (-1, -1, 0) from (+X, +Y) reaches
+        //   (0, 0, 0) completely unobstructed.
+        let mut ops = vec![
+            RenderDiff::DefineMaterial {
+                material: floor_mat,
+            },
+            RenderDiff::DefineMaterial { material: red_mat },
+            static_mesh(
+                "mesh/floor",
+                box_mesh([-12.0, -0.2, -12.0], [12.0, 0.0, 12.0], |_| 0),
+                "material/floor",
+            ),
+            instance(1, None, "mesh/floor", Transform::IDENTITY),
+            static_mesh(
+                "mesh/red-wall",
+                box_mesh([-2.5, 0.0, -3.0], [-1.5, 4.0, 3.0], |_| 0),
+                "material/red-glass",
+            ),
+            instance(2, None, "mesh/red-wall", Transform::IDENTITY),
+        ];
+        ops.extend(lights);
+        harness.apply(ops);
+
+        // Frame 1 builds BLAS/TLAS; frame 2 traces direct light.
+        harness.render(&eye);
+        let live = patch_mean(&harness.world_light(&eye));
+        let reference = patch_mean(
+            &harness
+                .parts_reference(
+                    &eye,
+                    8,
+                    &[ReferencePart::Emission, ReferencePart::LightRows],
+                )
+                .expect("ray reference renders"),
+        );
+        (live, reference)
+    };
+
+    let sun = |handle: u64, direction: [f32; 3], intensity: f32| RenderDiff::CreateLight {
+        handle: RenderHandle::new(handle),
+        parent: None,
+        light: LightDescriptor::Directional {
+            color: [1.0; 3],
+            intensity,
+            enabled: true,
+            direction,
+            range: None,
+            shadow_intent: LightShadowIntent::Requested,
+            shadow: Default::default(),
+        },
+    };
+
+    // Case 1: Brighter sun through red glass + dimmer clear sun from opposite side.
+    // Both land in exact slots: the unobstructed sun must keep its green/blue!
+    let (live_a, ref_a) = run(vec![
+        sun(90, [1.0, -1.0, 0.0], 3.0),
+        sun(91, [-1.0, -1.0, 0.0], 1.5),
+    ]);
+    println!("RT direct 2-suns (bright red + dim clear): live={live_a:?}, ref={ref_a:?}");
+    for c in 0..3 {
+        assert!(
+            (live_a[c] - ref_a[c]).abs() < 0.03,
+            "bright red + dim clear mismatch on channel {c}: live={live_a:?}, ref={ref_a:?}"
+        );
+    }
+    assert!(
+        live_a[1] > 0.20 && live_a[0] > live_a[1] * 2.0,
+        "dim clear sun must stay untinted while bright sun tints red: {live_a:?}"
+    );
+
+    // Case 2: Reversed brightness — brighter clear sun + dimmer sun through red glass.
+    // The brighter clear sun must NOT erase the dimmer sun's red tint!
+    let (live_b, ref_b) = run(vec![
+        sun(90, [1.0, -1.0, 0.0], 1.5),
+        sun(91, [-1.0, -1.0, 0.0], 3.0),
+    ]);
+    println!("RT direct 2-suns (bright clear + dim red): live={live_b:?}, ref={ref_b:?}");
+    for c in 0..3 {
+        assert!(
+            (live_b[c] - ref_b[c]).abs() < 0.03,
+            "bright clear + dim red mismatch on channel {c}: live={live_b:?}, ref={ref_b:?}"
+        );
+    }
+    assert!(
+        live_b[0] - live_b[1] > 0.18,
+        "bright clear sun must not erase dimmer sun's red tint: {live_b:?}"
+    );
+
+    // Case 3: Four brighter shadow-casting point lamps occupy all four exact
+    // slots (0..4), forcing the dimmer red-tinted directional sun into the
+    // reservoir-sampled `drawn` slot (slot 4). Because only 5 lights exist in
+    // total, slot 4 deterministically picks the sun with share = 1.0!
+    let mut five_lights = Vec::new();
+    for (i, pos) in [
+        [0.4, 1.5, 0.4],
+        [-0.4, 1.5, 0.4],
+        [0.4, 1.5, -0.4],
+        [-0.4, 1.5, -0.4],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        five_lights.push(RenderDiff::CreateLight {
+            handle: RenderHandle::new(100 + i as u64),
+            parent: None,
+            light: LightDescriptor::Point {
+                color: [1.0; 3],
+                intensity: 12.0,
+                enabled: true,
+                position: pos,
+                range: Some(15.0),
+                decay: 2.0,
+                shadow_intent: LightShadowIntent::Requested,
+                shadow: Default::default(),
+            },
+        });
+    }
+    five_lights.push(sun(110, [1.0, -1.0, 0.0], 1.5));
+    let (live_c, ref_c) = run(five_lights);
+    println!("RT direct 4-lamps + sampled red sun (slot 4): live={live_c:?}, ref={ref_c:?}");
+    for c in 0..3 {
+        assert!(
+            (live_c[c] - ref_c[c]).abs() < 0.05,
+            "sampled slot 4 red sun mismatch on channel {c}: live={live_c:?}, ref={ref_c:?}"
+        );
+    }
+    assert!(
+        live_c[0] - live_c[1] > 0.18,
+        "reservoir-sampled slot 4 directional sun must keep its red tint: {live_c:?}"
+    );
+}

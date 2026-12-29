@@ -1254,7 +1254,7 @@ fn standard_radiance(
     for (var slot = 0u; slot <= DIRECT_EXACT; slot = slot + 1u) {
         if reaching.rows.x > 0u {
             add_traced_light(lights[frame.counts.y + reaching.rows.x - 1u],
-                select(1.0, reaching.share, slot == DIRECT_EXACT), reaching.sun_tint, f0, view, normal, world_position, roughness,
+                select(1.0, reaching.share, slot == DIRECT_EXACT), reaching.sun_tints[slot], f0, view, normal, world_position, roughness,
                 &irradiance, &specular);
         }
         reaching.rows = vec4<u32>(reaching.rows.yzw, reaching.drawn);

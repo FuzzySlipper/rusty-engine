@@ -642,7 +642,7 @@ public readonly partial record struct AuthoredMaterialAppearanceRequest
 {
     /// <summary>An authored material appearance without a normal map.</summary>
     public AuthoredMaterialAppearanceRequest(AuthoredCatalog Catalog, string MaterialId, RenderResourceReference Texture)
-        : this(Catalog, MaterialId, Texture, default, 1, 0, default, default) { }
+        : this(Catalog, MaterialId, Texture, default, 1, 0, default, default, 0f) { }
 
     /// <summary>An authored material appearance read through its tile coordinates (no triplanar planes).</summary>
     public AuthoredMaterialAppearanceRequest(
@@ -651,7 +651,7 @@ public readonly partial record struct AuthoredMaterialAppearanceRequest
         RenderResourceReference Texture,
         RenderResourceReference NormalMap,
         float NormalScale)
-        : this(Catalog, MaterialId, Texture, NormalMap, NormalScale, 0, default, default) { }
+        : this(Catalog, MaterialId, Texture, NormalMap, NormalScale, 0, default, default, 0f) { }
 
     /// <summary>An authored material appearance shaded by the standard shader.</summary>
     public AuthoredMaterialAppearanceRequest(
@@ -661,7 +661,19 @@ public readonly partial record struct AuthoredMaterialAppearanceRequest
         RenderResourceReference NormalMap,
         float NormalScale,
         float TriplanarSharpness)
-        : this(Catalog, MaterialId, Texture, NormalMap, NormalScale, TriplanarSharpness, default, default) { }
+        : this(Catalog, MaterialId, Texture, NormalMap, NormalScale, TriplanarSharpness, default, default, 0f) { }
+
+    /// <summary>An authored material appearance without thin glass refraction.</summary>
+    public AuthoredMaterialAppearanceRequest(
+        AuthoredCatalog Catalog,
+        string MaterialId,
+        RenderResourceReference Texture,
+        RenderResourceReference NormalMap,
+        float NormalScale,
+        float TriplanarSharpness,
+        MaterialShader Shader,
+        MaterialWater Water)
+        : this(Catalog, MaterialId, Texture, NormalMap, NormalScale, TriplanarSharpness, Shader, Water, 0f) { }
 }
 
 public readonly partial record struct LightDescriptor

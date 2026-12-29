@@ -23,7 +23,7 @@
 #import rusty::lighting::{distance_attenuation, fragment_cluster, CLUSTER_STRIDE}
 #import rusty::depth::depth_empty
 #import rusty::depth_surface::{depth_pixel_width, depth_surface, DepthSurface}
-#import rusty::ray::{ray_params, ray_clear, ray_drawn_at, ray_lift, ray_noise, ray_sun_visibility, ray_lamp_clear, direct_words, glow_words, DIRECT_EXACT, RAY_FAR}
+#import rusty::ray::{ray_params, ray_clear, ray_drawn_at, ray_lift, ray_noise, ray_sun_visibility, ray_lamp_clear, direct_words, direct_tint_words, glow_words, DIRECT_EXACT, DIRECT_TINTS_WHITE, RAY_FAR}
 #import rusty::ray_hit::luminance
 #import rusty::ray_lights::{glow_contribution, glow_sample, rand_range_u, GLOW_TILES}
 
@@ -43,7 +43,7 @@ struct DirectParams {
 @group(1) @binding(1) var reached: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(2) var<uniform> params: DirectParams;
 @group(1) @binding(3) var glow: texture_storage_2d<rg32uint, write>;
-@group(1) @binding(4) var sun_tint: texture_storage_2d<rgba16float, write>;
+@group(1) @binding(4) var sun_tint: texture_storage_2d<rgba32uint, write>;
 
 // The distance of a pixel that shows no surface.
 const NOTHING: f32 = 3.4e38;
@@ -236,7 +236,7 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
             textureStore(glow, pixel, vec4<u32>(0u));
         }
         if params.glowing.y > 0u {
-            textureStore(sun_tint, pixel, vec4<f32>(1.0));
+            textureStore(sun_tint, pixel, DIRECT_TINTS_WHITE);
         }
         return;
     }
@@ -278,16 +278,20 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     let lift = ray_lift(length(at.place)) + select(0.0, 0.5 * width, frame.counts.z > 1u);
     let off = Off(lift, lift + width);
     var lit = vec4<u32>(0u);
-    var sun_color = vec3<f32>(1.0);
-    var has_sun = false;
+    var tints = array<vec3<f32>, 5>(
+        vec3<f32>(1.0),
+        vec3<f32>(1.0),
+        vec3<f32>(1.0),
+        vec3<f32>(1.0),
+        vec3<f32>(1.0),
+    );
     for (var slot = 0u; slot < DIRECT_EXACT; slot++) {
         if chosen.strengths.x > 0.0 {
             let vis = reaches(pixel, chosen.rows.x, at, position, off);
             if any(vis > vec3<f32>(0.0)) {
                 lit[slot] = chosen.rows.x - frame.counts.y + 1u;
-                if !has_sun && u32(lights[chosen.rows.x].color_kind.w) == 2u {
-                    sun_color = vis;
-                    has_sun = true;
+                if u32(lights[chosen.rows.x].color_kind.w) == 2u {
+                    tints[slot] = vis;
                 }
             }
         }
@@ -301,9 +305,8 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         if any(vis > vec3<f32>(0.0)) {
             drawn = chosen.drawn - frame.counts.y + 1u;
             share = chosen.total / chosen.strength;
-            if !has_sun && u32(lights[chosen.drawn].color_kind.w) == 2u {
-                sun_color = vis;
-                has_sun = true;
+            if u32(lights[chosen.drawn].color_kind.w) == 2u {
+                tints[DIRECT_EXACT] = vis;
             }
         }
     }
@@ -312,6 +315,6 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         textureStore(glow, pixel, vec4<u32>(glow_reaching(pixel, at, position, off), 0u, 0u));
     }
     if params.glowing.y > 0u {
-        textureStore(sun_tint, pixel, vec4<f32>(sun_color, 1.0));
+        textureStore(sun_tint, pixel, direct_tint_words(tints));
     }
 }

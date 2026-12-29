@@ -98,8 +98,7 @@ struct RayParams {
 @group(4) @binding(5) var ray_samplers: binding_array<sampler, 256>;
 @group(4) @binding(6) var<storage, read> ray_params: RayParams;
 // Per pixel, coloured sun transmittance (rgb) and the distance from the
-// camera to the opaque surface the mask pass traced from (a); or under
-// RAY_DIRECT, the per-pixel tinted sun transmittance alone.
+// camera to the opaque surface the mask pass traced from (a).
 @group(4) @binding(7) var ray_mask: texture_2d<f32>;
 // A 64×64 tile of two-channel blue noise, 8 bits a channel.
 @group(4) @binding(8) var<storage, read> ray_blue_noise: array<u32>;
@@ -110,6 +109,9 @@ struct RayParams {
 // And the light of a part that glows (`glow_words`); one texel of none where
 // no part does, or global illumination brings it.
 @group(4) @binding(20) var ray_glow: texture_2d<u32>;
+// Per-slot tinted sun transmittance for all 5 selected direct lights
+// (`direct_tint_words`); one texel while no tinted-shadow caster exists.
+@group(4) @binding(34) var ray_direct_tint: texture_2d<u32>;
 #endif
 
 // The fragment's pixel, which the world pass's fragment stage sets.
@@ -720,15 +722,53 @@ const DIRECT_EXACT: u32 = 4u;
 // for none. The one drawn brings `share` times its own light, standing for
 // others. Then what the parts that glow bring, as one light that stands for
 // them all: the way toward it, and its colour as a light row's counts, and
-// any tinted sun transmittance (`sun_tint`).
+// per-slot tinted sun transmittances (`sun_tints`, slots 0..3 exact, 4 drawn).
 struct DirectLights {
     rows: vec4<u32>,
     drawn: u32,
     share: f32,
     glow: vec3<f32>,
     glow_toward: vec3<f32>,
-    sun_tint: vec3<f32>,
+    sun_tints: array<vec3<f32>, 5>,
 };
+
+const DIRECT_TINTS_WHITE: vec4<u32> = vec4<u32>(0xffffffffu, 0xffffffffu, 0xffffffffu, 0x00ffffffu);
+
+fn pack_rgb8(color: vec3<f32>) -> u32 {
+    let c = vec3<u32>(round(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
+    return c.r | (c.g << 8u) | (c.b << 16u);
+}
+
+fn unpack_rgb8(word: u32) -> vec3<f32> {
+    return vec3<f32>(
+        f32(word & 0xffu),
+        f32((word >> 8u) & 0xffu),
+        f32((word >> 16u) & 0xffu),
+    ) / 255.0;
+}
+
+// Pack five RGB transmittances in [0, 1] at 8 bits per channel into one
+// `rgba32uint` texel: slots 0..3 in the low 24 bits of x..w, and slot 4's
+// r, g, b in the high 8 bits of x, y, z.
+fn direct_tint_words(tints: array<vec3<f32>, 5>) -> vec4<u32> {
+    let s4 = vec3<u32>(round(clamp(tints[4], vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0));
+    return vec4<u32>(
+        pack_rgb8(tints[0]) | (s4.r << 24u),
+        pack_rgb8(tints[1]) | (s4.g << 24u),
+        pack_rgb8(tints[2]) | (s4.b << 24u),
+        pack_rgb8(tints[3]),
+    );
+}
+
+fn unpack_direct_tints(words: vec4<u32>) -> array<vec3<f32>, 5> {
+    return array<vec3<f32>, 5>(
+        unpack_rgb8(words.x),
+        unpack_rgb8(words.y),
+        unpack_rgb8(words.z),
+        unpack_rgb8(words.w),
+        vec3<f32>(f32(words.x >> 24u), f32(words.y >> 24u), f32(words.z >> 24u)) / 255.0,
+    );
+}
 
 // A direction folded onto an octahedron and that onto a square, -1 to 1 an
 // axis.
@@ -866,11 +906,17 @@ fn ray_direct_lights(away: f32, normal: vec3<f32>) -> DirectLights {
     lights.rows = vec4<u32>(words.x & 0xffffu, words.x >> 16u, words.y & 0xffffu, words.y >> 16u);
     lights.drawn = words.z & 0xffffu;
     lights.share = wide_number(words.w & 0xffffu);
-    lights.sun_tint = vec3<f32>(1.0);
+    lights.sun_tints = array<vec3<f32>, 5>(
+        vec3<f32>(1.0),
+        vec3<f32>(1.0),
+        vec3<f32>(1.0),
+        vec3<f32>(1.0),
+        vec3<f32>(1.0),
+    );
     if ray_params.sway.z > 0.0 {
-        let size = vec2<i32>(textureDimensions(ray_mask));
+        let size = vec2<i32>(textureDimensions(ray_direct_tint));
         if size.x > 1 {
-            lights.sun_tint = textureLoad(ray_mask, clamp(pixel, vec2<i32>(0), size - 1), 0).rgb;
+            lights.sun_tints = unpack_direct_tints(textureLoad(ray_direct_tint, clamp(pixel, vec2<i32>(0), size - 1), 0));
         }
     }
 #ifndef RAY_GI

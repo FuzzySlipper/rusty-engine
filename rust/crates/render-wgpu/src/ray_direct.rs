@@ -32,9 +32,10 @@ const STORE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// The way toward the light of the parts that glow, and its colour
 /// (`ray.wgsl` `glow_words`).
 const GLOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
-/// Tinted sun transmittance per pixel, allocated only when a tinted-shadow
-/// caster exists (`ray.wgsl` `ray_mask`).
-const SUN_TINT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Per-slot tinted sun transmittance for all five selected direct lights
+/// (`ray.wgsl` `ray_direct_tint`, `direct_tint_words`), allocated only when a
+/// tinted-shadow caster exists.
+const SUN_TINT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// `DirectParams` in `ray_direct.wgsl`.
 const PARAMS_BYTES: u64 = 64 + 16 * 3;
 const WORKGROUP: u32 = 8;
@@ -322,9 +323,10 @@ fn store(
         .create_view(&Default::default())
 }
 
-/// What group 4 binds where no direct light is traced: no lights, no glow.
-pub(crate) fn unbound_stores(device: &wgpu::Device) -> [wgpu::TextureView; 2] {
-    [STORE_FORMAT, GLOW_FORMAT].map(|format| store(device, (1, 1), format))
+/// What group 4 binds where no direct light is traced: no lights, no glow, no
+/// tinted sun transmittance.
+pub(crate) fn unbound_stores(device: &wgpu::Device) -> [wgpu::TextureView; 3] {
+    [STORE_FORMAT, GLOW_FORMAT, SUN_TINT_FORMAT].map(|format| store(device, (1, 1), format))
 }
 
 /// Group 1 of the pass; group 0 is the frame's and 4 the ray scene's.

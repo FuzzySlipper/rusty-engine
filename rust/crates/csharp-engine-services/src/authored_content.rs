@@ -1501,6 +1501,7 @@ fn shade(surface: Surface) -> vec4<f32> {
                     ..Default::default()
                 },
                 water: Default::default(),
+                refraction: if atlas { 0.45 } else { 0.0 },
                 triplanar_sharpness: 0.0,
                 catalog: NativeAuthoredCatalogHandle { value: 1 },
                 material_id: NativeUtf8Slice {
@@ -1660,7 +1661,14 @@ fn shade(surface: Surface) -> vec4<f32> {
                 tile_origin_cells: [7.0, 8.0],
                 ..
             }) if region.id == "tile"
-        )));
+        ) && (material.refraction - 0.45).abs() < 1e-6));
+        assert!(materials.iter().any(|material| matches!(
+            material
+                .voxel_surface
+                .as_ref()
+                .map(|surface| &surface.mapping),
+            Some(render_model::VoxelSurfaceMappingDescriptor::Repeat { .. })
+        ) && material.refraction == 0.0));
         assert!(textures.iter().any(|texture| texture.filter
             == render_model::TextureFilter::Nearest
             && texture.wrap == render_model::TextureWrap::Clamp

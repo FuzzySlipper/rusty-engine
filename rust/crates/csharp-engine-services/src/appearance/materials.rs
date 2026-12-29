@@ -259,6 +259,7 @@ impl RuntimeAppearanceBridge {
         material.triplanar = triplanar_descriptor(request.triplanar_sharpness);
         material.water =
             water_descriptor(&state.render_resources, request.water, request.normal_scale)?;
+        material.refraction = request.refraction;
         let shader = material_shader(&state.render_resources, request.shader)?;
         material.shader = shader.as_ref().map(|(used, _)| used.clone());
         // The opened textures it draws with, beside the selected one, which

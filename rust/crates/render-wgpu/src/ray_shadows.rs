@@ -67,6 +67,9 @@ pub(crate) const PAGES_BINDINGS: [u32; 8] = [10, 27, 28, 29, 30, 31, 32, 33];
 /// Where it binds the traced direct light, after the store's eight
 /// (`ray_direct.rs`, `ray.wgsl` `ray_direct`).
 const DIRECT_BINDING: u32 = VOLUMES_BINDING + 8;
+/// Where it binds the per-slot tinted sun transmittance for `RAY_DIRECT`
+/// (`ray_direct.rs`, `ray.wgsl` `ray_direct_tint`), after `PAGES_BINDINGS`.
+const DIRECT_TINT_BINDING: u32 = 34;
 /// Where it binds the sea's rows, its map and its coast (`ray_sea.wgsl`).
 const SEA_BINDING: u32 = DIRECT_BINDING + 2;
 /// Where it binds the pool's buffers past the first of each: the vertices',
@@ -449,7 +452,7 @@ pub(crate) struct RayShadows {
     /// the pass writes.
     trace_group: Option<(Bound, wgpu::BindGroup)>,
     unbound_mask: wgpu::TextureView,
-    unbound_direct: [wgpu::TextureView; 2],
+    unbound_direct: [wgpu::TextureView; 3],
     /// Which map of the sea the groups bind (`Ocean::ray_map`), and what they
     /// do without one.
     sea: Option<u64>,
@@ -911,16 +914,20 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         .chain(layout_entries(&PAGES_BINDINGS, fragment))
         // The voxel volumes' store, which a ray walks where it meets one.
         .chain(crate::volumes::store_entries(VOLUMES_BINDING, fragment))
-        .chain([0, 1].map(|at| wgpu::BindGroupLayoutEntry {
-            binding: DIRECT_BINDING + at,
-            visibility: fragment,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Uint,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        }))
+        .chain(
+            [DIRECT_BINDING, DIRECT_BINDING + 1, DIRECT_TINT_BINDING].map(|binding| {
+                wgpu::BindGroupLayoutEntry {
+                    binding,
+                    visibility: fragment,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                }
+            }),
+        )
         .chain([
             storage(SEA_BINDING),
             wgpu::BindGroupLayoutEntry {
@@ -1582,8 +1589,8 @@ impl Renderer {
     }
 
     /// Group 4 of the world pipelines that read the direct light traced
-    /// into `light`, the glowing parts' into `glow`, and tinted sun
-    /// transmittance into `sun_tint`, where any was.
+    /// into `light`, the glowing parts' into `glow`, and per-slot tinted sun
+    /// transmittances into `sun_tint`, where any was.
     pub(crate) fn ray_direct_group(
         &self,
         shadows: &RayShadows,
@@ -1592,17 +1599,17 @@ impl Renderer {
         sun_tint: Option<&wgpu::TextureView>,
     ) -> Option<wgpu::BindGroup> {
         let glow = glow.unwrap_or(&shadows.unbound_direct[1]);
-        let mask = sun_tint.unwrap_or(&shadows.unbound_mask);
-        self.ray_group(shadows, mask, [light, glow])
+        let tint = sun_tint.unwrap_or(&shadows.unbound_direct[2]);
+        self.ray_group(shadows, &shadows.unbound_mask, [light, glow, tint])
     }
 
     /// Group 4 of the world pipelines or a tracing pass, over `mask` and the
-    /// `direct` light's two stores.
+    /// `direct` light's three stores (`ray_direct`, `ray_glow`, `ray_direct_tint`).
     fn ray_group(
         &self,
         shadows: &RayShadows,
         mask: &wgpu::TextureView,
-        direct: [&wgpu::TextureView; 2],
+        direct: [&wgpu::TextureView; 3],
     ) -> Option<wgpu::BindGroup> {
         let layout = self.layouts.ray.as_ref()?;
         let (tlas, _) = self.ray_scene.as_ref()?.traced()?;
@@ -1669,12 +1676,15 @@ impl Renderer {
                         self.terrain_pages.runs.views(),
                     ))
                     .chain(self.volumes.bindings(VOLUMES_BINDING))
-                    .chain((DIRECT_BINDING..).zip(direct).map(|(binding, store)| {
-                        wgpu::BindGroupEntry {
-                            binding,
-                            resource: wgpu::BindingResource::TextureView(store),
-                        }
-                    }))
+                    .chain(
+                        [DIRECT_BINDING, DIRECT_BINDING + 1, DIRECT_TINT_BINDING]
+                            .into_iter()
+                            .zip(direct)
+                            .map(|(binding, store)| wgpu::BindGroupEntry {
+                                binding,
+                                resource: wgpu::BindingResource::TextureView(store),
+                            }),
+                    )
                     .chain([
                         entry(SEA_BINDING, &sea.rows),
                         wgpu::BindGroupEntry {
