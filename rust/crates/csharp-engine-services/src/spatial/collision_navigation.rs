@@ -281,6 +281,10 @@ impl ColumnSet {
         self.0[index / 64] |= 1 << (index % 64);
     }
 
+    fn len(&self) -> u64 {
+        self.0.iter().map(|word| u64::from(word.count_ones())).sum()
+    }
+
     /// Those in the set, which is one of `bounds`.
     fn of(&self, bounds: ColumnBounds) -> impl Iterator<Item = Column> + '_ {
         let deep = (bounds.max_z - bounds.min_z + 1) as usize;
@@ -499,6 +503,16 @@ impl CollisionNavigationCache {
 
     pub(super) fn bounds(&self) -> ColumnBounds {
         self.bounds
+    }
+
+    /// How many of its columns no longer hold in `scene`: all of them where
+    /// it describes another.
+    pub(super) fn changed_columns(&self, scene: SceneRevisions) -> u64 {
+        if self.scene == scene {
+            self.dirty.len()
+        } else {
+            self.bounds.len()
+        }
     }
 
     pub(super) fn key(&self) -> &DerivationKey {

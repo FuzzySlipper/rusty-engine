@@ -1414,6 +1414,12 @@ pub struct NativeCollisionNavigationReadout {
     /// deferred or not; all 0 when the grid has none. A deferred one's
     /// `derivation_microseconds` is the worker's time.
     pub installed: NativeCollisionNavigationReplaceReceipt,
+    /// The columns of the grid's box that collision changed in or within
+    /// about a cell of since the grid was derived, or, while `pending`, since
+    /// that derivation was asked for: what publishing the same box again
+    /// would derive. All of them after a change that is not known to lie
+    /// anywhere; 0 without a collision-derived grid.
+    pub changed_column_count: u64,
 }
 
 #[repr(C)]

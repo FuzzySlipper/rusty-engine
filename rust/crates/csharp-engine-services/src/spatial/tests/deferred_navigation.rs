@@ -269,21 +269,19 @@ fn a_deferred_grid_neither_waits_for_nor_includes_a_deferred_collision_batch() {
     );
 }
 
-#[test]
-fn a_collision_edit_while_deriving_is_rederived_by_the_next_publication() {
-    let (mut bridge, session) = bridge_with(terrain());
-    bridge
-        .replace_collision_navigation(&request(session, WIDTH, true))
-        .unwrap();
-    // The worker still holds the scene or has let it go; either way the
-    // edit is recorded for the grid deriving.
+/// Takes one voxel away.
+fn dig(bridge: &mut RuntimeSpatialBridge, session: NativeSpatialSessionHandle, at: [i64; 3]) {
     let edits = [NativeVoxelEdit {
         state: 0,
         kind: NativeVoxelEditKind::Clear,
-        address: NativeVoxelAddress { x: 30, y: 1, z: 30 },
+        address: NativeVoxelAddress {
+            x: at[0],
+            y: at[1],
+            z: at[2],
+        },
         material_slot: 0,
     }];
-    let voxel = crate::voxel::api(&mut bridge);
+    let voxel = crate::voxel::api(bridge);
     let mut edited = NativeVoxelEditReceipt::default();
     let mut refusal = crate::operation_diagnostics::empty_receipt();
     let status = unsafe {
@@ -300,6 +298,105 @@ fn a_collision_edit_while_deriving_is_rederived_by_the_next_publication() {
         )
     };
     assert_eq!(status, ABI_OK);
+}
+
+/// Takes one chunk of voxels out of the session.
+fn unload(bridge: &mut RuntimeSpatialBridge, session: NativeSpatialSessionHandle, chunk: [i64; 3]) {
+    let [x, y, z] = chunk;
+    let evict = [NativeVoxelResidencyOperation {
+        kind: NativeVoxelResidencyOperationKind::Evict,
+        chunk: NativeVoxelChunkIdentity { x, y, z },
+        ..Default::default()
+    }];
+    let voxel = crate::voxel::api(bridge);
+    let mut receipt = NativeVoxelResidencyReceipt::default();
+    let status = unsafe {
+        (voxel.apply_residency)(
+            voxel.context,
+            &NativeVoxelResidencyTransaction {
+                states: std::ptr::null(),
+                states_len: 0,
+                session,
+                operations: evict.as_ptr(),
+                operations_len: evict.len(),
+                material_slots: std::ptr::null(),
+                material_slots_len: 0,
+                densities: std::ptr::null(),
+                densities_len: 0,
+                deferred: false,
+                crossings: std::ptr::null(),
+                crossings_len: 0,
+            },
+            &mut receipt,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!((status, receipt.evicted_count), (ABI_OK, 1));
+}
+
+#[test]
+fn a_grid_says_how_many_of_its_columns_the_ground_changed_near() {
+    const BOX: i64 = 24;
+    let (mut bridge, session) = bridge_with(terrain());
+    let changed = |bridge: &mut _| read(bridge, session).changed_column_count;
+    let publish = |bridge: &mut RuntimeSpatialBridge, deferred| {
+        let request = request(session, BOX, deferred);
+        bridge.replace_collision_navigation(&request).unwrap()
+    };
+    assert_eq!(changed(&mut bridge), 0, "there is no grid");
+    publish(&mut bridge, false);
+    assert_eq!(changed(&mut bridge), 0);
+
+    // Ground elsewhere is dug and unloaded.
+    dig(&mut bridge, session, [40, 1, 40]);
+    unload(&mut bridge, session, [3, 0, 3]);
+    assert_eq!(changed(&mut bridge), 0);
+
+    // Under the grid, it is what the next publication derives.
+    dig(&mut bridge, session, [8, 1, 8]);
+    let dug = changed(&mut bridge);
+    assert!((1..=25).contains(&dug), "{dug} columns");
+    assert_eq!(publish(&mut bridge, false).derived_column_count, dug);
+    assert_eq!(changed(&mut bridge), 0);
+    unload(&mut bridge, session, [0, 0, 0]);
+    let unloaded = changed(&mut bridge);
+    assert!((256..=400).contains(&unloaded), "{unloaded} columns");
+
+    // A derivation asked for has that in it, and not what comes after.
+    publish(&mut bridge, true);
+    assert_eq!(changed(&mut bridge), 0);
+    dig(&mut bridge, session, [20, 1, 2]);
+    let later = changed(&mut bridge);
+    assert!((1..=25).contains(&later), "{later} columns");
+    assert_eq!(settle(&mut bridge, session).changed_column_count, later);
+
+    // What bodies pass through is no change of any one place.
+    let passable = [NativeVoxelMaterialCollision {
+        material_slot: 9,
+        collidable: false,
+    }];
+    let voxel = crate::voxel::api(&mut bridge);
+    let request = NativeVoxelMaterialCollisionRequest {
+        session,
+        materials: passable.as_ptr(),
+        materials_len: passable.len(),
+    };
+    let status = unsafe {
+        (voxel.configure_material_collision)(voxel.context, &request, std::ptr::null_mut())
+    };
+    assert_eq!(status, ABI_OK);
+    assert_eq!(changed(&mut bridge), (BOX * BOX) as u64);
+}
+
+#[test]
+fn a_collision_edit_while_deriving_is_rederived_by_the_next_publication() {
+    let (mut bridge, session) = bridge_with(terrain());
+    bridge
+        .replace_collision_navigation(&request(session, WIDTH, true))
+        .unwrap();
+    // The worker still holds the scene or has let it go; either way the
+    // edit is recorded for the grid deriving.
+    dig(&mut bridge, session, [30, 1, 30]);
     settle(&mut bridge, session);
 
     let receipt = bridge

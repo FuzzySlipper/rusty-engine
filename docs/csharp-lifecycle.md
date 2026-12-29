@@ -1461,6 +1461,17 @@ costs microseconds, or, just after the world's origin moved, about 0.1 µs a cel
 One change does cost by the box, about 0.03 µs a cell: closing the only way
 between two large parts, or one with a long way round.
 
+`ReadCollisionNavigation(session, gridId).ChangedColumnCount` says whether a
+grid is out of date: how many columns of its box publishing it again would
+derive. Digging, building, voxel chunks that come or go and static meshes count
+where they are in the box or within about a cell of it, and nothing that
+happens elsewhere does; nor does a move of the world's origin by whole cells. A
+deferred voxel or collision change counts once it has installed. A change that
+lies nowhere in particular, such as other collidable materials, counts every
+column. While a deferred derivation is pending the count is of what changed
+since that one was asked for. Reading it costs microseconds however large the
+grid is, so a game may ask every update.
+
 The receipt also reports the cost: `EdgeTestCount` is the support-to-support
 edges tested with capsule casts (edges between kept columns are kept), and `DerivationMicroseconds` the time the
 publication took. Columns and edges are derived across the machine's cores.

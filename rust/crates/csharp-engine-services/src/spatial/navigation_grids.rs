@@ -1237,10 +1237,18 @@ impl RuntimeSpatialBridge {
             Some(NavigationSource::CollisionDerived(receipt)) => *receipt,
             _ => NativeCollisionNavigationReplaceReceipt::default(),
         };
+        let pending = session.derivations.get(&request.grid_id);
+        let derived_from = match pending {
+            Some(pending) => Some(&pending.cache),
+            None => grid.and_then(|grid| grid.cache.as_ref()),
+        };
         Ok(NativeCollisionNavigationReadout {
-            pending: session.derivations.contains_key(&request.grid_id),
+            pending: pending.is_some(),
             refused: session.refused_derivations.contains(&request.grid_id),
             installed,
+            changed_column_count: derived_from.map_or(0, |cache| {
+                cache.changed_columns(SceneRevisions::of(&session.scene))
+            }),
         })
     }
 
