@@ -9,6 +9,7 @@ use glam::Vec3;
 use svc_cube_faces::{in_plane_axes, CubeFace, CubeShape, PackedFace};
 
 use super::trace::NEAREST;
+use crate::tables::CellLook;
 
 /// Cells along a brick, and along a tile of bricks.
 const BRICK: i32 = 4;
@@ -209,10 +210,16 @@ impl Cubes {
         (first + (held & ((1 << bit) - 1)).count_ones()) as usize
     }
 
-    /// The first face the ray meets before `limit`, from either side of it. A
-    /// ray that runs along a plane between cells is in those after it, as in
-    /// a voxel volume.
-    pub fn trace(&self, origin: Vec3, direction: Vec3, limit: f32) -> Option<Met> {
+    /// The first non-blended face the ray meets before `limit`, from either
+    /// side of it. A ray that runs along a plane between cells is in those
+    /// after it, as in a voxel volume.
+    pub fn trace(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        limit: f32,
+        looks: &[CellLook],
+    ) -> Option<Met> {
         // In cells, and as long in time as it is in metres.
         let origin = (origin / self.cell_size - self.base).to_array();
         let direction = (direction / self.cell_size).to_array();
@@ -331,7 +338,10 @@ impl Cubes {
                 };
                 // The face of this cell it comes in by, and the one it
                 // leaves by.
-                if let Some(met) = entered.and_then(|axis: usize| met(comes[axis], time)) {
+                if let Some(met) = entered
+                    .and_then(|axis: usize| met(comes[axis], time))
+                    .filter(|met| !looks[self.run(met)].blended)
+                {
                     return Some(met);
                 }
                 let axis = first_of(out);
@@ -339,7 +349,8 @@ impl Cubes {
                 if time >= limit {
                     return None;
                 }
-                if let Some(met) = met(goes[axis], time) {
+                if let Some(met) = met(goes[axis], time).filter(|met| !looks[self.run(met)].blended)
+                {
                     return Some(met);
                 }
                 entered = Some(axis);
@@ -354,6 +365,161 @@ impl Cubes {
             let axis = entered.unwrap_or_default();
             if !(low[axis]..high[axis]).contains(&cell[axis]) {
                 return None;
+            }
+        }
+    }
+
+    /// Product of sunlight transmittance across every tinted-shadow blended
+    /// cube face crossed before `limit`.
+    pub fn trace_tint(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        limit: f32,
+        looks: &[CellLook],
+    ) -> Vec3 {
+        let origin = (origin / self.cell_size - self.base).to_array();
+        let direction = (direction / self.cell_size).to_array();
+        let (low, high) = (self.low, self.high);
+        let climbs = direction.map(|along| along > 0.0);
+        let inverse = direction.map(f32::recip);
+        let crosses = |axis: usize, plane: i32| {
+            if direction[axis] == 0.0 {
+                f32::INFINITY
+            } else {
+                (plane as f32 - origin[axis]) * inverse[axis]
+            }
+        };
+        let along = |axis: usize, time: f32| {
+            let at = origin[axis] + direction[axis] * time;
+            let whole = at as i32;
+            if direction[axis] < 0.0 {
+                whole - i32::from(whole as f32 >= at)
+            } else {
+                whole - i32::from(whole as f32 > at)
+            }
+        };
+        let comes = [0, 1, 2].map(|axis| axis * 2 + usize::from(climbs[axis]));
+        let goes = [0, 1, 2].map(|axis| axis * 2 + usize::from(!climbs[axis]));
+
+        let mut time = NEAREST;
+        let mut leaves = limit;
+        let mut entered = None;
+        for axis in 0..3 {
+            if direction[axis] == 0.0 {
+                if !(low[axis]..high[axis]).contains(&along(axis, time)) {
+                    return Vec3::ONE;
+                }
+                continue;
+            }
+            let (mut near, mut far) = (crosses(axis, low[axis]), crosses(axis, high[axis]));
+            if !climbs[axis] {
+                std::mem::swap(&mut near, &mut far);
+            }
+            if near > time {
+                time = near;
+                entered = Some(axis);
+            }
+            leaves = leaves.min(far);
+        }
+        if time > leaves || time >= limit {
+            return Vec3::ONE;
+        }
+        let mut cell = [0; 3];
+        for axis in 0..3 {
+            cell[axis] = match entered {
+                Some(by) if by == axis && climbs[axis] => low[axis],
+                Some(by) if by == axis => high[axis] - 1,
+                _ => along(axis, time).clamp(low[axis], high[axis] - 1),
+            };
+        }
+        let mut trans = Vec3::ONE;
+        loop {
+            let (tile, bit) = self.place(cell);
+            let tile_bricks = self.tiles[tile].0;
+            if tile_bricks >> bit & 1 == 0 {
+                let size = if tile_bricks == 0 { TILE } else { BRICK };
+                let corner = cell.map(|at| at & -size);
+                let mut out = [0.0; 3];
+                for axis in 0..3 {
+                    out[axis] = crosses(axis, corner[axis] + if climbs[axis] { size } else { 0 });
+                }
+                let axis = first_of(out);
+                time = out[axis].max(time);
+                if time >= limit {
+                    return trans;
+                }
+                for other in 0..3 {
+                    let (first, last) = if climbs[other] {
+                        (cell[other], corner[other] + size - 1)
+                    } else {
+                        (corner[other], cell[other])
+                    };
+                    cell[other] = if other != axis {
+                        along(other, time).clamp(first, last)
+                    } else if climbs[axis] {
+                        corner[axis] + size
+                    } else {
+                        corner[axis] - 1
+                    };
+                }
+                if !(low[axis]..high[axis]).contains(&cell[axis]) {
+                    return trans;
+                }
+                entered = Some(axis);
+                continue;
+            }
+            let brick = self.held(tile, bit);
+            let sides = &self.bricks[brick].sides;
+            let mut at = cell_in_brick(cell);
+            let mut out = [0.0; 3];
+            for axis in 0..3 {
+                out[axis] = crosses(axis, cell[axis] + i32::from(climbs[axis]));
+            }
+            loop {
+                let met = |side: usize, distance: f32| {
+                    (sides[side] >> at & 1 != 0).then_some(Met {
+                        distance,
+                        side,
+                        brick,
+                        cell: at,
+                    })
+                };
+                if let Some(met) = entered.and_then(|axis: usize| met(comes[axis], time)) {
+                    let look = looks[self.run(&met)];
+                    if look.two_sided && look.shadow_transmission.max_element() > 0.0 {
+                        trans *= look.shadow_transmission;
+                        if trans.max_element() <= 0.002 {
+                            return Vec3::ZERO;
+                        }
+                    }
+                }
+                let axis = first_of(out);
+                time = out[axis].max(time);
+                if time >= limit {
+                    return trans;
+                }
+                if let Some(met) = met(goes[axis], time) {
+                    let look = looks[self.run(&met)];
+                    if look.shadow_transmission.max_element() > 0.0 {
+                        trans *= look.shadow_transmission;
+                        if trans.max_element() <= 0.002 {
+                            return Vec3::ZERO;
+                        }
+                    }
+                }
+                entered = Some(axis);
+                let (from, step) = (cell[axis], if climbs[axis] { 1 } else { -1 });
+                cell[axis] += step;
+                if from / BRICK != cell[axis] / BRICK || cell[axis] < 0 {
+                    break;
+                }
+                at = at.wrapping_add_signed(step << (axis * 2));
+                out[axis] = crosses(axis, cell[axis] + i32::from(climbs[axis]));
+            }
+            let axis = entered.unwrap_or_default();
+            if !(low[axis]..high[axis]).contains(&cell[axis]) {
+                return trans;
             }
         }
     }

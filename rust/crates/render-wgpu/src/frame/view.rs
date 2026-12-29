@@ -592,11 +592,17 @@ impl Renderer {
             sea: plan.ocean.then_some(plan.wet),
         };
         self.mark_shadow_readers(view.layer, reference, &readers);
-        if self.shadows.hold_read(
+        let mut rebind = self.shadows.hold_read(
             &self.gpu.device,
             &self.gpu.queue,
             &self.layouts.shadow_layer,
-        ) {
+        );
+        if self.layouts.tinted_shadows {
+            rebind |= self
+                .shadows
+                .ensure_sun_tint(&self.gpu.device, plan.hdr_format.tinted_shadows);
+        }
+        if rebind {
             self.rebind_frame();
         }
         let unread =
@@ -805,6 +811,7 @@ impl Renderer {
                 submerged: false,
                 fog_apart: false,
                 indoors: false,
+                tinted_shadows: self.tinted_shadow_maps_active(),
             }
         };
         let output = self.view_output(view);
@@ -815,7 +822,7 @@ impl Renderer {
         let ocean = world
             && !reference
             && (self.ocean.as_ref()).is_some_and(crate::ocean::Ocean::active)
-            && self.slow_pass_ready(SlowPass::Sea(hdr_format));
+            && self.slow_pass_ready(SlowPass::Sea(hdr_format.for_sea()));
         let sea = self.ocean.as_ref().filter(|_| ocean).zip(sea_time);
         let wet = sea.is_some_and(|(sea, time)| sea.wets(eye, time, &self.ocean_dry_volumes()));
         // What blends under a sea draws into the sea's layer first.
@@ -2504,12 +2511,12 @@ impl Renderer {
             return FacesGroups::default();
         }
         let groups = self.faces_groups(plan, |layouts, cells| {
-            let depth = wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(self.water.depth()),
-            };
-            self.volume_faces
-                .bind_group(&self.gpu, &layouts.blended, [depth], cells)
+            self.volume_faces.bind_group(
+                &self.gpu,
+                &layouts.blended,
+                self.water.scene_entries(),
+                cells,
+            )
         });
         match plan.hdr_format.ray_shadows {
             true => FacesGroups {
@@ -2520,27 +2527,59 @@ impl Renderer {
         }
     }
 
+    /// Those of the view's blended faces that reflect the opaque scene, once
+    /// the opaque scene's depth and colour are copied.
+    fn blended_reflecting(&self, plan: &ViewPlan<'_>) -> FacesGroups {
+        if !plan.panes || !plan.volume_faces {
+            return FacesGroups::default();
+        }
+        self.faces_groups(plan, |layouts, cells| {
+            self.volume_faces.bind_group(
+                &self.gpu,
+                layouts
+                    .reflecting
+                    .as_ref()
+                    .expect("a reflecting device's layout"),
+                self.water
+                    .reflect_entries(self.ambient_occlusion.apply_entries(None)),
+                cells,
+            )
+        })
+    }
+
     /// Bind in group 2 what a blended draw of `features` reads of the opaque
-    /// scene: a volume's faces their own of `faces`, water its copies, what
-    /// reflects it `panes`, and the others the occlusion off, which stands
-    /// unless one of those draws.
+    /// scene: a volume's faces their own of `faces` (or `reflecting_faces`
+    /// when reflecting), water its copies, what reflects it `panes`, and the
+    /// others the occlusion off, which stands unless one of those draws.
     fn bind_scene_of(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         plan: &ViewPlan<'_>,
+        format: ColorTarget,
         faces: &FacesGroups,
-        panes: Option<&wgpu::BindGroup>,
+        reflecting: Option<(&FacesGroups, Option<&wgpu::BindGroup>)>,
         features: Features,
     ) {
         if !plan.water {
             return;
         }
-        let scene = match faces.of(plan.hdr_format, features) {
-            Some(faces) => faces,
-            _ if features.contains(Features::WATER) => self.water.bind_group(),
-            _ => panes
-                .filter(|_| reflects(plan.hdr_format, features, batch::Pass::Blend))
-                .unwrap_or_else(|| self.ambient_occlusion.apply_bind_group(None)),
+        let is_reflecting = reflects(format, features, batch::Pass::Blend);
+        let is_refracting =
+            features.contains(Features::GLASS_REFRACTION) && !format.submerged && !format.reference;
+        let scene = if let Some(faces) = is_reflecting
+            .then(|| reflecting.and_then(|(groups, _)| groups.of(format, features)))
+            .flatten()
+        {
+            faces
+        } else if let Some(faces) = faces.of(format, features) {
+            faces
+        } else if features.contains(Features::WATER) || (is_refracting && !is_reflecting) {
+            self.water.bind_group()
+        } else {
+            reflecting
+                .and_then(|(_, panes)| panes)
+                .filter(|_| is_reflecting)
+                .unwrap_or_else(|| self.ambient_occlusion.apply_bind_group(None))
         };
         pass.set_bind_group(2, scene, &[]);
     }
@@ -2555,6 +2594,7 @@ impl Renderer {
     ) -> Encoded {
         let pipelines = &self.pipelines[plan.over_pipelines];
         let faces = self.blended_cells(plan);
+        let reflecting_faces = self.blended_reflecting(plan);
         let panes = plan.panes.then(|| {
             self.water.reflect_bind_group(
                 &self.gpu,
@@ -2570,7 +2610,14 @@ impl Renderer {
             &plan.blended.order,
             |pass, features| pipelines.get(pass, features),
             |pass, features| {
-                self.bind_scene_of(pass, plan, &faces, panes.as_ref(), features);
+                self.bind_scene_of(
+                    pass,
+                    plan,
+                    plan.over_format,
+                    &faces,
+                    Some((&reflecting_faces, panes.as_ref())),
+                    features,
+                );
             },
         );
         if let Some(card) = self.debris.card.as_ref().filter(|_| plan.debris) {
@@ -2882,7 +2929,7 @@ impl Renderer {
             &submerged.order,
             |pass, features| pipelines.get(pass, features),
             |pass, features| {
-                self.bind_scene_of(pass, plan, &faces, None, features);
+                self.bind_scene_of(pass, plan, submerged.format, &faces, None, features);
             },
         );
         self.effects.draw_particles(

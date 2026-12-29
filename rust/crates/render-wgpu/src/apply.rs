@@ -2070,6 +2070,17 @@ impl Renderer {
                 displacement
             };
             let blended_cells = features.contains(Features::BLENDED_CELLS);
+            let tinted_shadow = !impostor
+                && !billboard
+                && !core
+                && !blended_cells
+                && !material_cells
+                && (volume_sees.is_some_and(|sees| sees.tinted_shadow)
+                    || descriptor.is_some_and(|descriptor| {
+                        blends(descriptor)
+                            && descriptor.water.is_none()
+                            && descriptor.shadow_transmission.iter().any(|&v| v > 0.0)
+                    }));
             let class = PartClass {
                 blend: row.color[3] < 1.0 || blended_cells || descriptor.is_some_and(blends),
                 // A level's cards cast no shadow: its copies cast at the last
@@ -2085,8 +2096,9 @@ impl Renderer {
                     && !blended_cells
                     && !material_cells
                     && descriptor.is_none_or(|descriptor| {
-                        !blends(descriptor) || descriptor.translucent_shadow
+                        !blends(descriptor) || (descriptor.translucent_shadow && !tinted_shadow)
                     }),
+                tinted_shadow,
                 // A volume's vertex stage picks the faces of its box.
                 double_sided: volume_bounds.is_some()
                     || descriptor.is_some_and(|descriptor| descriptor.double_sided),
@@ -2155,11 +2167,13 @@ impl Renderer {
             // A piece of it is drawn from the frame it breaks off in: what
             // draws it is made by then.
             for draw in VolumeDraw::of_pieces(sees) {
+                let blend = matches!(draw, VolumeDraw::Blended { .. });
                 let class = PartClass {
-                    blend: false,
+                    blend,
                     double_sided: true,
                     lines: false,
-                    shadow: true,
+                    shadow: !blend,
+                    tinted_shadow: !blend && sees.tinted_shadow,
                     features: (draw.features())
                         .with(Features::HELD, held_light(draw.features(), layer)),
                 };
@@ -3895,6 +3909,12 @@ pub(crate) struct MaterialParams {
     /// The roughness up to which it reflects the scene (`SCREEN_REFLECTION`,
     /// `MaterialUniform.weather`); 0 for none.
     pub screen_reflection: f32,
+    /// Thin glass refraction strength (0 to 1; 0 for none, `GLASS_REFRACTION`,
+    /// `MaterialUniform.water_refraction.x` on non-water blended materials).
+    pub refraction: f32,
+    /// Coloured sunlight transmitted through a blended material's shadow
+    /// (`MaterialUniform.water_absorption.rgb` on non-water materials).
+    pub shadow_transmission: [f32; 3],
     /// Its own alpha, 1 for one that does not blend.
     pub alpha: f32,
     /// A leaf surface (`FOLIAGE`).
@@ -4053,6 +4073,16 @@ impl MaterialParams {
             keep_dry: descriptor.keep_dry,
             sinks_under_snow: descriptor.sinks_under_snow,
             screen_reflection: descriptor.screen_reflection,
+            refraction: if blends(descriptor) && descriptor.water.is_none() {
+                descriptor.refraction.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            shadow_transmission: if blends(descriptor) && descriptor.water.is_none() {
+                descriptor.shadow_transmission.map(|v| v.clamp(0.0, 1.0))
+            } else {
+                [0.0; 3]
+            },
             alpha: if blends(descriptor) {
                 descriptor.color[3] * descriptor.texture_tint[3]
             } else {
@@ -4141,6 +4171,9 @@ impl MaterialParams {
                 .with(Features::WIND, self.wind.is_some())
                 .with(Features::FOLIAGE, self.foliage.is_some());
         }
+        let soft_ground = self.water.is_none()
+            && !self.unlit
+            && (self.soft_snow || self.soft.iter().any(|ground| *ground != 0));
         let base = Features::default()
             .with(Features::MASK, self.alpha_cutoff.is_some())
             .with(Features::VOXEL_SURFACE, self.voxel_surface.is_some())
@@ -4154,6 +4187,10 @@ impl MaterialParams {
             .with(
                 Features::SCREEN_REFLECTION,
                 self.screen_reflection > 0.0 && !self.unlit,
+            )
+            .with(
+                Features::GLASS_REFRACTION,
+                self.refraction > 0.0 && self.water.is_none() && !soft_ground,
             )
             .with(
                 Features::WATER_SCENE,
@@ -4192,12 +4229,7 @@ impl MaterialParams {
             self.maps.occlusion.is_some() && self.maps.occlusion_roughness_metalness,
         )
         .with(Features::TERRAIN_LAYERS, layers.is_some())
-        .with(
-            Features::SOFT_GROUND,
-            self.water.is_none()
-                && !self.unlit
-                && (self.soft_snow || self.soft.iter().any(|ground| *ground != 0)),
-        )
+        .with(Features::SOFT_GROUND, soft_ground)
     }
 }
 
@@ -4333,6 +4365,9 @@ pub(crate) fn material_bind_group(
         floats[WATER_ABSORPTION..WATER_ABSORPTION + 3].copy_from_slice(&water.absorption_color);
         floats[WATER_ABSORPTION + 3] = water.absorption_distance;
         floats[WATER_REFRACTION] = water.refraction;
+    } else {
+        floats[WATER_ABSORPTION..WATER_ABSORPTION + 3].copy_from_slice(&params.shadow_transmission);
+        floats[WATER_REFRACTION] = params.refraction;
     }
     floats[WEATHER] = if params.keep_dry { 1.0 } else { 0.0 };
     floats[WEATHER + 1] = if params.sinks_under_snow { 1.0 } else { 0.0 };
@@ -4446,6 +4481,8 @@ pub(crate) fn builtin_materials(
                 keep_dry: false,
                 sinks_under_snow: false,
                 screen_reflection: 0.0,
+                refraction: 0.0,
+                shadow_transmission: [0.0; 3],
                 alpha: 1.0,
                 foliage: None,
                 wind: None,
@@ -4483,6 +4520,8 @@ pub(crate) fn builtin_materials(
                 keep_dry: false,
                 sinks_under_snow: false,
                 screen_reflection: 0.0,
+                refraction: 0.0,
+                shadow_transmission: [0.0; 3],
                 alpha: 1.0,
                 foliage: None,
                 wind: None,

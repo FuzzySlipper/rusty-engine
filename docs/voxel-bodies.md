@@ -408,7 +408,11 @@ alike. Where they differ, the volume is the more exact:
   turned away from the light, and a grate that lies against a wall has none there, so
   it casts nothing on it. A volume's casts its bars.
 
-A blended cell casts no shadow unless its material has `TranslucentShadow`.
+A blended cell casts no shadow unless its material has `TranslucentShadow`
+(dark opaque shadow) or `ShadowTransmission` (tinted directional sun shadow;
+[glass](materials-and-shaders.md#glass-refraction-and-tinted-sun-shadows)).
+Thin glass refraction (`MaterialRequest.Refraction`) also draws on blended
+volume cells as on meshes.
 
 Windows cost a volume more than walls: each pixel of glass is one more lit surface.
 In the fixture's corridor at 1920×1080 on a Radeon 8060S, panes along both walls and
@@ -425,7 +429,9 @@ pixels. A material with terrain layers shows its first in both: cells have no we
 ### Polished cells
 
 A cell of a material with a [`ScreenReflection`](materials-and-shaders.md#screen-reflections)
-limit reflects in a volume as in a mesh. The one difference is
+limit reflects in a volume as in a mesh — opaque or blended glass alike,
+including under [ray-traced reflections](lighting.md#ray-traced-reflections)
+and the offline reference. The one difference is
 what hides behind a polished cell: a mesh is left out of the picture it reflects, so
 other polished cells see past it, and a volume keeps only the first cell in a pixel,
 so they see the sky there.
@@ -454,7 +460,7 @@ wall panels and concrete shaded, and 1.4 ms more with all of its 21 materials. A
 meshes it stays under 0.9 ms whichever are. A body covered in many shaded materials that stands
 still is one for meshes, which is what `Automatic` makes it.
 
-A device that binds fewer than 23 sampled textures per shader stage says
+A device that binds fewer than 24 sampled textures per shader stage says
 `TooFewTextureBindings` for `voxelVolumeShaders` in its
 [settings readout](renderer-settings.md#renderer-settings). `Automatic` draws such
 bodies as meshes there, and `Volume` with the standard shading.

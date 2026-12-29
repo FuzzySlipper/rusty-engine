@@ -33,9 +33,9 @@ use crate::timing::{GpuPassTiming, PassTimer};
 /// The copy's pass in the GPU readout.
 const PASS: &str = "water-copy";
 /// The sampled textures a reflecting opaque material binds: a world pass's
-/// with decals (`decals::WORLD_SAMPLED_TEXTURES`), then the depth and colour
-/// copies.
-pub(crate) const REFLECT_SAMPLED_TEXTURES: u32 = crate::decals::WORLD_SAMPLED_TEXTURES + 2;
+/// with decals and the sun-tint atlas (`gpu::TINTED_SHADOW_SAMPLED_TEXTURES`),
+/// then the depth and colour copies.
+pub(crate) const REFLECT_SAMPLED_TEXTURES: u32 = crate::decals::WORLD_SAMPLED_TEXTURES + 1 + 2;
 
 /// The most copies a view takes: for its reflecting opaque materials, its sea
 /// and its inland waters.
@@ -136,7 +136,9 @@ impl WaterScene {
         features.fold((false, false), |(water, scene), features| {
             (
                 water || features.reads_scene_depth(),
-                scene || features.contains(Features::WATER_SCENE),
+                scene
+                    || features.contains(Features::WATER_SCENE)
+                    || features.contains(Features::GLASS_REFRACTION),
             )
         })
     }
@@ -332,6 +334,32 @@ impl WaterScene {
     /// The depth copy, after `capture`.
     pub fn depth(&self) -> &wgpu::TextureView {
         &self.copy.as_ref().expect("captured this view").depth
+    }
+
+    /// What a blended volume or water pipeline reads of the opaque scene
+    /// (`layout_descriptor`): depth copy, colour copy (or 1×1 stand-in when
+    /// colour was not captured), and linear sampler.
+    pub fn scene_entries(&self) -> [wgpu::BindGroupEntry<'_>; 3] {
+        let copy = self.copy.as_ref().expect("captured this view");
+        let color = copy
+            .color
+            .as_ref()
+            .filter(|_| self.colored)
+            .unwrap_or(&self.stand_in);
+        [
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&copy.depth),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(color),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&self.sampler),
+            },
+        ]
     }
 
     /// Group 2 of the sea's surface (`sea_layout`), after a `capture` that

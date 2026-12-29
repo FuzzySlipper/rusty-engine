@@ -10,7 +10,7 @@
 #import rusty::ray::ray_sun_shadow
 #endif
 #ifdef RAY_TRACE
-#import rusty::ray::{ray_clear, RAY_FAR}
+#import rusty::ray::{ray_clear, ray_sun_transmittance, RAY_FAR}
 #endif
 #ifdef RAY_DIRECT
 #import rusty::ray::{ray_direct_lights, DIRECT_EXACT}
@@ -36,6 +36,9 @@
 #import rusty::ground_marks::marks_light
 #endif
 #import rusty::view::{frame, world_equivalent, seen_in_world, lights, shadow_maps, shadow_sampler, shadow_views, clusters, sky_specular, sky_sampler, sky_irradiance, probes, probes_sampler}
+#ifdef TINTED_SHADOWS
+#import rusty::view::sun_tint_maps
+#endif
 
 // The shadow atlas page's side in texels (`shadows.rs` PAGE_SIZE).
 const SHADOW_PAGE_SIZE: f32 = 2048.0;
@@ -65,11 +68,11 @@ const LIGHT_OFFSET: f32 = 0.5;
 // `light_clusters::CLUSTER_STRIDE`.
 const CLUSTER_STRIDE: u32 = 64u;
 
-// How much of the sun whose shadows are rays (`RAY_SUN`) reaches what is
-// being lit, in a pass that does not read them for its fragments
+// Coloured share of the sun whose shadows are rays (`RAY_SUN`) reaching what
+// is being lit, in a pass that does not read them for its fragments
 // (RAY_SHADOWS): such a sun has no cascades. All of it, unless the pass sent
 // rays of its own and says here what they found.
-var<private> traced_sun: f32 = 1.0;
+var<private> traced_sun: vec3<f32> = vec3<f32>(1.0);
 
 fn distance_attenuation(distance: f32, range: f32, decay: f32) -> f32 {
     var falloff = 1.0 / max(pow(distance, decay), 0.01);
@@ -296,22 +299,53 @@ fn horizon_visibility(first: u32, count: u32, position: vec3<f32>) -> f32 {
     return 1.0;
 }
 
-// Fraction of a directional light reaching `position` through its cascades
-// from layer `first`, picked by the view depth along `forward` (the axis the
-// cascades were fitted to); `splits` holds each cascade's far depth. A sun of
-// squares held to the world has one more than their count in `forward.x`,
-// which no axis reaches, and `splits`, then `forward.y`, hold how far about
-// the camera each reaches. None without what is outdoors: a sun that has just
-// come gives no light until what shades it is there.
+// Coloured sun transmittance in a cascade layer at `lookup` (`sun_tint_maps`,
+// bound when TINTED_SHADOWS is enabled). Four bilinear taps cover a 3×3
+// footprint matching `shadow_filter_3` (wider for soft lights), clamped
+// inside the layer's tile.
+fn shadow_tint(lookup: ShadowLookup) -> vec3<f32> {
+#ifdef TINTED_SHADOWS
+    let half = select(0.5, 1.0, lookup.soft) / SHADOW_PAGE_SIZE;
+    let a = textureSampleLevel(sun_tint_maps, probes_sampler, clamp(lookup.uv + vec2<f32>(-half, -half), lookup.low, lookup.high), lookup.page, 0.0).rgb;
+    let b = textureSampleLevel(sun_tint_maps, probes_sampler, clamp(lookup.uv + vec2<f32>(half, -half), lookup.low, lookup.high), lookup.page, 0.0).rgb;
+    let c = textureSampleLevel(sun_tint_maps, probes_sampler, clamp(lookup.uv + vec2<f32>(-half, half), lookup.low, lookup.high), lookup.page, 0.0).rgb;
+    let d = textureSampleLevel(sun_tint_maps, probes_sampler, clamp(lookup.uv + vec2<f32>(half, half), lookup.low, lookup.high), lookup.page, 0.0).rgb;
+    return 0.25 * (a + b + c + d);
+#else
+    return vec3<f32>(1.0);
+#endif
+}
+
+// Coloured share of a directional light reaching `position` through cascade
+// layer `layer`: opaque shadow visibility times any tinted glass transmittance.
+fn cascade_layer_visibility(layer: u32, position: vec3<f32>, normal: vec3<f32>) -> vec3<f32> {
+    let lookup = layer_lookup(layer, position, normal);
+    if !lookup.valid {
+        return vec3<f32>(1.0);
+    }
+    let lit = layer_lit(lookup);
+    if lit <= 0.0 {
+        return vec3<f32>(0.0);
+    }
+    return lit * shadow_tint(lookup);
+}
+
+// Coloured fraction of a directional light reaching `position` through its
+// cascades from layer `first`, picked by the view depth along `forward` (the
+// axis the cascades were fitted to); `splits` holds each cascade's far depth.
+// A sun of squares held to the world has one more than their count in
+// `forward.x`, which no axis reaches, and `splits`, then `forward.y`, hold
+// how far about the camera each reaches. None without what is outdoors: a sun
+// that has just come gives no light until what shades it is there.
 fn cascade_visibility(
     first: u32,
     position: vec3<f32>,
     normal: vec3<f32>,
     splits: vec4<f32>,
     forward: vec3<f32>,
-) -> f32 {
+) -> vec3<f32> {
 #ifdef INDOORS
-    return 0.0;
+    return vec3<f32>(0.0);
 #else
     let along = position - frame.camera.xyz;
     var depth = dot(along, forward);
@@ -329,14 +363,14 @@ fn cascade_visibility(
     for (var index = 0u; index < count; index = index + 1u) {
         let end = ends[index];
         if depth <= end {
-            var visibility = shadow_visibility(first + index, position, normal);
+            var visibility = cascade_layer_visibility(first + index, position, normal);
             let blend = end - (end - start) * CASCADE_BLEND;
             if depth > blend {
-                var next: f32;
+                var next: vec3<f32>;
                 if index + 1u < count {
-                    next = shadow_visibility(first + index + 1u, position, normal);
+                    next = cascade_layer_visibility(first + index + 1u, position, normal);
                 } else {
-                    next = horizon_visibility(horizon.x, horizon.y, position);
+                    next = vec3<f32>(horizon_visibility(horizon.x, horizon.y, position));
                 }
                 visibility = mix(visibility, next, (depth - blend) / (end - blend));
             }
@@ -344,17 +378,19 @@ fn cascade_visibility(
         }
         start = end;
     }
-    return horizon_visibility(horizon.x, horizon.y, position);
+    return vec3<f32>(horizon_visibility(horizon.x, horizon.y, position));
 #endif
 }
 
 // `visibility` through a cascade, less what ground farther toward the light
 // than the cascades' casters hides. `horizon` is as in `cascade_visibility`.
-fn under_ground_shadow(visibility: f32, horizon: vec2<u32>, position: vec3<f32>) -> f32 {
-    if horizon.y > 0u && visibility > 0.0 {
+fn under_ground_shadow(visibility: vec3<f32>, horizon: vec2<u32>, position: vec3<f32>) -> vec3<f32> {
+    let peak = max(visibility.r, max(visibility.g, visibility.b));
+    if horizon.y > 0u && peak > 0.0 {
         let lookup = horizon_lookup(horizon.x + HORIZON_MAPS, position);
         if lookup.valid {
-            return min(visibility, shadow_filter_3(lookup));
+            let ground = shadow_filter_3(lookup);
+            return visibility * (min(peak, ground) / peak);
         }
     }
     return visibility;
@@ -775,27 +811,26 @@ fn add_light(
 #endif
     } else if kind == 2u {
         let direction = -normalize(light.direction_decay.xyz);
-        var attenuation = 1.0;
+        var sun_tint = vec3<f32>(1.0);
         let facing = light_facing(normal, direction);
         // A light that cannot reach the fragment needs no shadow lookup.
         let shadow = u32(light.extra.w);
         let lit = lit_side(normal, direction, facing);
-        if shadow > 0u && attenuation * lit.facing > 0.0 {
+        if shadow > 0u && lit.facing > 0.0 {
             if shadow == RAY_SUN {
                 // The sun whose shadows are traced as rays: its
                 // cascades are not drawn.
 #ifdef RAY_SHADOWS
-                attenuation = attenuation
-                    * ray_sun_shadow(world_position, lit.normal, direction, distance(world_position, frame.camera.xyz));
+                sun_tint = ray_sun_shadow(world_position, lit.normal, direction, distance(world_position, frame.camera.xyz));
 #else
-                attenuation = attenuation * traced_sun;
+                sun_tint = traced_sun;
 #endif
             } else {
-                attenuation = attenuation
-                    * cascade_visibility(shadow - 1u, world_position, lit.normal, light.position_range, light.extra.xyz);
+                sun_tint = cascade_visibility(shadow - 1u, world_position, lit.normal, light.position_range, light.extra.xyz);
             }
         }
-        if attenuation * lit.facing > 0.0 {
+        var attenuation = 1.0;
+        if any(sun_tint > vec3<f32>(0.0)) && lit.facing > 0.0 {
             // The cloud layer shades the sun and moon, drifting with it.
             attenuation = attenuation * cloud_light(world_equivalent(world_position), direction);
 #ifdef SOFT_GROUND
@@ -803,7 +838,7 @@ fn add_light(
             attenuation = attenuation * marks_light(world_position, direction);
 #endif
         }
-        add_incident(color, attenuation, facing, direction, f0, view, normal, roughness, irradiance, specular);
+        add_incident(color * sun_tint, attenuation, facing, direction, f0, view, normal, roughness, irradiance, specular);
     } else {
         add_ranged_light(light, kind, f0, view, normal, world_position, roughness, irradiance, specular);
     }
@@ -820,6 +855,7 @@ fn traced(light: Light) -> bool {
 fn add_traced_light(
     light: Light,
     share: f32,
+    sun_tint: vec3<f32>,
     f0: vec3<f32>,
     view: vec3<f32>,
     normal: vec3<f32>,
@@ -831,7 +867,9 @@ fn add_traced_light(
     let kind = u32(light.color_kind.w);
     var direction = -normalize(light.direction_decay.xyz);
     var attenuation = share;
+    var color = light.color_kind.rgb;
     if kind == 2u {
+        color *= sun_tint;
         attenuation *= cloud_light(world_equivalent(world_position), direction);
 #ifdef SOFT_GROUND
         attenuation *= marks_light(world_position, direction);
@@ -846,7 +884,7 @@ fn add_traced_light(
             attenuation *= smoothstep(light.extra.x, light.extra.y, dot(-direction, axis));
         }
     }
-    add_incident(light.color_kind.rgb, attenuation, light_facing(normal, direction), direction, f0, view, normal,
+    add_incident(color, attenuation, light_facing(normal, direction), direction, f0, view, normal,
         roughness, irradiance, specular);
 }
 #endif
@@ -905,7 +943,7 @@ fn lamp_irradiance(light: Light, position: vec3<f32>, normal: vec3<f32>) -> vec3
 // first of its cascades that holds the place, as the view has it: a ray toward
 // a low sun goes through all that stands between, leaf by leaf. A mirror shows
 // places beside the view and behind it too, so no depth tells which one.
-fn sun_at_hit(light: Light, position: vec3<f32>, normal: vec3<f32>, start: vec3<f32>, direction: vec3<f32>) -> f32 {
+fn sun_at_hit(light: Light, position: vec3<f32>, normal: vec3<f32>, start: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
     let shadow = u32(light.extra.w);
     if frame.water.w > 0.0 && shadow > 0u && shadow != RAY_SUN {
         let first = shadow - 1u;
@@ -914,11 +952,13 @@ fn sun_at_hit(light: Light, position: vec3<f32>, normal: vec3<f32>, start: vec3<
             let lookup = layer_lookup(first + index, position, normal);
             if lookup.valid {
                 let ground = vec2<u32>(shadow_views[first + count - 1u].params.zw);
-                return under_ground_shadow(layer_lit(lookup), ground, position);
+                let lit = layer_lit(lookup);
+                let vis = select(vec3<f32>(0.0), lit * shadow_tint(lookup), lit > 0.0);
+                return under_ground_shadow(vis, ground, position);
             }
         }
     }
-    return select(0.0, 1.0, ray_clear(start, direction, RAY_FAR));
+    return ray_sun_transmittance(start, direction, RAY_FAR);
 }
 
 // The light the surface a ray met sends back along it, toward `view`: its
@@ -959,14 +999,14 @@ fn hit_radiance(hit: SurfaceHit, view: vec3<f32>) -> vec3<f32> {
         } else if kind == 2u {
             let direction = -normalize(light.direction_decay.xyz);
             let facing = max(dot(normal, direction), 0.0);
-            var reaching = 0.0;
+            var reaching = vec3<f32>(0.0);
             if facing > 0.0 {
-                reaching = 1.0;
+                reaching = vec3<f32>(1.0);
                 if light.extra.w > 0.0 {
                     reaching = sun_at_hit(light, position, normal, start, direction);
                 }
             }
-            if reaching > 0.0 {
+            if any(reaching > vec3<f32>(0.0)) {
                 let given = color * facing * reaching * cloud_light(world_equivalent(position), direction);
                 irradiance += given;
                 if hit.sea {
@@ -1214,7 +1254,7 @@ fn standard_radiance(
     for (var slot = 0u; slot <= DIRECT_EXACT; slot = slot + 1u) {
         if reaching.rows.x > 0u {
             add_traced_light(lights[frame.counts.y + reaching.rows.x - 1u],
-                select(1.0, reaching.share, slot == DIRECT_EXACT), f0, view, normal, world_position, roughness,
+                select(1.0, reaching.share, slot == DIRECT_EXACT), reaching.sun_tint, f0, view, normal, world_position, roughness,
                 &irradiance, &specular);
         }
         reaching.rows = vec4<u32>(reaching.rows.yzw, reaching.drawn);
@@ -1298,12 +1338,12 @@ fn light_reaching(light: Light, position: vec3<f32>, toward: ptr<function, vec3<
         }
     }
     let shadow = u32(light.extra.w);
+    var tint = vec3<f32>(1.0);
     if shadow == RAY_SUN {
-        attenuation = traced_sun;
+        tint = traced_sun;
     } else if shadow > 0u && attenuation > 0.0 {
         if kind == 2u {
-            attenuation = attenuation
-                * cascade_visibility(shadow - 1u, position, *toward, light.position_range, light.extra.xyz);
+            tint = cascade_visibility(shadow - 1u, position, *toward, light.position_range, light.extra.xyz);
         } else {
             var layer = shadow - 1u;
             if kind == 3u {
@@ -1315,7 +1355,7 @@ fn light_reaching(light: Light, position: vec3<f32>, toward: ptr<function, vec3<
     if kind == 2u {
         attenuation = attenuation * cloud_light(world_equivalent(position), *toward);
     }
-    return light.color_kind.rgb * attenuation;
+    return light.color_kind.rgb * tint * attenuation;
 }
 
 // What an ambient or a hemisphere light gives `position`, in the mean over
@@ -1369,7 +1409,7 @@ fn air_light(p: vec3<f32>, ray: vec3<f32>, g: f32, around: f32) -> vec3<f32> {
         } else {
 #ifdef RAY_TRACE
             if u32(light.extra.w) == RAY_SUN {
-                traced_sun = select(0.0, 1.0, ray_clear(p, -normalize(light.direction_decay.xyz), RAY_FAR));
+                traced_sun = ray_sun_transmittance(p, -normalize(light.direction_decay.xyz), RAY_FAR);
             }
 #endif
             var toward: vec3<f32>;

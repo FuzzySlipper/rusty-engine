@@ -24,3 +24,9 @@ fn vs_clear_tile(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f
 fn fs_restore(@builtin(position) clip: vec4<f32>) -> @builtin(frag_depth) f32 {
     return textureLoad(cache, vec2<i32>(clip.xy), 0);
 }
+
+// Clearing a sun-tint cascade tile or stale rect back to white transmittance.
+@fragment
+fn fs_clear_tint() -> @location(0) vec4<f32> {
+    return vec4<f32>(1.0);
+}

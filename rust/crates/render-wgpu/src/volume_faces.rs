@@ -106,9 +106,7 @@ impl FacesLayouts {
                 entries: &[scene, &[FACES], &cells].concat(),
             })
         };
-        let [depth, ..] = *crate::water::layout_descriptor().entries else {
-            unreachable!("water binds the scene's depth first");
-        };
+        let scene = crate::water::layout_descriptor().entries;
         let reflecting = crate::water::reflect_layout_descriptor().entries;
         Self {
             opaque: layout(
@@ -116,7 +114,7 @@ impl FacesLayouts {
                 &crate::ambient_occlusion::APPLY_ENTRIES,
             ),
             reflecting: reflect.then(|| layout("render-wgpu volume reflecting", reflecting)),
-            blended: layout("render-wgpu blended cells", &[depth]),
+            blended: layout("render-wgpu blended cells", scene),
         }
     }
 }

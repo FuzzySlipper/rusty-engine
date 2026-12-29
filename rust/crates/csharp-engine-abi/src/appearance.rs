@@ -889,14 +889,30 @@ pub struct NativeMaterialRequest {
     /// (`RendererSettings` `ScreenReflections`), fully below half of it and
     /// fading out toward it, so a roughness map limits it to the glossy
     /// texels. 0 (the default) reflects the sky and probes alone. A blended
-    /// material with it is glass: its alpha does not thin what it reflects.
-    /// Water reflects through its own stage. The march finds what the view
-    /// shows; with `RayTracedReflections` a ray finds the rest, off-screen,
-    /// behind the camera or on the far side of things. Blended parts do not
-    /// reflect.
+    /// material with it is glass: its alpha does not thin what it reflects,
+    /// on meshes and voxel volumes alike. Water reflects through its own
+    /// stage. The march finds what the view shows; with `RayTracedReflections`
+    /// a ray finds the rest, off-screen, behind the camera or on the far side
+    /// of things.
     pub screen_reflection: f32,
     /// A leaf or needle surface; none (the default) for anything else.
     pub foliage: NativeMaterialFoliage,
+    /// Thin glass refraction on a blended material (0 to 1; 0, the default,
+    /// does not refract). Shifts the opaque scene behind the surface through
+    /// its normal map and face angle as light passes through a thin pane
+    /// (IOR `1 + 0.5 * refraction`, up to 1.5 at 1), rejecting foreground
+    /// surfaces in front of the pane. Unused on opaque, masked or water
+    /// materials.
+    pub refraction: f32,
+    /// Coloured sunlight let through a blended material's shadow (linear RGB,
+    /// each 0 to 1): `(0, 0, 0)` (the default) lets `translucent_shadow`
+    /// decide whether the material casts a dark shadow or none. A non-zero
+    /// value casts a tinted sun shadow across shadow-map cascades, ray-traced
+    /// shadows, ray-traced direct light, ray-traced global illumination and
+    /// baked light probes (replacing opaque shadow casting on that material);
+    /// on a textured material the base texture's RGB and alpha modulate the
+    /// transmitted tint.
+    pub shadow_transmission: NativeVec3,
 }
 
 /// Marks a leaf or needle surface: `leaves` true, and `transmission` the

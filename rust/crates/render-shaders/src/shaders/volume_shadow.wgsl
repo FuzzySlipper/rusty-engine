@@ -8,6 +8,10 @@
 #import rusty::volume::{NEVER, CELLS_BEFORE, is_kept_of, is_one_surface, kept_hit, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_until, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
 #ifdef SEEN_THROUGH
 #import rusty::volume_material::{volume_see, is_whole, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
+#ifdef SHADOW_TINT
+#import rusty::volume::{volume_sight, volume_next, volume_row, NO_AXIS, NO_SLOT}
+#import rusty::volume_material::{face_seen, face_of, face_material, face_maps, face_base, volume_material, material_row, material_glass, FACE_STOPS, MATERIAL_TINTED_SHADOW, MATERIAL_TWO_SIDED}
+#endif
 #ifdef CELLS_LEAVES
 #import rusty::view::turned_dither
 #import rusty::volume_material::foliage_ray
@@ -133,6 +137,73 @@ fn fs_shadow(in: VsOut) -> @builtin(frag_depth) f32 {
     }
     return clamp(met.depth - met.slope * CASTER_SLOPE_BIAS, DEPTH_FAR, DEPTH_NEAR);
 }
+
+#ifdef SHADOW_TINT
+#ifdef SEEN_THROUGH
+struct TintOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+// Coloured sunlight transmitted through the volume's tinted glass cells before
+// any opaque cell stops the ray. Multiplied into the cascade's sun-tint atlas
+// with read-only depth testing against the cascade's opaque depth.
+@fragment
+fn fs_shadow_tint(in: VsOut) -> TintOut {
+    let direction = volume_direction(in.point, in.eye);
+    let near = near_crossing(in.point, direction, near_plane(in.clip_z, in.clip_w));
+    var grid = volume_grid(in.grid);
+    grid = volume_until(grid, in.point, direction,
+        near_crossing(in.point, direction, far_plane(in.clip_z)));
+    var sight = volume_sight(grid, in.point, direction, near, false);
+    var transmittance = vec3<f32>(1.0);
+    var any_tinted = false;
+    var first_depth = DEPTH_FAR;
+    let rays = PixelRays(in.point, in.point, in.point, in.eye);
+    loop {
+        let hit = volume_next(grid, in.point, direction, &sight);
+        if !hit.found || hit.axis == NO_AXIS {
+            break;
+        }
+        let palette = volume_row(grid.palette + hit.entry);
+        let normal = volume_normal(hit);
+        let index = face_material(palette, face_of(normal));
+        let flags = volume_row(material_row(index)).w;
+        if (flags & MATERIAL_TINTED_SHADOW) != 0u {
+            // Ray runs from the sun: count the sun-facing entry face (`!hit.back`),
+            // or both faces when the material is two-sided.
+            if !hit.back || (flags & MATERIAL_TWO_SIDED) != 0u {
+                var tint = material_glass(index).rgb;
+                let material = volume_material(index);
+                if material.maps.x != NO_SLOT {
+                    let maps = face_maps(material, palette.w, hit.point, normal, vec3<f32>(0.0), vec3<f32>(0.0),
+                        grid.tile, in.origin);
+                    let tex = face_base(material, index, maps).color;
+                    tint = mix(vec3<f32>(1.0), tint * tex.rgb, tex.a);
+                }
+                if !any_tinted {
+                    first_depth = clamp(depth_of(in, hit.point), DEPTH_FAR, DEPTH_NEAR);
+                    any_tinted = true;
+                }
+                transmittance *= tint;
+                if all(transmittance <= vec3<f32>(1e-4)) {
+                    transmittance = vec3<f32>(0.0);
+                    break;
+                }
+            }
+            continue;
+        }
+        if face_seen(grid, hit, rays, in.origin, SEES_CASTERS) == FACE_STOPS {
+            break;
+        }
+    }
+    if !any_tinted {
+        discard;
+    }
+    return TintOut(vec4<f32>(transmittance, 1.0), first_depth);
+}
+#endif
+#endif
 
 fn kept_at(pixel: vec2<i32>) -> vec2<u32> {
     return textureLoad(volume_faces, pixel, 0).xy;

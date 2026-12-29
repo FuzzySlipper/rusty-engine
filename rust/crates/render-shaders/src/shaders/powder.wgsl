@@ -10,7 +10,7 @@
 #ifdef RAY_TRACE
 #import rusty::lighting::traced_sun
 #import rusty::types::RAY_SUN
-#import rusty::ray::{ray_clear, RAY_FAR}
+#import rusty::ray::{ray_sun_transmittance, RAY_FAR}
 #endif
 #import rusty::powder::{powder, LEVELS, CELLS, BRICK, BRICKS, BOX_BRICKS, smooth_sampler, smoke_at, smoke_toward, texel}
 
@@ -155,7 +155,7 @@ fn cs_light(@builtin(global_invocation_id) id: vec3<u32>) {
         }
 #ifdef RAY_TRACE
         if u32(light.extra.w) == RAY_SUN {
-            traced_sun = select(0.0, 1.0, ray_clear(p, -normalize(light.direction_decay.xyz), RAY_FAR));
+            traced_sun = ray_sun_transmittance(p, -normalize(light.direction_decay.xyz), RAY_FAR);
         }
 #endif
         var toward: vec3<f32>;

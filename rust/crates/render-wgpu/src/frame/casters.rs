@@ -50,7 +50,9 @@ impl Changes {
         let casts = |id: &PartId| {
             [RenderLayer::Scene, RenderLayer::Backdrop]
                 .into_iter()
-                .any(|layer| batch::casts(parts, *id, layer))
+                .any(|layer| {
+                    batch::casts(parts, *id, layer) || batch::tinted_casts(parts, *id, layer)
+                })
         };
         moved.retain(casts);
         for id in created {
@@ -78,6 +80,8 @@ struct Pool<'a> {
     parts: &'a Parts,
     world: Option<Ids>,
     backdrop: Option<Ids>,
+    world_tinted: Option<Ids>,
+    backdrop_tinted: Option<Ids>,
     reached: Option<((Vec3, f32), Ids)>,
     changed: Ids,
     changed_about: Option<((Vec3, f32), Ids)>,
@@ -89,6 +93,8 @@ impl<'a> Pool<'a> {
             parts,
             world: None,
             backdrop: None,
+            world_tinted: None,
+            backdrop_tinted: None,
             reached: None,
             changed: Arc::new(changes.iter().collect()),
             changed_about: None,
@@ -123,6 +129,20 @@ impl<'a> Pool<'a> {
         };
         let all = || Ids::new(batch::caster_candidates(self.parts, of));
         pool.get_or_insert_with(all).clone()
+    }
+
+    /// Tinted-shadow candidates of `layer`'s render layer (cascades only).
+    fn all_tinted(&mut self, layer: &ShadowLayer) -> Option<Ids> {
+        if !layer.is_cascade() {
+            return None;
+        }
+        let of = layer.casters_of();
+        let pool = match of {
+            RenderLayer::Backdrop => &mut self.backdrop_tinted,
+            _ => &mut self.world_tinted,
+        };
+        let all = || Ids::new(batch::tinted_caster_candidates(self.parts, of));
+        Some(pool.get_or_insert_with(all).clone())
     }
 
     /// Those that may cast into `layer`: within its light's reach as well.
@@ -181,6 +201,7 @@ impl Renderer {
         // Each layer is listed by itself.
         let mut work = Vec::new();
         for layer in (self.shadows.layers.iter_mut()).filter(|layer| layer.has_view()) {
+            let tinted = candidates.all_tinted(layer);
             let from = if std::mem::take(&mut layer.refit) {
                 layer.settle(rest);
                 From::All(candidates.of(layer))
@@ -193,22 +214,23 @@ impl Renderer {
                 }
                 From::Changed(ids, rested)
             };
-            work.push(Mutex::new((layer, from, false)));
+            work.push(Mutex::new((layer, from, tinted, false)));
         }
         core_threads::each(HELPERS, work.len(), |at| {
             let mut work = work[at].lock().unwrap_or_else(PoisonError::into_inner);
-            let (layer, from, changed) = &mut *work;
+            let (layer, from, tinted, changed) = &mut *work;
+            let tinted = tinted.as_deref().map(Vec::as_slice);
             *changed = match from {
-                From::All(ids) => layer.list_all(parts, volumes, ids, changes, rest),
+                From::All(ids) => layer.list_all(parts, volumes, ids, tinted, changes, rest),
                 From::Changed(ids, rested) => {
                     let ids = ids.iter().chain(&*rested).copied();
-                    layer.list_changes(parts, volumes, ids, changes, rest)
+                    layer.list_changes(parts, volumes, ids, tinted, changes, rest)
                 }
             };
         });
         let mut changed = (work.into_iter())
             .map(|work| work.into_inner().unwrap_or_else(PoisonError::into_inner))
-            .fold(false, |any, (_, _, changed)| any | changed);
+            .fold(false, |any, (_, _, _, changed)| any | changed);
         // Casters follow the world and viewmodel lists in the instance
         // buffer: fixed layers' first, then cascades', so a fit moves no
         // fixed layer's list.
@@ -248,6 +270,7 @@ impl ShadowLayer {
         for casters in [&mut self.casters, &mut self.dynamic] {
             casters.rebase(self.casters_base, base);
         }
+        self.tinted.rebase(self.casters_base, base);
         self.casters_base = base;
         true
     }
@@ -300,6 +323,7 @@ impl ShadowLayer {
         parts: &Parts,
         volumes: &Volumes,
         candidates: &[PartId],
+        tinted_candidates: Option<&[PartId]>,
         changes: &Changes,
         rest: Rest,
     ) -> bool {
@@ -335,10 +359,19 @@ impl ShadowLayer {
             |ids: &[PartId], base| Casters::new(parts, ids, &self.view_proj, near.as_ref(), base);
         let casters = list(&statics, self.casters_base);
         let dynamic = list(&dynamics, self.casters_base + casters.instances());
+        let tinted = tinted_candidates.map_or_else(batch::DrawList::default, |candidates| {
+            batch::tinted_caster_list(
+                parts,
+                candidates,
+                &batch::Frustum::new(&self.view_proj),
+                self.casters_base + casters.instances() + dynamic.instances(),
+            )
+        });
         self.stale = Stale::Whole;
         self.recast = Stale::Whole;
-        let changed = casters != self.casters || dynamic != self.dynamic;
+        let changed = casters != self.casters || dynamic != self.dynamic || tinted != self.tinted;
         self.casters = casters;
+        self.tinted = tinted;
         self.set_dynamic(parts, dynamic);
         changed
     }
@@ -353,17 +386,43 @@ impl ShadowLayer {
         parts: &Parts,
         volumes: &Volumes,
         ids: impl Iterator<Item = PartId>,
+        tinted_candidates: Option<&[PartId]>,
         changes: &Changes,
         rest: Rest,
     ) -> bool {
         let (reach, of) = (self.reach(), self.casters_of());
         let near = (self.near_view()).map(|view| NearView::new(&view, volumes));
         let views = batch::CasterViews::new(&self.view_proj, near.as_ref());
+        let old_tinted_base =
+            self.casters_base + self.casters.instances() + self.dynamic.instances();
         let mut touched = false;
+        let mut tinted_touched = false;
         // The static casters that go and those that come; one that stays but
         // changed does both.
         let (mut gone, mut come) = (Vec::new(), Vec::new());
         for id in ids {
+            if tinted_candidates.is_some() {
+                let tinted_held = self.tinted.holds(id);
+                let tinted_inside = batch::tinted_casts(parts, id, of) && views.see(parts, id);
+                if tinted_held || tinted_inside {
+                    tinted_touched = true;
+                    let mut under = Stale::No;
+                    if timed(parts, id) || self.stale == Stale::Whole {
+                        under = Stale::Whole;
+                    } else if let Some(cut) = parts.cut(id).filter(|_| tinted_held && tinted_inside)
+                    {
+                        cut.for_each(|at| under.add(self.under(&at)));
+                    } else {
+                        if tinted_held {
+                            under.add(self.under(&parts.state[id as usize].listed_bounds));
+                        }
+                        if tinted_inside {
+                            under.add(self.under(parts.cull_bounds(id)));
+                        }
+                    }
+                    self.stale.add(under);
+                }
+            }
             let inside = batch::casts(parts, id, of)
                 && reach.is_none_or(|reach| batch::touches(parts, id, reach));
             let still = self.casters.holds(id);
@@ -425,25 +484,51 @@ impl ShadowLayer {
                 come.push(id);
             }
         }
-        if !touched {
+        if !touched && !tinted_touched {
             return false;
         }
-        let list =
-            |ids: &[PartId], base| Casters::new(parts, ids, &self.view_proj, near.as_ref(), base);
         let mut changed = false;
-        if !gone.is_empty() || !come.is_empty() {
-            let casters = (self.casters).edited(parts, &gone, &come, &views, self.casters_base);
-            changed = casters != self.casters;
-            self.casters = casters;
+        if touched {
+            let list = |ids: &[PartId], base| {
+                Casters::new(parts, ids, &self.view_proj, near.as_ref(), base)
+            };
+            if !gone.is_empty() || !come.is_empty() {
+                let casters = (self.casters).edited(parts, &gone, &come, &views, self.casters_base);
+                changed = casters != self.casters;
+                self.casters = casters;
+            }
+            let dynamics: Vec<PartId> = if self.is_fine() {
+                (self.timed_parts.iter().chain(self.moving.keys().copied())).collect()
+            } else {
+                Vec::new()
+            };
+            let dynamic = list(&dynamics, self.casters_base + self.casters.instances());
+            changed |= dynamic != self.dynamic;
+            self.set_dynamic(parts, dynamic);
         }
-        let dynamics: Vec<PartId> = if self.is_fine() {
-            (self.timed_parts.iter().chain(self.moving.keys().copied())).collect()
-        } else {
-            Vec::new()
-        };
-        let dynamic = list(&dynamics, self.casters_base + self.casters.instances());
-        changed |= dynamic != self.dynamic;
-        self.set_dynamic(parts, dynamic);
+        let new_tinted_base =
+            self.casters_base + self.casters.instances() + self.dynamic.instances();
+        if tinted_touched {
+            let tinted = tinted_candidates.map_or_else(batch::DrawList::default, |candidates| {
+                batch::tinted_caster_list(
+                    parts,
+                    candidates,
+                    &batch::Frustum::new(&self.view_proj),
+                    new_tinted_base,
+                )
+            });
+            changed |= tinted != self.tinted;
+            self.tinted = tinted;
+            self.timed |= self.is_fine()
+                && self
+                    .tinted
+                    .batches
+                    .iter()
+                    .any(|draw| timed(parts, draw.part));
+        } else if new_tinted_base != old_tinted_base {
+            self.tinted.rebase(old_tinted_base, new_tinted_base);
+            changed |= !self.tinted.ids.is_empty();
+        }
         changed
     }
 
@@ -452,7 +537,13 @@ impl ShadowLayer {
     }
 
     fn set_dynamic(&mut self, parts: &Parts, dynamic: Casters) {
-        self.timed = self.is_fine() && dynamic.batches().any(|draw| timed(parts, draw.part));
+        self.timed = self.is_fine()
+            && (dynamic.batches().any(|draw| timed(parts, draw.part))
+                || self
+                    .tinted
+                    .batches
+                    .iter()
+                    .any(|draw| timed(parts, draw.part)));
         self.dynamic = dynamic;
     }
 }

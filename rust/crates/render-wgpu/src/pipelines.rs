@@ -224,9 +224,17 @@ pub(crate) struct Layouts {
     pub(crate) world_shaders: HashMap<Features, wgpu::ShaderModule>,
     /// The caster entry per caster feature set (`Features::caster`).
     pub(crate) shadow_shaders: HashMap<Features, wgpu::ShaderModule>,
+    /// Whether `frame` and `frame_marks` bind `sun_tint_maps` at
+    /// `SUN_TINT_BINDING` (devices with >= 17 sampled textures per stage).
+    pub tinted_shadows: bool,
     pub shadow: ShadowPipelines,
+    /// Tinted-shadow cascade caster pipelines (`SHADOW_TINT`, multiplicative
+    /// blend into `SUN_TINT_FORMAT` with read-only depth testing).
+    pub shadow_tint: ShadowTintPipelines,
     /// Clears one shadow tile's depth to the far plane within its viewport.
     pub shadow_clear: wgpu::RenderPipeline,
+    /// Clears one cascade sun-tint tile or stale rect back to white.
+    pub tint_clear: wgpu::RenderPipeline,
     /// Restores a shadow tile's static casters' depth from the static cache
     /// (`shadow_restore.wgsl`), and its cache binding.
     pub shadow_restore: wgpu::RenderPipeline,
@@ -398,17 +406,11 @@ pub(crate) fn keeps_faces(target: ColorTarget, features: Features) -> bool {
 /// scene, and so draws after the rest of it, over a copy (`water.rs`): a
 /// material that asks for it, while the target's reflections are on. An opaque
 /// one does not under ray-traced indirect light, whose rays bring the
-/// reflection, and the blended faces of a voxel volume reflect nothing.
+/// reflection.
 pub(crate) fn reflects(target: ColorTarget, features: Features, pass: Pass) -> bool {
     features.contains(Features::SCREEN_REFLECTION)
         && target.screen_reflections
-        && if pass.blends() {
-            !features.contains(Features::VOLUME)
-        } else {
-            // A selected scatter copy (`draw_selected`) draws with the opaque
-            // pass's other parts, before the copy.
-            !target.ray_gi && !features.contains(Features::SCATTER_SELECTED)
-        }
+        && (pass.blends() || (!target.ray_gi && !features.contains(Features::SCATTER_SELECTED)))
 }
 
 /// Whether what the samples of a pixel see besides the surface its own ray met
@@ -439,7 +441,7 @@ pub(crate) enum Drawn {
 impl Drawn {
     /// What `features` draws in `pass` on `target`, a pipeline each.
     pub fn all(target: ColorTarget, features: Features, pass: Pass) -> impl Iterator<Item = Self> {
-        let reflected = is_volume(features) && reflects(target, features, pass);
+        let reflected = is_volume(features) && !pass.blends() && reflects(target, features, pass);
         let edges = edges_apart(target, features, pass);
         [
             Some(Self::Light),
@@ -613,6 +615,34 @@ impl ShadowPipelines {
     }
 }
 
+/// Tinted-shadow cascade caster pipelines by caster features and face culling.
+#[derive(Default)]
+pub(crate) struct ShadowTintPipelines {
+    pub(crate) pipelines: IdMap<(Features, Option<wgpu::Face>), wgpu::RenderPipeline>,
+}
+
+impl ShadowTintPipelines {
+    /// Face culling for tinted glass casters: single-sided meshes keep their
+    /// sun-facing front faces (`Back`, or `Front` when mirrored) so closed
+    /// glass boxes tint once, while double-sided quads and voxel volumes keep
+    /// `None`.
+    pub(crate) fn cull(pass: Pass, features: Features) -> Option<wgpu::Face> {
+        if features.contains(Features::VOLUME) {
+            return None;
+        }
+        match pass {
+            Pass::OpaqueMirrored | Pass::BlendMirrored => Some(wgpu::Face::Front),
+            Pass::OpaqueDoubleSided | Pass::BlendDoubleSided | Pass::Lines => None,
+            Pass::Opaque | Pass::Blend => Some(wgpu::Face::Back),
+        }
+    }
+
+    pub fn get(&self, pass: Pass, features: Features) -> &wgpu::RenderPipeline {
+        let features = (features | Features::SHADOW_TINT).map_caster();
+        &self.pipelines[&(features, Self::cull(pass, features))]
+    }
+}
+
 /// The depth pre-passes: the caster shaders drawing a view's
 /// opaque batches depth-only with the world pass's culling and winding.
 #[derive(Default)]
@@ -736,6 +766,10 @@ pub(crate) fn reads_marks(pass: Pass, features: Features) -> ReadsMarks {
 
 /// `rusty::view` `fog_grid`.
 pub(crate) const FOG_GRID_BINDING: u32 = 18;
+/// `rusty::view` `sun_tint_maps`.
+pub(crate) const SUN_TINT_BINDING: u32 = 27;
+/// Colour format of the cascade sun-tint atlas (`shadows.rs`).
+pub(crate) const SUN_TINT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 fn probe_texture_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -762,8 +796,15 @@ fn sampler_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 impl Layouts {
     /// `reflect`: the device can bind the opaque scene's copy beside a
     /// world pass's own textures (`Gpu::reflect_refusal`); `cells`: a voxel
-    /// volume's too (`Gpu::material_cells_refusal`).
-    pub fn new(device: &wgpu::Device, reflect: bool, cells: bool, ray: bool) -> Self {
+    /// volume's too (`Gpu::material_cells_refusal`); `tinted_shadows`: the
+    /// device can bind the cascade sun-tint atlas (`Gpu::tinted_shadows_supported`).
+    pub fn new(
+        device: &wgpu::Device,
+        reflect: bool,
+        cells: bool,
+        ray: bool,
+        tinted_shadows: bool,
+    ) -> Self {
         // The frame is visible to compute passes too, which light from it
         // (`volumetric_fog.rs`).
         let frame_entries = [
@@ -839,7 +880,19 @@ impl Layouts {
             entry
         });
         // Which only vertex stages read, but for the marks (`frame_marks`).
-        let frame_entries: Vec<_> = frame_entries.into_iter().chain(texel_runs()).collect();
+        let mut frame_entries: Vec<_> = frame_entries.into_iter().chain(texel_runs()).collect();
+        if tinted_shadows {
+            frame_entries.push(wgpu::BindGroupLayoutEntry {
+                binding: SUN_TINT_BINDING,
+                visibility: wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            });
+        }
         let frame = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu frame"),
             entries: &frame_entries,
@@ -1017,23 +1070,25 @@ impl Layouts {
                     traced: scene.and_then(|scene| with_ray(label, groups(scene))),
                 }
             };
-            let blended = pair("render-wgpu blended cells", Some(&layouts.blended));
+            let blended_groups = |scene| [Some(&frame), Some(beside), Some(scene), None];
+            let blended = RayPair {
+                plain: Some(
+                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("render-wgpu blended cells"),
+                        bind_group_layouts: &blended_groups(&layouts.blended),
+                        immediate_size: 0,
+                    }),
+                ),
+                // Its rays bind what finds a cell.
+                traced: with_ray(
+                    "render-wgpu blended cells ray",
+                    blended_groups(&volume_faces.blended),
+                ),
+            };
             FacesPipelines {
                 opaque: pair("render-wgpu volume faces", Some(&layouts.opaque)),
                 reflecting: pair("render-wgpu volume reflecting", layouts.reflecting.as_ref()),
-                // Its rays bind what finds a cell.
-                blended: RayPair {
-                    traced: with_ray(
-                        "render-wgpu blended cells ray",
-                        [
-                            Some(&frame),
-                            Some(beside),
-                            Some(&volume_faces.blended),
-                            Some(&decals),
-                        ],
-                    ),
-                    ..blended
-                },
+                blended,
             }
         };
         let faces = faces_pipelines(&volume_faces, &volumes);
@@ -1131,6 +1186,43 @@ impl Layouts {
             }),
             multisample: Default::default(),
             fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        let tint_clear = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("render-wgpu shadow tint clear"),
+            layout: Some(
+                &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: Some("render-wgpu shadow tint clear"),
+                    bind_group_layouts: &[],
+                    immediate_size: 0,
+                }),
+            ),
+            vertex: wgpu::VertexState {
+                module: &restore,
+                entry_point: Some("vs_clear_tile"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &restore,
+                entry_point: Some("fs_clear_tint"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SUN_TINT_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
             multiview_mask: None,
             cache: None,
         });
@@ -1255,8 +1347,11 @@ impl Layouts {
             sky_shader,
             world_shaders: HashMap::new(),
             shadow_shaders: HashMap::new(),
+            tinted_shadows,
             shadow: ShadowPipelines::default(),
+            shadow_tint: ShadowTintPipelines::default(),
             shadow_clear,
+            tint_clear,
             shadow_restore,
             shadow_restore_layout,
             prepass: PrepassPipelines::default(),
@@ -1660,6 +1755,36 @@ impl Layouts {
         made
     }
 
+    /// Make the tinted-shadow cascade caster pipeline for `features` in `pass`
+    /// (`SHADOW_TINT`), returning whether it was created now.
+    pub fn prepare_tint_caster(
+        &mut self,
+        device: &wgpu::Device,
+        features: Features,
+        pass: Pass,
+    ) -> u32 {
+        let features = (features | Features::SHADOW_TINT).map_caster();
+        let cull_mode = ShadowTintPipelines::cull(pass, features);
+        if self
+            .shadow_tint
+            .pipelines
+            .contains_key(&(features, cull_mode))
+        {
+            return 0;
+        }
+        let shader = self.shadow_shaders.entry(features).or_insert_with(|| {
+            let errors = &mut self.shader_errors;
+            (self.shaders).module_or_standard(device, Entry::Shadow, features, errors)
+        });
+        let pipeline = self
+            .variant_layouts
+            .tint_caster_pipeline(device, shader, features, cull_mode);
+        self.shadow_tint
+            .pipelines
+            .insert((features, cull_mode), pipeline);
+        1
+    }
+
     /// The pre-pass pipeline at `samples` per pixel, for a view's occluder
     /// depth (`occlusion.rs`), which samples as its world pass does.
     pub fn prepare_occluder(
@@ -1721,7 +1846,7 @@ pub(crate) fn compiled(
     let reads_faces = reads_faces(target, features);
     let reflects = reflects(target, features, pass);
     let reflection = matches!(drawn, Drawn::Reflection | Drawn::ReflectedEdges);
-    let apart = reflects && is_volume(features) && !reflection;
+    let apart = reflects && is_volume(features) && !pass.blends() && !reflection;
     let features = if reflects && !apart {
         features
     } else {
@@ -1750,6 +1875,13 @@ pub(crate) fn compiled(
             && (features.contains(Features::SCREEN_REFLECTION)
                 || features.contains(Features::WATER)),
     )
+    .with(
+        Features::GLASS_REFRACTION,
+        features.contains(Features::GLASS_REFRACTION)
+            && pass.blends()
+            && !target.submerged
+            && !target.reference,
+    )
     .with(Features::REFERENCE, target.reference)
     .with(Features::SUBMERGED, target.submerged)
     .with(
@@ -1762,6 +1894,16 @@ pub(crate) fn compiled(
     .with(
         Features::INDOORS,
         target.indoors && drawn != Drawn::Faces && !features.contains(Features::UNLIT),
+    )
+    .with(
+        Features::TINTED_SHADOWS,
+        target.tinted_shadows
+            && !target.indoors
+            && !target.reference
+            && drawn != Drawn::Faces
+            && !features.contains(Features::UNLIT)
+            && !(target.ray_direct && !pass.blends())
+            && !(target.ray_shadows && !(target.ray_direct && !pass.blends())),
     )
 }
 
@@ -1925,7 +2067,9 @@ impl VariantLayouts {
             label: Some("render-wgpu world"),
             layout: Some(
                 match (
-                    features.contains(Features::WATER),
+                    features.contains(Features::WATER)
+                        || (compiled.contains(Features::GLASS_REFRACTION)
+                            && !compiled.contains(Features::SCREEN_REFLECTION)),
                     compiled.contains(Features::SCREEN_REFLECTION),
                     target.binds_rays(),
                 ) {
@@ -1938,8 +2082,15 @@ impl VariantLayouts {
                         let (pair, ray) = if compiled.contains(Features::BLENDED_CELLS) {
                             // Its light comes from maps where only opaque
                             // surfaces trace theirs, and it finds its cells
-                            // as an untraced one does.
-                            (&layouts.blended, compiled.contains(Features::RAY_TRACE))
+                            // as an untraced one does unless it traces rays
+                            // itself (for sun shadows or reflections).
+                            let traced = compiled.contains(Features::RAY_TRACE)
+                                || compiled.contains(Features::RAY_REFLECTION);
+                            if reflects {
+                                (&layouts.reflecting, traced)
+                            } else {
+                                (&layouts.blended, traced)
+                            }
                         } else if reflects {
                             (&layouts.reflecting, ray)
                         } else {
@@ -2074,6 +2225,65 @@ impl VariantLayouts {
                 entry_point: Some("fs_shadow"),
                 compilation_options: Default::default(),
                 targets: &[],
+            }),
+            multiview_mask: None,
+            cache: None,
+        })
+    }
+
+    /// The tinted-shadow caster pipeline drawing `features` (`SHADOW_TINT`)
+    /// with `cull_mode` into the cascade sun-tint atlas (`SUN_TINT_FORMAT`),
+    /// multiplicatively blending transmittance against the cascade's read-only
+    /// opaque depth.
+    pub fn tint_caster_pipeline(
+        &self,
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        features: Features,
+        cull_mode: Option<wgpu::Face>,
+    ) -> wgpu::RenderPipeline {
+        let buffers = mesh_buffers(features, false);
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("render-wgpu shadow tint"),
+            layout: Some(self.casting(features)),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_shadow"),
+                compilation_options: Default::default(),
+                buffers: &buffers,
+            },
+            primitive: wgpu::PrimitiveState {
+                cull_mode,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(depth::NO_FARTHER),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_shadow_tint"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: SUN_TINT_FORMAT,
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::Src,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
             }),
             multiview_mask: None,
             cache: None,

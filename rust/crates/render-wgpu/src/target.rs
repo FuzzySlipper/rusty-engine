@@ -51,6 +51,10 @@ pub(crate) struct ColorTarget {
     /// World pipelines leave out what a scene with nothing outdoors has no
     /// use for (`INDOORS`, `open_air.rs`): of the sets of those alone.
     pub indoors: bool,
+    /// World pipelines read the cascade sun-tint atlas (`TINTED_SHADOWS`,
+    /// `shadows.rs`) when tinted-shadow glass casters exist and the device
+    /// binds at least 17 sampled textures per shader stage.
+    pub tinted_shadows: bool,
 }
 
 /// Those: the light, what the fog hides of it, and the cover with what the
@@ -83,6 +87,15 @@ impl ColorTarget {
             submerged: false,
             fog_apart: false,
             indoors: false,
+            tinted_shadows: false,
+        }
+    }
+
+    /// Target key for the sea pipelines, which do not vary by `tinted_shadows`.
+    pub fn for_sea(self) -> Self {
+        Self {
+            tinted_shadows: false,
+            ..self
         }
     }
 

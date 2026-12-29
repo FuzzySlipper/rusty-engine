@@ -1211,6 +1211,7 @@ fn polish(harness: &mut Harness, slot: u16) {
             let texture = marked_texture(harness);
             marked(&texture)
         }
+        GLASS => glass(false),
         _ => material("voxel-material/2", [0.8, 0.5, 0.3, 1.0], None),
     };
     polished.roughness = 0.05;
@@ -1288,6 +1289,97 @@ fn polished_cells_reflect_what_they_do_on_a_mesh() {
                 assert!(most > 0.05 || software, "{name}, {slot}, {what}: {most}");
             }
         }
+    }
+}
+
+/// Blended glass cells of a voxel volume reflect the opaque scene as a mesh's
+/// glass does: at one sample and several, listed by CPU and GPU, and starting
+/// by their material alone.
+#[test]
+fn polished_glass_cells_reflect_what_they_do_on_a_mesh() {
+    let software = gpu().is_software();
+    let most_cases = if software { 1 } else { 3 };
+    // A single-layer smoked-glass sheet in front of a bright glowing wall,
+    // viewed at a grazing angle so Fresnel screen reflections stand out clearly
+    // with no overlapping glass faces for `CubeMesh` to mis-order.
+    let cells = Cells::new([18, 14, 24], |[x, y, z]| {
+        if z == 2 {
+            Some((GLOWING, 0))
+        } else if y == 0 && (1..17).contains(&x) && (4..23).contains(&z) {
+            Some((GLASS, 0))
+        } else if (x == 0 || x == 17) && y < 10 && (3..22).contains(&z) {
+            Some((MARKED, ((x + y + z) % 4) as u16))
+        } else {
+            None
+        }
+    });
+    let body = cells.body();
+    let views = [
+        camera([1.1, 0.35, 3.3], 0.0, -7.0),
+        camera([1.8, 0.55, 3.6], -14.0, -10.0),
+    ];
+    let define_glass = |harness: &mut Harness, polished: bool| {
+        let mut smoked = material("voxel-material/10", [0.04, 0.05, 0.07, 0.25], None);
+        smoked.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+        smoked.roughness = if polished { 0.05 } else { 0.6 };
+        smoked.screen_reflection = if polished { 0.4 } else { 0.0 };
+        harness.apply(vec![RenderDiff::DefineMaterial { material: smoked }]);
+    };
+    for (samples, gpu_culling) in [(1, false), (1, true), (4, false)]
+        .into_iter()
+        .take(most_cases)
+    {
+        let what = format!("{samples}-{gpu_culling}");
+        let stage = |polished: bool| {
+            let settings = RendererSettingsDescriptor {
+                screen_reflections: ScreenReflectionsQuality::High,
+                gpu_culling,
+                ..RendererSettingsDescriptor::DEFAULT
+            };
+            let mut harness = Harness::new(options(settings));
+            harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, samples);
+            self::stage(&mut harness);
+            let mut bright = material("voxel-material/3", [0.1, 0.1, 0.1, 1.0], None);
+            bright.emission_color = [3.0, 0.6, 0.2];
+            bright.emission_intensity = 1.0;
+            harness.apply(vec![
+                RenderDiff::DefineMaterial { material: bright },
+                RenderDiff::DefineMaterial {
+                    material: material("material/floor", [0.04, 0.04, 0.05, 1.0], None),
+                },
+                RenderDiff::Environment(EnvironmentOp::SetBackgroundColor {
+                    color: [0.02, 0.03, 0.05, 1.0],
+                }),
+            ]);
+            glazed(&mut harness, false);
+            define_glass(&mut harness, polished);
+            harness
+        };
+        let render = |harness: &mut Harness| -> Vec<_> {
+            views.iter().map(|view| harness.render(view).1).collect()
+        };
+        let mut shown = Shown::on(stage(false), body.clone());
+        let dull = render(&mut shown.harness);
+        define_glass(&mut shown.harness, true);
+        let volumes = render(&mut shown.harness);
+        let meshes = cubes_on(stage(true), &body, &views);
+        let mut most = 0.0f64;
+        for (index, (volume, mesh)) in volumes.iter().zip(&meshes).enumerate() {
+            keep(&format!("polished-glass-{what}-{index}"), volume);
+            keep(&format!("polished-glass-cubes-{what}-{index}"), mesh);
+            keep(&format!("polished-glass-dull-{what}-{index}"), &dull[index]);
+            let fresh = shown.harness.render_fresh(&views[index]).1;
+            assert_eq!(differing_pixels(&fresh, volume), 0, "{what}, {index}");
+            let differing = differing_fraction(mesh, volume);
+            let changed = differing_fraction(&dull[index], volume);
+            println!("glass {what}, {index}: {differing}, changed {changed}");
+            assert!(
+                differing < if samples == 1 { 3.0 } else { 8.0 } * EDGES,
+                "{what}, {index}: {differing}"
+            );
+            most = most.max(changed);
+        }
+        assert!(most > 0.05 || software, "{what}: {most}");
     }
 }
 

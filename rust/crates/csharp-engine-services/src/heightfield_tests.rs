@@ -102,6 +102,8 @@ pub(crate) fn material_from(
         translucent_shadow: false,
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: NativeVec3::default(),
     };
     edit(&mut request);
     let graphics = &api.graphics;

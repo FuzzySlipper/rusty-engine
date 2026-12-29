@@ -850,6 +850,8 @@ pub(super) fn material_descriptor(
             }),
         water: water_descriptor(resources, request.water, request.normal_scale)?,
         translucent_shadow: request.translucent_shadow,
+        shadow_transmission: native_vec3_array(request.shadow_transmission),
+        refraction: request.refraction,
         screen_reflection: request.screen_reflection,
         emission_map,
         occlusion_map,

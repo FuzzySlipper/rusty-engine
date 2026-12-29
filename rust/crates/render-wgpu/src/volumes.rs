@@ -524,8 +524,13 @@ pub(crate) struct Sees {
     pub through: bool,
     /// Some of them have blended faces that its own draws show.
     pub blended: bool,
-    /// What their materials have it compile in.
+    /// What its opaque cells' materials have it compile in.
     pub features: Features,
+    /// What its blended cells' materials have it compile in.
+    pub blended_features: Features,
+    /// Some of its blended cells cast a coloured sun shadow
+    /// (`MATERIAL_TINTED_SHADOW`).
+    pub tinted_shadow: bool,
 }
 
 impl Stored {
@@ -580,8 +585,17 @@ impl Stored {
                 let has = features.get(usize::from(material)).copied();
                 let has = has.unwrap_or_default();
                 sees.through |= look.masked || look.blended;
-                sees.blended |= look.blended && !has.contains(Features::PRODUCT_CELLS);
-                sees.features = sees.features | has;
+                sees.tinted_shadow |= look.shadow_transmission.max_element() > 0.0;
+                if look.blended {
+                    if has.contains(Features::PRODUCT_CELLS) {
+                        sees.blended_features = sees.blended_features | Features::PRODUCT_CELLS;
+                    } else {
+                        sees.blended = true;
+                        sees.blended_features = sees.blended_features | has;
+                    }
+                } else {
+                    sees.features = sees.features | has;
+                }
             }
         }
         sees

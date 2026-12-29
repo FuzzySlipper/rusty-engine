@@ -55,6 +55,13 @@
 @group(0) @binding(18) var fog_grid: texture_3d<f32>;
 #endif
 
+// Per-texel coloured sunlight transmittance through tinted glass in the sun's
+// cascades (render-wgpu `shadows.rs`), sampled with `probes_sampler`. Bound
+// only on devices with >= 17 sampled textures per shader stage.
+#ifdef TINTED_SHADOWS
+@group(0) @binding(27) var sun_tint_maps: texture_2d_array<f32>;
+#endif
+
 // A SCATTER instance's copy: two rows, the copy's and its part's id.
 fn whole_copy(instance: u32) -> ScatterCopy {
     let part = copies[2u * instance + 1u].x;

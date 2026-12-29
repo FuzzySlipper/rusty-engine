@@ -190,6 +190,8 @@ mod tests {
                 first: 0,
                 count,
                 look,
+                blended: false,
+                shadow_transmission: Vec3::ZERO,
             },
             model: Mat4::IDENTITY,
             two_sided: false,
@@ -292,6 +294,8 @@ mod tests {
             first: 0,
             count: 3,
             look: Look::default(),
+            blended: false,
+            shadow_transmission: Vec3::ZERO,
         };
         one.reach.max.x += 8.0;
         let found = places(std::slice::from_ref(&one));

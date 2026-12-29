@@ -127,7 +127,12 @@ impl Renderer {
             // Nothing marks it, and it reads no copy of the scene, as what
             // reflects it does, and water.
             let own = (row.features | Features::CUBE_FACES)
-                .without(Features::SCREEN_REFLECTION | Features::WATER | Features::WATER_SCENE)
+                .without(
+                    Features::SCREEN_REFLECTION
+                        | Features::GLASS_REFRACTION
+                        | Features::WATER
+                        | Features::WATER_SCENE,
+                )
                 .without(Features::SOFT_GROUND | Features::WATER_BED)
                 .without(Features::PRODUCT_DATA | Features::LAYER_WEIGHTS);
             let pass = Pass::of(
@@ -136,6 +141,7 @@ impl Renderer {
                     double_sided: row.descriptor.double_sided,
                     lines: false,
                     shadow: false,
+                    tinted_shadow: false,
                     features: own,
                 },
                 false,

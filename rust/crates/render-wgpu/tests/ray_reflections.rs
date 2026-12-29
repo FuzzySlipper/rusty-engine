@@ -24,6 +24,7 @@ enum Surface {
     Water,
     Glossy,
     Pane,
+    VolumePane,
 }
 
 fn harness(gpu: &Gpu, settings: RendererSettingsDescriptor) -> Harness {
@@ -71,7 +72,7 @@ fn tower_over(surface: Surface) -> Vec<RenderDiff> {
                 });
             }
             Surface::Glossy => material.screen_reflection = 0.4,
-            Surface::Pane => {
+            Surface::Pane | Surface::VolumePane => {
                 material.alpha_mode = MaterialAlphaModeDescriptor::Blend;
                 material.color[3] = 0.1;
                 material.screen_reflection = 0.4;
@@ -84,12 +85,49 @@ fn tower_over(surface: Surface) -> Vec<RenderDiff> {
         [0.0, 0.0, 0.0, 1.0],
     ));
     ops.push(glow(GLOW));
-    ops.push(instance(
-        SURFACE,
-        None,
-        "mesh/sheet",
-        transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
-    ));
+    if surface == Surface::VolumePane {
+        const DIMS: [u32; 3] = [12, 1, 12];
+        let palette = [None, Some(1)].map(|see_through| VolumePaletteEntry {
+            see_through,
+            ..Default::default()
+        });
+        ops.push(RenderDiff::DefineVoxelVolume {
+            volume: VoxelVolume {
+                id: "volume/sheet".to_owned(),
+                cell_size: 1.0,
+                texture_origin: [0; 3],
+                half_cells: false,
+                occupied: Some(VolumeBox {
+                    min: [0; 3],
+                    max: DIMS,
+                }),
+                corner_occlusion: 0.0,
+                palette: palette.into(),
+                materials: vec!["material/sheet".to_owned()],
+                cells: VolumeCells::from_fn(DIMS, |_| 1),
+            },
+        });
+        ops.push(RenderDiff::CreateVoxelVolumeInstance {
+            handle: RenderHandle::new(SURFACE),
+            parent: None,
+            instance: VoxelVolumeInstanceDescriptor {
+                volume: "volume/sheet".to_owned(),
+                transform: transform([-6.0, -1.0, -10.0], 0.0, [1.0; 3]),
+                visible: true,
+                metadata: RenderMetadata::default(),
+                layer: RenderLayer::Scene,
+                shadow_casting: Default::default(),
+                in_place_of: None,
+            },
+        });
+    } else {
+        ops.push(instance(
+            SURFACE,
+            None,
+            "mesh/sheet",
+            transform([0.0, 0.0, -4.0], 0.0, [1.0; 3]),
+        ));
+    }
     ops.push(instance(
         TOWER,
         None,
@@ -165,7 +203,12 @@ fn rays_reflect_what_the_view_does_not_show() {
         return;
     }
     for screen_reflections in [ScreenReflectionsQuality::Low, ScreenReflectionsQuality::Off] {
-        for surface in [Surface::Water, Surface::Glossy, Surface::Pane] {
+        for surface in [
+            Surface::Water,
+            Surface::Glossy,
+            Surface::Pane,
+            Surface::VolumePane,
+        ] {
             a_tower_stays_when_it_leaves_the_frame(
                 &gpu,
                 surface,

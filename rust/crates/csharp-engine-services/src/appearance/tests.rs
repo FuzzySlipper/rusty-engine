@@ -261,6 +261,8 @@ fn material_of(
             translucent_shadow: false,
             screen_reflection: 0.0,
             foliage: Default::default(),
+            refraction: 0.0,
+            shadow_transmission: Default::default(),
         })
         .unwrap()
 }

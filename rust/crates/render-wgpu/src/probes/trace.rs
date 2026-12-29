@@ -321,6 +321,9 @@ impl Mesh {
     /// What a part of it is, given the look of each of its runs.
     pub fn solid(self, looks: &Arc<[CellLook]>) -> Solid {
         match self {
+            Self::Tree(tree) if looks[0].blended => {
+                Solid::TintedMesh(tree, looks[0].shadow_transmission)
+            }
             Self::Tree(tree) => Solid::Mesh(tree, looks[0].look),
             Self::Cubes(cubes) => Solid::Cubes(cubes, looks.clone()),
         }
@@ -393,6 +396,9 @@ impl<K: Clone + Eq + Hash + Send> MeshTrees<K> {
 pub(super) enum Solid {
     /// Triangles of one look.
     Mesh(Arc<MeshTree>, Look),
+    /// Blended stained-glass triangles that transmit coloured sunlight without
+    /// blocking opaque or bounce rays.
+    TintedMesh(Arc<MeshTree>, Vec3),
     /// A mesh of cubes' faces, and the look of each of its runs.
     Cubes(Arc<Cubes>, Arc<[CellLook]>),
     /// A voxel volume's cells, and the look of each of its materials.
@@ -433,15 +439,20 @@ impl Part {
             // A part scaled flat has no way back into its own space: a mesh's
             // triangles are placed instead. Cubes and volumes are not scaled
             // flat.
-            let Solid::Mesh(tree, look) = solid else {
-                return None;
+            solid = match solid {
+                Solid::Mesh(tree, look) => Solid::Mesh(Arc::new(tree.moved(&placed.model)?), look),
+                Solid::TintedMesh(tree, tint) => {
+                    Solid::TintedMesh(Arc::new(tree.moved(&placed.model)?), tint)
+                }
+                _ => return None,
             };
-            solid = Solid::Mesh(Arc::new(tree.moved(&placed.model)?), look);
             placed.model = Mat4::IDENTITY;
             inverse = Mat4::IDENTITY;
         }
         let local = match &solid {
-            Solid::Mesh(tree, _) => (tree.nodes[0].min, tree.nodes[0].max),
+            Solid::Mesh(tree, _) | Solid::TintedMesh(tree, _) => {
+                (tree.nodes[0].min, tree.nodes[0].max)
+            }
             Solid::Cubes(cubes, _) => cubes.bounds(),
             Solid::Cells(cells, _) => cells.bounds()?,
         };
@@ -478,10 +489,13 @@ impl Part {
             };
             let looks: Vec<f32> = match &part.solid {
                 Solid::Mesh(_, look) => light(look).collect(),
+                Solid::TintedMesh(_, tint) => tint.to_array().into_iter().collect(),
                 Solid::Cubes(_, looks) | Solid::Cells(_, looks) => (looks.iter())
                     .flat_map(|cell| {
                         let shows = [cell.blended, cell.two_sided];
-                        light(&cell.look).chain(shows.map(|on| f32::from(u8::from(on))))
+                        light(&cell.look)
+                            .chain(cell.shadow_transmission.to_array())
+                            .chain(shows.map(|on| f32::from(u8::from(on))))
                     })
                     .collect(),
             };
@@ -490,7 +504,8 @@ impl Part {
                 .chain(looks)
         };
         by_value(placed(self), placed(other)).then_with(|| match (&self.solid, &other.solid) {
-            (Solid::Mesh(own, _), Solid::Mesh(others, _)) => {
+            (Solid::Mesh(own, _), Solid::Mesh(others, _))
+            | (Solid::TintedMesh(own, _), Solid::TintedMesh(others, _)) => {
                 if Arc::ptr_eq(own, others) {
                     return Ordering::Equal;
                 }
@@ -509,9 +524,26 @@ impl Part {
                 }
                 own.cmp(others)
             }
-            (Solid::Mesh(..), _) | (Solid::Cubes(..), Solid::Cells(..)) => Ordering::Less,
-            (_, Solid::Mesh(..)) | (Solid::Cells(..), Solid::Cubes(..)) => Ordering::Greater,
+            (a, b) => {
+                let rank = |s: &Solid| match s {
+                    Solid::Mesh(..) => 0u8,
+                    Solid::TintedMesh(..) => 1,
+                    Solid::Cubes(..) => 2,
+                    Solid::Cells(..) => 3,
+                };
+                rank(a).cmp(&rank(b))
+            }
         })
+    }
+
+    fn is_tinted(&self) -> bool {
+        match &self.solid {
+            Solid::Mesh(..) => false,
+            Solid::TintedMesh(_, tint) => tint.max_element() > 0.0,
+            Solid::Cubes(_, looks) | Solid::Cells(_, looks) => looks
+                .iter()
+                .any(|cell| cell.shadow_transmission.max_element() > 0.0),
+        }
     }
 
     /// The nearest it is met before `nearest`, which becomes the distance
@@ -546,8 +578,9 @@ impl Part {
                 });
                 best.map(|triangle| Side::Triangle(triangle, *look))
             }
+            Solid::TintedMesh(..) => None,
             Solid::Cubes(cubes, looks) => {
-                let met = cubes.trace(origin, direction, *nearest)?;
+                let met = cubes.trace(origin, direction, *nearest, looks)?;
                 *nearest = met.distance;
                 let look = looks[cubes.run(&met)];
                 Some(Side::Face(met, look))
@@ -558,6 +591,44 @@ impl Part {
                 let look = cells.look(&met, looks);
                 Some(Side::Cell(met, look))
             }
+        }
+    }
+
+    /// Product of sunlight transmittance across every tinted-shadow face of
+    /// this part crossed within `limit`.
+    fn trace_tint(&self, origin: Vec3, direction: Vec3, limit: f32) -> Vec3 {
+        let origin = self.inverse.transform_point3(origin);
+        let direction = self.inverse.transform_vector3(direction);
+        match &self.solid {
+            Solid::Mesh(..) => Vec3::ONE,
+            Solid::TintedMesh(tree, tint) => {
+                if tint.max_element() <= 0.0 {
+                    return Vec3::ONE;
+                }
+                let mut trans = Vec3::ONE;
+                let mut lim = limit;
+                walk(&tree.nodes, origin, direction, &mut lim, |leaf, _| {
+                    for triangle in &tree.triangles[leaf] {
+                        if let Some(distance) = intersect(triangle, origin, direction) {
+                            if distance < limit {
+                                let outward = triangle[1].cross(triangle[2]);
+                                let outward = if self.mirrored { -outward } else { outward };
+                                if self.placed.two_sided || outward.dot(direction) > 0.0 {
+                                    trans *= *tint;
+                                    if trans.max_element() <= 0.002 {
+                                        trans = Vec3::ZERO;
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    false
+                });
+                trans
+            }
+            Solid::Cubes(cubes, looks) => cubes.trace_tint(origin, direction, limit, looks),
+            Solid::Cells(cells, looks) => cells.trace_tint(origin, direction, limit, looks),
         }
     }
 
@@ -615,6 +686,7 @@ pub(super) struct Hit {
 pub(super) struct Scene {
     nodes: Vec<Node>,
     parts: Vec<Part>,
+    has_tinted: bool,
 }
 
 impl Scene {
@@ -629,17 +701,22 @@ impl Scene {
         let boxes: Vec<_> = parts.iter().map(Part::bounds).collect();
         let (nodes, order) = tree_over(&boxes, 1);
         let mut parts: Vec<_> = parts.into_iter().map(Some).collect();
-        let parts = (order.iter())
+        let parts: Vec<Part> = (order.iter())
             .filter_map(|item| parts[*item as usize].take())
             .collect();
-        Self { nodes, parts }
+        let has_tinted = parts.iter().any(Part::is_tinted);
+        Self {
+            nodes,
+            parts,
+            has_tinted,
+        }
     }
 
     /// The triangles of every mesh's part.
     pub fn triangles(&self) -> usize {
         (self.parts.iter())
             .map(|part| match &part.solid {
-                Solid::Mesh(tree, _) => tree.triangles.len(),
+                Solid::Mesh(tree, _) | Solid::TintedMesh(tree, _) => tree.triangles.len(),
                 Solid::Cubes(cubes, _) => cubes.faces() * 2,
                 Solid::Cells(..) => 0,
             })
@@ -678,6 +755,33 @@ impl Scene {
             },
         );
         best.map(|(part, side)| part.hit(&side, nearest))
+    }
+
+    /// Sunlight transmittance along the ray before `limit`: zero if any opaque
+    /// surface blocks it, else the product of every tinted-shadow caster
+    /// crossed.
+    pub fn sun_transmittance(&self, origin: Vec3, direction: Vec3, limit: f32) -> Vec3 {
+        if self.trace(origin, direction, limit, true).is_some() {
+            return Vec3::ZERO;
+        }
+        if !self.has_tinted {
+            return Vec3::ONE;
+        }
+        let mut trans = Vec3::ONE;
+        let mut lim = limit;
+        walk(&self.nodes, origin, direction, &mut lim, |parts, _| {
+            for part in &self.parts[parts] {
+                if part.is_tinted() {
+                    trans *= part.trace_tint(origin, direction, limit);
+                    if trans.max_element() <= 0.002 {
+                        trans = Vec3::ZERO;
+                        return true;
+                    }
+                }
+            }
+            false
+        });
+        trans
     }
 }
 
@@ -788,7 +892,13 @@ pub(super) fn direct(
             continue;
         }
         let between = distance - SURFACE_OFFSET;
-        if scene.trace(origin, direction, between, true).is_none() {
+        let kind = row[3] as u32;
+        if kind == 2 {
+            let vis = scene.sun_transmittance(origin, direction, between);
+            if vis.max_element() > 0.0 {
+                sum += light * vis * facing;
+            }
+        } else if scene.trace(origin, direction, between, true).is_none() {
             sum += light * facing;
         }
     }

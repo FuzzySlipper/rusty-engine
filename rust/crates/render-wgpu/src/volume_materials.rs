@@ -32,7 +32,7 @@ use crate::volumes::{Row, Rows, NO_SLOT};
 use crate::Gpu;
 
 /// `rusty::volume_material` `MATERIAL_ROWS`.
-const MATERIAL_ROWS: u32 = 8;
+const MATERIAL_ROWS: u32 = 9;
 const MATERIAL_UNLIT: u32 = 1;
 const MATERIAL_KEEPS_DRY: u32 = 2;
 const MATERIAL_ORM: u32 = 4;
@@ -47,6 +47,8 @@ const MATERIAL_MAP_BITS: u32 = 8;
 const MATERIAL_REFLECTS_SHIFT: u32 = 24;
 const MATERIAL_TILED: u32 = 1 << 20;
 const MATERIAL_FOLIAGE: u32 = 1 << 21;
+const MATERIAL_REFRACTS: u32 = 1 << 22;
+const MATERIAL_TINTED_SHADOW: u32 = 1 << 23;
 const MAP_REPEATS: u32 = 1;
 const MAP_NEAREST: u32 = 2;
 const MAP_ONE_LEVEL: u32 = 4;
@@ -245,6 +247,12 @@ impl VolumeMaterials {
             blended: look.flags & MATERIAL_BLENDED != 0,
             masked: look.flags & MATERIAL_MASKED != 0,
             two_sided: look.flags & MATERIAL_TWO_SIDED != 0,
+            shadow_transmission: if look.flags & MATERIAL_TINTED_SHADOW != 0 {
+                (Vec3::new(look.glass[0], look.glass[1], look.glass[2]) * Vec3::from(mean.albedo))
+                    .clamp(Vec3::ZERO, Vec3::ONE)
+            } else {
+                Vec3::ZERO
+            },
         }
     }
 
@@ -258,6 +266,10 @@ impl VolumeMaterials {
             .with(
                 Features::SCREEN_REFLECTION,
                 flags >> MATERIAL_REFLECTS_SHIFT != 0 && !apart,
+            )
+            .with(
+                Features::GLASS_REFRACTION,
+                flags & MATERIAL_REFRACTS != 0 && !apart,
             )
             .with(Features::STOCHASTIC_TILING, flags & MATERIAL_TILED != 0)
             .with(Features::FOLIAGE, flags & MATERIAL_FOLIAGE != 0)
@@ -534,6 +546,8 @@ struct Look {
     maps: [Option<String>; 4],
     /// The light a leaf lets through, and the contrast of stochastic tiles.
     more: [f32; 4],
+    /// Sun shadow transmission (rgb) and thin glass refraction (w).
+    glass: [f32; 4],
 }
 
 impl Named {
@@ -566,6 +580,7 @@ impl Look {
                 rect: [0.0, 0.0, 1.0, 1.0],
                 maps: [None, None, None, None],
                 more: [0.0; 4],
+                glass: [0.0; 4],
             };
         };
         let descriptor = &row.descriptor;
@@ -591,7 +606,7 @@ impl Look {
             (None, None) => ([1.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 1.0]),
         };
         let flag = |on: bool, bit: u32| if on { bit } else { 0 };
-        let reflects = match blended || params.unlit {
+        let reflects = match params.unlit {
             true => 0,
             false => (params.screen_reflection.clamp(0.0, 1.0) * 255.0).round() as u32,
         };
@@ -600,6 +615,17 @@ impl Look {
         let tiled = (params.stochastic_tiling).filter(|_| params.voxel_surface.is_none());
         let foliage = (descriptor.foliage).filter(|_| !params.unlit);
         let [red, green, blue] = foliage.map_or([0.0; 3], |foliage| foliage.transmission);
+        let refraction = if blended && descriptor.water.is_none() {
+            descriptor.refraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let shadow_transmission = if blended && descriptor.water.is_none() {
+            descriptor.shadow_transmission.map(|v| v.clamp(0.0, 1.0))
+        } else {
+            [0.0; 3]
+        };
+        let tinted_shadow = shadow_transmission.iter().any(|&v| v > 0.0);
         Self {
             color: [r, g, b],
             alpha,
@@ -611,13 +637,15 @@ impl Look {
                 | flag(params.alpha_cutoff.is_some(), MATERIAL_MASKED)
                 | flag(blended, MATERIAL_BLENDED)
                 | flag(
-                    !blends(descriptor) || descriptor.translucent_shadow,
+                    !blends(descriptor) || (descriptor.translucent_shadow && !tinted_shadow),
                     MATERIAL_CASTS,
                 )
                 | flag(descriptor.double_sided, MATERIAL_TWO_SIDED)
                 | flag(descriptor.triplanar.is_some(), MATERIAL_TRIPLANAR)
                 | flag(tiled.is_some(), MATERIAL_TILED)
                 | flag(foliage.is_some(), MATERIAL_FOLIAGE)
+                | flag(refraction > 0.0, MATERIAL_REFRACTS)
+                | flag(tinted_shadow, MATERIAL_TINTED_SHADOW)
                 | reflects << MATERIAL_REFLECTS_SHIFT,
             roughness: params.roughness,
             metalness: params.metalness,
@@ -629,6 +657,12 @@ impl Look {
             tile,
             rect,
             more: [red, green, blue, tiled.unwrap_or(0.0)],
+            glass: [
+                shadow_transmission[0],
+                shadow_transmission[1],
+                shadow_transmission[2],
+                refraction,
+            ],
             maps: if params.unlit {
                 [descriptor.texture.clone(), None, None, None]
             } else {
@@ -683,6 +717,7 @@ impl Look {
             places,
             sizes,
             self.more.map(f32::to_bits),
+            self.glass.map(f32::to_bits),
         ]
     }
 }

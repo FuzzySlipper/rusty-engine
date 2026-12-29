@@ -297,7 +297,7 @@ fn vs_shadow(
     return out;
 }
 
-fn base_alpha(surface_uv: vec2<f32>) -> f32 {
+fn base_texel(surface_uv: vec2<f32>) -> vec4<f32> {
 #ifdef VOXEL_SURFACE
     let uv = voxel_uv(surface_uv, material.tile, material.sample_rect);
 #else
@@ -305,10 +305,14 @@ fn base_alpha(surface_uv: vec2<f32>) -> f32 {
 #endif
 #ifdef STOCHASTIC_TILING
     return hex_texture(albedo, albedo_sampler, hex_tiles(transform_uv(material.base_uv_u, material.base_uv_v, uv)),
-        material.factors.z).color.a;
+        material.factors.z).color;
 #else
-    return textureSampleLevel(albedo, albedo_sampler, transform_uv(material.base_uv_u, material.base_uv_v, uv), 0.0).a;
+    return textureSampleLevel(albedo, albedo_sampler, transform_uv(material.base_uv_u, material.base_uv_v, uv), 0.0);
 #endif
+}
+
+fn base_alpha(surface_uv: vec2<f32>) -> f32 {
+    return base_texel(surface_uv).a;
 }
 
 #ifdef IMPOSTOR
@@ -366,5 +370,22 @@ fn fs_shadow(in: VsOut) {
     cast_shadow(caster);
 #endif
 }
+#ifdef SHADOW_TINT
+// Tinted sun-shadow transmittance for blended stained glass, multiplied into
+// the cascade's sun-tint atlas (`shadows.rs`). Non-water blended materials
+// store `shadow_transmission` in `material.water_absorption.rgb`.
+@fragment
+fn fs_shadow_tint(in: VsOut) -> @location(0) vec4<f32> {
+#ifdef TRIPLANAR
+    let planes = triplanar_uvs(in.texture_position, in.texture_normal);
+    let weights = triplanar_weights(in.texture_normal, material.factors.y);
+    let texel = base_texel(planes[0]) * weights.x + base_texel(planes[1]) * weights.y + base_texel(planes[2]) * weights.z;
+#else
+    let texel = base_texel(in.uv);
+#endif
+    let tint = mix(vec3<f32>(1.0), material.water_absorption.rgb * texel.rgb, texel.a);
+    return vec4<f32>(tint, 1.0);
+}
+#endif
 #endif
 #endif

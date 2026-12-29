@@ -106,6 +106,22 @@ impl DrawList {
     pub fn drawn(&self) -> u32 {
         self.batches.iter().map(|batch| batch.instances).sum()
     }
+
+    /// Whether this list draws `id`.
+    pub fn holds(&self, id: PartId) -> bool {
+        self.ids.contains(&id) || self.runs.contains(&id)
+    }
+
+    /// Its ids start at `to` in the instance buffer, no longer `from`.
+    pub fn rebase(&mut self, from: u32, to: u32) {
+        let mut runs = self.runs.iter().peekable();
+        for batch in &mut self.batches {
+            // A run's instances are its copies' rows.
+            if runs.next_if_eq(&&batch.part).is_none() {
+                batch.first_instance = batch.first_instance - from + to;
+            }
+        }
+    }
 }
 
 impl DrawList {
@@ -534,6 +550,53 @@ pub(crate) fn casts(parts: &Parts, id: PartId, layer: RenderLayer) -> bool {
         && parts.listed(id)
 }
 
+/// Whether a part casts a coloured sun shadow into cascades of `layer`.
+pub(crate) fn tinted_casts(parts: &Parts, id: PartId, layer: RenderLayer) -> bool {
+    let state = &parts.state[id as usize];
+    state.shown
+        && state.layer == layer
+        && state.casts_shadows
+        && state.class.tinted_shadow
+        && !state.class.lines
+        && matches!(layer, RenderLayer::Scene | RenderLayer::Backdrop)
+        && parts.listed(id)
+}
+
+/// Parts of `layer` that cast coloured sun shadows into cascades.
+pub(crate) fn tinted_caster_candidates(parts: &Parts, layer: RenderLayer) -> Vec<PartId> {
+    (0..parts.state.len() as PartId)
+        .filter(|&id| tinted_casts(parts, id, layer))
+        .collect()
+}
+
+/// One cascade's tinted-shadow casters inside `frustum`.
+/// Multiplicative tint blending is order-independent, so tinted meshes sharing
+/// pass, features, material and mesh batch together as opaque passes do.
+pub(crate) fn tinted_caster_list(
+    parts: &Parts,
+    candidates: &[PartId],
+    frustum: &Frustum,
+    base: u32,
+) -> DrawList {
+    let entries: Vec<Entry> = candidates
+        .iter()
+        .copied()
+        .filter(|&id| frustum.intersects(parts.cull_bounds(id)))
+        .map(|id| {
+            let state = &parts.state[id as usize];
+            let opaque = PartClass {
+                blend: false,
+                ..state.class
+            };
+            let pass = Pass::of(opaque, state.mirrored);
+            let features = (state.class.features | Features::SHADOW_TINT).map_caster();
+            let order = by_material(state);
+            ((0, pass), features, order, id, pass)
+        })
+        .collect();
+    group(parts, entries, base)
+}
+
 /// Whether the selected copies of a scatter part cast, as far as the part
 /// says (`scatter_select.rs`, whose runs each say whether they cast too):
 /// its node casts and its material does. Only such a part's selected
@@ -793,15 +856,8 @@ impl Casters {
 
     /// Their ids start `to` in the instance buffer, no longer `from`.
     pub fn rebase(&mut self, from: u32, to: u32) {
-        for list in [&mut self.own, &mut self.near] {
-            let mut runs = list.runs.iter().peekable();
-            for batch in &mut list.batches {
-                // A run's instances are its copies' rows.
-                if runs.next_if_eq(&&batch.part).is_none() {
-                    batch.first_instance = batch.first_instance - from + to;
-                }
-            }
-        }
+        self.own.rebase(from, to);
+        self.near.rebase(from, to);
     }
 
     /// The ids they take in the instance buffer, in its order.
@@ -1022,6 +1078,7 @@ mod tests {
                 double_sided: kind % 4 == 3,
                 lines: false,
                 shadow: true,
+                tinted_shadow: false,
                 features,
             },
             key,

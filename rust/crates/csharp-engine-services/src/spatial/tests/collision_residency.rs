@@ -85,6 +85,8 @@ fn mesh_resource_collision_is_copied_before_graphics_release() {
                     translucent_shadow: false,
                     screen_reflection: 0.0,
                     foliage: Default::default(),
+                    refraction: 0.0,
+                    shadow_transmission: Default::default(),
                 },
                 &mut material,
                 std::ptr::null_mut(),

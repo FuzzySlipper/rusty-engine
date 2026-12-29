@@ -707,6 +707,9 @@ pub(crate) struct ShadowLayer {
     /// added), in `dynamic`, after these in the buffer.
     pub casters: Casters,
     pub dynamic: Casters,
+    /// Tinted-shadow glass casters for sun cascades (`SHADOW_TINT`), drawn
+    /// into the cascade's sun-tint atlas after the opaque depth pass.
+    pub tinted: crate::batch::DrawList,
     /// The view the layer was last rendered with: a cascade keeps its
     /// static casters' depth in the cache only while its view holds still.
     pub drawn_view: Mat4,
@@ -779,6 +782,16 @@ pub(crate) struct CachePage {
     pub bind_group: wgpu::BindGroup,
 }
 
+/// The sun-tint atlas for cascade layers (`Rgba8Unorm`, laid out identically
+/// to the depth atlas pages so each cascade's tile maps 1:1). Allocated only
+/// while tinted-shadow casters exist.
+struct SunTintAtlas {
+    array_view: wgpu::TextureView,
+    page_views: Vec<wgpu::TextureView>,
+    side: u32,
+    pages: u32,
+}
+
 /// The shadow atlas (pages of one depth array), each layer's view and tile,
 /// and the per-layer uniform the caster pass selects its view with.
 pub(crate) struct ShadowMaps {
@@ -804,6 +817,10 @@ pub(crate) struct ShadowMaps {
     /// moving casters, one a frame (`Renderer::encode_shadows`). A new atlas
     /// drops it.
     cache: Vec<Option<CachePage>>,
+    /// 1×1×1 white stand-in bound when no tinted-shadow casters exist.
+    sun_tint_stand_in: wgpu::TextureView,
+    /// Lazily allocated cascade sun-tint atlas matching the depth atlas pages.
+    sun_tint: Option<SunTintAtlas>,
 }
 
 impl ShadowLayer {
@@ -820,6 +837,7 @@ impl ShadowLayer {
             tile: Tile::default(),
             casters: Casters::default(),
             dynamic: Casters::default(),
+            tinted: crate::batch::DrawList::default(),
             drawn_view: Mat4::ZERO,
             casters_base: 0,
             refit: true,
@@ -906,12 +924,15 @@ impl ShadowLayer {
 
     /// The instances its lists take in the instance buffer.
     pub fn instances(&self) -> u32 {
-        self.casters.instances() + self.dynamic.instances()
+        self.casters.instances() + self.dynamic.instances() + self.tinted.instances()
     }
 
     /// The parts of its lists in the instance buffer.
     pub fn listed(&self) -> impl Iterator<Item = PartId> + '_ {
-        self.casters.ids().chain(self.dynamic.ids())
+        self.casters
+            .ids()
+            .chain(self.dynamic.ids())
+            .chain(self.tinted.ids.iter().copied())
     }
 
     pub fn is_horizon(&self) -> bool {
@@ -1122,18 +1143,56 @@ const VIEW_ROW_FLOATS: usize = 16 + 4 + 4 + 4;
 pub(crate) const CAMERA_SLOTS: u32 = 3;
 
 impl ShadowMaps {
-    pub fn new(device: &wgpu::Device, layer_layout: &wgpu::BindGroupLayout) -> Self {
-        Self::with_capacity(device, layer_layout, 0, 1)
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        layer_layout: &wgpu::BindGroupLayout,
+    ) -> Self {
+        Self::with_capacity(device, queue, layer_layout, 0, 1)
     }
 
     fn with_capacity(
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         layer_layout: &wgpu::BindGroupLayout,
         pages: u32,
         layer_capacity: u32,
     ) -> Self {
         let (array_view, page_views, side) = Self::atlas(device, pages);
         let (views_buffer, layer_bind_group) = Self::slots(device, layer_layout, layer_capacity);
+        let stand_in_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("render-wgpu sun tint stand-in"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::pipelines::SUN_TINT_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            stand_in_tex.as_image_copy(),
+            &[255u8; 4],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let sun_tint_stand_in = stand_in_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("render-wgpu sun tint stand-in"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
         Self {
             array_view,
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -1153,6 +1212,8 @@ impl ShadowMaps {
             timed: [false; 2],
             time: [0.0; 2],
             cache: (0..pages).map(|_| None).collect(),
+            sun_tint_stand_in,
+            sun_tint: None,
         }
     }
 
@@ -1342,7 +1403,80 @@ impl ShadowMaps {
     fn make_atlas(&mut self, device: &wgpu::Device, pages: u32) {
         (self.array_view, self.page_views, self.side) = Self::atlas(device, pages);
         self.cache = (0..pages).map(|_| None).collect();
+        self.sun_tint = None;
         (self.timed, self.time) = ([false; 2], [0.0; 2]);
+    }
+
+    /// Ensure the cascade sun-tint atlas matches the depth atlas when `needed`,
+    /// or release it back to the 1×1 white stand-in when not. Returns whether
+    /// the frame bind group must be rebuilt.
+    pub fn ensure_sun_tint(&mut self, device: &wgpu::Device, needed: bool) -> bool {
+        if !needed || self.side != PAGE_SIZE {
+            return self.sun_tint.take().is_some();
+        }
+        let pages = self.page_views.len() as u32;
+        if self
+            .sun_tint
+            .as_ref()
+            .is_some_and(|atlas| atlas.side == self.side && atlas.pages == pages)
+        {
+            return false;
+        }
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("render-wgpu sun tint atlas"),
+            size: wgpu::Extent3d {
+                width: self.side,
+                height: self.side,
+                depth_or_array_layers: pages,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: crate::pipelines::SUN_TINT_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let array_view = texture.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("render-wgpu sun tint atlas"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let page_views = (0..pages)
+            .map(|page| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("render-wgpu sun tint page"),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: page,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        self.sun_tint = Some(SunTintAtlas {
+            array_view,
+            page_views,
+            side: self.side,
+            pages,
+        });
+        // Every cascade must draw into the brand-new tint atlas.
+        for layer in &mut self.layers {
+            if layer.is_cascade() {
+                layer.stale = Stale::Whole;
+            }
+        }
+        true
+    }
+
+    pub fn sun_tint_view(&self) -> &wgpu::TextureView {
+        self.sun_tint
+            .as_ref()
+            .map_or(&self.sun_tint_stand_in, |atlas| &atlas.array_view)
+    }
+
+    pub fn sun_tint_page(&self, page: u32) -> Option<&wgpu::TextureView> {
+        self.sun_tint
+            .as_ref()
+            .and_then(|atlas| atlas.page_views.get(page as usize))
     }
 
     /// Write every layer's view.

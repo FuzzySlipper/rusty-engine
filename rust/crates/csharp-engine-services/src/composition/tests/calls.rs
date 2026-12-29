@@ -739,6 +739,8 @@ fn a_texture_opened_deferred_is_published_in_its_call_before_any_material_sample
         translucent_shadow: false,
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: Default::default(),
     };
     let mut material = NativeMaterialHandle::default();
     assert_eq!(

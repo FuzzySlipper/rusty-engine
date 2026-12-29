@@ -29,7 +29,7 @@
 #import rusty::lighting::{any_fog, brdf_ggx, environment_brdf, fog_share_of}
 #import rusty::motion::{previous_pixel_from, previous_pixel_toward}
 #import rusty::depth::depth_empty
-#import rusty::ray::{folded_direction, ray_clear, ray_closest, ray_drawn_at, ray_lift, ray_past_leaves, ray_parts, unfolded_direction, RayHit}
+#import rusty::ray::{folded_direction, ray_clear, ray_closest, ray_drawn_at, ray_lift, ray_past_leaves, ray_parts, ray_sun_transmittance, unfolded_direction, RayHit}
 #import rusty::ray_hit::{luminance, resolve_hit, straight_reflectance, HitMaterial, SurfaceHit, REFLECTANCE}
 #import rusty::ray_lights::{glow_contribution, glow_sample, orthonormalize, paths_find, rand_f, rand_range_u, rand_vec2f, row_contribution, CloudShade, LightContribution, CLOUDS_UNASKED, GLOW_TILES, LIGHT_DIRECTION, LIGHT_GLOW}
 #import rusty::view::{frame, sky_specular, sky_sampler}
@@ -204,24 +204,23 @@ fn power_heuristic(f: f32, g: f32) -> f32 {
 // How near a point or spot light nothing hides it: what shows it stands there.
 const LAMP_SIZE: f32 = 0.02;
 
-// Whether `place` (a point, or a direction when `LIGHT_DIRECTION`) is in
-// sight of `origin`.
-fn trace_visibility(origin: vec3<f32>, place: vec4<f32>) -> f32 {
-    var direction = place.xyz;
-    var reach = RAY_T_MAX;
-    if u32(place.w) != LIGHT_DIRECTION {
-        let ray = place.xyz - origin;
-        let away = length(ray);
-        direction = ray / max(away, 1e-6);
-        // Short of the light: an emissive part must not hide itself. A part's far
-        // side shines away from here and is lit like any other, so the ray
-        // stops only just short, and a thin lamp's near side still hides it.
-        reach = select(away - LAMP_SIZE, 0.999 * away - 0.001, u32(place.w) == LIGHT_GLOW);
+// Coloured visibility of `place` (a point, or a direction when
+// `LIGHT_DIRECTION`) from `origin`.
+fn trace_visibility(origin: vec3<f32>, place: vec4<f32>) -> vec3<f32> {
+    if u32(place.w) == LIGHT_DIRECTION {
+        return ray_sun_transmittance(origin, place.xyz, RAY_T_MAX);
     }
+    let ray = place.xyz - origin;
+    let away = length(ray);
+    let direction = ray / max(away, 1e-6);
+    // Short of the light: an emissive part must not hide itself. A part's far
+    // side shines away from here and is lit like any other, so the ray
+    // stops only just short, and a thin lamp's near side still hides it.
+    let reach = select(away - LAMP_SIZE, 0.999 * away - 0.001, u32(place.w) == LIGHT_GLOW);
     if reach <= 0.0 {
-        return 0.0;
+        return vec3<f32>(0.0);
     }
-    return select(0.0, 1.0, ray_clear(origin, direction, reach));
+    return vec3<f32>(select(0.0, 1.0, ray_clear(origin, direction, reach)));
 }
 
 // What the ambient and hemisphere rows give a ray along `direction`.
@@ -941,7 +940,7 @@ fn nee_radiance(
         return vec3<f32>(0.0);
     }
     let weight = di.unbiased_contribution_weight * trace_visibility(origin, di.place);
-    if weight <= 0.0 {
+    if all(weight <= vec3<f32>(0.0)) {
         return vec3<f32>(0.0);
     }
     var mis = 1.0;

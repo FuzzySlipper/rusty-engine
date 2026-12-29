@@ -107,6 +107,8 @@ const PART_PAGE: u32 = 4;
 const PART_WHOLE: u32 = 8;
 const PART_CUBES: u32 = 16;
 const PART_BARE: u32 = 32;
+const PART_DOUBLE_SIDED: u32 = 64;
+const PART_TINTED_SHADOW: u32 = 128;
 /// The ray's start off the surface along its normal at the camera, and how
 /// much it grows a metre away, metres: past self-intersection with the
 /// surface's own triangles at the depths the world pass draws. Farther off, a
@@ -487,22 +489,36 @@ impl RayShadows {
     pub fn new(gpu: &crate::Gpu, page: u64) -> Self {
         let device = &gpu.device;
         let page = page.min(gpu.storage_binding_bytes()).min(PAGE_BYTES);
-        let unbound_mask = device
-            .create_texture(&wgpu::TextureDescriptor {
-                label: Some("render-wgpu ray mask unbound"),
-                size: wgpu::Extent3d {
-                    width: 1,
-                    height: 1,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: MASK_FORMAT,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-            .create_view(&Default::default());
+        let unbound_mask_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("render-wgpu ray mask unbound"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: MASK_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let white_mask = [1.0f32, 1.0, 1.0, 65000.0].map(|v| half::f16::from_f32(v).to_bits());
+        gpu.queue.write_texture(
+            unbound_mask_tex.as_image_copy(),
+            bytemuck::cast_slice(&white_mask),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let unbound_mask = unbound_mask_tex.create_view(&Default::default());
         Self {
             pool: Pool::new(device, POOL_VERTICES, POOL_INDICES, page),
             page,
@@ -655,8 +671,9 @@ impl RayShadows {
     }
 }
 
-/// The mask: the distance to the pixel's surface, negative in shadow.
-const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
+/// The mask: coloured sun transmittance in rgb, and the distance to the
+/// pixel's surface in a (`ray_mask.wgsl`, `ray.wgsl`).
+const MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// `MaskParams` in `ray_mask.wgsl`.
 const MASK_PARAMS_BYTES: u64 = 64 + 16 + 16 + 16;
 const MASK_WORKGROUP: u32 = 8;
@@ -1152,13 +1169,19 @@ impl Renderer {
         class.features.contains(Features::MASK)
     }
 
+    /// Whether a part casts a tinted sun shadow.
+    fn tints_shadow(&self, part: PartId) -> bool {
+        self.tables.parts.state[part as usize].class.tinted_shadow
+    }
+
     /// Lay every pooled part out, without what no part has any more.
     fn lay_out_all(&self, shadows: &mut RayShadows, scene: &crate::ray_scene::RayScene) {
         shadows.layouts += 1;
         let mut masked: Vec<&Masked> = scene.all_pooled().collect();
-        // Masked parts take their texture slots first: without one they lose
-        // their cut-out, and the others a colour they keep as a mean.
-        masked.sort_by_key(|masked| !self.masks(masked.part));
+        // Masked and tinted-shadow parts take their texture slots first:
+        // without one they lose their cut-out or stained-glass pattern, and
+        // the others a colour they keep as a mean.
+        masked.sort_by_key(|masked| !(self.masks(masked.part) || self.tints_shadow(masked.part)));
         let device = &self.gpu.device;
         // Meshes and ranges no pooled part draws any more are stale; lay
         // the pool out again once they outnumber the live.
@@ -1298,14 +1321,15 @@ impl Renderer {
         let mut unslotted = None;
         let mut emissive = None;
         // As the raster passes read it: the wind's flutter, or occlusion.
-        let features = parts.state[entry.part as usize].class.features;
+        let class = parts.state[entry.part as usize].class;
+        let features = class.features;
         let alpha_is_no_coverage = [Features::WIND, Features::VERTEX_OCCLUSION]
             .iter()
             .any(|feature| features.contains(*feature));
         let at = entry.part as usize * crate::tables::PART_ROW_FLOATS;
         let colour = &parts.gpu[at + 28..at + 32];
         let emission = &parts.gpu[at + 32..at + 35];
-        let (mut row, mean) = match &part.material {
+        let (mut row, mean, tint_override) = match &part.material {
             MaterialRef::Retained(_, row) => {
                 let size = row
                     .descriptor
@@ -1323,7 +1347,10 @@ impl Renderer {
                                 textures.len() as u32 - 1
                             }
                             None => {
-                                unslotted = Some((texture.clone(), self.masks(entry.part)));
+                                unslotted = Some((
+                                    texture.clone(),
+                                    self.masks(entry.part) || class.tinted_shadow,
+                                ));
                                 NO_TEXTURE
                             }
                         }
@@ -1356,7 +1383,9 @@ impl Renderer {
                     });
                 let kind = u32::from(params.alpha_cutoff.is_some()) * PART_MASKED
                     + u32::from(params.voxel_surface.is_some()) * PART_VOXEL
-                    + u32::from(alpha_is_no_coverage) * PART_WHOLE;
+                    + u32::from(alpha_is_no_coverage) * PART_WHOLE
+                    + u32::from(class.double_sided) * PART_DOUBLE_SIDED
+                    + u32::from(class.tinted_shadow) * PART_TINTED_SHADOW;
                 let mut row_words = [0u32; PART_WORDS];
                 row_words[..4].copy_from_slice(&[first_index, first_vertex, slot, kind]);
                 row_words[4..8].copy_from_slice(&[
@@ -1375,7 +1404,8 @@ impl Renderer {
                     .flatten()
                     .map(|mean| mean.albedo)
                     .unwrap_or([1.0; 3]);
-                (row_words, mean)
+                let tint_override = class.tinted_shadow.then_some(params.shadow_transmission);
+                (row_words, mean, tint_override)
             }
             // Lit but untextured, or flat: no texture, full roughness. A
             // volume has no geometry to pool (`volume_row`).
@@ -1386,7 +1416,7 @@ impl Renderer {
                 let mut row_words = [0u32; PART_WORDS];
                 row_words[..4].copy_from_slice(&[first_index, first_vertex, NO_TEXTURE, 0]);
                 row_words[23] = 1.0f32.to_bits();
-                (row_words, [1.0; 3])
+                (row_words, [1.0; 3], None)
             }
         };
         row[3] |= match entry.geometry {
@@ -1395,12 +1425,13 @@ impl Renderer {
             Pooled::Cubes { .. } => PART_CUBES,
         };
         if bare {
-            row[3] = PART_BARE;
+            row[3] = PART_BARE | (row[3] & (PART_TINTED_SHADOW | PART_DOUBLE_SIDED));
         }
         row[SWAY].copy_from_slice(&sway);
         row[11] = colour[3].to_bits();
+        let base_rgb = tint_override.unwrap_or([colour[0], colour[1], colour[2]]);
         for channel in 0..3 {
-            row[20 + channel] = (colour[channel] * mean[channel]).to_bits();
+            row[20 + channel] = (base_rgb[channel] * mean[channel]).to_bits();
             row[24 + channel] = emission[channel].to_bits();
         }
         // A part scattered in copies is found by rays alone: its row has
@@ -1540,6 +1571,7 @@ impl Renderer {
         params[4..8].copy_from_slice(&wind);
         params[8] = self.presentation_time as f32;
         params[9] = wind[2] * shadows.sway_gap * SWAY_SIZE;
+        params[10] = if scene.has_tinted_shadows() { 1.0 } else { 0.0 };
         shadows.windy = wind[2] > 0.0;
         self.gpu
             .queue
@@ -1550,15 +1582,18 @@ impl Renderer {
     }
 
     /// Group 4 of the world pipelines that read the direct light traced
-    /// into `light`, and the glowing parts' into `glow`, where any was.
+    /// into `light`, the glowing parts' into `glow`, and tinted sun
+    /// transmittance into `sun_tint`, where any was.
     pub(crate) fn ray_direct_group(
         &self,
         shadows: &RayShadows,
         light: &wgpu::TextureView,
         glow: Option<&wgpu::TextureView>,
+        sun_tint: Option<&wgpu::TextureView>,
     ) -> Option<wgpu::BindGroup> {
         let glow = glow.unwrap_or(&shadows.unbound_direct[1]);
-        self.ray_group(shadows, &shadows.unbound_mask, [light, glow])
+        let mask = sun_tint.unwrap_or(&shadows.unbound_mask);
+        self.ray_group(shadows, mask, [light, glow])
     }
 
     /// Group 4 of the world pipelines or a tracing pass, over `mask` and the

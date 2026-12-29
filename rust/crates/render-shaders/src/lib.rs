@@ -291,14 +291,28 @@ impl Features {
     /// a sun that is there all the same gives no light. A target's feature, as
     /// MOTION, on what is lit.
     pub const INDOORS: Self = Self::bit(1 << 52);
+    /// Thin glass refraction on a blended material (`rusty::scene_reflection`
+    /// `glass_behind`): reads the opaque scene's depth and colour copy to
+    /// bend what lies behind the pane. Only in blended passes, never with
+    /// WATER, SUBMERGED or REFERENCE.
+    pub const GLASS_REFRACTION: Self = Self::bit(1 << 53);
+    /// World pipelines sample `@group(0) @binding(27) var sun_tint_maps` in
+    /// `cascade_visibility` and `sun_at_hit` when tinted-shadow glass casters
+    /// exist on a device that binds >= 17 sampled textures per stage.
+    pub const TINTED_SHADOWS: Self = Self::bit(1 << 54);
+    /// Caster shaders (`shadow.wgsl`, `volume_shadow.wgsl`) compile
+    /// `fs_shadow_tint` to multiply glass transmittance into the cascade
+    /// sun-tint atlas.
+    pub const SHADOW_TINT: Self = Self::bit(1 << 55);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
     /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART, PRODUCT_CELLS,
-    /// BLENDED_GROUND, FOG_APART, HELD and INDOORS.
+    /// BLENDED_GROUND, FOG_APART, HELD, INDOORS, TINTED_SHADOWS and
+    /// SHADOW_TINT.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 53] = [
+    const DEFS: [(Self, &'static str); 56] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -352,6 +366,9 @@ impl Features {
         (Self::CUBE_FACES, "CUBE_FACES"),
         (Self::HELD, "HELD"),
         (Self::INDOORS, "INDOORS"),
+        (Self::GLASS_REFRACTION, "GLASS_REFRACTION"),
+        (Self::TINTED_SHADOWS, "TINTED_SHADOWS"),
+        (Self::SHADOW_TINT, "SHADOW_TINT"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -445,6 +462,7 @@ impl Features {
                     | Self::SOFT_GROUND.bits
                     | Self::GROUND_PATCH.bits
                     | Self::CUBE_FACES.bits
+                    | Self::SHADOW_TINT.bits
                     // Its pre-pass passes through the leaves its light does.
                     | if self.contains(Self::VOLUME) {
                         Self::FOLIAGE.bits
@@ -493,11 +511,12 @@ impl Features {
     }
 
     /// Whether the caster pass has a fragment stage: the alpha mask, a
-    /// product shader's caster stage, or a billboard's rows stepped in the
-    /// wind, to discard, or a volume's walk.
+    /// product shader's caster stage, a tinted-shadow glass pass, or a
+    /// billboard's rows stepped in the wind, or a volume's walk.
     pub fn caster_fragment(self) -> bool {
         self.contains(Self::MASK)
             || self.contains(Self::VOLUME)
+            || self.contains(Self::SHADOW_TINT)
             || self.product & PRODUCT_CASTS != 0
             || self.contains(Self::BILLBOARD | Self::WIND)
     }
@@ -512,7 +531,9 @@ impl Features {
     /// Whether a blended part reads the opaque scene's depth, a copy of it
     /// bound in place of the view's occlusion (render-wgpu `water.rs`).
     pub fn reads_scene_depth(self) -> bool {
-        self.contains(Self::WATER) || self.contains(Self::BLENDED_CELLS)
+        self.contains(Self::WATER)
+            || self.contains(Self::BLENDED_CELLS)
+            || self.contains(Self::GLASS_REFRACTION)
     }
 
     /// Whether the vertices move with presentation time, so shadow maps
@@ -551,6 +572,13 @@ impl Features {
                     Self::VOLUME | Self::SCREEN_REFLECTION,
                     Self::VOLUME | Self::MASK | Self::SCREEN_REFLECTION,
                     Self::VOLUME | Self::MASK | Self::BLENDED_CELLS,
+                    Self::VOLUME | Self::MASK | Self::BLENDED_CELLS | Self::SCREEN_REFLECTION,
+                    Self::VOLUME | Self::MASK | Self::BLENDED_CELLS | Self::GLASS_REFRACTION,
+                    Self::VOLUME
+                        | Self::MASK
+                        | Self::BLENDED_CELLS
+                        | Self::SCREEN_REFLECTION
+                        | Self::GLASS_REFRACTION,
                 ]
                 .contains(&self.without(Self::STOCHASTIC_TILING | Self::FOLIAGE)),
             excluded(Self::UNLIT, unlit_never),
@@ -566,6 +594,11 @@ impl Features {
             excluded(Self::FOLIAGE, Self::UNLIT | Self::WATER),
             // A reflecting material is lit, and water reflects as itself.
             excluded(Self::SCREEN_REFLECTION, Self::UNLIT | Self::WATER),
+            // Thin glass refraction is blended-only, never water or ground.
+            excluded(
+                Self::GLASS_REFRACTION,
+                Self::WATER | Self::SOFT_GROUND | Self::IMPOSTOR | Self::SCATTER_SELECTED,
+            ),
             self.contains(Self::WATER_SCENE) && !self.contains(Self::WATER),
             excluded(Self::MORPH, Self::VERTEX_TANGENTS | Self::VERTEX_OCCLUSION),
             // Product data is an inline mesh's or a water channel's, for a
@@ -689,10 +722,19 @@ impl Features {
                 ShaderDefValue::Bool(true),
             );
         }
-        // Water binds the opaque scene's colour copy, and so does a
-        // reflecting material.
-        if self.contains(Self::WATER) || self.contains(Self::SCREEN_REFLECTION) {
+        // Water binds the opaque scene's colour copy, and so do reflecting
+        // and refracting glass materials.
+        if self.contains(Self::WATER)
+            || self.contains(Self::SCREEN_REFLECTION)
+            || self.contains(Self::GLASS_REFRACTION)
+        {
             defs.insert("SCENE_COLOR".to_string(), ShaderDefValue::Bool(true));
+        }
+        // Thin glass refraction without screen reflections binds the scene
+        // copies directly in group 2 bindings 0..2 (in place of occlusion,
+        // keeping within WebGPU's 16 sampled textures).
+        if self.contains(Self::GLASS_REFRACTION) && !self.contains(Self::SCREEN_REFLECTION) {
+            defs.insert("GLASS_SCENE".to_string(), ShaderDefValue::Bool(true));
         }
         // A pass that traces the sun's shadow itself (`rusty::ray`
         // `ray_sun_shadow`); one that traces reflections alone reads the
@@ -712,7 +754,10 @@ impl Features {
             (Self::STOCHASTIC_TILING, "CELLS_TILED"),
             (Self::FOLIAGE, "CELLS_LEAVES"),
         ] {
-            if of_material || self.contains(feature) {
+            if of_material
+                || self.contains(feature)
+                || (feature == Self::MASK && self.contains(Self::VOLUME | Self::SHADOW_TINT))
+            {
                 defs.insert(name.to_string(), ShaderDefValue::Bool(true));
             }
         }
@@ -722,7 +767,8 @@ impl Features {
         // Some of a volume's faces draw apart from the rest: those that
         // reflect the scene, and those of materials with product shaders.
         let reflect = self.contains(Self::REFLECTS_APART)
-            || self.contains(Self::VOLUME | Self::SCREEN_REFLECTION);
+            || (self.contains(Self::VOLUME | Self::SCREEN_REFLECTION)
+                && !self.contains(Self::BLENDED_CELLS));
         let products = of_material || self.contains(Self::PRODUCT_CELLS);
         for (apart, name) in [
             (reflect, "FACES_REFLECT"),
@@ -1779,10 +1825,13 @@ mod tests {
                 }
             }
             let blended = Features::VOLUME | Features::MASK | Features::BLENDED_CELLS | look;
-            for apart in [Features::default(), Features::PRODUCT_CELLS] {
-                let features = (blended | apart).with(Features::EARLY_DEPTH, early);
-                cases.push(FeatureCase::Material(features));
-                cases.push(FeatureCase::Material(features | Features::ONE_SAMPLE));
+            for reflecting in [Features::default(), Features::SCREEN_REFLECTION] {
+                for apart in [Features::default(), Features::PRODUCT_CELLS] {
+                    let features =
+                        (blended | reflecting | apart).with(Features::EARLY_DEPTH, early);
+                    cases.push(FeatureCase::Material(features));
+                    cases.push(FeatureCase::Material(features | Features::ONE_SAMPLE));
+                }
             }
         }
         // Reflecting materials past the bits above: opaque and masked
@@ -2058,6 +2107,21 @@ mod tests {
             Features::SCREEN_REFLECTION | Features::NORMAL_MAP | Features::MASK,
             Features::VOLUME | Features::SCREEN_REFLECTION,
             Features::VOLUME | Features::MASK | Features::SCREEN_REFLECTION,
+            Features::VOLUME
+                | Features::MASK
+                | Features::BLENDED_CELLS
+                | Features::SCREEN_REFLECTION,
+            Features::VOLUME
+                | Features::MASK
+                | Features::BLENDED_CELLS
+                | Features::SCREEN_REFLECTION
+                | Features::ONE_SAMPLE,
+            Features::GLASS_REFRACTION | Features::SCREEN_REFLECTION | Features::NORMAL_MAP,
+            Features::VOLUME
+                | Features::MASK
+                | Features::BLENDED_CELLS
+                | Features::SCREEN_REFLECTION
+                | Features::GLASS_REFRACTION,
             Features::WATER,
             Features::WATER
                 | Features::WATER_SCENE
@@ -2078,6 +2142,60 @@ mod tests {
                     features | target | Features::RAY_REFLECTION,
                 );
             }
+        }
+        // Blended thin glass refraction, with or without screen reflections,
+        // on meshes and voxel volumes.
+        for features in [
+            Features::GLASS_REFRACTION,
+            Features::GLASS_REFRACTION | Features::NORMAL_MAP,
+            Features::GLASS_REFRACTION | Features::UNLIT,
+            Features::GLASS_REFRACTION | Features::SCREEN_REFLECTION | Features::NORMAL_MAP,
+            Features::VOLUME
+                | Features::MASK
+                | Features::BLENDED_CELLS
+                | Features::GLASS_REFRACTION,
+            Features::VOLUME
+                | Features::MASK
+                | Features::BLENDED_CELLS
+                | Features::GLASS_REFRACTION
+                | Features::ONE_SAMPLE,
+            Features::VOLUME
+                | Features::MASK
+                | Features::BLENDED_CELLS
+                | Features::SCREEN_REFLECTION
+                | Features::GLASS_REFRACTION,
+        ] {
+            for target in [
+                Features::default(),
+                Features::MOTION,
+                Features::FOG_APART,
+                Features::TINTED_SHADOWS,
+                Features::RAY_SHADOWS | Features::RAY_TRACE,
+                Features::MOTION | Features::FOG_APART | Features::INDOORS,
+            ] {
+                compose_case(&mut shaders, Entry::World, features | target);
+            }
+        }
+        // Tinted-shadow cascade casters and world receivers.
+        for features in [
+            Features::SHADOW_TINT,
+            Features::SHADOW_TINT | Features::VOXEL_SURFACE,
+            Features::SHADOW_TINT | Features::TRIPLANAR,
+            Features::SHADOW_TINT | Features::STOCHASTIC_TILING,
+            Features::SHADOW_TINT | Features::CUBE_FACES | Features::VOXEL_SURFACE,
+            Features::SHADOW_TINT | Features::VOLUME | Features::MASK,
+            Features::SHADOW_TINT | Features::VOLUME | Features::MASK | Features::STOCHASTIC_TILING,
+        ] {
+            compose_case(&mut shaders, Entry::Shadow, features);
+        }
+        for features in [
+            Features::TINTED_SHADOWS,
+            Features::TINTED_SHADOWS | Features::NORMAL_MAP | Features::SCREEN_REFLECTION,
+            Features::TINTED_SHADOWS | Features::SCREEN_REFLECTION | Features::RAY_REFLECTION,
+            Features::TINTED_SHADOWS | Features::VOLUME,
+            Features::TINTED_SHADOWS | Features::VOLUME | Features::MASK | Features::BLENDED_CELLS,
+        ] {
+            compose_case(&mut shaders, Entry::World, features);
         }
         for entry in [
             Entry::Sky,
@@ -2454,8 +2572,14 @@ fn shade(surface: Surface) -> vec4<f32> {
         let blended = Features::BLENDED_CELLS;
         let mut cases = Vec::new();
         for material in materials {
-            for draw in opaque.into_iter().chain([blended]) {
-                if draw == Features::SCREEN_REFLECTION && material.contains(Features::UNLIT) {
+            for draw in opaque.into_iter().chain([
+                blended,
+                blended | Features::SCREEN_REFLECTION,
+                blended | Features::GLASS_REFRACTION,
+                blended | Features::SCREEN_REFLECTION | Features::GLASS_REFRACTION,
+            ]) {
+                if draw.contains(Features::SCREEN_REFLECTION) && material.contains(Features::UNLIT)
+                {
                     continue;
                 }
                 let mut targets = vec![
@@ -2464,10 +2588,12 @@ fn shade(surface: Surface) -> vec4<f32> {
                     Features::MOTION | Features::ONE_SAMPLE,
                     Features::RAY_SHADOWS,
                 ];
-                if draw == blended {
+                if draw.contains(blended) {
                     targets.push(Features::RAY_SHADOWS | Features::RAY_TRACE);
                     targets.push(Features::MOTION | Features::RAY_SHADOWS | Features::RAY_TRACE);
-                    targets.push(Features::SUBMERGED);
+                    if !draw.contains(Features::GLASS_REFRACTION) {
+                        targets.push(Features::SUBMERGED);
+                    }
                     targets.push(Features::FOG_APART);
                     targets.push(Features::FOG_APART | Features::ONE_SAMPLE);
                 } else {

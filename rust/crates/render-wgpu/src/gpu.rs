@@ -826,6 +826,13 @@ impl Gpu {
         self.device.limits().max_buffer_size
     }
 
+    /// Sampled textures per shader stage needed for world passes to bind the
+    /// sun-tint cascade atlas (`pipelines::SUN_TINT_BINDING`): one past
+    /// WebGPU's guaranteed 16 (`decals::WORLD_SAMPLED_TEXTURES`).
+    pub(crate) fn tinted_shadows_supported(&self) -> bool {
+        self.device.limits().max_sampled_textures_per_shader_stage >= TINTED_SHADOW_SAMPLED_TEXTURES
+    }
+
     /// Why reflecting opaque materials cannot bind the opaque scene's
     /// copy on this device (`water.rs`), if they cannot: their pass binds
     /// the copy beside the view's occlusion and the decals.
@@ -952,6 +959,11 @@ impl Gpu {
 /// them (at most `texture_limit`), and the adapter's colour attachment
 /// bytes a sample, which the guide targets pass (`motion.rs`; at most
 /// `color_bytes_limit`).
+/// Sampled textures per shader stage needed for world passes to bind the
+/// cascade sun-tint atlas (`pipelines::SUN_TINT_BINDING`): one past WebGPU's
+/// guaranteed 16 (`decals::WORLD_SAMPLED_TEXTURES`).
+pub(crate) const TINTED_SHADOW_SAMPLED_TEXTURES: u32 = crate::decals::WORLD_SAMPLED_TEXTURES + 1;
+
 /// Limits below the adapter's that a test asks of its device.
 #[derive(Clone, Copy, Default)]
 struct Caps {

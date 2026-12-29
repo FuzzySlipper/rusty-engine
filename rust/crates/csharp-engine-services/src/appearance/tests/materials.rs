@@ -64,6 +64,8 @@ fn emission_and_occlusion_maps_and_unlit_reach_the_material_descriptor() {
             translucent_shadow: false,
             screen_reflection: 0.0,
             foliage: Default::default(),
+            refraction: 0.0,
+            shadow_transmission: Default::default(),
         };
     let none = NativeRenderResourceHandle::default();
     let plain = material_descriptor(
@@ -211,6 +213,8 @@ fn material_replacement_succeeds_and_an_invalid_one_keeps_the_prior_material() {
         translucent_shadow: false,
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: Default::default(),
     };
     let original = bridge.create_material(request).expect("material");
     let replacement = bridge
@@ -280,6 +284,8 @@ fn material_metalness_and_hdr_colours_reach_the_descriptor_and_nan_is_refused() 
         translucent_shadow: false,
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: Default::default(),
     };
     let resources = RenderResourceRegistry::default();
     let descriptor = material_descriptor("material/metal".to_owned(), metal, &resources)
@@ -321,6 +327,26 @@ fn material_metalness_and_hdr_colours_reach_the_descriptor_and_nan_is_refused() 
         glossy.screen_reflection == 0.3 && descriptor.screen_reflection == 0.0,
         "ScreenReflection reaches the descriptor"
     );
+    let glass = material_descriptor(
+        "material/glass".to_owned(),
+        NativeMaterialRequest {
+            alpha_mode: NativeMaterialAlphaMode::Blend,
+            refraction: 0.65,
+            shadow_transmission: NativeVec3 {
+                x: 0.9,
+                y: 0.2,
+                z: 0.3,
+            },
+            ..metal
+        },
+        &resources,
+    )
+    .expect("glass material")
+    .0;
+    assert_eq!(glass.refraction, 0.65);
+    assert_eq!(glass.shadow_transmission, [0.9, 0.2, 0.3]);
+    assert_eq!(descriptor.refraction, 0.0);
+    assert_eq!(descriptor.shadow_transmission, [0.0; 3]);
     // Above-1 metalness and an HDR tint are a look; the renderer takes
     // metalness at most 1 where it shades.
     let hdr = NativeColor {
@@ -442,6 +468,8 @@ fn material_texture_repeat_and_stochastic_tiling_reach_the_descriptor() {
         translucent_shadow: false,
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: Default::default(),
     };
     let resources = RenderResourceRegistry::default();
     let descriptor = material_descriptor("material/plain".to_owned(), plain, &resources)
@@ -566,6 +594,8 @@ fn normal_maps_are_linear_textures_retained_beside_the_base_texture() {
         translucent_shadow: false,
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: Default::default(),
     };
     let refused = material_descriptor("material/a".to_owned(), request(colour.handle), resources)
         .unwrap_err();
@@ -678,6 +708,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         translucent_shadow: false,
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: Default::default(),
     };
     // A non-finite bound grows no box; a negative one is drawn as 0.
     let negative = bridge
@@ -817,6 +849,8 @@ fn shade(surface: Surface) -> vec4<f32> {
         translucent_shadow: false,
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: Default::default(),
     };
     assert_eq!(
         bridge

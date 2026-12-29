@@ -808,6 +808,8 @@ fn animated_mesh_material_bindings_retain_selected_material_handles() {
             translucent_shadow: false,
             screen_reflection: 0.0,
             foliage: Default::default(),
+            refraction: 0.0,
+            shadow_transmission: Default::default(),
         })
         .expect("material");
     let bindings = [NativeMeshMaterialBinding {

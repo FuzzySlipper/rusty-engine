@@ -15,9 +15,12 @@
 #import rusty::volume_view::{VolumeFragment, volume_vertex, depth_of, previous_of, cells_origin, follow_ray, hit_drawer, keeper, blended_rays, blended_place, is_scene, edge_vertex, kept_at, samples_kept, samples_beside, samples_midst}
 #import rusty::volume_material::{face_place, face_seen, SEES_SHOWN, FACE_STOPS, FACE_BLENDED}
 #ifdef BLENDED_CELLS
-
+#ifdef SCENE_COLOR
+#import rusty::scene_reflection::scene_depth
+#else
 // The opaque world's depth, as `volume_world.wgsl` binds it.
 @group(2) @binding(0) var scene_depth: texture_depth_2d;
+#endif
 #endif
 
 @vertex
@@ -39,7 +42,7 @@ fn meshed(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit) -> VsOut {
     let row = parts[in.part];
     let normal = volume_normal(hit);
     var out: VsOut;
-    out.clip = in.clip;
+    out.clip = vec4<f32>(in.clip.xy, depth_of(in, vec4<f32>(hit.point, 1.0)), in.clip.w);
     out.world_position = (row.model * vec4<f32>(hit.point / row.emission.w, 1.0)).xyz;
     out.normal = mat3x3<f32>(row.normal_x.xyz, row.normal_y.xyz, row.normal_z.xyz) * normal;
     out.part = in.part;
@@ -94,16 +97,33 @@ fn face_color(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>) -> vec4<f32
 // What the distance fog hides of the face `hit_color` last shaded.
 var<private> face_hidden: f32;
 #endif
+#ifdef BLENDED_CELLS
+#ifdef GLASS_REFRACTION
+// Fogged premultiplied refracted background behind the face `hit_color` last shaded.
+var<private> face_behind: vec4<f32>;
+#endif
+#endif
 
 fn hit_color(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit) -> vec4<f32> {
 #ifdef BLENDED_CELLS
     let color = world_color(meshed(in, grid, hit), !hit.back, false, false);
 #ifdef SUBMERGED
+#ifdef GLASS_REFRACTION
+    face_behind = face_glass_behind;
+#endif
     return color;
 #else
     let place = vec3<f32>(in.clip.xy, depth_of(in, vec4<f32>(hit.point, 1.0)));
 #ifdef FOG_APART
     face_hidden = hidden_at(place);
+#endif
+#ifdef GLASS_REFRACTION
+    if face_glass_behind.a > 0.0 {
+        let straight = face_glass_behind.rgb / max(face_glass_behind.a, 1e-4);
+        face_behind = vec4<f32>(fogged(vec4<f32>(straight, 1.0), place).rgb * face_glass_behind.a, face_glass_behind.a);
+    } else {
+        face_behind = vec4<f32>(0.0);
+    }
 #endif
     return fogged(color, place);
 #endif
@@ -274,6 +294,9 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
 #ifdef FOG_APART
     var hidden_faces: array<f32, MOST_FACES>;
 #endif
+#ifdef GLASS_REFRACTION
+    var behind_faces: array<vec4<f32>, MOST_FACES>;
+#endif
     var remain = held;
     for (var turn = 0u; turn < 4u * MOST_FACES; turn++) {
         var next = vec2<u32>(0u);
@@ -296,9 +319,13 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
         remain &= ~these;
         let shaded = face_color(in, grid, own);
         for (var left = these; left != 0u; left &= left - 1u) {
-            colors[countTrailingZeros(left)] = shaded;
+            let slot = countTrailingZeros(left);
+            colors[slot] = shaded;
 #ifdef FOG_APART
-            hidden_faces[countTrailingZeros(left)] = face_hidden;
+            hidden_faces[slot] = face_hidden;
+#endif
+#ifdef GLASS_REFRACTION
+            behind_faces[slot] = face_behind;
 #endif
         }
     }
@@ -317,7 +344,8 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
 #endif
     for (var index = 0u; index < samples; index++) {
         var through = 1.0;
-        for (var at = index * of_each; at < (index + 1u) * of_each && (held & (1u << at)) != 0u; at++) {
+        let first = index * of_each;
+        for (var at = first; at < first + of_each && (held & (1u << at)) != 0u; at++) {
             let alpha = saturate(colors[at].a);
             light += colors[at].rgb * (through * alpha);
 #ifdef FOG_APART
@@ -325,6 +353,18 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
 #endif
             through *= 1.0 - alpha;
         }
+#ifdef GLASS_REFRACTION
+        if (held & (1u << first)) != 0u && through > 0.0 {
+            let behind_scene = behind_faces[first];
+            if behind_scene.a > 0.0 {
+                light += behind_scene.rgb * through;
+#ifdef FOG_APART
+                hidden += vec4<f32>(behind_scene.rgb, behind_scene.a) * (through * hidden_faces[first]);
+#endif
+                through *= 1.0 - behind_scene.a;
+            }
+        }
+#endif
         covers += 1.0 - through;
         covered |= u32(through < 1.0) << index;
     }

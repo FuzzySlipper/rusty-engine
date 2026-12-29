@@ -34,7 +34,8 @@ struct DirectParams {
     camera: vec4<f32>,
     // The viewport's origin and size, pixels.
     viewport: vec4<u32>,
-    // x: how many sources glow, 0 where they are not traced to.
+    // x: how many sources glow, 0 where they are not traced to;
+    // y: 1 when tinted sun shadows are written to `sun_tint`.
     glowing: vec4<u32>,
 };
 
@@ -42,6 +43,7 @@ struct DirectParams {
 @group(1) @binding(1) var reached: texture_storage_2d<rgba32uint, write>;
 @group(1) @binding(2) var<uniform> params: DirectParams;
 @group(1) @binding(3) var glow: texture_storage_2d<rg32uint, write>;
+@group(1) @binding(4) var sun_tint: texture_storage_2d<rgba16float, write>;
 
 // The distance of a pixel that shows no surface.
 const NOTHING: f32 = 3.4e38;
@@ -157,16 +159,17 @@ fn ray_start(at: DepthSurface, position: vec3<f32>, toward: vec3<f32>, away: f32
     return position + side * off.lift + toward * min(off.along, 0.5 * away);
 }
 
-// Whether light `row` reaches the surface.
-fn reaches(pixel: vec2<u32>, row: u32, at: DepthSurface, position: vec3<f32>, off: Off) -> bool {
+// Coloured share of light `row` reaching the surface (0..1 per channel for
+// directional lights, 0 or 1 for lamps).
+fn reaches(pixel: vec2<u32>, row: u32, at: DepthSurface, position: vec3<f32>, off: Off) -> vec3<f32> {
     let light = lights[row];
     if u32(light.color_kind.w) > 2u {
         let ray = light.position_range.xyz - position;
         let away = length(ray);
-        return ray_lamp_clear(ray_start(at, position, ray / away, away, off), light.position_range.xyz);
+        return vec3<f32>(select(0.0, 1.0, ray_lamp_clear(ray_start(at, position, ray / away, away, off), light.position_range.xyz)));
     }
     let toward = -normalize(light.direction_decay.xyz);
-    return ray_sun_visibility(pixel, ray_start(at, position, toward, RAY_FAR, off), at.normal, toward, 0.0, 0.0) > 0.5;
+    return ray_sun_visibility(pixel, ray_start(at, position, toward, RAY_FAR, off), at.normal, toward, 0.0, 0.0);
 }
 
 // What the parts that glow bring the surface, as one light's `glow_words`.
@@ -232,6 +235,9 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         if params.glowing.x > 0u {
             textureStore(glow, pixel, vec4<u32>(0u));
         }
+        if params.glowing.y > 0u {
+            textureStore(sun_tint, pixel, vec4<f32>(1.0));
+        }
         return;
     }
     let at = depth_surface(depth, params.inverse_view_proj, params.viewport, pixel, d);
@@ -272,21 +278,40 @@ fn cs_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     let lift = ray_lift(length(at.place)) + select(0.0, 0.5 * width, frame.counts.z > 1u);
     let off = Off(lift, lift + width);
     var lit = vec4<u32>(0u);
+    var sun_color = vec3<f32>(1.0);
+    var has_sun = false;
     for (var slot = 0u; slot < DIRECT_EXACT; slot++) {
-        if chosen.strengths.x > 0.0 && reaches(pixel, chosen.rows.x, at, position, off) {
-            lit[slot] = chosen.rows.x - frame.counts.y + 1u;
+        if chosen.strengths.x > 0.0 {
+            let vis = reaches(pixel, chosen.rows.x, at, position, off);
+            if any(vis > vec3<f32>(0.0)) {
+                lit[slot] = chosen.rows.x - frame.counts.y + 1u;
+                if !has_sun && u32(lights[chosen.rows.x].color_kind.w) == 2u {
+                    sun_color = vis;
+                    has_sun = true;
+                }
+            }
         }
         chosen.strengths = chosen.strengths.yzwx;
         chosen.rows = chosen.rows.yzwx;
     }
     var drawn = 0u;
     var share = 1.0;
-    if chosen.total > 0.0 && reaches(pixel, chosen.drawn, at, position, off) {
-        drawn = chosen.drawn - frame.counts.y + 1u;
-        share = chosen.total / chosen.strength;
+    if chosen.total > 0.0 {
+        let vis = reaches(pixel, chosen.drawn, at, position, off);
+        if any(vis > vec3<f32>(0.0)) {
+            drawn = chosen.drawn - frame.counts.y + 1u;
+            share = chosen.total / chosen.strength;
+            if !has_sun && u32(lights[chosen.drawn].color_kind.w) == 2u {
+                sun_color = vis;
+                has_sun = true;
+            }
+        }
     }
     textureStore(reached, pixel, direct_words(lit, drawn, share, length(at.place), at.normal));
     if params.glowing.x > 0u {
         textureStore(glow, pixel, vec4<u32>(glow_reaching(pixel, at, position, off), 0u, 0u));
+    }
+    if params.glowing.y > 0u {
+        textureStore(sun_tint, pixel, vec4<f32>(sun_color, 1.0));
     }
 }

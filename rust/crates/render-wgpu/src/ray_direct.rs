@@ -32,6 +32,9 @@ const STORE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// The way toward the light of the parts that glow, and its colour
 /// (`ray.wgsl` `glow_words`).
 const GLOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+/// Tinted sun transmittance per pixel, allocated only when a tinted-shadow
+/// caster exists (`ray.wgsl` `ray_mask`).
+const SUN_TINT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// `DirectParams` in `ray_direct.wgsl`.
 const PARAMS_BYTES: u64 = 64 + 16 * 3;
 const WORKGROUP: u32 = 8;
@@ -51,6 +54,8 @@ struct View {
     light: wgpu::TextureView,
     /// Made once a part glows for the view.
     glow: Option<wgpu::TextureView>,
+    /// Made once a tinted-shadow caster exists in the ray scene.
+    sun_tint: Option<wgpu::TextureView>,
     params: wgpu::Buffer,
     /// The pass's group 1, dropped when what it binds is made again.
     pass_group: Option<wgpu::BindGroup>,
@@ -71,6 +76,8 @@ pub(crate) struct RayDirect {
     glow_group: Option<(u64, wgpu::BindGroup)>,
     /// In place of a view's glow while nothing glows.
     unbound_glow: wgpu::TextureView,
+    /// In place of a view's sun tint while no tinted caster exists.
+    unbound_sun_tint: wgpu::TextureView,
     timer: Option<crate::timing::PassTimer>,
 }
 
@@ -83,6 +90,7 @@ impl RayDirect {
             glow_layout: glow_layout(&gpu.device),
             glow_group: None,
             unbound_glow: store(&gpu.device, (1, 1), GLOW_FORMAT),
+            unbound_sun_tint: store(&gpu.device, (1, 1), SUN_TINT_FORMAT),
             timer: crate::timing::PassTimer::new(gpu, "ray-direct"),
         }
     }
@@ -183,13 +191,14 @@ impl RayDirect {
     }
 
     /// The view of `size`, drawn with `samples` per pixel, its glow's store
-    /// held when `glows`.
+    /// held when `glows` and its sun-tint store held when `tinted`.
     fn view(
         &mut self,
         device: &wgpu::Device,
         size: (u32, u32),
         samples: u32,
         glows: bool,
+        tinted: bool,
     ) -> usize {
         (self.views).retain(|view| view.size != size || view.samples == samples);
         let at = self
@@ -231,6 +240,7 @@ impl RayDirect {
                     sampled,
                     light: store(device, size, STORE_FORMAT),
                     glow: None,
+                    sun_tint: None,
                     params: device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("render-wgpu ray direct params"),
                         size: PARAMS_BYTES,
@@ -245,6 +255,11 @@ impl RayDirect {
         let view = &mut self.views[at];
         if glows != view.glow.is_some() {
             view.glow = glows.then(|| store(device, size, GLOW_FORMAT));
+            view.pass_group = None;
+            view.world = None;
+        }
+        if tinted != view.sun_tint.is_some() {
+            view.sun_tint = tinted.then(|| store(device, size, SUN_TINT_FORMAT));
             view.pass_group = None;
             view.world = None;
         }
@@ -264,6 +279,7 @@ impl RayDirect {
                         resource: view.params.as_entire_binding(),
                     },
                     texture(3, view.glow.as_ref().unwrap_or(&self.unbound_glow)),
+                    texture(4, view.sun_tint.as_ref().unwrap_or(&self.unbound_sun_tint)),
                 ],
             }));
         }
@@ -345,6 +361,7 @@ fn pass_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 },
             ),
             entry(3, stored(GLOW_FORMAT)),
+            entry(4, stored(SUN_TINT_FORMAT)),
         ],
     })
 }
@@ -418,13 +435,22 @@ impl Renderer {
                 direct.glow_group = Some((list.made, group));
             }
         }
-        let at = direct.view(&self.gpu.device, size, samples, glowing > 0);
+        let tinted = self
+            .ray_scene
+            .as_ref()
+            .is_some_and(crate::ray_scene::RayScene::has_tinted_shadows);
+        let at = direct.view(&self.gpu.device, size, samples, glowing > 0, tinted);
         let group = self.ray_shadows.as_ref().and_then(|shadows| {
             let bound = shadows.bound()?;
             let view = &mut direct.views[at];
             if view.world.as_ref().is_none_or(|(was, _)| *was != bound) {
                 view.world = self
-                    .ray_direct_group(shadows, &view.light, view.glow.as_ref())
+                    .ray_direct_group(
+                        shadows,
+                        &view.light,
+                        view.glow.as_ref(),
+                        view.sun_tint.as_ref(),
+                    )
                     .map(|group| (bound, group));
             }
             view.world.as_ref().map(|(_, group)| group.clone())
@@ -443,12 +469,13 @@ impl Renderer {
                     .map(f32::to_bits),
             );
             params[16..19].copy_from_slice(&eye.to_array().map(f32::to_bits));
-            params[20..25].copy_from_slice(&[
+            params[20..26].copy_from_slice(&[
                 viewport.x,
                 viewport.y,
                 viewport.width,
                 viewport.height,
                 glowing,
+                u32::from(tinted),
             ]);
             self.gpu
                 .queue

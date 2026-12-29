@@ -71,6 +71,8 @@ fn material(api: &NativeEngineApi) -> NativeMaterialHandle {
         translucent_shadow: false,
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: Default::default(),
     };
     let mut handle = NativeMaterialHandle::default();
     let graphics = &api.graphics;

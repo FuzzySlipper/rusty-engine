@@ -324,6 +324,19 @@ pub struct RenderMaterialDescriptor {
     /// cast as opaque ones do.
     #[serde(default, skip_serializing_if = "is_false")]
     pub translucent_shadow: bool,
+    /// Coloured sunlight let through a blended material's shadow (linear RGB,
+    /// each 0 to 1): `[0, 0, 0]` (the default) lets `translucent_shadow`
+    /// decide whether the material casts a dark shadow or none. A non-zero
+    /// value casts a tinted sun shadow; on a textured material the base
+    /// texture's RGB and alpha modulate the transmitted tint.
+    #[serde(default, skip_serializing_if = "is_zero_rgb")]
+    pub shadow_transmission: [f32; 3],
+    /// Thin glass refraction on a blended material (0 to 1; 0, the default,
+    /// does not refract; the standard shader's `GLASS_REFRACTION`). Shifts
+    /// the opaque scene behind the pane through its normal map and face
+    /// angle. Unused on opaque, masked or water materials.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub refraction: f32,
     /// Reflect what the view shows (the standard shader's
     /// `SCREEN_REFLECTION`): the roughness up to which a surface mirrors the
     /// opaque scene, by the view's screen-space march
@@ -767,6 +780,10 @@ fn is_zero(value: &f32) -> bool {
     *value == 0.0
 }
 
+fn is_zero_rgb(value: &[f32; 3]) -> bool {
+    *value == [0.0; 3]
+}
+
 impl RenderMaterialDescriptor {
     /// A copy under an id of the Engine's own, as a voxel scene draws with.
     /// What a product says of its material goes for the copy too.
@@ -832,6 +849,8 @@ impl RenderMaterialDescriptor {
             foliage: None,
             water: None,
             translucent_shadow: false,
+            shadow_transmission: [0.0; 3],
+            refraction: 0.0,
             screen_reflection: 0.0,
             emission_map: None,
             occlusion_map: None,
@@ -954,6 +973,24 @@ impl RenderMaterialDescriptor {
         {
             perceive(MaterialDescriptorError::InvalidScreenReflection);
         }
+        if !self.refraction.is_finite() {
+            return Err(MaterialDescriptorError::InvalidRefraction);
+        }
+        if self.refraction != 0.0
+            && (self.water.is_some() || !(0.0..=1.0).contains(&self.refraction))
+        {
+            perceive(MaterialDescriptorError::InvalidRefraction);
+        }
+        if !finite(&self.shadow_transmission) {
+            return Err(MaterialDescriptorError::InvalidShadowTransmission);
+        }
+        if self
+            .shadow_transmission
+            .iter()
+            .any(|value| !(0.0..=1.0).contains(value))
+        {
+            perceive(MaterialDescriptorError::InvalidShadowTransmission);
+        }
         if self
             .texture_transform
             .is_some_and(|transform| !finite(&transform.scale) || !finite(&transform.offset))
@@ -1068,6 +1105,10 @@ pub enum MaterialDescriptorError {
     /// A screen reflection's roughness must be within 0 to 1, and water
     /// takes none.
     InvalidScreenReflection,
+    /// Thin glass refraction must be within 0 to 1, and water takes none.
+    InvalidRefraction,
+    /// Sun shadow transmission must be finite and within 0 to 1 per channel.
+    InvalidShadowTransmission,
     InvalidTextureTransform,
     InvalidStochasticTiling,
     InvalidShader,
@@ -2230,6 +2271,33 @@ mod tests {
         assert_eq!(
             non_finite.validate(),
             Err(MaterialDescriptorError::InvalidScreenReflection)
+        );
+
+        let mut glass = material.clone();
+        glass.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+        glass.refraction = 0.6;
+        glass.shadow_transmission = [0.9, 0.2, 0.2];
+        assert_eq!(glass.validate(), Ok(None));
+        glass.refraction = 1.5;
+        assert_eq!(
+            glass.validate(),
+            Ok(Some(MaterialDescriptorError::InvalidRefraction))
+        );
+        glass.refraction = f32::NAN;
+        assert_eq!(
+            glass.validate(),
+            Err(MaterialDescriptorError::InvalidRefraction)
+        );
+        glass.refraction = 0.5;
+        glass.shadow_transmission = [1.2, 0.0, 0.0];
+        assert_eq!(
+            glass.validate(),
+            Ok(Some(MaterialDescriptorError::InvalidShadowTransmission))
+        );
+        glass.shadow_transmission = [f32::INFINITY, 0.0, 0.0];
+        assert_eq!(
+            glass.validate(),
+            Err(MaterialDescriptorError::InvalidShadowTransmission)
         );
 
         let mut perceived = material.clone();

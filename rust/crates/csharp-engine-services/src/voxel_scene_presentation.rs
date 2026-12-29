@@ -1940,6 +1940,8 @@ mod tests {
             translucent_shadow: false,
             screen_reflection: 0.0,
             foliage: Default::default(),
+            refraction: 0.0,
+            shadow_transmission: Default::default(),
         }
     }
 
@@ -4135,6 +4137,8 @@ mod tests {
                         translucent_shadow: false,
                         screen_reflection: 0.0,
                         foliage: Default::default(),
+                        refraction: 0.0,
+                        shadow_transmission: Default::default(),
                     },
                     &mut material,
                     std::ptr::null_mut(),

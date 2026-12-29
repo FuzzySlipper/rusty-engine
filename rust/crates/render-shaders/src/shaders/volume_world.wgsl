@@ -38,7 +38,16 @@
 #import rusty::volume_material::volume_surface
 #ifdef SCREEN_REFLECTION
 #import rusty::view::projected
-#import rusty::scene_reflection::{reflection_viewport, reflection_pixel, reflection_face, viewport_of}
+#import rusty::scene_reflection::{scene_depth, reflection_viewport, reflection_pixel, reflection_face, viewport_of}
+#ifdef BLENDED_CELLS
+#import rusty::lighting::mirrored
+#endif
+#else ifdef GLASS_REFRACTION
+#import rusty::view::projected
+#import rusty::scene_reflection::{scene_depth, viewport_of}
+#endif
+#ifdef GLASS_REFRACTION
+#import rusty::scene_reflection::glass_behind
 #endif
 #ifdef SEEN_THROUGH
 #import rusty::volume_material::{face_seen, SEES_SHOWN, FACE_STOPS, FACE_BLENDED}
@@ -69,9 +78,11 @@
 #endif
 #endif
 
+#ifndef SCENE_COLOR
 // The opaque world's depth, as a water material binds it
 // (`rusty::scene_reflection`).
 @group(2) @binding(0) var scene_depth: texture_depth_2d;
+#endif
 #else
 #import rusty::decals::decaled_across
 
@@ -99,6 +110,8 @@ struct Shown {
     unlit: bool,
     // The roughness up to which it reflects the scene.
     reflects: f32,
+    // Thin glass refraction strength (0 to 1).
+    refraction: f32,
     surface: Surface,
 };
 
@@ -135,7 +148,7 @@ fn shown_surface(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit, right: ve
         surface = decaled_across(surface, to_world * dx, to_world * dy, false, false);
 #endif
     }
-    return Shown(drawn.unlit, drawn.reflects, surface);
+    return Shown(drawn.unlit, drawn.reflects, drawn.refraction, surface);
 }
 
 // The light a surface sends to the eye, finished.
@@ -393,6 +406,12 @@ struct Blended {
     ends_there: bool,
 };
 
+#ifdef GLASS_REFRACTION
+#ifndef SCREEN_REFLECTION
+var<private> glass_viewport: vec4<f32>;
+#endif
+#endif
+
 // Those `rays` meet in front of `behind`.
 fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
     let grid = volume_grid(parts[in.part].palette);
@@ -403,6 +422,13 @@ fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
     // Nearest first, each through those before it: what blending them the
     // other way about, one by one, comes to.
     var through = 1.0;
+#ifdef GLASS_REFRACTION
+    var refract_strength = 0.0;
+    var refract_pos = vec3<f32>(0.0);
+    var refract_face = vec3<f32>(0.0, 1.0, 0.0);
+    var refract_normal = vec3<f32>(0.0, 1.0, 0.0);
+    var refract_depth = 0.0;
+#endif
     loop {
         let hit = volume_next(grid, rays.point, direction, &sight);
         let place = vec4<f32>(hit.point, 1.0);
@@ -431,22 +457,85 @@ fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
         let shown = shown_surface(in, grid, hit, rays.right, rays.below);
         let alpha = saturate(shown.surface.base.a);
         out.nearest = select(out.nearest, place, through == 1.0);
+#ifdef SCREEN_REFLECTION
+        let row = parts[in.part];
+        let local_face = select(volume_normal(hit), -volume_normal(hit), hit.back);
+        let world_face = normalize(mat3x3<f32>(row.normal_x.xyz, row.normal_y.xyz, row.normal_z.xyz) * local_face);
+        reflection_pixel = vec3<f32>(in.clip.xy, shown.reflects);
+        reflection_face = world_face;
+        mirrored = vec4<f32>(0.0);
+#else ifdef GLASS_REFRACTION
+        let row = parts[in.part];
+        let local_face = select(volume_normal(hit), -volume_normal(hit), hit.back);
+        let world_face = normalize(mat3x3<f32>(row.normal_x.xyz, row.normal_y.xyz, row.normal_z.xyz) * local_face);
+#endif
+#ifdef GLASS_REFRACTION
+        if refract_strength == 0.0 && shown.refraction > 0.0 {
+            refract_strength = shown.refraction;
+            refract_pos = shown.surface.world_position;
+            refract_face = world_face;
+            refract_normal = shown.surface.normal;
+            refract_depth = depth_of(in, place);
+        }
+#endif
         var light = shaded(shown);
+        var cover = alpha;
+#ifdef SCREEN_REFLECTION
+        if shown.reflects > 0.0 && !shown.unlit {
+            let share = mirrored.a;
+            cover = 1.0 - (1.0 - alpha) * (1.0 - share);
+            let combined = (light - mirrored.rgb) * alpha + mirrored.rgb;
+            light = combined / max(cover, 1e-4);
+        }
+#endif
 #ifdef SUBMERGED
         light *= submerged_light(shown.surface.world_position - frame.camera.xyz);
 #else
         light = fogged(vec4<f32>(light, 1.0), vec3<f32>(in.clip.xy, depth_of(in, place))).rgb;
 #endif
-        out.light += light * (through * alpha);
+        out.light += light * (through * cover);
 #ifdef FOG_APART
         out.hidden += vec4<f32>(light, 1.0)
-            * (through * alpha * hidden_at(vec3<f32>(in.clip.xy, depth_of(in, place))));
+            * (through * cover * hidden_at(vec3<f32>(in.clip.xy, depth_of(in, place))));
 #endif
-        through *= 1.0 - alpha;
+        through *= 1.0 - cover;
         if through < NOTHING_THROUGH {
             break;
         }
     }
+#ifdef GLASS_REFRACTION
+    if refract_strength > 0.0 && through > NOTHING_THROUGH {
+#ifdef SCREEN_REFLECTION
+        let vp = reflection_viewport;
+#else
+        let vp = glass_viewport;
+#endif
+        let behind_scene = glass_behind(
+            refract_pos,
+            refract_face,
+            refract_normal,
+            refract_strength,
+            vp,
+            in.clip.xy,
+            refract_depth,
+        );
+        if behind_scene.a > 0.0 {
+            let straight_behind = behind_scene.rgb / max(behind_scene.a, 1e-4);
+#ifdef SUBMERGED
+            let behind_light = straight_behind * submerged_light(refract_pos - frame.camera.xyz);
+#else
+            let behind_light = fogged(vec4<f32>(straight_behind, 1.0), vec3<f32>(in.clip.xy, refract_depth)).rgb;
+#endif
+            let share = through * behind_scene.a;
+            out.light += behind_light * share;
+#ifdef FOG_APART
+            out.hidden += vec4<f32>(behind_light, 1.0)
+                * (share * hidden_at(vec3<f32>(in.clip.xy, refract_depth)));
+#endif
+            through *= 1.0 - behind_scene.a;
+        }
+    }
+#endif
     out.covers = 1.0 - through;
     return out;
 }
@@ -454,6 +543,16 @@ fn blended_faces(in: VolumeFragment, rays: PixelRays, behind: f32) -> Blended {
 @fragment
 fn fs_world(in: VolumeFragment) -> BlendedOut {
     let box = box_across(in.point, in.clip_w);
+#ifdef SCREEN_REFLECTION
+    // Uniform control flow for `viewport_of`'s screen derivatives.
+    let reflection_model = parts[in.part].model;
+    let reflection_clip = projected((reflection_model * vec4<f32>(in.point / parts[in.part].emission.w, 1.0)).xyz);
+    reflection_viewport = viewport_of(reflection_clip.xy / reflection_clip.w, in.clip.xy);
+#else ifdef GLASS_REFRACTION
+    let glass_model = parts[in.part].model;
+    let glass_clip = projected((glass_model * vec4<f32>(in.point / parts[in.part].emission.w, 1.0)).xyz);
+    glass_viewport = viewport_of(glass_clip.xy / glass_clip.w, in.clip.xy);
+#endif
     var out: BlendedOut;
     let samples = blended_rays(in);
     if samples == 0u {
@@ -534,8 +633,22 @@ fn fs_reference_blended(in: VolumeFragment) -> ReferenceOut {
         }
         let shown = shown_surface(in, grid, hit, right, below);
         let counters = vec4<u32>(u32(in.clip.x) | (u32(in.clip.y) << 16u), in.part, bitcast<u32>(depth), frame.counts.w);
-        if random_unit(counters).x < shown.surface.base.a {
+        let chance = random_unit(counters).x;
+        let alpha = shown.surface.base.a;
+        if chance < alpha {
             return reference_surface(shown, min(depth, DEPTH_NEAR));
+        }
+        if shown.reflects > 0.0 && !shown.unlit {
+            let cosine = clamp(dot(shown.surface.normal, normalize(frame.camera.xyz - shown.surface.world_position)), 0.0, 1.0);
+            let head_on = mix(vec3<f32>(0.04), shown.surface.base.rgb, shown.surface.metalness);
+            let share = head_on + (1.0 - head_on) * pow(1.0 - cosine, 5.0);
+            let most = max(max(share.r, share.g), share.b);
+            if chance - alpha < (1.0 - alpha) * most {
+                var out = reference_surface(shown, min(depth, DEPTH_NEAR));
+                out.base = vec4<f32>(share / most, REFERENCE_SURFACE);
+                out.emission = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+                return out;
+            }
         }
     }
     discard;

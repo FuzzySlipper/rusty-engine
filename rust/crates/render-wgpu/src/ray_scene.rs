@@ -424,6 +424,9 @@ pub(crate) const MASK_SOLID: u8 = 8;
 /// Instance mask bit: the part bows in the wind, which no instance can, so
 /// rays that start on it ask how far off it is (`ray.wgsl` `ray_drawn_at`).
 const MASK_BOWED: u8 = 16;
+/// Instance mask bit: the part casts a coloured sun shadow through tinted
+/// blended glass (`ray.wgsl` `RAY_MASK_TINTED_SHADOW`).
+pub(crate) const MASK_TINTED_SHADOW: u8 = 32;
 
 /// How far from the eye scatter copies are in the TLAS without a shadowing
 /// sun to take the reach from (`shadows.rs`).
@@ -760,6 +763,8 @@ pub(crate) struct RayScene {
     generation: u64,
     /// The TLAS has been built, so a ray may trace it.
     traceable: bool,
+    /// Whether any live instance in the current TLAS casts a tinted sun shadow.
+    has_tinted: bool,
     /// The scatter runs' tables, and whether something they hold changed.
     runs: Option<Runs>,
     runs_stale: bool,
@@ -826,6 +831,7 @@ impl RayScene {
             volume_box: None,
             generation: 0,
             traceable: false,
+            has_tinted: false,
             runs: None,
             runs_stale: true,
             run_tables: 0,
@@ -982,6 +988,11 @@ impl RayScene {
     pub fn traced(&self) -> Option<(&wgpu::Tlas, u64)> {
         let built = self.built.as_ref().filter(|_| self.traceable)?;
         Some((&built.tlas, self.generation))
+    }
+
+    /// Whether the built TLAS holds any tinted-shadow caster (`MASK_TINTED_SHADOW`).
+    pub fn has_tinted_shadows(&self) -> bool {
+        self.has_tinted
     }
 
     pub fn readout(&self) -> RaySceneReadout {
@@ -1418,6 +1429,7 @@ impl Renderer {
             scene.waiting_since.entry(key.clone()).or_insert(frame);
         }
         let pooled = features.contains(crate::shaders::Features::MASK)
+            || state.class.tinted_shadow
             || mask & MASK_PATH != 0
                 && match scene.pools {
                     Pools::Masked => false,
@@ -1555,7 +1567,7 @@ impl Renderer {
                 flags: if key.opaque {
                     wgpu::AccelerationStructureGeometryFlags::OPAQUE
                 } else {
-                    wgpu::AccelerationStructureGeometryFlags::empty()
+                    wgpu::AccelerationStructureGeometryFlags::NO_DUPLICATE_ANY_HIT_INVOCATION
                 },
             };
             let compactable = !matches!(key.mesh.0, MeshRef::AnimatedSkinned(..));
@@ -1773,6 +1785,7 @@ impl Renderer {
         let wind = crate::frame::wind_uniform(self.tables.environment.wind);
         let time = self.presentation_time as f32;
         let mut rows: Vec<u32> = Vec::with_capacity(scene.instances.len() * INSTANCE_WORDS);
+        let mut has_tinted = false;
         for instance in &scene.instances {
             let (blas, offset) = match &instance.shape {
                 Shape::Range(key) => (scene.blases.get(key).map(|entry| &entry.blas), 0),
@@ -1781,6 +1794,7 @@ impl Renderer {
             let Some(address) = blas.and_then(wgpu::Blas::handle) else {
                 continue;
             };
+            has_tinted |= instance.mask & MASK_TINTED_SHADOW != 0;
             let transform = leaning(instance.transform, instance.bend, wind, time);
             rows.extend(transform.map(f32::to_bits));
             rows.extend_from_slice(&[
@@ -1790,6 +1804,7 @@ impl Renderer {
                 (address >> 32) as u32,
             ]);
         }
+        scene.has_tinted = has_tinted;
         let part_rows = (rows.len() / INSTANCE_WORDS) as u32;
         scene.part_rows = part_rows;
         // Room for the parts and the copies the last read-back build wrote
@@ -2014,7 +2029,7 @@ impl Renderer {
                         .unwrap_or(0);
                     let mut mask = part_mask(state);
                     if !run.casts {
-                        mask &= !MASK_SHADOW;
+                        mask &= !(MASK_SHADOW | MASK_TINTED_SHADOW);
                     }
                     if self.sway(id).is_some() {
                         mask |= MASK_BOWED;
@@ -2319,10 +2334,13 @@ pub(crate) fn part_mask(state: &crate::tables::PartState) -> u8 {
     if state.casts_shadows && state.class.shadow {
         mask |= MASK_SHADOW;
     }
+    if state.casts_shadows && state.class.tinted_shadow {
+        mask |= MASK_TINTED_SHADOW;
+    }
     if !state.class.blend {
         mask |= MASK_GI;
     }
-    if mask == MASK_SHADOW | MASK_GI {
+    if mask & (MASK_SHADOW | MASK_GI) == MASK_SHADOW | MASK_GI {
         mask |= MASK_PATH;
         // A volume's cells say which of them have holes (`ray_volume`).
         let features = state.class.features;

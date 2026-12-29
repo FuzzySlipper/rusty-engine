@@ -912,6 +912,8 @@ fn default_material_request(
         billboard: Default::default(),
         screen_reflection: 0.0,
         foliage: Default::default(),
+        refraction: 0.0,
+        shadow_transmission: NativeVec3::default(),
     }
 }
 

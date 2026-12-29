@@ -644,6 +644,8 @@ fn commit_voxel_presentation_for_recovery(
                     translucent_shadow: false,
                     screen_reflection: 0.0,
                     foliage: Default::default(),
+                    refraction: 0.0,
+                    shadow_transmission: NativeVec3::default(),
                 },
                 &mut material,
                 std::ptr::null_mut(),

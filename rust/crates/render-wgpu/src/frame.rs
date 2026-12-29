@@ -337,6 +337,8 @@ enum Drawing {
     Depth,
     /// A shadow map's, which has ground with no marks.
     Casters,
+    /// A cascade sun-tint pass: always reads each batch's material.
+    TintedCasters,
 }
 
 /// What a draw list left bound in its pass: its pipeline, material and
@@ -2526,6 +2528,17 @@ impl Renderer {
         let rendered: Vec<usize> = (0..self.shadows.layers.len())
             .filter(|&index| time.stale(&self.shadows.layers[index]).any())
             .collect();
+        for &index in &rendered {
+            let layer = &self.shadows.layers[index];
+            if layer.is_cascade() && self.shadows.sun_tint_page(layer.tile.page).is_some() {
+                for batch in &layer.tinted.batches {
+                    let features = self.tables.parts.state[batch.part as usize].class.features;
+                    drawn.pipelines_created +=
+                        self.layouts
+                            .prepare_tint_caster(&self.gpu.device, features, batch.pass);
+                }
+            }
+        }
         let last = rendered.last().copied();
         let mut begun = false;
         let mut cached = Vec::new();
@@ -2653,6 +2666,11 @@ impl Renderer {
                 draws
             };
             let ends_frame = last == Some(index);
+            let tint_view = layer
+                .is_cascade()
+                .then(|| self.shadows.sun_tint_page(tile.page))
+                .flatten();
+            let depth_ends = ends_frame && tint_view.is_none();
             let keeps_copies = layer.keeps_copies(time.selected_timed);
             let tile_view = self.shadows.page_view(tile.page);
             if let Some(cache) = cache {
@@ -2672,7 +2690,7 @@ impl Renderer {
                 if splats {
                     self.splats.project_casters(encoder, index);
                 }
-                let mut pass = tile_pass(encoder, tile_view, tile, stale, stamps(ends_frame));
+                let mut pass = tile_pass(encoder, tile_view, tile, stale, stamps(depth_ends));
                 pass.set_pipeline(&self.layouts.shadow_restore);
                 pass.set_bind_group(0, &cache.bind_group, &[]);
                 pass.draw(0..3, 0..1);
@@ -2685,11 +2703,48 @@ impl Renderer {
                 if splats {
                     self.splats.project_casters(encoder, index);
                 }
-                let mut pass = tile_pass(encoder, tile_view, tile, stale, stamps(ends_frame));
+                let mut pass = tile_pass(encoder, tile_view, tile, stale, stamps(depth_ends));
                 self.clear_tile(&mut pass, tile, stale);
                 drawn += casters_into(&mut pass, &[&layer.casters, &layer.dynamic], stale);
                 drawn.encoded += selected_into(&mut pass);
                 drawn.casters += sprites_into(&mut pass);
+            }
+            if let Some(tint_view) = tint_view {
+                let mut pass = tint_tile_pass(
+                    encoder,
+                    tint_view,
+                    tile_view,
+                    tile,
+                    stale,
+                    stamps(ends_frame),
+                );
+                if !tile.is_page() || stale != Stale::Whole {
+                    pass.set_pipeline(&self.layouts.tint_clear);
+                    pass.draw(0..3, 0..1);
+                }
+                let tinted_batches = list_within(
+                    &self.tables.parts,
+                    &layer.tinted,
+                    Some(layer.view_proj),
+                    tile.size,
+                    stale,
+                );
+                if !tinted_batches.is_empty() {
+                    pass.set_bind_group(0, &self.caster_bind_group, &[]);
+                    pass.set_bind_group(
+                        2,
+                        &self.shadows.layer_bind_group,
+                        &[ShadowMaps::layer_offset(layer_index)],
+                    );
+                    drawn.encoded +=
+                        self.draw_tinted_casters(&mut pass, &tinted_batches, |pass, features| {
+                            self.layouts.shadow_tint.get(pass, features)
+                        });
+                    drawn.casters += tinted_batches
+                        .iter()
+                        .map(|batch| batch.instances)
+                        .sum::<u32>();
+                }
             }
         }
         for (index, layer) in self.shadows.layers.iter_mut().enumerate() {
@@ -2942,6 +2997,17 @@ impl Renderer {
         self.draw_list(pass, batches, Drawing::Casters, pipeline, |_, _| {})
     }
 
+    /// `draw_casters` for a cascade sun-tint pass, which always binds each
+    /// batch's material.
+    fn draw_tinted_casters<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[batch::Batch],
+        pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
+    ) -> Encoded {
+        self.draw_list(pass, batches, Drawing::TintedCasters, pipeline, |_, _| {})
+    }
+
     /// `draw_batches`, with `bind` called after each pipeline change to
     /// bind what that feature set's pipeline layout takes, from what
     /// `bound` says is bound and leaving it as bound after.
@@ -3024,7 +3090,7 @@ impl Renderer {
                 encoded.pipeline_binds += 1;
             }
             let reads_material = match drawing {
-                Drawing::Lit => true,
+                Drawing::Lit | Drawing::TintedCasters => true,
                 Drawing::Depth => features.caster_reads_material(),
                 Drawing::Casters => features.map_caster().caster_reads_material(),
             };
@@ -3037,9 +3103,10 @@ impl Renderer {
             let state = &self.tables.parts.state[draw.part as usize];
             // What the patches of its marked ground leave of it
             // (`ground_marks/meshes.rs`).
-            let cut = (state.cut && drawing != Drawing::Casters)
-                .then(|| self.ground_marks.cut(draw.part))
-                .flatten();
+            let cut =
+                (state.cut && drawing != Drawing::Casters && drawing != Drawing::TintedCasters)
+                    .then(|| self.ground_marks.cut(draw.part))
+                    .flatten();
             let whole = part.first_index..part.first_index + part.index_count;
             let ranges = cut.unwrap_or(std::slice::from_ref(&whole));
             if let Some(place) = state.place {
@@ -4586,6 +4653,12 @@ pub(crate) fn frame_bind_groups(
     let mut entries: Vec<_> = (entries.into_iter())
         .chain(texel_runs(bindings.texels))
         .collect();
+    if layouts.tinted_shadows {
+        entries.push(wgpu::BindGroupEntry {
+            binding: crate::pipelines::SUN_TINT_BINDING,
+            resource: wgpu::BindingResource::TextureView(bindings.shadows.sun_tint_view()),
+        });
+    }
     entries.push(wgpu::BindGroupEntry {
         binding: crate::pipelines::FOG_GRID_BINDING,
         resource: wgpu::BindingResource::TextureView(bindings.fog),
@@ -5028,6 +5101,54 @@ pub(crate) fn tile_pass<'e>(
                 },
                 store: wgpu::StoreOp::Store,
             }),
+            stencil_ops: None,
+        }),
+        timestamp_writes,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    let size = tile.size as f32;
+    pass.set_viewport(tile.x as f32, tile.y as f32, size, size, 0.0, 1.0);
+    match drawn {
+        Stale::Within(area) => {
+            let [across, down] = area.size();
+            pass.set_scissor_rect(tile.x + area.min[0], tile.y + area.min[1], across, down);
+        }
+        Stale::Whole | Stale::No => {
+            pass.set_scissor_rect(tile.x, tile.y, tile.size, tile.size);
+        }
+    }
+    pass
+}
+
+/// A render pass into one cascade tile's sun-tint attachment with read-only
+/// testing against the cascade's opaque depth.
+pub(crate) fn tint_tile_pass<'e>(
+    encoder: &'e mut wgpu::CommandEncoder,
+    tint_view: &wgpu::TextureView,
+    depth_view: &wgpu::TextureView,
+    tile: shadows::Tile,
+    drawn: Stale,
+    timestamp_writes: Option<wgpu::RenderPassTimestampWrites<'_>>,
+) -> wgpu::RenderPass<'e> {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("render-wgpu shadow tint"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: tint_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: if tile.is_page() && drawn == Stale::Whole {
+                    wgpu::LoadOp::Clear(wgpu::Color::WHITE)
+                } else {
+                    wgpu::LoadOp::Load
+                },
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: depth_view,
+            depth_ops: None,
             stencil_ops: None,
         }),
         timestamp_writes,

@@ -36,7 +36,7 @@
 #endif
 
 // Rows of `volume_rows` a material takes (`VolumeMaterial`).
-const MATERIAL_ROWS: u32 = 8u;
+const MATERIAL_ROWS: u32 = 9u;
 
 const MATERIAL_UNLIT: u32 = 1u;
 const MATERIAL_KEEPS_DRY: u32 = 2u;
@@ -58,9 +58,13 @@ const MATERIAL_MAP_BITS: u32 = 8u;
 // (`MaterialUniform.weather` z), in 255ths: 0 for one that does not.
 const MATERIAL_REFLECTS_SHIFT: u32 = 24u;
 // Its maps are read through stochastic tiles (CELLS_TILED), and light
-// comes through it (CELLS_LEAVES), as its last row says (`material_more`).
+// comes through it (CELLS_LEAVES), as row 7 says (`material_more`).
 const MATERIAL_TILED: u32 = 0x100000u;
 const MATERIAL_FOLIAGE: u32 = 0x200000u;
+// Blended glass refraction (GLASS_REFRACTION) and tinted sun shadows, as
+// row 8 says (`material_glass`).
+const MATERIAL_REFRACTS: u32 = 0x400000u;
+const MATERIAL_TINTED_SHADOW: u32 = 0x800000u;
 const MAP_REPEATS: u32 = 1u;
 const MAP_NEAREST: u32 = 2u;
 const MAP_ONE_LEVEL: u32 = 4u;
@@ -115,6 +119,12 @@ fn volume_material(index: u32) -> VolumeMaterial {
 // The light a leaf lets through (rgb) and the contrast of stochastic tiles.
 fn material_more(index: u32) -> vec4<f32> {
     return bitcast<vec4<f32>>(volume_row(material_row(index) + 7u));
+}
+
+// Coloured sunlight transmitted through a blended material's shadow (rgb)
+// and its thin glass refraction amount (w).
+fn material_glass(index: u32) -> vec4<f32> {
+    return bitcast<vec4<f32>>(volume_row(material_row(index) + 8u));
 }
 
 // The face of a cell that looks along `normal`: +X, -X, +Y, -Y, +Z, -Z.
@@ -372,6 +382,8 @@ struct VolumeSurface {
     masked: bool,
     // The roughness up to which it reflects the scene.
     reflects: f32,
+    // Thin glass refraction strength (0 to 1).
+    refraction: f32,
 };
 
 // The surface where a ray hit a face that looks along `normal`; the rest is
@@ -396,6 +408,7 @@ fn volume_surface(
     out.keeps_dry = (material.flags & MATERIAL_KEEPS_DRY) != 0u;
     out.masked = (material.flags & MATERIAL_MASKED) != 0u;
     out.reflects = f32(material.flags >> MATERIAL_REFLECTS_SHIFT) / 255.0;
+    out.refraction = select(0.0, material_glass(index).w, (material.flags & MATERIAL_REFRACTS) != 0u);
     var surface: Surface;
     surface.world_position = hit.point;
     surface.normal = normal;
@@ -542,7 +555,8 @@ fn face_drawer(grid: VolumeGrid, entry: u32, normal: vec3<f32>) -> u32 {
     }
 #endif
 #ifdef FACES_REFLECT
-    return u32((volume_row(material_row(index)).w >> MATERIAL_REFLECTS_SHIFT) != 0u);
+    let flags = volume_row(material_row(index)).w;
+    return u32((flags & MATERIAL_BLENDED) == 0u && (flags >> MATERIAL_REFLECTS_SHIFT) != 0u);
 #else
     return 0u;
 #endif

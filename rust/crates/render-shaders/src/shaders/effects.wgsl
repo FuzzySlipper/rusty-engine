@@ -1178,7 +1178,7 @@ fn particle_lit(in: ParticleOut, color: vec4<f32>) -> vec4<f32> {
     if color.a <= 0.001 {
         return color;
     }
-    traced_sun = in.params.z;
+    traced_sun = vec3<f32>(in.params.z);
     return vec4<f32>(color.rgb * irradiance_round(in.world_position) / PI, color.a);
 }
 
@@ -1685,6 +1685,6 @@ fn fs_particle_cube_lit(in: LitCubeOut) -> ParticleColor {
     cube.previous = in.previous;
     cube.passing = in.passing;
 #endif
-    traced_sun = in.normal.w;
+    traced_sun = vec3<f32>(in.normal.w);
     return cube_output(cube, standard_radiance(in.color.rgb, in.normal.xyz, in.world_position, 1.0, 0.0, 1.0));
 }

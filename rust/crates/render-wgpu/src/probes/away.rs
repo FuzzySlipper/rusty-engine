@@ -541,6 +541,7 @@ impl Words {
         self.0.push(looks.len() as u32);
         for cell in looks {
             self.look(&cell.look);
+            self.floats(&cell.shadow_transmission.to_array());
             self.flags(&[cell.blended, cell.masked, cell.two_sided]);
         }
     }
@@ -719,6 +720,7 @@ impl<'a> Read<'a> {
     fn cell_look(&mut self) -> CellLook {
         CellLook {
             look: self.look(),
+            shadow_transmission: self.vec3(),
             blended: self.flag(),
             masked: self.flag(),
             two_sided: self.flag(),

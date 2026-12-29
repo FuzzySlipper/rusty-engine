@@ -758,8 +758,9 @@ pub(crate) enum MaterialRef {
 
 /// What a volume may compile in for the materials of its cells
 /// (`VolumeMaterials::features`).
-const MATERIAL_FEATURES: [Features; 4] = [
+const MATERIAL_FEATURES: [Features; 5] = [
     Features::SCREEN_REFLECTION,
+    Features::GLASS_REFRACTION,
     Features::STOCHASTIC_TILING,
     Features::FOLIAGE,
     Features::PRODUCT_CELLS,
@@ -786,27 +787,33 @@ impl VolumeDraw {
             through: sees.through || sees.blended,
             features: sees.features,
         };
-        // Its blended faces reflect nothing.
-        let features = sees.features.without(Features::SCREEN_REFLECTION);
-        let blended = Self::Blended { features };
+        let blended = Self::Blended {
+            features: sees.blended_features,
+        };
         std::iter::once(opaque).chain(sees.blended.then_some(blended))
     }
 
-    /// The opaque draws of the bodies that may be made of some of its cells.
+    /// The draws of the bodies that may be made of some of its cells.
     pub fn of_pieces(sees: Sees) -> impl Iterator<Item = Self> {
-        let subsets = (0..1 << MATERIAL_FEATURES.len()).filter_map(move |some: usize| {
-            (MATERIAL_FEATURES.iter().enumerate())
-                .filter(|(index, _)| some >> index & 1 != 0)
-                .try_fold(Features::default(), |features, (_, &feature)| {
-                    let is = sees.features.contains(feature);
-                    is.then_some(features | feature)
-                })
-        });
+        let subsets_of = |present: Features| {
+            (0..1 << MATERIAL_FEATURES.len()).filter_map(move |some: usize| {
+                (MATERIAL_FEATURES.iter().enumerate())
+                    .filter(|(index, _)| some >> index & 1 != 0)
+                    .try_fold(Features::default(), |features, (_, &feature)| {
+                        let is = present.contains(feature);
+                        is.then_some(features | feature)
+                    })
+            })
+        };
         let through = usize::from(sees.through || sees.blended);
-        subsets.flat_map(move |features| {
+        let opaque = subsets_of(sees.features).flat_map(move |features| {
             ([false, true].into_iter().take(1 + through))
                 .map(move |through| Self::Opaque { through, features })
-        })
+        });
+        let blended = sees
+            .blended
+            .then(|| subsets_of(sees.blended_features).map(|features| Self::Blended { features }));
+        opaque.chain(blended.into_iter().flatten())
     }
 
     pub fn features(self) -> Features {
@@ -1256,6 +1263,9 @@ pub(crate) struct CellLook {
     pub masked: bool,
     /// Its faces show from inside their cells too.
     pub two_sided: bool,
+    /// Coloured sunlight transmitted through a blended material's shadow
+    /// (linear RGB; zero when it does not cast a tinted sun shadow).
+    pub shadow_transmission: Vec3,
 }
 
 /// A voxel volume as the indirect light's bake reads it. Its cells are not
@@ -1283,6 +1293,8 @@ pub(crate) enum Shape {
         first: u32,
         count: u32,
         look: Look,
+        blended: bool,
+        shadow_transmission: Vec3,
     },
     Volume(VolumeSurface),
 }
@@ -1296,16 +1308,27 @@ impl PartialEq for Shape {
                     first,
                     count,
                     look,
+                    blended,
+                    shadow_transmission,
                 },
                 Self::Mesh {
                     geometry: others,
                     first: other_first,
                     count: other_count,
                     look: other_look,
+                    blended: other_blended,
+                    shadow_transmission: other_transmission,
                 },
             ) => {
                 std::sync::Arc::ptr_eq(geometry, others)
-                    && (first, count, look) == (other_first, other_count, other_look)
+                    && (first, count, look, blended, shadow_transmission)
+                        == (
+                            other_first,
+                            other_count,
+                            other_look,
+                            other_blended,
+                            other_transmission,
+                        )
             }
             // What an edit added to one's looks is in the cells it carved.
             (Self::Volume(own), Self::Volume(other)) => {
@@ -1461,6 +1484,10 @@ pub(crate) struct PartClass {
     /// Whether the material casts: an opaque one, or a blended one that
     /// asks to (`translucent_shadow`).
     pub shadow: bool,
+    /// Whether the part casts a coloured translucent sun shadow
+    /// (`shadow_transmission` non-zero on a blended mesh or on a cell of a
+    /// voxel volume).
+    pub tinted_shadow: bool,
     /// The material's features: opaque draws group by them, so parts sharing
     /// a pipeline draw together.
     pub features: crate::shaders::Features,
@@ -2117,7 +2144,7 @@ impl Parts {
         if !state.shown
             || (state.scatter_level.is_some() && stand.is_none())
             || state.layer != RenderLayer::Scene
-            || state.class.blend
+            || (state.class.blend && !(state.casts_shadows && state.class.tinted_shadow))
             || state.class.lines
         {
             return None;
@@ -2147,6 +2174,20 @@ impl Parts {
                         (color * *mean, emission * *glow)
                     }
                 };
+                let shadow_transmission = if state.casts_shadows && state.class.tinted_shadow {
+                    match &part.material {
+                        MaterialRef::Retained(_, mat) => {
+                            let tint = mat
+                                .descriptor
+                                .shadow_transmission
+                                .map(|v| v.clamp(0.0, 1.0));
+                            (Vec3::from_array(tint) * *mean).clamp(Vec3::ZERO, Vec3::ONE)
+                        }
+                        _ => Vec3::ZERO,
+                    }
+                } else {
+                    Vec3::ZERO
+                };
                 Shape::Mesh {
                     geometry: geometry.clone(),
                     // A page's part has one of the two.
@@ -2156,6 +2197,8 @@ impl Parts {
                         albedo: albedo.min(Vec3::ONE),
                         emission,
                     },
+                    blended: state.class.blend,
+                    shadow_transmission,
                 }
             }
         };

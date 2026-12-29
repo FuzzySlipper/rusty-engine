@@ -28,11 +28,12 @@ struct MaskParams {
 };
 
 @group(0) @binding(0) var depth: texture_depth_2d;
-@group(0) @binding(1) var mask: texture_storage_2d<r32float, write>;
+@group(0) @binding(1) var mask: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(2) var<uniform> params: MaskParams;
 @group(0) @binding(3) var occlusion_out: texture_storage_2d<rgba8unorm, write>;
 
-const NOTHING: f32 = 3.4e38;
+// Fits finite f16 (max 65504) with headroom past any clamped surface distance.
+const NOTHING: f32 = 65000.0;
 // Rays per texel of `cs_occlusion`, and how far along its normal they start,
 // as a share of the radius.
 const OCCLUSION_RAYS: u32 = 2u;
@@ -47,7 +48,7 @@ fn cs_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = id.xy + params.viewport.xy;
     let d = textureLoad(depth, pixel, 0);
     if depth_empty(d) {
-        textureStore(mask, pixel, vec4<f32>(NOTHING));
+        textureStore(mask, pixel, vec4<f32>(1.0, 1.0, 1.0, NOTHING));
         return;
     }
     let at = depth_surface(depth, params.inverse_view_proj, params.viewport, pixel, d);
@@ -56,8 +57,8 @@ fn cs_mask(@builtin(global_invocation_id) id: vec3<u32>) {
     let lift = ray_lift(length(place));
     let along = lift + depth_pixel_width(params.inverse_view_proj, params.viewport, pixel, d);
     let visible = ray_sun_visibility(pixel, ray_drawn_at(params.camera.xyz + place), normal, params.toward.xyz, lift, along);
-    let away = length(place);
-    textureStore(mask, pixel, vec4<f32>(select(-away, away, visible > 0.5)));
+    let away = min(length(place), 60000.0);
+    textureStore(mask, pixel, vec4<f32>(visible, away));
 }
 
 @compute @workgroup_size(8, 8)

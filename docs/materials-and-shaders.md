@@ -36,6 +36,8 @@ material compiles only the features its contents use:
 | Stochastic tiling | its `StochasticTiling` is nonzero (three blended hex tiles per sample) |
 | Water | `MaterialRequest.Water` (or an authored material's `Water`) has a depth scale, on a blended material: the surface is tinted by the depth of the scene behind it, foams along the shore, ripples and reflects at grazing angles ([water](#water)) |
 | Screen reflection | `MaterialRequest.ScreenReflection` is nonzero on a lit material that is not water: it reflects the scene up to that roughness, as glass does when it blends ([screen reflections](#screen-reflections)) |
+| Glass refraction | `MaterialRequest.Refraction` is nonzero (`0` to `1`) on a blended material that is not water: thin-pane refraction reads the opaque scene copy and bends what lies behind it along the shading normal, on meshes and voxel volumes alike ([glass](#glass-refraction-and-tinted-sun-shadows)) |
+| Tinted sun shadows | `MaterialRequest.ShadowTransmission` has any nonzero channel (linear RGB `0` to `1`) on a blended material that is not water: directional sunlight passing through the surface is tinted across shadow-map cascades, ray-traced lighting and baked light probes ([glass](#glass-refraction-and-tinted-sun-shadows)) |
 | Leaves | `MaterialRequest.Foliage` has `Leaves` set (lit, not water): `Transmission` is the share of the light on the far side that comes through, a channel each, times the base colour, so a crown glows with the sun behind it; a masked leaf keeps the share of the pixel it covers as it shrinks with distance (dithered over the samples) where another masked surface loses its thin parts to the cutoff |
 | Wind | `MaterialRequest.WindBend` or `WindFlutter` is nonzero (or a static mesh asset's material has `wind`): the part sways in [the scene's wind](weather.md#wind) in the world and shadow passes alike. `WindBend` is how far each metre of a vertex's height above the part's origin leans with the wind at unit strength, in metres, so a stalk leans straight from its root; `WindBow`, in metres of the mesh's own height, holds the part stiff below about that height and bends it toward its top, as a trunk bows (the lean grows with `height² / (height + WindBow)`; the tree's height suits it, and its top then leans half as far, so double the bend to match; the mesh needs rings of vertices up its trunk to show the curve). Its shadow and its [distant cards](vegetation-fields.md) take the same curve, and traced rays lean it straight to the same top; `WindFlutter` is how far a vertex circles at unit strength, in metres, times its colour's alpha, so leaves and grass tips flutter while their roots (alpha 0) hold; a mesh without vertex colours flutters whole, and a masked material's coverage leaves that alpha out. Masked leaves resolve anti-aliased under multisampling: a masked material covers its pixel's samples by its alpha sharpened about the cutoff, and masked sprites do the same |
 
@@ -461,8 +463,9 @@ Material pane = engine.Graphics.CreateMaterial(new MaterialRequest(new Color(0.1
 - A blended material with it is glass: its alpha thins its own colour and
   not its highlights or what it reflects, which hide what is behind them by
   their Fresnel weight. An instance that fades through its colour's alpha
-  takes its reflection with it. A blended face of a voxel volume does not
-  reflect.
+  takes its reflection with it. This applies to meshes and voxel volumes alike
+  (including [ray-traced reflections](lighting.md#ray-traced-reflections) and the
+  offline reference).
 - It reflects with the normal and roughness the surface shades with: a
   [product shader](#product-shaders) whose `shade` ends in
   `standard_shade` (or calls `standard_radiance`) reflects with whatever it
@@ -502,10 +505,10 @@ What it misses:
   and no copy is taken for them.
 
 A software adapter draws without it (`SoftwareAdapter` in the readout), and
-so does a device that binds fewer than 18 sampled textures per shader stage
+so does a device that binds fewer than 19 sampled textures per shader stage
 (`TooFewTextureBindings`): a reflecting material's pass binds the copy
-beside the view's occlusion and the decals. Water still absorbs and refracts
-through the copy there. Views
+beside the view's occlusion, the decals and the sun-tint atlas. Water still
+absorbs and refracts through the copy there. Views
 without water or reflecting materials pay nothing; the cost is part of the
 `world` pass:
 
@@ -520,6 +523,60 @@ XT rises by
 | No water or reflecting materials | none | none |
 
 of which the copy of the scene's colour is about 0.07 ms.
+
+## Glass: refraction and tinted sun shadows
+
+A blended material that is not water can refract what lies behind it and cast
+coloured directional sun shadows, on both meshes and
+[voxel volumes](voxel-bodies.md#windows-and-grates):
+
+```csharp
+Material stainedGlass = engine.Graphics.CreateMaterial(
+    new MaterialRequest(new Color(0.92f, 0.12f, 0.12f, 0.25f), windowTexture, 0.08f, white, Vector3.Zero, 0, false) with
+    {
+        AlphaMode = MaterialAlphaMode.Blend,
+        NormalMap = leadedNormals,
+        ScreenReflection = 0.3f,
+        Refraction = 0.45f,
+        ShadowTransmission = new Vector3(0.92f, 0.08f, 0.08f),
+    });
+```
+
+- **Thin refraction (`MaterialRequest.Refraction`, `0` to `1`, default `0`).**
+  A blended pane reads the same opaque-scene colour and depth copy as water
+  (`water-copy`) and shifts its behind-the-glass sample along the view-space
+  shading normal (flat glass head-on shifts almost nothing; wavy or curved
+  normals bend what lies behind, capped at 4% of the viewport). Where the
+  shifted sample would land on something in front of the glass or on the
+  background, the shader falls back to the unshifted sample straight behind,
+  so foreground posts never bleed into the pane. It coexists with
+  `ScreenReflection` (both share the copy) and costs nothing in views without
+  refracting glass or water. Like water, the copy holds only the opaque scene
+  behind the glass.
+- **Tinted sun shadows (`MaterialRequest.ShadowTransmission`, linear RGB
+  `0` to `1` per channel, default `Vector3.Zero`).** Sunlight passing through a
+  stained-glass face transmits `mix(1, ShadowTransmission * tex.rgb, tex.a)`
+  (where `tex` is the base texture, or white when untextured; `Color` is not
+  multiplied in so the pane's own body opacity and shadow tint tune
+  independently). Stacked panes multiply their transmittances; a single-sided
+  closed shape or voxel slab tints once, while `DoubleSided` counts both faces
+  (suited to zero-thickness quads). Any nonzero channel takes the place of
+  `TranslucentShadow`'s dark shadow; leaving `ShadowTransmission` at zero keeps
+  `TranslucentShadow` casting an opaque dark shadow as before. It applies to
+  directional sun light across all five sun-lighting paths: shadow-map cascades
+  (including steady sun shadows), ray-traced sun shadows, ray-traced direct
+  light, ray-traced global illumination / offline reference, and baked indirect
+  light probes. Point and spot lamps do not cast tinted shadows.
+- **Limits and cost.** Scenes with no refracting or tinted-shadow glass pay
+  nothing: no copy pass runs, no sun-tint cascade atlas is allocated, and
+  ray/probe tint passes are skipped. On cascades, tinted shadows require at
+  least 17 sampled textures per shader stage and degrade cleanly to ordinary
+  untinted cascades on 16-texture devices. At 1920×1080 on an RX 9070 XT
+  (four stained-glass bays), thin refraction adds ~0.055 ms for `water-copy`
+  and ~0.10 ms to `world`; tinted shadows add ~0.014 ms to `world` and
+  ~0.041 ms to dirty-cascade `shadows` (or ~0.067 ms to `ray-mask` under
+  ray-traced sun shadows, ~0.19 ms to `ray-direct` under ray-traced direct
+  light).
 
 ## Projected decals
 

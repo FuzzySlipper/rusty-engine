@@ -123,6 +123,12 @@
 #import rusty::scene_reflection::{reflection_viewport, reflection_pixel, reflection_face}
 #import rusty::lighting::mirrored
 #endif
+#ifdef GLASS_REFRACTION
+#import rusty::scene_reflection::{glass_behind, glass_over_scene}
+#ifdef BLENDED_CELLS
+var<private> face_glass_behind: vec4<f32>;
+#endif
+#endif
 #ifdef RAY_SHADOWS
 #import rusty::ray::ray_pixel
 #else ifdef RAY_DIRECT
@@ -155,13 +161,16 @@ struct AmbientOcclusion {
 
 // A water material draws blended, without the view's occlusion: its group 2
 // is the opaque pass's copy (`rusty::scene_reflection`, render-wgpu
-// `water.rs`). A reflecting opaque material (SCREEN_REFLECTION) binds the
-// copy after the occlusion.
+// `water.rs`). Refracting glass without screen reflections binds that same
+// group 2 layout (`GLASS_SCENE`). A reflecting material (SCREEN_REFLECTION)
+// binds the copy after the occlusion.
 #ifndef WATER
 #ifndef BLENDED_CELLS
+#ifndef GLASS_SCENE
 @group(2) @binding(0) var ambient_occlusion_map: texture_2d<f32>;
 @group(2) @binding(1) var ambient_occlusion_sampler: sampler;
 @group(2) @binding(2) var<uniform> ambient_occlusion: AmbientOcclusion;
+#endif
 #endif
 #endif
 
@@ -1595,6 +1604,9 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     let reflection_clip = projected(in.world_position);
     reflection_viewport = viewport_of(reflection_clip.xy / reflection_clip.w, in.clip.xy);
     reflection_pixel = vec3<f32>(in.clip.xy, material.weather.z);
+#else ifdef GLASS_REFRACTION
+    let glass_clip = projected(in.world_position);
+    let glass_viewport = viewport_of(glass_clip.xy / glass_clip.w, in.clip.xy);
 #endif
     var surface = standard_surface(in, front);
 #ifdef SOFT_GROUND
@@ -1605,6 +1617,10 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #ifdef SCREEN_REFLECTION
     let turned = cross(dpdx(in.world_position), dpdy(in.world_position));
     reflection_face = normalize(turned * sign(dot(turned, frame.camera.xyz - in.world_position)));
+#else ifdef GLASS_REFRACTION
+    let turned = cross(dpdx(in.world_position), dpdy(in.world_position));
+    let raw_face = select(surface.normal, turned, dot(turned, turned) > 1e-12);
+    let glass_face = normalize(select(raw_face, -raw_face, dot(raw_face, frame.camera.xyz - in.world_position) < 0.0));
 #endif
 #ifdef IMPOSTOR_DEPTH
     // Never before the depth the card is drawn at (`card_front`).
@@ -1653,11 +1669,13 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
 #ifndef UNLIT
 #ifndef WATER
 #ifndef BLENDED_CELLS
+#ifndef GLASS_SCENE
     // Screen-space occlusion scales the ambient and hemisphere light with
     // the occlusion map, through the same term.
     let screen_occlusion = textureSample(ambient_occlusion_map, ambient_occlusion_sampler,
         in.clip.xy * ambient_occlusion.params.yz).r;
     surface.occlusion *= mix(1.0, screen_occlusion, ambient_occlusion.params.x);
+#endif
 #endif
     // Rain wets what stands under the open sky (`Frame.weather`), unless
     // the material keeps dry, and snow lies on what faces up there.
@@ -1674,6 +1692,8 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     surface = marked(surface, Soft(in.soft_look, in.soft_depth), ground_wide);
 #endif
 #ifndef BLENDED_GROUND
+#ifndef BLENDED_CELLS
+#ifndef GLASS_SCENE
     // Decals over the opaque world, after the weather, so tracks show in
     // the snow. A scatter run's copies are vegetation; an animated mesh's
     // part has no fade and its fade's x below 0 (render-wgpu
@@ -1685,6 +1705,8 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
         surface = decaled(surface, false, parts[in.part].fade.x < 0.0);
 #endif
     }
+#endif
+#endif
 #endif
 #endif
 #endif
@@ -1705,6 +1727,31 @@ fn world_color(drawn: VsOut, front: bool, masked: bool, opaque: bool) -> vec4<f3
     if !opaque {
         let own = material.weather.w;
         shaded = glass(shaded, select(clamp(parts[in.part].color.a / max(own, 1e-4), 0.0, 1.0), 1.0, own <= 0.0));
+    }
+#endif
+#ifdef GLASS_REFRACTION
+    if !opaque {
+#ifdef SCREEN_REFLECTION
+        let glass_behind_viewport = reflection_viewport;
+        let glass_behind_face = reflection_face;
+#else
+        let glass_behind_viewport = glass_viewport;
+        let glass_behind_face = glass_face;
+#endif
+        let behind = glass_behind(
+            surface.world_position,
+            glass_behind_face,
+            surface.normal,
+            material.water_refraction.x,
+            glass_behind_viewport,
+            in.clip.xy,
+            in.clip.z,
+        );
+#ifdef BLENDED_CELLS
+        face_glass_behind = behind;
+#else
+        shaded = glass_over_scene(shaded, behind);
+#endif
     }
 #endif
 #ifdef REFERENCE

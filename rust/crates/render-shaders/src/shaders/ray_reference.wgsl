@@ -20,7 +20,7 @@
 #import rusty::depth::depth_empty
 #import rusty::lighting::{brdf_ggx, distance_attenuation}
 #import rusty::random::random_unit
-#import rusty::ray::{ray_clear, ray_closest, ray_closest_part, ray_drawn_at, ray_open, ray_parts, RayHit, PART_BARE, PART_MASKED, PART_PAGE}
+#import rusty::ray::{ray_clear, ray_closest, ray_closest_part, ray_drawn_at, ray_open, ray_parts, ray_sun_transmittance, RayHit, PART_BARE, PART_MASKED, PART_PAGE}
 #import rusty::ray_hit::{bent_down, part_corner, resolve_over, SurfaceHit, REFLECTANCE}
 #import rusty::ray_sea::{ray_sea, ray_sea_surface}
 #import rusty::types::{REFERENCE_SURFACE, REFERENCE_THROUGH}
@@ -350,6 +350,7 @@ struct RowLight {
     toward: vec3<f32>,
     // How far away it is; `FAR` for a directional light.
     distance: f32,
+    is_sun: bool,
 };
 
 // As the forward pass has it (`rusty::lighting` `add_light`), but that a
@@ -363,11 +364,11 @@ fn row_light(index: u32, position: vec3<f32>, u: vec2<f32>) -> RowLight {
         let radius = params.camera.w * sqrt(u.x);
         let angle = 2.0 * PI * u.y;
         let toward = normalize(basis[2] + (basis[0] * cos(angle) + basis[1] * sin(angle)) * radius);
-        return RowLight(color * cloud_light(world_equivalent(position), toward), toward, FAR);
+        return RowLight(color * cloud_light(world_equivalent(position), toward), toward, FAR, true);
     }
     if kind != 3u && kind != 4u {
         // Ambient and hemisphere rows are what a ray meets leaving the scene.
-        return RowLight(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0);
+        return RowLight(vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, false);
     }
     let to_light = light.position_range.xyz - position;
     let distance = length(to_light);
@@ -376,7 +377,7 @@ fn row_light(index: u32, position: vec3<f32>, u: vec2<f32>) -> RowLight {
     if kind == 4u {
         share *= smoothstep(light.extra.x, light.extra.y, dot(-toward, normalize(light.direction_decay.xyz)));
     }
-    return RowLight(color * share, toward, distance);
+    return RowLight(color * share, toward, distance, false);
 }
 
 // The light rows' light a surface sends on: one row, by what each would send
@@ -387,6 +388,7 @@ fn from_rows(at: Vertex, random: ptr<function, Random>) -> vec3<f32> {
     var chosen_weight = 0.0;
     var toward = vec3<f32>(0.0);
     var distance = 0.0;
+    var is_sun = false;
     for (var slot = 0u; slot < frame.counts.x; slot++) {
         let u = draw(random);
         let row = row_light(frame.counts.y + slot, at.position, u.xy);
@@ -405,10 +407,18 @@ fn from_rows(at: Vertex, random: ptr<function, Random>) -> vec3<f32> {
             chosen_weight = weight;
             toward = row.toward;
             distance = row.distance;
+            is_sun = row.is_sun;
         }
     }
     if total <= 0.0 {
         return vec3<f32>(0.0);
+    }
+    if is_sun {
+        let trans = ray_sun_transmittance(origin_of(at), toward, distance);
+        if all(trans <= vec3<f32>(0.0)) {
+            return vec3<f32>(0.0);
+        }
+        return chosen * trans * (total / chosen_weight);
     }
     if !ray_clear(origin_of(at), toward, distance) {
         return vec3<f32>(0.0);

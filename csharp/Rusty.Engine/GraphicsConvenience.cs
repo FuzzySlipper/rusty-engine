@@ -47,6 +47,8 @@ public readonly partial record struct MaterialRequest
             false,
             default,
             0f,
+            default,
+            0f,
             default)
     {
     }
@@ -93,6 +95,8 @@ public readonly partial record struct MaterialRequest
             default,
             false,
             false,
+            default,
+            0f,
             default,
             0f,
             default)
@@ -144,6 +148,8 @@ public readonly partial record struct MaterialRequest
             false,
             default,
             0f,
+            default,
+            0f,
             default)
     {
     }
@@ -193,6 +199,8 @@ public readonly partial record struct MaterialRequest
             default,
             false,
             false,
+            default,
+            0f,
             default,
             0f,
             default)
@@ -247,6 +255,8 @@ public readonly partial record struct MaterialRequest
             false,
             default,
             0f,
+            default,
+            0f,
             default)
     {
     }
@@ -298,6 +308,8 @@ public readonly partial record struct MaterialRequest
             default,
             false,
             false,
+            default,
+            0f,
             default,
             0f,
             default)

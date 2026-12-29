@@ -9,7 +9,7 @@
 // it, so it never finds itself in the copy. `Frame.water` y is the march's
 // steps (0: off), z its reach in metres.
 
-#import rusty::depth::depth_behind
+#import rusty::depth::{depth_behind, depth_empty}
 #import rusty::view::{frame, projected}
 
 #ifdef WATER
@@ -24,6 +24,12 @@
 @group(2) @binding(1) var scene_color: texture_2d<f32>;
 @group(2) @binding(2) var scene_sampler: sampler;
 #endif
+#else ifdef GLASS_SCENE
+// Thin glass refraction without screen reflections binds the opaque scene's
+// depth and colour copies in place of the view's occlusion.
+@group(2) @binding(0) var scene_depth: texture_depth_2d;
+@group(2) @binding(1) var scene_color: texture_2d<f32>;
+@group(2) @binding(2) var scene_sampler: sampler;
 #endif
 
 #ifdef SCREEN_REFLECTION
@@ -185,4 +191,88 @@ const REFLECTION_THICKNESS: f32 = 0.3;
 // The nearest a reflected ray is followed toward the camera's plane, in
 // clip w.
 const REFLECTION_NEAR: f32 = 1e-3;
+
+#ifdef GLASS_REFRACTION
+// Nominal pane thickness for parallel slab parallax, metres.
+const GLASS_THICKNESS: f32 = 0.04;
+// Maximum background distance considered for angular normal-map bend, metres.
+const GLASS_REFRACTION_DEPTH: f32 = 4.0;
+// Maximum screen-space refraction offset as a share of the viewport's minor side.
+const GLASS_REFRACTION_LIMIT: f32 = 0.05;
+
+// Whether every texel of the 2×2 bilinear neighbourhood around `shifted` lies
+// behind `surface_depth` (and matches background occupancy), so linear
+// filtering never pulls a foreground mullion or edge into the refracted glass.
+fn glass_shift_safe(shifted: vec2<f32>, viewport: vec4<f32>, surface_depth: f32, straight_empty: bool) -> bool {
+    let low = vec2<i32>(viewport.xy);
+    let high = vec2<i32>(viewport.xy + viewport.zw) - vec2<i32>(1);
+    let base = vec2<i32>(floor(shifted - vec2<f32>(0.5)));
+    for (var dy = 0; dy <= 1; dy++) {
+        for (var dx = 0; dx <= 1; dx++) {
+            let texel = clamp(base + vec2<i32>(dx, dy), low, high);
+            let z = textureLoad(scene_depth, texel, 0);
+            if !depth_behind(z, surface_depth) || (depth_empty(z) && !straight_empty) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// The opaque scene behind a thin refracting glass pane at `world_position`,
+// whose geometric face normal is `face_normal`, shading normal `normal`, and
+// `refraction` in 0..1 (IOR 1..1.5). Returns premultiplied HDR linear colour
+// and opaque coverage alpha.
+fn glass_behind(
+    world_position: vec3<f32>,
+    face_normal: vec3<f32>,
+    normal: vec3<f32>,
+    refraction: f32,
+    viewport: vec4<f32>,
+    pixel: vec2<f32>,
+    surface_depth: f32,
+) -> vec4<f32> {
+    var seen = pixel;
+    let amount = clamp(refraction, 0.0, 1.0);
+    if amount > 0.0 {
+        let view = normalize(world_position - frame.camera.xyz);
+        let face = select(face_normal, -face_normal, dot(view, face_normal) > 0.0);
+        let front = select(normal, -normal, dot(view, normal) > 0.0);
+        let ior = 1.0 + 0.5 * amount;
+        let entered = refract(view, front, 1.0 / ior);
+        let exited = refract(entered, face, ior);
+        let out_dir = select(entered, exited, dot(exited, exited) > 0.0);
+        let lateral = entered * (GLASS_THICKNESS / max(-dot(entered, face), 0.25))
+            - view * (GLASS_THICKNESS / max(-dot(view, face), 0.25));
+        let straight_z = textureLoad(scene_depth, vec2<i32>(pixel), 0);
+        let straight_empty = depth_empty(straight_z);
+        let straight_world = point_at(pixel, straight_z, viewport);
+        let behind_dist = select(
+            min(distance(straight_world, world_position), GLASS_REFRACTION_DEPTH),
+            GLASS_REFRACTION_DEPTH,
+            straight_empty,
+        );
+        let at = target_pixel(world_position + lateral + out_dir * behind_dist, viewport);
+        var offset = at.xy - pixel;
+        let limit = GLASS_REFRACTION_LIMIT * min(viewport.z, viewport.w);
+        offset = offset * min(1.0, limit / max(length(offset), 1e-4));
+        let shifted = clamp(pixel + offset, viewport.xy + 0.5, viewport.xy + viewport.zw - 0.5);
+        if at.w > 0.0 && glass_shift_safe(shifted, viewport, surface_depth, straight_empty) {
+            seen = shifted;
+        }
+    }
+    return textureSampleLevel(scene_color, scene_sampler,
+        seen / vec2<f32>(textureDimensions(scene_color)), 0.0);
+}
+
+// Straight shaded glass colour composited over premultiplied refracted scene
+// `behind`, matching `water_over_scene`: covers where the opaque copy covers
+// and blends over the background where it does not.
+fn glass_over_scene(color: vec4<f32>, behind: vec4<f32>) -> vec4<f32> {
+    let covered = behind.a;
+    let alpha = color.a + (1.0 - color.a) * covered;
+    let rgb = (color.rgb * color.a + (1.0 - color.a) * behind.rgb) / max(alpha, 1e-4);
+    return vec4<f32>(rgb, alpha);
+}
+#endif
 #endif

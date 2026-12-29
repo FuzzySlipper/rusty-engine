@@ -50,7 +50,15 @@ shadows that hold still as the camera moves, see
 
 A blended material's parts cast no shadow (a lake does not shadow its bed,
 glass throws no block of dark) unless the material sets
-`TranslucentShadow`, when they cast as opaque parts do. A layer re-renders
+`TranslucentShadow`, when they cast as opaque parts do, or
+`ShadowTransmission` (linear RGB `0` to `1` per channel,
+[glass](materials-and-shaders.md#glass-refraction-and-tinted-sun-shadows)),
+when they cast coloured directional sun shadows across shadow-map cascades
+(including steady sun shadows), ray-traced sun shadows, ray-traced direct
+light, ray-traced global illumination / offline reference, and baked indirect
+light probes (point and spot lamps are unaffected). Cascades omit tinted
+shadows cleanly on devices capped at 16 sampled textures per shader stage,
+and scenes without tinted-shadow materials pay nothing. A layer re-renders
 only when its view changes (the light moves, turns or changes range; a
 cascade when the camera moves), a part in it is added, removed, moved or
 posed, or heightfield ground in it morphs as the focus nears. A lamp that
@@ -801,7 +809,8 @@ and `covered` mark the pixels whose own surface the ray scene lacks or hides:
   [paths meet it](#indirect-light-ray-traced-global-illumination), from a map
   four times as fine.
 - Only seen directly: blended parts and water, and parts that cast no shadow.
-  Light passes them.
+  Light passes them, except directional sunlight, which is tinted by blended
+  parts that set `ShadowTransmission`.
 - Simpler to a later bounce: base colour from one texture level, one roughness,
   metalness and emission for a material, no normal maps (a voxel volume keeps
   all its maps), layers, decals or weather; a product's shader by its material

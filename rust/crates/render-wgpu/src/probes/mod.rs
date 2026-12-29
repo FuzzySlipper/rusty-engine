@@ -1653,6 +1653,8 @@ impl Renderer {
                 first,
                 count,
                 look,
+                blended,
+                shadow_transmission,
             } => {
                 let mesh = MeshSource {
                     // One skinned on the CPU has new geometry in every pose.
@@ -1662,7 +1664,9 @@ impl Renderer {
                 };
                 let look = CellLook {
                     look,
+                    blended,
                     two_sided: read.two_sided,
+                    shadow_transmission,
                     ..CellLook::default()
                 };
                 Form::Mesh(mesh, Arc::new([look]))

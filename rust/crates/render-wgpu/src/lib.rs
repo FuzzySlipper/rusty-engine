@@ -825,6 +825,7 @@ impl Renderer {
             gpu.reflect_refusal().is_none(),
             gpu.material_cells_refusal().is_none(),
             ray_scene::refusal(gpu).is_none(),
+            gpu.tinted_shadows_supported(),
         );
         let frame_buffer = frame::frame_uniform_buffer(device);
         let cloud_regions_buffer = frame::storage_buffer(
@@ -837,7 +838,7 @@ impl Renderer {
             frame::storage_buffer(device, "render-wgpu lights", INITIAL_LIGHTS_BYTES);
         let instances_buffer =
             frame::storage_buffer(device, "render-wgpu instances", INITIAL_INSTANCES_BYTES);
-        let shadows = shadows::ShadowMaps::new(device, &layouts.shadow_layer);
+        let shadows = shadows::ShadowMaps::new(device, &gpu.queue, &layouts.shadow_layer);
         let volume_faces = volume_faces::VolumeFaces::new(gpu, &layouts.volume_keeping);
         let volume_edges = volume_edges::VolumeEdges::new(gpu);
         let sky_light = sky_light::SkyLight::new(gpu);
@@ -1381,6 +1382,7 @@ impl Renderer {
             ray_shadows: self.ray_shadows_drawn() && (self.sun_seen || self.world_sun_casts()),
             ray_direct: self.ray_direct_drawn(),
             ray_gi: lit && samples == 1 && (reconstruct || self.ray_gi_without_denoiser),
+            tinted_shadows: self.tinted_shadow_maps_active(),
             ..picture
         };
         let viewmodel = if reconstruct { plain(1) } else { picture };
@@ -1406,6 +1408,26 @@ impl Renderer {
             named.push((self.sky_capture_target(), frame::ViewLayer::Backdrop.bit()));
         }
         named
+    }
+
+    /// Whether cascade shadow maps should draw and sample tinted sun shadows.
+    pub(crate) fn tinted_shadow_maps_active(&self) -> bool {
+        self.layouts.tinted_shadows
+            && self.options.settings.shadows
+            && self
+                .shadows
+                .layers
+                .iter()
+                .any(shadows::ShadowLayer::is_cascade)
+            && self.tables.parts.state.iter().any(|state| {
+                state.shown
+                    && state.casts_shadows
+                    && state.class.tinted_shadow
+                    && matches!(
+                        state.layer,
+                        render_model::RenderLayer::Scene | render_model::RenderLayer::Backdrop
+                    )
+            })
     }
 
     /// Whether what blends into the world leaves the finish its share of the

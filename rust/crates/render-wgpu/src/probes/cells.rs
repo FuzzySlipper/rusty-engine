@@ -299,6 +299,136 @@ impl Cells {
         }
     }
 
+    /// Product of sunlight transmittance across every tinted-shadow blended
+    /// cell face crossed before `limit`. Counts exit faces (`out`) for
+    /// single-sided materials and both faces for `two_sided`, matching RT
+    /// and shadow maps.
+    pub fn trace_tint(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        limit: f32,
+        looks: &[CellLook],
+    ) -> Vec3 {
+        let Some(occupied) = self.head.occupied else {
+            return Vec3::ONE;
+        };
+        let (low, high) = (
+            occupied.min.map(|at| at as i32),
+            occupied.max.map(|at| at as i32),
+        );
+        let origin = (origin / self.head.cell_size).to_array();
+        let direction = (direction / self.head.cell_size).to_array();
+        let climbs = direction.map(|along| along > 0.0);
+        let crosses = |axis: usize, plane: i32| {
+            if direction[axis] == 0.0 {
+                f32::INFINITY
+            } else {
+                (plane as f32 - origin[axis]) / direction[axis]
+            }
+        };
+        let along = |axis: usize, time: f32| {
+            let at = origin[axis] + direction[axis] * time;
+            if direction[axis] < 0.0 {
+                at.ceil() as i32 - 1
+            } else {
+                at.floor() as i32
+            }
+        };
+        let mut time = NEAREST;
+        let mut leaves = limit;
+        let mut entered = None;
+        for axis in 0..3 {
+            if direction[axis] == 0.0 {
+                if !(low[axis]..high[axis]).contains(&along(axis, time)) {
+                    return Vec3::ONE;
+                }
+                continue;
+            }
+            let (mut near, mut far) = (crosses(axis, low[axis]), crosses(axis, high[axis]));
+            if !climbs[axis] {
+                std::mem::swap(&mut near, &mut far);
+            }
+            if near > time {
+                time = near;
+                entered = Some(axis);
+            }
+            leaves = leaves.min(far);
+        }
+        if time >= leaves {
+            return Vec3::ONE;
+        }
+        let mut cell: [i32; 3] =
+            std::array::from_fn(|axis| along(axis, time).clamp(low[axis], high[axis] - 1));
+        let mut axis = entered.unwrap_or(0);
+        if entered.is_some() {
+            cell[axis] = if climbs[axis] {
+                low[axis]
+            } else {
+                high[axis] - 1
+            };
+        }
+        let mut left = entered.map(|_| 0);
+        let mut trans = Vec3::ONE;
+        loop {
+            let gone = !(low[axis]..high[axis]).contains(&cell[axis]);
+            let (size, entry) = if gone { (1, 0) } else { self.block(cell) };
+            if let Some(left) = left.filter(|left| *left != entry) {
+                let out = (left, entry, usize::from(!climbs[axis]), true);
+                let into = (entry, left, usize::from(climbs[axis]), false);
+                for (entry, beside, side, is_exit) in [out, into] {
+                    let met = Met {
+                        distance: time,
+                        face: axis * 2 + side,
+                        entry,
+                    };
+                    if self.has_face(entry, beside) {
+                        let look = self.look(&met, looks);
+                        if look.shadow_transmission.max_element() > 0.0
+                            && (is_exit || look.two_sided)
+                        {
+                            trans *= look.shadow_transmission;
+                            if trans.max_element() <= 0.002 {
+                                return Vec3::ZERO;
+                            }
+                        }
+                    }
+                }
+            }
+            if gone {
+                return trans;
+            }
+            left = Some(entry);
+            let corner = cell.map(|at| at & -size);
+            let out: [f32; 3] = std::array::from_fn(|axis| {
+                crosses(axis, corner[axis] + if climbs[axis] { size } else { 0 })
+            });
+            axis = usize::from(out[1] < out[0]);
+            if out[2] < out[axis] {
+                axis = 2;
+            }
+            time = out[axis].max(time);
+            if time >= limit {
+                return trans;
+            }
+            if size > 1 {
+                for other in (0..3).filter(|other| *other != axis) {
+                    let (from, to) = if climbs[other] {
+                        (cell[other], corner[other] + size - 1)
+                    } else {
+                        (corner[other], cell[other])
+                    };
+                    cell[other] = along(other, time).clamp(from, to);
+                }
+            }
+            cell[axis] = if climbs[axis] {
+                corner[axis] + size
+            } else {
+                corner[axis] - 1
+            };
+        }
+    }
+
     /// An order by what they hold.
     pub fn cmp(&self, other: &Self) -> Ordering {
         let (own, others) = (&self.head, &other.head);

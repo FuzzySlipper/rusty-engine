@@ -27,8 +27,8 @@ enable wgpu_binding_array;
 #import rusty::cubes_ray::ray_cube_hit
 #import rusty::ray_sea::ray_sea_distance
 #import rusty::terrain_ray::{terrain_alpha, terrain_block_hit, terrain_uv}
-#import rusty::volume::{volume_grid, volume_trace, PixelRays, VolumeHit}
-#import rusty::volume_material::{volume_see, SEES_OPAQUE, SEES_CASTERS, SEES_SOLID, SEES_TOWARD}
+#import rusty::volume::{volume_grid, volume_trace, volume_sight, volume_next, volume_normal, volume_row, PixelRays, VolumeHit, NO_AXIS, NO_SLOT}
+#import rusty::volume_material::{volume_see, volume_material, material_row, material_glass, face_of, face_material, face_maps, face_base, SEES_OPAQUE, SEES_CASTERS, SEES_SOLID, SEES_TOWARD, MATERIAL_TINTED_SHADOW, MATERIAL_TWO_SIDED}
 #endif
 
 // A part a ray may hit, by part id (the instance's custom data). Only a
@@ -78,7 +78,8 @@ struct RayParams {
     // The wind (`Frame.wind`).
     wind: vec4<f32>,
     // x: the presentation time; y: how far from where it is drawn the scene
-    // may have a surface that bows, metres (0: none does).
+    // may have a surface that bows, metres (0: none does); z: > 0 when any
+    // instance in the TLAS casts a tinted sun shadow (`RAY_MASK_TINTED_SHADOW`).
     sway: vec4<f32>,
 };
 
@@ -96,8 +97,9 @@ struct RayParams {
 // Each texture's own sampler, as its material binds it.
 @group(4) @binding(5) var ray_samplers: binding_array<sampler, 256>;
 @group(4) @binding(6) var<storage, read> ray_params: RayParams;
-// Per pixel, the distance from the camera to the opaque surface the mask
-// pass traced from, negative where the sun is hidden from it.
+// Per pixel, coloured sun transmittance (rgb) and the distance from the
+// camera to the opaque surface the mask pass traced from (a); or under
+// RAY_DIRECT, the per-pixel tinted sun transmittance alone.
 @group(4) @binding(7) var ray_mask: texture_2d<f32>;
 // A 64×64 tile of two-channel blue noise, 8 bits a channel.
 @group(4) @binding(8) var<storage, read> ray_blue_noise: array<u32>;
@@ -120,8 +122,10 @@ const RAY_MASK_SHADOW: u32 = 1u;
 const RAY_MASK_OPAQUE: u32 = 2u;
 const RAY_MASK_PATH: u32 = 4u;
 const RAY_MASK_SOLID: u32 = 8u;
-// And of what bows in the wind (`MASK_BOWED`).
+// And of what bows in the wind (`MASK_BOWED`), and what casts a coloured sun
+// shadow through tinted blended glass (`MASK_TINTED_SHADOW`).
 const RAY_MASK_BOWED: u32 = 16u;
+const RAY_MASK_TINTED_SHADOW: u32 = 32u;
 const NO_TEXTURE: u32 = 0xffffffffu;
 const PART_MASKED: u32 = 1u;
 const PART_VOXEL: u32 = 2u;
@@ -129,6 +133,8 @@ const PART_PAGE: u32 = 4u;
 const PART_WHOLE: u32 = 8u;
 const PART_CUBES: u32 = 16u;
 const PART_BARE: u32 = 32u;
+const PART_DOUBLE_SIDED: u32 = 64u;
+const PART_TINTED_SHADOW: u32 = 128u;
 // The table offset a voxel volume's instance carries, which nothing else
 // does (`ray_scene::VOLUME_OFFSET`): its box is a volume's, not a page's.
 const RAY_VOLUME: u32 = 1u;
@@ -372,9 +378,125 @@ fn ray_lift(away: f32) -> f32 {
     return ray_params.shape.z + ray_params.shape.w * away;
 }
 
-// How much of the sun reaches `position` (normal `normal`, at `pixel`) along
-// `toward`, by a ray that starts `lift` metres off it and `along` itself.
-fn ray_sun_visibility(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>, lift: f32, along: f32) -> f32 {
+// Transmittance of a candidate hit on a tinted-shadow glass triangle.
+fn ray_mesh_tint(candidate: RayIntersection) -> vec3<f32> {
+    let part = ray_parts[candidate.instance_custom_data];
+    if (part.slots.w & PART_TINTED_SHADOW) == 0u {
+        return vec3<f32>(1.0);
+    }
+    // Ray runs toward the sun: for a single-sided mesh, count faces pointing
+    // toward the sun (`!candidate.front_face`) so a closed glass box tints
+    // once (matching shadow-map back-face culling), while a double-sided thin
+    // pane counts whichever face meets the ray.
+    if candidate.front_face && (part.slots.w & PART_DOUBLE_SIDED) == 0u {
+        return vec3<f32>(1.0);
+    }
+    var tint = part.surface.rgb;
+    if part.slots.z != NO_TEXTURE && (part.slots.w & PART_BARE) == 0u {
+        var uv = vec2<f32>(0.0);
+        if (part.slots.w & PART_CUBES) != 0u {
+            let met = ray_cube_hit(candidate.instance_custom_data, part.slots.x, candidate.primitive_index, candidate.barycentrics);
+            uv = met.tile;
+        } else {
+            let corners = ray_corners(part, candidate.primitive_index);
+            let b = candidate.barycentrics;
+            let weights = vec3<f32>(1.0 - b.x - b.y, b.x, b.y);
+            for (var corner = 0u; corner < 3u; corner++) {
+                uv += weights[corner] * ray_vertex_uv_alpha(corners[corner]).xy;
+            }
+        }
+        let at = ray_voxel_uv(part, uv);
+        let tex = textureSampleLevel(ray_textures[part.slots.z], ray_samplers[part.slots.z], at, 0.0);
+        tint = mix(vec3<f32>(1.0), tint * tex.rgb, tex.a);
+    }
+    return tint;
+}
+
+// Product of transmittances of all tinted-shadow glass faces a sun ray meets
+// inside a voxel volume's box.
+fn ray_volume_tint(
+    candidate: RayIntersection,
+    origin: vec3<f32>,
+    direction: vec3<f32>,
+    reach: f32,
+) -> vec3<f32> {
+    let part = ray_parts[candidate.instance_custom_data];
+    let grid = volume_grid(part.slots);
+    if !grid.see_through {
+        return vec3<f32>(1.0);
+    }
+    let low = vec3<f32>(grid.low);
+    let size = vec3<f32>(grid.high) - low;
+    let at = candidate.world_to_object * vec4<f32>(origin, 1.0);
+    let along = candidate.world_to_object * vec4<f32>(direction, 0.0);
+    let point = low + at * size;
+    let step = along * size;
+    var sight = volume_sight(grid, point, step, 0.0, true);
+    var transmittance = vec3<f32>(1.0);
+    loop {
+        let hit = volume_next(grid, point, step, &sight);
+        if !hit.found || hit.axis == NO_AXIS || hit.time >= reach {
+            break;
+        }
+        let palette = volume_row(grid.palette + hit.entry);
+        let normal = volume_normal(hit);
+        let index = face_material(palette, face_of(normal));
+        let flags = volume_row(material_row(index)).w;
+        if (flags & MATERIAL_TINTED_SHADOW) == 0u {
+            continue;
+        }
+        // Ray runs toward the sun: count the sun-facing exit face (`hit.back`),
+        // or both faces when the material is two-sided.
+        if !hit.back && (flags & MATERIAL_TWO_SIDED) == 0u {
+            continue;
+        }
+        var tint = material_glass(index).rgb;
+        let material = volume_material(index);
+        if material.maps.x != NO_SLOT {
+            let maps = face_maps(material, palette.w, hit.point, normal, vec3<f32>(0.0), vec3<f32>(0.0),
+                grid.tile, part.tile.xyz);
+            let tex = face_base(material, index, maps).color;
+            tint = mix(vec3<f32>(1.0), tint * tex.rgb, tex.a);
+        }
+        transmittance *= tint;
+        if all(transmittance <= vec3<f32>(1e-4)) {
+            return vec3<f32>(0.0);
+        }
+    }
+    return transmittance;
+}
+
+// Coloured share of the sun (0 to 1 per channel) reaching `origin` along
+// `direction` within `reach`: opaque casters block it outright, then tinted
+// glass casters multiply what remains.
+fn ray_sun_transmittance(origin: vec3<f32>, direction: vec3<f32>, reach: f32) -> vec3<f32> {
+    if ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, origin, direction, reach).hit {
+        return vec3<f32>(0.0);
+    }
+    if ray_params.sway.z <= 0.0 {
+        return vec3<f32>(1.0);
+    }
+    var transmittance = vec3<f32>(1.0);
+    var query: ray_query;
+    rayQueryInitialize(&query, ray_scene, RayDesc(RAY_FLAG_FORCE_NO_OPAQUE, RAY_MASK_TINTED_SHADOW,
+        0.0, reach, origin, direction));
+    while rayQueryProceed(&query) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if candidate.kind != RAY_QUERY_INTERSECTION_AABB {
+            transmittance *= ray_mesh_tint(candidate);
+        } else if candidate.sbt_record_offset == RAY_VOLUME {
+            transmittance *= ray_volume_tint(candidate, origin, direction, reach);
+        }
+        if all(transmittance <= vec3<f32>(1e-4)) {
+            return vec3<f32>(0.0);
+        }
+    }
+    return transmittance;
+}
+
+// Coloured share of the sun reaching `position` (normal `normal`, at `pixel`)
+// along `toward`, by a ray that starts `lift` metres off it and `along` itself.
+fn ray_sun_visibility(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>, lift: f32, along: f32) -> vec3<f32> {
     var direction = toward;
     let spread = ray_params.shape.x;
     if spread > 0.0 {
@@ -388,8 +510,7 @@ fn ray_sun_visibility(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, 
         direction = normalize(toward + (across * cos(angle) + up * sin(angle)) * radius);
     }
     let origin = position + normal * lift + direction * along;
-    let blocked = ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, origin, direction, RAY_FAR);
-    return select(1.0, 0.0, blocked.hit);
+    return ray_sun_transmittance(origin, direction, RAY_FAR);
 }
 
 // A surface that bows is looked for this far upwind of where it is drawn too,
@@ -572,20 +693,21 @@ fn mask_beside(at: u32) -> vec2<i32> {
 // in front of it, a neighbouring pixel's where one holds its surface (the
 // mask reads a pixel's centre, a cut leaf's edge covers samples beside it),
 // or else its own pixel's.
-fn ray_sun_shadow(position: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>, away: f32) -> f32 {
+fn ray_sun_shadow(position: vec3<f32>, normal: vec3<f32>, toward: vec3<f32>, away: f32) -> vec3<f32> {
 #ifdef OWN_SUN_RAY
     return ray_sun_visibility(ray_pixel, position, normal, toward, ray_lift(away), 0.0);
 #else
-    let stored = textureLoad(ray_mask, ray_pixel, 0).x;
-    if !mask_holds(abs(stored), away) {
+    let stored = textureLoad(ray_mask, ray_pixel, 0);
+    if !mask_holds(stored.a, away) {
+        let last = vec2<i32>(textureDimensions(ray_mask)) - 1;
         for (var at = 0u; at < 9u; at++) {
-            let near = textureLoad(ray_mask, mask_beside(at), 0).x;
-            if abs(abs(near) - away) < MASK_MATCH + MASK_MATCH_PER_METRE * away {
-                return select(1.0, 0.0, near < 0.0);
+            let near = textureLoad(ray_mask, clamp(mask_beside(at), vec2<i32>(0), last), 0);
+            if abs(near.a - away) < MASK_MATCH + MASK_MATCH_PER_METRE * away {
+                return near.rgb;
             }
         }
     }
-    return select(1.0, 0.0, stored < 0.0);
+    return stored.rgb;
 #endif
 }
 
@@ -597,13 +719,15 @@ const DIRECT_EXACT: u32 = 4u;
 // traced them: each the light's place among the pass's rows, plus one, or 0
 // for none. The one drawn brings `share` times its own light, standing for
 // others. Then what the parts that glow bring, as one light that stands for
-// them all: the way toward it, and its colour as a light row's counts.
+// them all: the way toward it, and its colour as a light row's counts, and
+// any tinted sun transmittance (`sun_tint`).
 struct DirectLights {
     rows: vec4<u32>,
     drawn: u32,
     share: f32,
     glow: vec3<f32>,
     glow_toward: vec3<f32>,
+    sun_tint: vec3<f32>,
 };
 
 // A direction folded onto an octahedron and that onto a square, -1 to 1 an
@@ -742,6 +866,13 @@ fn ray_direct_lights(away: f32, normal: vec3<f32>) -> DirectLights {
     lights.rows = vec4<u32>(words.x & 0xffffu, words.x >> 16u, words.y & 0xffffu, words.y >> 16u);
     lights.drawn = words.z & 0xffffu;
     lights.share = wide_number(words.w & 0xffffu);
+    lights.sun_tint = vec3<f32>(1.0);
+    if ray_params.sway.z > 0.0 {
+        let size = vec2<i32>(textureDimensions(ray_mask));
+        if size.x > 1 {
+            lights.sun_tint = textureLoad(ray_mask, clamp(pixel, vec2<i32>(0), size - 1), 0).rgb;
+        }
+    }
 #ifndef RAY_GI
     let glow = textureLoad(ray_glow, pixel, 0).xy;
     lights.glow_toward = glow_toward(glow.x);

@@ -75,7 +75,7 @@ impl SlowPasses {
     }
 
     pub fn sea(&self, target: ColorTarget) -> Option<&crate::ocean::SeaPipelines> {
-        match self.get(SlowPass::Sea(target))? {
+        match self.get(SlowPass::Sea(target.for_sea()))? {
             SlowPipelines::Sea(pipelines) => Some(pipelines),
             _ => None,
         }
@@ -197,7 +197,7 @@ impl Renderer {
                 wanted.push(SlowPass::Paths);
             }
             if sea {
-                wanted.push(SlowPass::Sea(target));
+                wanted.push(SlowPass::Sea(target.for_sea()));
             }
             // With the fog apart where something blends in the view.
             for format in self.finish.formats() {
