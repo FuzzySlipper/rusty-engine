@@ -187,15 +187,30 @@ impl Floor {
                 let on = [at[0] + middle[0], at[1] + middle[1]];
                 let from = Some(line[0]);
                 let clear = |cell, _, at| self.faces.clear(cell, from, at, radius);
-                let free = |held: [f32; 2], least: f32, against: f32| {
+                let free = |held: [f32; 2], least: f32, against: f32, crosses: bool| {
                     let off = unit([held[0] - on[0], held[1] - on[1]]);
                     let hinders = off.filter(|(_, far)| *far > least).zip(way);
-                    hinders.is_none_or(|((off, _), (way, _))| dot(off, way) > -against)
+                    hinders.is_none_or(|((off, _), (way, _))| {
+                        let into = dot(off, way);
+                        if into <= -against {
+                            return false;
+                        }
+                        if crosses && into < 0.0 {
+                            // Sliding along a cut corner must still cross this side.
+                            let slide = [0, 1].map(|axis| way[axis] - into * off[axis]);
+                            for axis in [0, 1] {
+                                if at[axis].abs() >= half - 1e-4 && slide[axis] * way[axis] <= 0.0 {
+                                    return false;
+                                }
+                            }
+                        }
+                        true
+                    })
                 };
                 let held = ground.within(cell, on, &clear);
                 held == on
-                    || free(held, radius * HELD_OFF, AGAINST)
-                        && free(ground.within(cell, on, &|_, _, at| at), GIVES, SQUARE)
+                    || free(held, radius * HELD_OFF, AGAINST, false)
+                        && free(ground.within(cell, on, &|_, _, at| at), GIVES, SQUARE, true)
             };
             if !crossings(line, half).into_iter().flatten().all(stays) {
                 return false;
@@ -225,9 +240,28 @@ impl Floor {
         known.is_some_and(|known| known.faces.iter().any(|face| parted(line, face.ends)))
     }
 
+    /// Whether a body of `radius` fits straight along `line` past the walls
+    /// known in or by `cell`.
+    pub(super) fn clears(&self, cell: u32, line: [[f32; 2]; 2], radius: f32) -> bool {
+        let middle = flat(self.ground.middle(cell));
+        let line = line.map(|at| [at[0] - middle[0], at[1] - middle[1]]);
+        let Some(known) = self.faces.cells.get(&cell) else {
+            return true;
+        };
+        known.faces.iter().all(|face| {
+            let least = radius
+                .min(face.most)
+                .min(apart(nearest(face.ends, line[0]), line[0]))
+                .min(apart(nearest(face.ends, line[1]), line[1]))
+                * PASSES;
+            !parted(line, face.ends) && between(line, face.ends) >= least
+        })
+    }
+
     /// The cell in which somebody stands who goes to a point of a cell, and where,
     /// as near the point as can be. A point on the edge of its cell may be behind a
-    /// wall from all of that: then it is in the cell beside, if a way leads there.
+    /// wall from where one stands in that cell: then it is in the cell beside, if a
+    /// way leads there.
     pub(super) fn end(&self, walker: &Walker, cell: u32, point: [f32; 2]) -> (u32, [f32; 2]) {
         let (radius, leaps) = (walker.body.radius, walker.body.leaps);
         let half = self.ground.size() * 0.5;
@@ -238,20 +272,17 @@ impl Floor {
             );
             [0, 1].map(|axis| at[axis].clamp(middle[axis] - half, middle[axis] + half))
         };
-        let own = end(cell);
-        if self.parts(cell, [own, point]) {
-            let over = self.over(cell, point, radius);
-            if over != NONE && self.ground.joined(walker.cell, over, leaps) {
-                let there = end(over);
-                if ![cell, over]
-                    .iter()
-                    .any(|by| self.parts(*by, [there, point]))
-                {
-                    return (over, there);
-                }
+        let over = self.over(cell, point, radius);
+        if over != NONE && self.ground.joined(walker.cell, over, leaps) {
+            let there = end(over);
+            if ![cell, over]
+                .iter()
+                .any(|by| self.parts(*by, [there, point]))
+            {
+                return (over, there);
             }
         }
-        (cell, own)
+        (cell, end(cell))
     }
 
     /// The cell beside its own from which somebody goes on who has a wall between it

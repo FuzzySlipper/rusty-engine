@@ -536,7 +536,25 @@ fn laid_from(
     [wide, deep]: [f32; 2],
     set: impl FnOnce(&mut NativeCollisionNavigationConfig),
 ) -> (Place, f32) {
-    let mut place = Place::new();
+    let top = faces.iter().flatten().map(|corner| corner[1]);
+    let top = top.fold(2.5, f32::max) + 2.5;
+    laid_in(
+        Place::new(),
+        faces,
+        [low[0], 0.0, low[1]],
+        [wide, top, deep],
+        set,
+    )
+}
+
+/// Loads `faces` and a collision navigation grid into `place`.
+fn laid_in(
+    mut place: Place,
+    faces: &[Face],
+    low: [f32; 3],
+    high: [f32; 3],
+    set: impl FnOnce(&mut NativeCollisionNavigationConfig),
+) -> (Place, f32) {
     let mut config = std::mem::MaybeUninit::<NativeCollisionNavigationConfig>::uninit();
     place.call(|place, api| {
         let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
@@ -597,15 +615,18 @@ fn laid_from(
     let mut config = unsafe { config.assume_init() };
     config.grid_id = 2;
     set(&mut config);
-    let top = faces.iter().flatten().map(|corner| corner[1]);
-    let top = top.fold(2.5, f32::max) + 2.5;
     place.call(|place, api| {
         let request = NativeCollisionNavigationReplaceRequest {
             session: place.session,
-            world_min: at(low[0], low[1]),
+            world_min: NativeVec3 {
+                x: low[0],
+                y: low[1],
+                z: low[2],
+            },
             world_max: NativeVec3 {
-                y: top,
-                ..at(wide, deep)
+                x: high[0],
+                y: high[1],
+                z: high[2],
             },
             config,
             deferred: false,
@@ -1727,6 +1748,204 @@ fn a_slim_one_goes_round_the_end_of_a_wall() {
         }
     }
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Goals close beside the end of a wall are reached on their own side, and a
+/// slim body rounds a wall end on half-metre cells without sticking (#13082).
+#[test]
+fn one_alone_reaches_a_goal_close_beside_a_walls_end() {
+    let close_scenes = [
+        (
+            [[-2.1236653, -0.6761764], [1.1724862, 1.4860243]],
+            [-1.7147518, 0.29307985],
+            [-1.9968033, -0.98574495],
+        ),
+        (
+            [[2.2795167, 0.48396638], [-1.3992217, 1.1435351]],
+            [0.35069716, -1.2038],
+            [2.0278437, 0.91571903],
+        ),
+        (
+            [[2.257986, -0.48532897], [-1.8755832, 0.28444725]],
+            [-0.15126817, -1.9824109],
+            [2.2337651, -0.07495952],
+        ),
+        (
+            [[2.3848975, -0.44059646], [-2.7752588, 1.8515109]],
+            [-0.9451971, -1.7876176],
+            [2.1896186, -0.007704228],
+        ),
+        (
+            [[1.6089512, -3.2204626], [-0.785735, 1.3088114]],
+            [-2.4235787, -3.171074],
+            [1.9460611, -3.0826955],
+        ),
+    ];
+    let mut bad = Vec::new();
+    for diagonals in [true, false] {
+        for (wall, from, to) in close_scenes {
+            let mut place = by_a_sheet(wall, 0.3, 1.0, diagonals);
+            for pace in PACES {
+                let (near, walk) = round_a_sheet(&mut place, pace, 0.3, wall, from, to);
+                if walk.stuck || walk.left > 0.9 || near < 0.28 {
+                    let at = walk.walker.position;
+                    bad.push(format!(
+                        "close {diagonals} {pace:?} {wall:?}: {:?} at {:.3} {:.3}, left {:.3}, near {:.3}",
+                        walk.walker.state, at.x, at.z, walk.left, near
+                    ));
+                }
+            }
+        }
+    }
+    let slim_wall = [[-0.6625, -3.3583], [-0.6625, 1.6423]];
+    for diagonals in [true, false] {
+        let mut place = by_a_sheet(slim_wall, 0.2, 0.5, diagonals);
+        for pace in PACES {
+            let (near, walk) = round_a_sheet(
+                &mut place,
+                pace,
+                0.2,
+                slim_wall,
+                [-4.4303, -3.6879],
+                [-0.1167, -0.4840],
+            );
+            if walk.stuck || walk.left > 0.9 || near < 0.18 {
+                let at = walk.walker.position;
+                bad.push(format!(
+                    "slim 0.5m {diagonals} {pace:?}: {:?} at {:.3} {:.3}, left {:.3}, near {:.3}",
+                    walk.walker.state, at.x, at.z, walk.left, near
+                ));
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// Product-stepped 20 cm body with tight arrival (`within = 0.05`) and one
+/// going at full speed for somebody round a wall's end (#13082).
+#[test]
+fn a_slim_one_arrives_tightly_and_strikes_round_a_walls_end() {
+    let sheet_place = |wall: [[f32; 2]; 2]| -> Place {
+        let up = |[x, z]: [f32; 2], y: f32| [x, y, z];
+        let floor = [
+            [-20.0, 0.0, -20.0],
+            [-20.0, 0.0, 20.0],
+            [20.0, 0.0, 20.0],
+            [20.0, 0.0, -20.0],
+        ];
+        let sheet = [
+            up(wall[0], -1.0),
+            up(wall[1], -1.0),
+            up(wall[1], 3.0),
+            up(wall[0], 3.0),
+        ];
+        let faces = [floor, sheet, [sheet[3], sheet[2], sheet[1], sheet[0]]];
+        let (place, _) = laid_in(
+            Place::stepped_by(NativeCrowdStepping::Product),
+            &faces,
+            [-10.0, -2.0, -10.0],
+            [10.0, 4.0, 10.0],
+            |config| {
+                config.cell_size = 1.0;
+                config.diagonal_neighbors = true;
+                config.character.shape.radius = 0.2;
+                config.character.shape.standing_height = 1.8;
+            },
+        );
+        place
+    };
+
+    for (wall, from, to) in [
+        (
+            [[-0.845, 0.614], [2.561, 0.614]],
+            [2.144, 2.661],
+            [-0.156, -0.559],
+        ),
+        (
+            [[-0.637, -2.609], [-0.637, 2.862]],
+            [-2.046, 0.156],
+            [1.026, 3.374],
+        ),
+    ] {
+        for at_full_speed in [false, true] {
+            let mut place = sheet_place(wall);
+            let walker = NativeCrowdBody {
+                grid_id: 2,
+                radius: 0.2,
+                height: 1.8,
+                speed: 1.3,
+                acceleration: 30.0,
+                room: 0.1,
+                narrows: 0.9,
+                ..body(1, from[0], from[1])
+            };
+            let goal = NativeCrowdGoal {
+                distance: 0.05,
+                at_full_speed,
+                ..go(1, to[0], to[1])
+            };
+            place.set(&[walker], &[goal]);
+            let mut near = f32::INFINITY;
+            let mut last = place.read()[0];
+            for _ in 0..(60 * 30) {
+                last = place.steps(1)[0];
+                near = near.min(off_line(wall, [last.position.x, last.position.z]));
+                if last.state == NativeCrowdState::Stands {
+                    break;
+                }
+            }
+            let dist = (last.position.x - to[0]).hypot(last.position.z - to[1]);
+            assert!(
+                last.state == NativeCrowdState::Stands && dist < 0.1 && near >= 0.175,
+                "full={at_full_speed} {wall:?}: {:?} at ({:.3}, {:.3}), dist {dist:.3}, near {near:.3}",
+                last.state,
+                last.position.x,
+                last.position.z
+            );
+        }
+    }
+
+    // Going for somebody at full speed must not freeze in the goal's cell behind the wall.
+    let wall = [[1.7641, -2.3975], [-1.6170, 0.5583]];
+    let target = [-1.7244, 0.0549];
+    let from = [4.3975, -0.0261];
+    for speed in [1.3, 3.0, 4.0] {
+        let mut place = sheet_place(wall);
+        let victim = NativeCrowdBody {
+            grid_id: 2,
+            mover: NativeCrowdMover::Product,
+            radius: 0.35,
+            height: 1.8,
+            ..body(1, target[0], target[1])
+        };
+        let attacker = NativeCrowdBody {
+            grid_id: 2,
+            radius: 0.2,
+            height: 1.8,
+            speed,
+            acceleration: 30.0,
+            room: 0.1,
+            narrows: 0.9,
+            ..body(2, from[0], from[1])
+        };
+        let goal = NativeCrowdGoal {
+            distance: 0.05,
+            whom: 1,
+            at_full_speed: true,
+            ..go(2, target[0], target[1])
+        };
+        place.set(&[victim, attacker], &[goal]);
+        let walkers = place.steps(60 * 15);
+        let one = walkers.into_iter().find(|w| w.id == 2).unwrap();
+        let dist = (one.position.x - target[0]).hypot(one.position.z - target[1]);
+        assert!(
+            dist < 0.65,
+            "speed {speed}: {:?} at ({:.3}, {:.3}), dist {dist:.3}",
+            one.state,
+            one.position.x,
+            one.position.z
+        );
+    }
 }
 
 /// The speeds and accelerations one walks at round a sheet.

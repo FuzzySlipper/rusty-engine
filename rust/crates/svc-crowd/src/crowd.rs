@@ -1563,9 +1563,12 @@ impl Crowd {
                 };
                 self.arrive(floor, index, to, within, yaw, at_full_speed, &mut thought);
                 if at_full_speed && thought.state != State::Stands {
+                    let far = apart(flat(to.point), at);
                     let mut left = thought.left;
-                    if self.comes_to(floor, walker, to) {
-                        left = left.min(apart(flat(to.point), at));
+                    if thought.parted || left == 0.0 {
+                        left = left.max(far);
+                    } else if self.comes_to(floor, walker, to) {
+                        left = left.min(far);
                     }
                     top = top.min(stops_in(left, walker.body.acceleration, dt));
                     thought.wanted = at_most(thought.wanted, top);
@@ -1841,7 +1844,12 @@ impl Crowd {
                                 || ground.joined(theirs, goal, false)
                                     && apart(middle, end) <= (far * 0.2).max(near)
                                     && (far * 0.2 > near
-                                        || ground.line(theirs, middle, end, |_| true) == Some(goal))
+                                        || ground.line(theirs, middle, end, |_| true) == Some(goal)
+                                            && floor.clears(
+                                                theirs,
+                                                [floor.stand(theirs), end],
+                                                walker.body.radius,
+                                            ))
                         }
                         (theirs, goal) => theirs == goal,
                     }
@@ -3246,7 +3254,7 @@ impl Walker {
         let slow = dot(went, self.ahead) < 0.3 * self.body.speed;
         // One who comes at full speed is not there yet while it gets on.
         let gets_on = self.goes_at_full_speed().is_some() && !slow;
-        if self.state == State::Walks && self.left < 2.0 && !gets_on {
+        if self.state == State::Walks && self.left < 2.0 && !self.parted && !gets_on {
             self.close += dt;
         }
         if walks && slow {

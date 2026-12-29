@@ -859,8 +859,10 @@ impl Ground {
                 (at[0] + dx / steps - mx) / size,
                 (at[1] + dz / steps - mz) / size,
             );
-            let over = |along: f32| i32::from(along > 0.5) - i32::from(along < -0.5);
-            let (mut ox, mut oz) = (over(x), over(z));
+            let over = |along: f32, way: f32| {
+                i32::from(along > 0.5 && way > 0.0) - i32::from(along < -0.5 && way < 0.0)
+            };
+            let (mut ox, mut oz) = (over(x, dx), over(z, dz));
             if (ox, oz) != (0, 0) {
                 let mut to = self.step(cell, way_of(ox, oz));
                 // Who is on that way and comes back stays in the cell it is in.
@@ -1309,5 +1311,17 @@ mod tests {
         let ne = open.cell_at(1, 0, 1);
         assert_eq!(open.step(sw, way_of(1, 1)), ne);
         assert_eq!(open.step(ne, way_of(-1, -1)), sw);
+    }
+
+    #[test]
+    fn walking_inward_from_beyond_an_open_side_does_not_step_back_out() {
+        // Two open 1 m cells side by side along x: starting slightly beyond the
+        // east edge of cell 0 while moving west stays in cell 0.
+        let ground = drawn(1.0, &[".."]);
+        let west = ground.cell_at(0, 0, 0);
+        let from = [1.05, 0.5];
+        let to = [1.02, 0.5];
+        let (cell, _) = ground.go(west, from, to, &|_, _, at| at);
+        assert_eq!(cell, west);
     }
 }
