@@ -1543,8 +1543,10 @@ fn presentation_instance_id(handle: u64) -> String {
     format!("csharp-voxel-scene-presentation-{handle}")
 }
 
-/// Each presentation's renderer materials. A non-occluding slot draws both
-/// sides of its faces, so a water surface is seen from inside the water too.
+/// Each presentation's renderer materials. Water in a non-occluding slot draws
+/// both sides of its faces, so its surface is seen from inside the water too.
+/// Any other material keeps its own `double_sided`: a pane of glass has a face
+/// on each side already, and would tint twice.
 fn renderer_materials(
     presentations: &BTreeMap<u64, RetainedVoxelScenePresentation>,
     scenes: &[(u64, NativeSpatialSessionHandle, Arc<VoxelCollisionScene>)],
@@ -1556,7 +1558,7 @@ fn renderer_materials(
                 .iter()
                 .find(|(scene_handle, _, _)| scene_handle == handle)
                 .map(|(_, _, scene)| &scene.mesh_options().non_occluding);
-            let both_sides =
+            let see_through =
                 move |slot: &u16| non_occluding.is_some_and(|slots| slots.contains(slot));
             presentation
                 .base_materials
@@ -1565,7 +1567,7 @@ fn renderer_materials(
                     (
                         presentation.base_renderer_slots.get(source_slot).copied(),
                         descriptor,
-                        both_sides(source_slot),
+                        see_through(source_slot),
                     )
                 })
                 .chain(
@@ -1576,12 +1578,12 @@ fn renderer_materials(
                             (
                                 presentation.face_renderer_slots.get(source_slot).copied(),
                                 descriptor,
-                                both_sides(&source_slot.0),
+                                see_through(&source_slot.0),
                             )
                         }),
                 )
         })
-        .map(|(renderer_slot, descriptor, both_sides)| {
+        .map(|(renderer_slot, descriptor, see_through)| {
             let slot = renderer_slot.ok_or_else(|| {
                 CsharpEngineServicesError::new(
                     "CSHARP_VOXEL_SCENE_PRESENTATION_MATERIAL_SLOTS",
@@ -1589,7 +1591,7 @@ fn renderer_materials(
                 )
             })?;
             let mut descriptor = descriptor.clone().copied_as(voxel_material_id(slot));
-            descriptor.double_sided |= both_sides;
+            descriptor.double_sided |= see_through && descriptor.water.is_some();
             Ok((slot, descriptor))
         })
         .collect()
@@ -1891,55 +1893,66 @@ mod tests {
         color: NativeColor,
         glow: f32,
     ) -> NativeMaterialHandle {
+        created_material(appearance, material_request(color, glow))
+    }
+
+    fn material_request(color: NativeColor, glow: f32) -> NativeMaterialRequest {
+        NativeMaterialRequest {
+            texture_scale: NativeVec2::default(),
+            texture_offset: NativeVec2::default(),
+            stochastic_tiling: 0.0,
+            shader: Default::default(),
+            triplanar_sharpness: 0.0,
+            color,
+            texture: NativeRenderResourceReference::default(),
+            roughness: 1.0,
+            metalness: 0.0,
+            normal_map: NativeRenderResourceReference::default(),
+            normal_scale: 1.0,
+            texture_tint: NativeColor {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            },
+            emission_color: NativeVec3 {
+                x: 1.0,
+                y: 0.5,
+                z: 0.0,
+            },
+            emission_intensity: glow,
+            double_sided: false,
+            alpha_mode: NativeMaterialAlphaMode::Opaque,
+            alpha_cutoff: 0.5,
+            emission_map: Default::default(),
+            occlusion_map: Default::default(),
+            orm_map: Default::default(),
+            occlusion_strength: 0.0,
+            unlit: false,
+            flat_shading: false,
+            keep_dry: false,
+            sinks_under_snow: false,
+            billboard: Default::default(),
+            wind_bend: 0.0,
+            wind_flutter: 0.0,
+            wind_bow: 0.0,
+            water: Default::default(),
+            translucent_shadow: false,
+            screen_reflection: 0.0,
+            foliage: Default::default(),
+        }
+    }
+
+    fn created_material(
+        appearance: &mut RuntimeAppearanceBridge,
+        request: NativeMaterialRequest,
+    ) -> NativeMaterialHandle {
         let mut handle = NativeMaterialHandle::default();
         assert_eq!(
             unsafe {
                 crate::appearance::create_material(
                     (appearance as *mut RuntimeAppearanceBridge).cast(),
-                    NativeMaterialRequest {
-                        texture_scale: NativeVec2::default(),
-                        texture_offset: NativeVec2::default(),
-                        stochastic_tiling: 0.0,
-                        shader: Default::default(),
-                        triplanar_sharpness: 0.0,
-                        color,
-                        texture: NativeRenderResourceReference::default(),
-                        roughness: 1.0,
-                        metalness: 0.0,
-                        normal_map: NativeRenderResourceReference::default(),
-                        normal_scale: 1.0,
-                        texture_tint: NativeColor {
-                            r: 1.0,
-                            g: 1.0,
-                            b: 1.0,
-                            a: 1.0,
-                        },
-                        emission_color: NativeVec3 {
-                            x: 1.0,
-                            y: 0.5,
-                            z: 0.0,
-                        },
-                        emission_intensity: glow,
-                        double_sided: false,
-                        alpha_mode: NativeMaterialAlphaMode::Opaque,
-                        alpha_cutoff: 0.5,
-                        emission_map: Default::default(),
-                        occlusion_map: Default::default(),
-                        orm_map: Default::default(),
-                        occlusion_strength: 0.0,
-                        unlit: false,
-                        flat_shading: false,
-                        keep_dry: false,
-                        sinks_under_snow: false,
-                        billboard: Default::default(),
-                        wind_bend: 0.0,
-                        wind_flutter: 0.0,
-                        wind_bow: 0.0,
-                        water: Default::default(),
-                        translucent_shadow: false,
-                        screen_reflection: 0.0,
-                        foliage: Default::default(),
-                    },
+                    request,
                     &mut handle,
                     std::ptr::null_mut(),
                 )
@@ -3204,8 +3217,9 @@ mod tests {
         assert!(rows.iter().all(|row| row.source_slot == 2));
     }
 
-    #[test]
-    fn a_non_occluding_slot_draws_both_sides_of_its_faces() {
+    /// Whether a non-occluding slot of this blended material is drawn from
+    /// both sides.
+    fn see_through_slot_draws_both_sides(double_sided: bool, water: NativeMaterialWater) -> bool {
         let mut spatial = RuntimeSpatialBridge::new();
         let session = session_with_voxel(&mut spatial);
         let voxel_api = crate::voxel::api(&mut spatial);
@@ -3234,7 +3248,21 @@ mod tests {
         );
         appearance.begin_call();
         bridge.begin_call();
-        let material = material(&mut appearance);
+        let glass = NativeColor {
+            r: 0.5,
+            g: 0.7,
+            b: 0.7,
+            a: 0.3,
+        };
+        let material = created_material(
+            &mut appearance,
+            NativeMaterialRequest {
+                alpha_mode: NativeMaterialAlphaMode::Blend,
+                double_sided,
+                water,
+                ..material_request(glass, 0.0)
+            },
+        );
         let api = super::api(&mut bridge, &mut appearance);
         let bindings = [NativeVoxelSceneMaterialBinding {
             material_slot: 1,
@@ -3264,7 +3292,23 @@ mod tests {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(defined, [true]);
+        let [drawn] = defined[..] else {
+            panic!("one material is defined, not {defined:?}");
+        };
+        drawn
+    }
+
+    #[test]
+    fn water_draws_both_sides_of_its_faces_and_glass_those_it_asks_for() {
+        let glass = NativeMaterialWater::default();
+        let water = NativeMaterialWater {
+            depth_scale: 1.0,
+            wave_scale: 1.0,
+            ..Default::default()
+        };
+        assert!(see_through_slot_draws_both_sides(false, water));
+        assert!(!see_through_slot_draws_both_sides(false, glass));
+        assert!(see_through_slot_draws_both_sides(true, glass));
     }
 
     #[test]

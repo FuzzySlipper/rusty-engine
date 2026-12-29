@@ -1173,9 +1173,11 @@ multi-cell update-loop exercise.
 cube face next to a non-occluding slot, such as water, glass or leaves, is
 drawn, so a riverbed shows through the water above it. Two voxels of the
 same non-occluding slot still hide their shared face, so a water volume
-draws only its outer surface. A voxel scene presentation draws a
-non-occluding slot's faces from both sides, so that surface is seen from
-inside the water as well as from above. Configuring again
+draws only its outer surface. A voxel scene presentation draws the faces of
+a non-occluding slot whose material is `Water` from both sides, so that
+surface is seen from inside the water as well as from above. Any other
+material draws them as its `DoubleSided` says: leave it off for glass, whose
+panes have a face on each side already. Configuring again
 replaces the declarations and remeshes every chunk; the session keeps them
 through edits, residency, surface-mode changes and origin rebases.
 
