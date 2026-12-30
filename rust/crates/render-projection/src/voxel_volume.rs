@@ -57,17 +57,22 @@ impl Looks {
         self.begin();
         let mut entries = Vec::with_capacity(values.len());
         for run in values.chunk_by(|one, other| one == other) {
-            let entry = match self.of_value.get(&run[0]) {
-                Some(entry) => *entry,
-                None => {
-                    let entry = self.look(run[0], shown);
-                    self.of_value.insert(run[0], entry);
-                    entry
-                }
-            };
+            let entry = self.value_entry(run[0], shown);
             entries.resize(entries.len() + run.len(), entry);
         }
         entries
+    }
+
+    fn value_entry(&mut self, value: VoxelValue, shown: &VoxelBodyLook) -> u16 {
+        self.begin();
+        match self.of_value.get(&value) {
+            Some(entry) => *entry,
+            None => {
+                let entry = self.look(value, shown);
+                self.of_value.insert(value, entry);
+                entry
+            }
+        }
     }
 
     fn look(&mut self, value: VoxelValue, shown: &VoxelBodyLook) -> u16 {
@@ -115,6 +120,11 @@ struct Drawn {
     looks: Looks,
     /// It has its relief: its cells are halves of the body's.
     carved: bool,
+    /// Bumped whenever cells change or relief resets, invalidating older async
+    /// partial re-carve jobs.
+    carve_gen: u64,
+    /// Brick-aligned whole-cell boxes awaiting async relief carving.
+    pending_carve: Vec<VolumeBox>,
 }
 
 /// A body's cells in halves with their relief, as its volume holds them.
@@ -127,8 +137,14 @@ pub(crate) struct Carved {
 /// The most cells of a body that is carved, a volume of eight times as many.
 const MOST_CARVED: u64 = 1 << 21;
 
-/// The most cells that an edit carves within the update.
+/// The most cells that an edit carves within the update. Larger edits apply
+/// raw doubled cells immediately and schedule async re-carving of only the
+/// dirty boxes, preserving untouched relief.
 const CARVED_AT_ONCE: u32 = 24 * 24 * 24;
+
+/// Whole-cell slab edge used when carving large volumes so peak scratch stays
+/// around ~4 MiB instead of scaling with the full volume (215+ MiB at 128³).
+const CARVE_SLAB: u32 = 32;
 
 /// Whether a volume has room for the body's cells in halves.
 pub(crate) fn may_be_carved(body: &VoxelBody) -> bool {
@@ -144,25 +160,138 @@ fn relief_options(look: &VoxelBodyLook) -> SurfaceMeshOptions {
     }
 }
 
-/// Carve a body's cells, on a thread.
+fn slab_has_solid(cells: &VoxelChunk, box_: VolumeBox) -> bool {
+    let dims = cells.dims().to_array();
+    let reach = RELIEF_REACH as u32;
+    let min = box_.min.map(|at| at.saturating_sub(reach));
+    let max: [u32; 3] = std::array::from_fn(|axis| (box_.max[axis] + reach).min(dims[axis]));
+    let xs = min[0] as usize..max[0] as usize;
+    for z in min[2]..max[2] {
+        for y in min[1]..max[1] {
+            if cells
+                .row(y, z)
+                .columns(xs.clone())
+                .iter()
+                .any(|value| value.is_solid())
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn slabs_of(region: VolumeBox) -> Vec<VolumeBox> {
+    let mut slabs = Vec::new();
+    let mut z = region.min[2];
+    while z < region.max[2] {
+        let z_end = (z + CARVE_SLAB).min(region.max[2]);
+        let mut y = region.min[1];
+        while y < region.max[1] {
+            let y_end = (y + CARVE_SLAB).min(region.max[1]);
+            let mut x = region.min[0];
+            while x < region.max[0] {
+                let x_end = (x + CARVE_SLAB).min(region.max[0]);
+                slabs.push(VolumeBox {
+                    min: [x, y, z],
+                    max: [x_end, y_end, z_end],
+                });
+                x = x_end;
+            }
+            y = y_end;
+        }
+        z = z_end;
+    }
+    slabs
+}
+
+fn merge_boxes(mut boxes: Vec<VolumeBox>) -> Vec<VolumeBox> {
+    let overlaps = |a: VolumeBox, b: VolumeBox| {
+        (0..3).all(|axis| a.min[axis] <= b.max[axis] && b.min[axis] <= a.max[axis])
+    };
+    let mut i = 0;
+    while i < boxes.len() {
+        let mut merged = false;
+        let mut j = i + 1;
+        while j < boxes.len() {
+            if overlaps(boxes[i], boxes[j]) {
+                let other = boxes.swap_remove(j);
+                for axis in 0..3 {
+                    boxes[i].min[axis] = boxes[i].min[axis].min(other.min[axis]);
+                    boxes[i].max[axis] = boxes[i].max[axis].max(other.max[axis]);
+                }
+                merged = true;
+            } else {
+                j += 1;
+            }
+        }
+        if !merged {
+            i += 1;
+        }
+    }
+    boxes
+}
+
+/// Carve a body's cells in [`CARVE_SLAB`]³ slabs, on a thread.
 pub(crate) fn carve(
     cells: &VoxelChunk,
     address: [i64; 3],
     look: &VoxelBodyLook,
     reliefs: &Reliefs,
 ) -> Carved {
-    let dims = cells.dims();
-    let whole = LocalVoxelRegion::new(
-        LocalVoxelCoord::new(0, 0, 0),
-        LocalVoxelCoord::new(dims.x(), dims.y(), dims.z()),
-    );
-    let values = relief_cells(cells, whole, address, reliefs, &relief_options(look));
+    let dims = cells.dims().to_array();
+    let options = relief_options(look);
     let mut looks = Looks::default();
-    let mut entries = looks.halves(&values, look).into_iter();
-    let cells = VolumeCells::from_fn(dims.to_array().map(|edge| 2 * edge), |_| {
-        entries.next().unwrap_or(0)
-    });
-    Carved { looks, cells }
+    let mut out = VolumeCells::empty(dims.map(|edge| 2 * edge));
+    let whole = VolumeBox {
+        min: [0; 3],
+        max: dims,
+    };
+    for slab in slabs_of(whole) {
+        if !slab_has_solid(cells, slab) {
+            continue;
+        }
+        let region = LocalVoxelRegion::new(
+            LocalVoxelCoord::new(slab.min[0], slab.min[1], slab.min[2]),
+            LocalVoxelCoord::new(slab.max[0], slab.max[1], slab.max[2]),
+        );
+        let values = relief_cells(cells, region, address, reliefs, &options);
+        let entries = looks.halves(&values, look);
+        if entries.iter().any(|&entry| entry != 0) {
+            out.apply(&VolumePatch {
+                region: doubled(slab),
+                cells: entries,
+            });
+        }
+    }
+    Carved { looks, cells: out }
+}
+
+/// Carve only `regions` in [`CARVE_SLAB`]³ slabs, on a thread.
+pub(crate) fn carve_regions(
+    cells: &VoxelChunk,
+    regions: &[VolumeBox],
+    address: [i64; 3],
+    look: &VoxelBodyLook,
+    reliefs: &Reliefs,
+) -> Vec<(VolumeBox, Vec<VoxelValue>)> {
+    let options = relief_options(look);
+    let mut out = Vec::new();
+    for &box_ in regions {
+        for slab in slabs_of(box_) {
+            let values = if slab_has_solid(cells, slab) {
+                let region = LocalVoxelRegion::new(
+                    LocalVoxelCoord::new(slab.min[0], slab.min[1], slab.min[2]),
+                    LocalVoxelCoord::new(slab.max[0], slab.max[1], slab.max[2]),
+                );
+                relief_cells(cells, region, address, reliefs, &options)
+            } else {
+                vec![VoxelValue::EMPTY; slab.cells() * 8]
+            };
+            out.push((slab, values));
+        }
+    }
+    out
 }
 
 /// A shown body as its volume is defined.
@@ -237,6 +366,8 @@ impl Volumes {
                 look: look.clone(),
                 looks: Looks::default(),
                 carved: false,
+                carve_gen: 0,
+                pending_carve: Vec::new(),
             },
         );
         ops.extend(match carved {
@@ -267,6 +398,8 @@ impl Volumes {
     ) -> Option<RenderDiff> {
         let drawn = self.drawn.get_mut(&id)?;
         (drawn.looks, drawn.carved) = (carved.looks, true);
+        drawn.carve_gen += 1;
+        drawn.pending_carve.clear();
         Some(define(drawn, body, carved.cells))
     }
 
@@ -274,6 +407,8 @@ impl Volumes {
     pub fn smooth(&mut self, id: VoxelBodyId, body: &VoxelBody) -> Option<RenderDiff> {
         let drawn = self.drawn.get_mut(&id)?;
         (drawn.looks, drawn.carved) = (Looks::default(), false);
+        drawn.carve_gen += 1;
+        drawn.pending_carve.clear();
         drawn.looks.follow(body, &drawn.look);
         let cells =
             VolumeCells::from_fn(body.dims().to_array(), |cell| drawn.looks.entry(body, cell));
@@ -285,44 +420,142 @@ impl Volumes {
         self.drawn.get(&id).is_some_and(|drawn| drawn.carved)
     }
 
-    /// As [`Self::edit`], for a body with its relief. One changed too widely
-    /// for the update loses it.
-    fn edit_carved(&mut self, edit: &VoxelBodyEdit, body: &VoxelBody) -> Option<RenderDiff> {
-        let drawn = self.drawn.get_mut(&edit.body)?;
-        let reliefs = drawn.look.relief.as_deref()?;
-        let dims = body.dims().to_array();
-        // One box around all of it: what each hit reaches overlaps.
-        let changed = edit.changed_regions(u32::MAX).first().map(|changed| {
-            let changed = volume_box(*changed);
-            let reach = RELIEF_REACH as u32;
-            let grown = VolumeBox {
-                min: changed.min.map(|at| at.saturating_sub(reach)),
-                max: std::array::from_fn(|axis| (changed.max[axis] + reach).min(dims[axis])),
-            };
-            // Of whole bricks in halves.
-            grown.bricks(dims)
-        })?;
-        if changed.cells() as u32 > CARVED_AT_ONCE {
-            return self.smooth(edit.body, body);
+    /// The generation and dirty brick-aligned boxes awaiting async relief
+    /// re-carving, if any.
+    pub fn pending_carve(&self, id: VoxelBodyId) -> Option<(u64, Vec<VolumeBox>)> {
+        let drawn = self.drawn.get(&id)?;
+        (drawn.carved && !drawn.pending_carve.is_empty())
+            .then(|| (drawn.carve_gen, drawn.pending_carve.clone()))
+    }
+
+    /// Apply async relief patches produced for `gen`; stale generations are
+    /// ignored.
+    pub fn apply_carved_regions(
+        &mut self,
+        id: VoxelBodyId,
+        gen: u64,
+        body: &VoxelBody,
+        carved: Vec<(VolumeBox, Vec<VoxelValue>)>,
+    ) -> Option<RenderDiff> {
+        let drawn = self.drawn.get_mut(&id)?;
+        if !drawn.carved || drawn.carve_gen != gen {
+            return None;
         }
-        let [min, max] = [changed.min, changed.max].map(|[x, y, z]| LocalVoxelCoord::new(x, y, z));
-        let values = relief_cells(
-            body.cells(),
-            LocalVoxelRegion::new(min, max),
-            body.texture_origin().to_array(),
-            reliefs,
-            &relief_options(&drawn.look),
-        );
+        drawn.pending_carve.clear();
         let (entries, materials) = (drawn.looks.entries.len(), drawn.looks.materials.len());
-        let cells = drawn.looks.halves(&values, &drawn.look);
+        let patches = carved
+            .into_iter()
+            .map(|(region, values)| VolumePatch {
+                region: doubled(region),
+                cells: drawn.looks.halves(&values, &drawn.look),
+            })
+            .collect();
         Some(RenderDiff::UpdateVoxelVolume {
             volume: drawn.volume.clone(),
             edit: VolumeEdit {
                 occupied: body.occupied().map(volume_box).map(doubled),
-                patches: vec![VolumePatch {
-                    region: doubled(changed),
-                    cells,
-                }],
+                patches,
+                palette: drawn.looks.entries[entries..].to_vec(),
+                materials: drawn.looks.materials[materials..].to_vec(),
+            },
+        })
+    }
+
+    /// As [`Self::edit`], for a body with its relief. Disjoint hits stay
+    /// separate per-tile boxes; edits exceeding [`CARVED_AT_ONCE`] apply raw
+    /// doubled cells immediately inside the dirty boxes and queue async
+    /// re-carving instead of wiping untouched relief via `smooth()`.
+    fn edit_carved(&mut self, edit: &VoxelBodyEdit, body: &VoxelBody) -> Option<RenderDiff> {
+        let drawn = self.drawn.get_mut(&edit.body)?;
+        let reliefs = drawn.look.relief.as_deref()?;
+        let dims = body.dims().to_array();
+        let reach = RELIEF_REACH as u32;
+        let regions = merge_boxes(
+            edit.changed_regions(VOLUME_TILE_CELLS)
+                .into_iter()
+                .map(|changed| {
+                    let changed = volume_box(changed);
+                    let grown = VolumeBox {
+                        min: changed.min.map(|at| at.saturating_sub(reach)),
+                        max: std::array::from_fn(|axis| (changed.max[axis] + reach).min(dims[axis])),
+                    };
+                    grown.bricks(dims)
+                })
+                .collect(),
+        );
+        if regions.is_empty() {
+            return None;
+        }
+        drawn.carve_gen += 1;
+        let total: u64 = regions.iter().map(|box_| box_.cells() as u64).sum();
+        let (entries, materials) = (drawn.looks.entries.len(), drawn.looks.materials.len());
+        let patches = if total <= u64::from(CARVED_AT_ONCE) && drawn.pending_carve.is_empty() {
+            let options = relief_options(&drawn.look);
+            let address = body.texture_origin().to_array();
+            regions
+                .into_iter()
+                .map(|changed| {
+                    let [min, max] =
+                        [changed.min, changed.max].map(|[x, y, z]| LocalVoxelCoord::new(x, y, z));
+                    let values = relief_cells(
+                        body.cells(),
+                        LocalVoxelRegion::new(min, max),
+                        address,
+                        reliefs,
+                        &options,
+                    );
+                    VolumePatch {
+                        region: doubled(changed),
+                        cells: drawn.looks.halves(&values, &drawn.look),
+                    }
+                })
+                .collect()
+        } else {
+            let mut pending = std::mem::take(&mut drawn.pending_carve);
+            pending.extend(regions.iter().copied());
+            drawn.pending_carve = merge_boxes(pending);
+            // Immediately apply the un-carved hole inside only the dirty boxes
+            // while keeping untouched relief intact until async re-carve lands.
+            regions
+                .into_iter()
+                .map(|changed| {
+                    let [rx, ry, rz] = changed.size().map(|edge| edge as usize);
+                    let [hx, hy] = [2 * rx, 2 * ry];
+                    let mut cells = vec![0u16; rx * ry * rz * 8];
+                    for z in 0..rz {
+                        for y in 0..ry {
+                            for x in 0..rx {
+                                let value = body.value(LocalVoxelCoord::new(
+                                    changed.min[0] + x as u32,
+                                    changed.min[1] + y as u32,
+                                    changed.min[2] + z as u32,
+                                ));
+                                let entry = drawn.looks.value_entry(value, &drawn.look);
+                                if entry == 0 {
+                                    continue;
+                                }
+                                for dz in 0..2 {
+                                    for dy in 0..2 {
+                                        let row = ((2 * z + dz) * hy + (2 * y + dy)) * hx + 2 * x;
+                                        cells[row] = entry;
+                                        cells[row + 1] = entry;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    VolumePatch {
+                        region: doubled(changed),
+                        cells,
+                    }
+                })
+                .collect()
+        };
+        Some(RenderDiff::UpdateVoxelVolume {
+            volume: drawn.volume.clone(),
+            edit: VolumeEdit {
+                occupied: body.occupied().map(volume_box).map(doubled),
+                patches,
                 palette: drawn.looks.entries[entries..].to_vec(),
                 materials: drawn.looks.materials[materials..].to_vec(),
             },
@@ -548,5 +781,92 @@ mod tests {
         ops = projector.edit(&edit, &bodies);
         assert_eq!(follow(&ops).len(), 1);
         assert_eq!(projector.handle(id), None);
+    }
+
+    #[test]
+    fn large_carved_edit_keeps_relief_and_queues_async_regions() {
+        let picture = {
+            let cut = (0..64)
+                .map(|at| (3..5).contains(&(at % 8)) || (3..5).contains(&(at / 8)))
+                .collect();
+            Arc::new(svc_mesh::CubeRelief::new(8, cut, 2, 0.2).unwrap())
+        };
+        let reliefs = Arc::new(Reliefs::of([(BRICK, picture)]));
+        let look = Arc::new(VoxelBodyLook {
+            relief: Some(reliefs.clone()),
+            materials: BTreeMap::from([(BRICK, "brick".into())]),
+            ..VoxelBodyLook::default()
+        });
+        let dims = ChunkDims::new(96, 56, 8).unwrap();
+        let values = vec![VoxelValue::solid_raw(BRICK); dims.volume() as usize];
+        let mut bodies = VoxelBodies::default();
+        let id = bodies.insert(VoxelBody::new(dims, 0.03125, &values).unwrap());
+        let body = bodies.get(id).unwrap();
+        let carved = carve(body.cells(), body.texture_origin().to_array(), &look, &reliefs);
+        // Verify slabbed carve matches whole-volume relief_cells exactly.
+        let whole_region = LocalVoxelRegion::new(
+            LocalVoxelCoord::new(0, 0, 0),
+            LocalVoxelCoord::new(dims.x(), dims.y(), dims.z()),
+        );
+        let whole = relief_cells(
+            body.cells(),
+            whole_region,
+            body.texture_origin().to_array(),
+            &reliefs,
+            &relief_options(&look),
+        );
+        let [hx, hy, hz] = dims.to_array().map(|e| 2 * e);
+        for (z, y, x) in [(0, 0, 0), (15, 40, 120), (hz - 1, hy - 1, hx - 1), (8, 63, 64)] {
+            let idx = (x + hx * (y + hy * z)) as usize;
+            assert_eq!(carved.cells.get([x, y, z]) != 0, whole[idx].is_solid());
+        }
+
+        let mut volumes = Volumes::new("body");
+        let mut ops = Vec::new();
+        volumes.show(
+            id,
+            body,
+            look.clone(),
+            Place {
+                visible: true,
+                in_place_of: None,
+            },
+            Some(carved),
+            &mut ops,
+        );
+        // Two disjoint simultaneous hits spanning > CARVED_AT_ONCE total cells.
+        let mut destroyed = Vec::new();
+        for cx in [14u32, 80u32] {
+            for z in 0..8 {
+                for y in 12..44 {
+                    for x in cx.saturating_sub(8)..(cx + 8).min(96) {
+                        destroyed.push(LocalVoxelCoord::new(x, y, z));
+                    }
+                }
+            }
+        }
+        let edit = bodies
+            .commit(
+                id,
+                &VoxelBodyPlan {
+                    destroyed,
+                    ..VoxelBodyPlan::default()
+                },
+            )
+            .unwrap();
+        let body = bodies.get(id).unwrap();
+        let op = volumes.edit(&edit, body).expect("partial update");
+        assert!(matches!(op, RenderDiff::UpdateVoxelVolume { .. }), "must not wipe to smooth(): {op:?}");
+        assert!(volumes.is_carved(id));
+        let (gen, regions) = volumes.pending_carve(id).expect("queued async re-carve");
+        assert_eq!(regions.len(), 2, "disjoint hits stay separate regions");
+        let stale = volumes.apply_carved_regions(id, gen - 1, body, Vec::new());
+        assert!(stale.is_none());
+        let done = carve_regions(body.cells(), &regions, body.texture_origin().to_array(), &look, &reliefs);
+        let op = volumes
+            .apply_carved_regions(id, gen, body, done)
+            .expect("apply carved regions");
+        assert!(matches!(op, RenderDiff::UpdateVoxelVolume { .. }));
+        assert!(volumes.pending_carve(id).is_none());
     }
 }

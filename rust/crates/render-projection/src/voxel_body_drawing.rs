@@ -33,13 +33,13 @@ use engine_spatial::{
 };
 use render_model::{
     InPlaceOf, RenderDiff, RenderHandle, RenderLayer, RenderMaterialDescriptor, Transform,
-    MAX_VOLUME_CELLS,
+    VolumeBox, MAX_VOLUME_CELLS,
 };
 use svc_mesh::{MeshError, SurfaceMeshOptions};
 
 use crate::{
     voxel_body_mesh::{Blocks, Meshes, SharedMesh, VoxelBodyMeshReadout},
-    voxel_volume::{carve, may_be_carved, Carved, Volumes},
+    voxel_volume::{carve, carve_regions, may_be_carved, Carved, Volumes},
     VoxelBodyLook,
 };
 
@@ -136,6 +136,10 @@ impl Eyes {
 #[derive(Debug)]
 enum Made {
     Volume(Carved),
+    VolumeRegions {
+        gen: u64,
+        regions: Vec<(VolumeBox, Vec<core_voxel::VoxelValue>)>,
+    },
     Meshes(Blocks),
 }
 
@@ -495,6 +499,23 @@ impl VoxelBodyDrawings {
         })
     }
 
+    fn ask_carved_regions(
+        &mut self,
+        id: VoxelBodyId,
+        body: &VoxelBody,
+        shown: &Shown,
+        gen: u64,
+        regions: Vec<VolumeBox>,
+    ) -> Asked {
+        let (cells, look) = (Arc::clone(body.cells()), Arc::clone(&shown.look));
+        let address = body.texture_origin().to_array();
+        self.relief.ask(true, move || {
+            let reliefs = look.relief.as_deref().expect("its relief is wanted");
+            let regions = carve_regions(&cells, &regions, address, &look, reliefs);
+            (id, Made::VolumeRegions { gen, regions })
+        })
+    }
+
     /// Give the scene a body's drawing.
     fn put(
         &mut self,
@@ -563,6 +584,11 @@ impl VoxelBodyDrawings {
             } else {
                 ops.extend(self.volumes.edit(edit, body));
                 shown.relief = self.volumes.is_carved(edit.body);
+                if let Some((gen, regions)) = self.volumes.pending_carve(edit.body) {
+                    shown.asked =
+                        Some(self.ask_carved_regions(edit.body, body, &shown, gen, regions));
+                    self.broke.insert(edit.body);
+                }
             }
             self.break_into(edit.body, body, &mut shown);
         }
@@ -668,6 +694,10 @@ impl VoxelBodyDrawings {
                     ops.extend(self.volumes.carve(id, body, carved));
                     shown.relief = true;
                 }
+                Made::VolumeRegions { gen, regions } if !shown.meshed => {
+                    ops.extend(self.volumes.apply_carved_regions(id, gen, body, regions));
+                }
+                Made::VolumeRegions { .. } => {}
             }
         }
         Ok(volumes)
@@ -766,7 +796,7 @@ impl VoxelBodyDrawings {
                 resting.extend((!shown.ready).then_some((gain, wanted, id)));
             } else if shown.relief != (wanted && may_be_carved(body)) {
                 nearing.push((id, !shown.relief));
-            } else {
+            } else if self.volumes.pending_carve(id).is_none() {
                 shown.asked = None;
             }
         }
