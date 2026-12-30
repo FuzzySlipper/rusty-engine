@@ -390,14 +390,17 @@ impl Held {
         let (Some(air), Some(place)) = (&mut self.air, &self.place) else {
             return;
         };
+        const REF_WALL_METRES: f64 = 0.25;
         let slots = place.slots();
-        let thinner = place.subdivide() as f32;
+        let ref_thickness = place.voxel_edge().max(REF_WALL_METRES);
+        let scale = (place.fine() / ref_thickness) as f32;
+        let factor = scale * scale;
         for (index, slot) in slots.iter().enumerate().skip(self.told) {
             let holds = self
                 .matters
                 .get(slot)
                 .map_or(Holds::ALWAYS, |matter| Holds {
-                    pressure: matter.pressure / (thinner * thinner),
+                    pressure: matter.pressure * factor,
                     weight: (f64::from(matter.density) * place.fine()).max(LIGHTEST) as f32,
                 });
             air.set_holds(index as u8 + 1, holds);
@@ -564,8 +567,19 @@ impl Held {
                     .filter(|voxel| pockets.pocket_at(*voxel) == node)
                     .collect();
                 let share = flame.joules * warm / heat / voxels.len() as f64;
+                let coarsen = place.coarsen();
+                let each = share / coarsen.pow(3) as f64;
                 for voxel in voxels {
-                    *shares.entry(place.address(voxel)).or_default() += share;
+                    let low = place.address(voxel);
+                    for dz in 0..coarsen as i64 {
+                        for dy in 0..coarsen as i64 {
+                            for dx in 0..coarsen as i64 {
+                                *shares
+                                    .entry([low[0] + dx, low[1] + dy, low[2] + dz])
+                                    .or_default() += each;
+                            }
+                        }
+                    }
                 }
             }
         }

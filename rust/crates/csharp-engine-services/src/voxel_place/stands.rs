@@ -156,6 +156,16 @@ impl PlaceAir {
         self.area.fine()
     }
 
+    /// Metres along a session voxel's side.
+    pub(crate) fn voxel_edge(&self) -> f64 {
+        self.area.voxel
+    }
+
+    /// Session voxels pooled along each side of a fine voxel.
+    pub(crate) fn coarsen(&self) -> usize {
+        self.area.coarsen
+    }
+
     /// Its fine voxels along x, y and z.
     pub(crate) fn size(&self) -> [usize; 3] {
         self.area.cells().map(|cells| cells * self.area.side)

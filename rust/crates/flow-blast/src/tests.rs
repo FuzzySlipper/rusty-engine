@@ -837,3 +837,69 @@ fn a_charge_comes_through_what_another_opened() {
         assert!(came[1].way[0] < -0.9, "{came:?}");
     }
 }
+
+/// At 6.25 cm voxels (`side = 8`, 0.5 m cells), `Blast::new` passes a
+/// metre-scaled doorway width to `voxel-pockets` so a 1 m doorway parts the
+/// two rooms instead of collapsing them into a single open pocket.
+#[test]
+fn doorway_parts_rooms_at_fine_edge() {
+    let side = 8;
+    let edge = 0.0625;
+    let mut voxels = Voxels::filled([64, 32, 48], AIR);
+    // Outer shell (1 voxel thick).
+    voxels.fill([0, 0, 0], [64, 1, 48], STONE);
+    voxels.fill([0, 31, 0], [64, 32, 48], STONE);
+    voxels.fill([0, 0, 0], [1, 32, 48], STONE);
+    voxels.fill([63, 0, 0], [64, 32, 48], STONE);
+    voxels.fill([0, 0, 0], [64, 32, 1], STONE);
+    voxels.fill([0, 0, 47], [64, 32, 48], STONE);
+    // Dividing wall at x = 31..33 (12.5 cm thick) with a 1 m (16-voxel) doorway.
+    voxels.fill([31, 1, 1], [33, 31, 47], STONE);
+    voxels.fill([31, 1, 16], [33, 25, 32], AIR);
+    let blast = Blast::new(voxels, side, edge);
+    let west = blast.pockets().pocket_at([16, 12, 24]).expect("west room");
+    let east = blast.pockets().pocket_at([48, 12, 24]).expect("east room");
+    assert_ne!(
+        west, east,
+        "1 m doorway at 6.25 cm edge should part the two rooms into distinct pockets"
+    );
+}
+
+/// A 0.3125 m wall (5 layers at 6.25 cm edge) exceeds the old hardcoded
+/// `THROUGH = 4`, but stays within the metre-scaled `through(edge)` and still
+/// breaks as a free wall rather than jumping to 20x backed cliff strength.
+#[test]
+fn thirty_cm_wall_in_fine_voxels_breaks_as_free_wall() {
+    let side = 8;
+    let edge = 0.0625;
+    let mut voxels = Voxels::filled([64, 32, 48], AIR);
+    // Outer shell.
+    voxels.fill([0, 0, 0], [64, 1, 48], STONE);
+    voxels.fill([0, 31, 0], [64, 32, 48], STONE);
+    voxels.fill([0, 0, 0], [1, 32, 48], STONE);
+    voxels.fill([63, 0, 0], [64, 32, 48], STONE);
+    voxels.fill([0, 0, 0], [64, 32, 1], STONE);
+    voxels.fill([0, 0, 47], [64, 32, 48], STONE);
+    // 5-layer (0.3125 m) brick wall dividing the two rooms.
+    voxels.fill([30, 1, 1], [35, 31, 47], BOARDS);
+    let mut blast = Blast::new(voxels, side, edge);
+    // Scaled per-layer holds for 0.0625 m relative to 0.25 m reference (1/16).
+    let factor = (edge / 0.25_f64).powi(2) as f32;
+    blast.set_holds(
+        BOARDS,
+        Holds {
+            pressure: 35_000.0 * factor,
+            weight: (1_800.0 * edge) as f32,
+        },
+    );
+    assert!(blast.charge([18.0, 16.0, 24.0], 0.5 * TNT, 1));
+    let mut broke = 0usize;
+    for _ in 0..80 {
+        blast.run(0.005);
+        broke += blast.take_broken().len();
+    }
+    assert!(
+        broke > 0,
+        "5-layer (31.25 cm) wall at 6.25 cm edge should break as a free wall, not 20x backed"
+    );
+}

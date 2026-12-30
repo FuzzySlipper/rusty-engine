@@ -548,11 +548,17 @@ pub struct Blast {
     cools: f64,
 }
 
+/// Standard doorway width in metres that `voxel-pockets` throat parting keeps
+/// separated regardless of fine voxel size.
+const DOORWAY_METRES: f64 = 1.0;
+
 impl Blast {
     /// The still air of `voxels`, which are `edge` metres wide, in cells of
     /// `side` voxels: some 0.5 m for a charge of a kilogram.
     pub fn new(voxels: Voxels, side: usize, edge: f64) -> Self {
-        let pockets = Arc::new(Pockets::read(&voxels, side));
+        let widest = ((DOORWAY_METRES * 0.5 / edge).ceil() as usize)
+            .clamp(voxel_pockets::DEFAULT_WIDEST.min(side), side);
+        let pockets = Arc::new(Pockets::read_with_widest(&voxels, side, widest));
         Self::of(voxels, pockets, edge)
     }
 
@@ -1399,7 +1405,7 @@ impl Blast {
     fn about(&self, cell: u32) -> impl Iterator<Item = u32> + '_ {
         let at = self.pockets.cell_place(cell);
         let dims = self.pockets.dims();
-        let reach = (walls::THROUGH + 1).div_ceil(self.pockets.side());
+        let reach = (walls::through(self.net.edge) + 1).div_ceil(self.pockets.side());
         (0..3).flat_map(move |axis| {
             let along = at[axis].saturating_sub(reach)..(at[axis] + reach + 1).min(dims[axis]);
             along

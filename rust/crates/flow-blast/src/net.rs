@@ -493,7 +493,16 @@ impl About {
                 return;
             }
             let bent = strains.of(voxels.index(next), which);
-            Wall::meet(&mut about.walls, pockets, voxels, ways, which, next, bent);
+            Wall::meet(
+                &mut about.walls,
+                pockets,
+                voxels,
+                ways,
+                which,
+                next,
+                bent,
+                edge,
+            );
         };
         let whole = |cell: u32| {
             let own = pockets.pockets(cell);

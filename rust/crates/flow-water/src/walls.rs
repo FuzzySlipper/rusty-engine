@@ -22,8 +22,10 @@ const UNEVEN: f64 = 0.6;
 /// What a voxel beside one that gave way stands of what it is said to: once a
 /// pane has a hole, the rest of it goes while the water still presses.
 const TORN: f32 = 0.6;
-/// The most voxels through that a wall is pushed out.
-const THROUGH: usize = 8;
+/// Maximum wall thickness in metres pushed out whole by water pressure.
+/// At 0.25 m voxels this is 8 voxels.
+const THROUGH_METRES: f32 = 2.0;
+const MIN_THROUGH: usize = 8;
 /// The fastest that a piece leaves at, m/s.
 const FASTEST: f32 = 15.0;
 
@@ -220,10 +222,17 @@ impl Walls {
         self.again.extend(&change.cells);
     }
 
+    /// Maximum voxels through that a wall is pushed out whole at this voxel edge.
+    fn through(&self) -> usize {
+        ((THROUGH_METRES / self.edge).round() as usize).max(MIN_THROUGH)
+    }
+
     /// How many cells away what stands about one reaches: through a wall to the
     /// air behind it, and up and down it.
     fn reach(&self, pockets: &Pockets) -> usize {
-        (THROUGH + 1).max(self.bears()).div_ceil(pockets.side())
+        (self.through() + 1)
+            .max(self.bears())
+            .div_ceil(pockets.side())
     }
 
     /// The voxels up a wall that bear a load.
@@ -586,7 +595,7 @@ impl Walls {
     ) -> Option<(usize, f32, [Node; 2])> {
         let before = pockets.pocket_at(at)?;
         let (mut stands, mut next) = (0.0, at);
-        for layers in 0..=THROUGH {
+        for layers in 0..=self.through() {
             next = step(pockets, next, side)?;
             let Some(kind) = kind_at(pockets, next) else {
                 let behind = pockets.pocket_at(next)?;
@@ -645,4 +654,41 @@ fn press(water: &Water, air: Node, foot: f32, tall: f32) -> f32 {
 fn rushes(net: f32) -> f32 {
     let speed = (2.0 * net.abs() / DENSITY).sqrt().min(FASTEST);
     speed.copysign(net)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxel_pockets::{Pockets, Voxels};
+
+    #[test]
+    fn through_scales_with_physical_edge_and_recognizes_fine_walls() {
+        assert_eq!(Walls::new(0.25).through(), 8);
+        assert_eq!(Walls::new(0.125).through(), 16);
+        assert_eq!(Walls::new(0.0625).through(), 32);
+        assert_eq!(Walls::new(0.03125).through(), 64);
+
+        // A 10-layer (0.625 m) wall at 6.25 cm edge exceeds the old hardcoded
+        // THROUGH = 8, yet is recognized as a free wall separating two pockets.
+        let mut voxels = Voxels::filled([48, 16, 16], 0);
+        voxels.fill([0, 0, 0], [48, 1, 16], 1);
+        voxels.fill([0, 15, 0], [48, 16, 16], 1);
+        voxels.fill([0, 0, 0], [1, 16, 16], 1);
+        voxels.fill([47, 0, 0], [48, 16, 16], 1);
+        voxels.fill([0, 0, 0], [48, 16, 1], 1);
+        voxels.fill([0, 0, 15], [48, 16, 16], 1);
+        voxels.fill([19, 1, 1], [29, 15, 15], 2);
+        let pockets = Pockets::read_with_widest(&voxels, 8, 8);
+        let mut walls = Walls::new(0.0625);
+        let mut stands = [f32::INFINITY; 256];
+        stands[2] = 100.0;
+        walls.set_stands(&pockets, stands);
+        let found = walls.wall(&pockets, [18, 4, 8], 1);
+        let Some((layers, stands, [before, behind])) = found else {
+            panic!("10-layer wall at 6.25 cm edge should be detected as a free wall");
+        };
+        assert_eq!(layers, 10);
+        assert_eq!(stands, 100.0 * 10.0 * 10.0);
+        assert_ne!(before, behind);
+    }
 }

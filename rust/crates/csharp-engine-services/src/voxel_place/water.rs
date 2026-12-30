@@ -274,11 +274,17 @@ impl WaterHeld {
                 None => self.stands.remove(&slot),
             };
         }
-        // Twice as thick stands four times as much.
-        let thinner = (reading.area.subdivide as f32).powi(2);
+        // Twice as thick stands four times as much. Normalize against the
+        // physical reference wall thickness (0.25 m, or the session voxel edge
+        // when coarser) so a 25 cm wall breaks at the same pressure across all
+        // voxel sizes and coarsening/subdivision settings.
+        const REF_WALL_METRES: f64 = 0.25;
+        let ref_thickness = reading.area.voxel.max(REF_WALL_METRES);
+        let scale = (reading.area.fine() / ref_thickness) as f32;
+        let factor = scale * scale;
         let mut kinds = [f32::INFINITY; 256];
         for (kind, slot) in kinds.iter_mut().skip(1).zip(reading.materials.iter()) {
-            *kind = (self.stands.get(slot)).map_or(f32::INFINITY, |stands| stands / thinner);
+            *kind = (self.stands.get(slot)).map_or(f32::INFINITY, |stands| stands * factor);
         }
         self.walls.set_stands(pockets, kinds);
 

@@ -234,6 +234,45 @@ pub(super) struct Space {
     gratings: Arc<Gratings>,
 }
 
+/// Temporary per-chunk cache of `pool_block` results computed during
+/// `write_chunk` so `compose` does not re-pool the same blocks twice.
+struct PooledChunk {
+    bmin: [usize; 3],
+    dims: [usize; 3],
+    /// `None` = block was skipped (unchanged); `Some(solid)` = pooled solid slot.
+    solids: Vec<Option<Option<u16>>>,
+}
+
+impl PooledChunk {
+    fn new(bmin: [usize; 3], bmax: [usize; 3]) -> Self {
+        let dims = [0, 1, 2].map(|a| bmax[a] - bmin[a]);
+        Self {
+            bmin,
+            dims,
+            solids: vec![None; dims[0] * dims[1] * dims[2]],
+        }
+    }
+
+    fn index(&self, at: [usize; 3]) -> Option<usize> {
+        let [dx, dy, dz] = [0, 1, 2].map(|a| at[a].checked_sub(self.bmin[a]));
+        let (Some(dx), Some(dy), Some(dz)) = (dx, dy, dz) else {
+            return None;
+        };
+        (dx < self.dims[0] && dy < self.dims[1] && dz < self.dims[2])
+            .then_some(dx + self.dims[0] * (dy + self.dims[1] * dz))
+    }
+
+    fn set(&mut self, at: [usize; 3], solid: Option<u16>) {
+        if let Some(idx) = self.index(at) {
+            self.solids[idx] = Some(solid);
+        }
+    }
+
+    fn get(&self, at: [usize; 3]) -> Option<Option<u16>> {
+        self.solids[self.index(at)?]
+    }
+}
+
 impl Space {
     pub(super) fn new(area: Area, open: BTreeSet<u16>) -> Self {
         Self {
@@ -300,8 +339,9 @@ impl Space {
         bodies: BTreeMap<u64, Option<Block>>,
     ) -> (Arc<Pockets>, Read) {
         let mut boxes = Vec::new();
+        let mut pooled: BTreeMap<[i64; 3], PooledChunk> = BTreeMap::new();
         for (corner, chunk) in chunks {
-            boxes.extend(self.write_chunk(corner, chunk));
+            boxes.extend(self.write_chunk(corner, chunk, &mut pooled));
         }
         for (id, solid) in solids {
             let old = self.stands.solids.get(&id).copied();
@@ -337,11 +377,11 @@ impl Space {
                 [[x[0], y[0], z[0]], [x[1], y[1], z[1]]]
             });
             if let Some([min, max]) = around {
-                self.compose(min, max, &mut touched);
+                self.compose(min, max, &pooled, &mut touched);
             }
         } else {
             for [min, max] in &boxes {
-                self.compose(*min, *max, &mut touched);
+                self.compose(*min, *max, &pooled, &mut touched);
             }
         }
         self.grate(&boxes);
@@ -415,7 +455,12 @@ impl Space {
 
     /// Writes a chunk whose lowest voxel is `corner` into the place's backing
     /// store, and gives the fine box around those that are not as they were.
-    fn write_chunk(&mut self, corner: [i64; 3], chunk: Arc<VoxelChunk>) -> Option<[[usize; 3]; 2]> {
+    fn write_chunk(
+        &mut self,
+        corner: [i64; 3],
+        chunk: Arc<VoxelChunk>,
+        pooled: &mut BTreeMap<[i64; 3], PooledChunk>,
+    ) -> Option<[[usize; 3]; 2]> {
         let far = corner.map(|along| along + self.area.chunk);
         let [min, max] = self.area.within(corner, far)?;
         // Where the area's corner is in the chunk.
@@ -504,6 +549,7 @@ impl Space {
             } else {
                 let mut solids = [0_u16; 64];
                 let mut opens = [0_u16; 64];
+                let mut cache = PooledChunk::new(bmin, bmax);
                 for bz in bmin[2]..bmax[2] {
                     for by in bmin[1]..bmax[1] {
                         let base_z = (bz * k) as i64 + into[2];
@@ -541,6 +587,7 @@ impl Space {
                                 &mut solids,
                                 &mut opens,
                             );
+                            cache.set([bx, by, bz], solid);
                             if prev.is_some() || solid.is_some() || open_slot.is_some() {
                                 grow([bx, by, bz]);
                             }
@@ -550,6 +597,9 @@ impl Space {
                             }
                         }
                     }
+                }
+                if changed.is_some() {
+                    pooled.insert(corner, cache);
                 }
             }
             if !open_updates.is_empty() {
@@ -672,7 +722,13 @@ impl Space {
     /// session's, the voxel bodies over them and the solids over those, a later
     /// id over an earlier one. Once the place was read, the cells of those that
     /// changed join `touched`, some more than once.
-    fn compose(&mut self, min: [usize; 3], max: [usize; 3], touched: &mut Vec<u32>) {
+    fn compose(
+        &mut self,
+        min: [usize; 3],
+        max: [usize; 3],
+        pooled: &BTreeMap<[i64; 3], PooledChunk>,
+        touched: &mut Vec<u32>,
+    ) {
         let size = self.voxels.size();
         let stands = self.stands.clone();
         let solids: Vec<Stamp> = (stands.solids.values())
@@ -790,15 +846,21 @@ impl Space {
                                     fine.resize(fine.len() + run, last.1);
                                 }
                             } else {
+                                let cached = pooled.get(&[cx, cy, cz]);
                                 for step in 0..count {
-                                    let (solid, _) = pool_block(
-                                        chunk,
-                                        [lx + step * coarsen, ly, lz],
-                                        coarsen,
-                                        open,
-                                        &mut pool_solids,
-                                        &mut pool_opens,
-                                    );
+                                    let solid = cached
+                                        .and_then(|c| c.get([x + step, y, z]))
+                                        .unwrap_or_else(|| {
+                                            pool_block(
+                                                chunk,
+                                                [lx + step * coarsen, ly, lz],
+                                                coarsen,
+                                                open,
+                                                &mut pool_solids,
+                                                &mut pool_opens,
+                                            )
+                                            .0
+                                        });
                                     let kind = match solid {
                                         None => AIR,
                                         Some(raw) if last.0 == Some(raw) => last.1,

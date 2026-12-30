@@ -6,9 +6,18 @@ use voxel_pockets::{uneven, Node, Pockets, Voxels, AIR};
 
 use crate::{Piece, Way};
 
-/// The most voxels through that a wall is pushed out whole. A thicker one, or
-/// one with ground behind it, only loses its face.
-pub(crate) const THROUGH: usize = 4;
+/// Maximum wall thickness (metres) pushed out whole by a blast. A thicker one,
+/// or one with ground behind it, only loses its face. At 0.25 m voxels this is
+/// 4 voxels.
+const THROUGH_METRES: f64 = 1.0;
+/// Minimum voxel depth so coarse voxels (>= 0.25 m) still walk 4 layers.
+const MIN_THROUGH: usize = 4;
+
+/// Maximum voxels through that a wall of `edge`-metre voxels is pushed out
+/// whole.
+pub(crate) fn through(edge: f64) -> usize {
+    ((THROUGH_METRES / edge).round() as usize).max(MIN_THROUGH)
+}
 /// How many times more pressure it takes to break a face off what cannot give.
 const BACKED: f64 = 20.0;
 /// How far a wall bends, metres, till it stands as much as it can, and how far
@@ -176,6 +185,7 @@ impl Strains {
 
 impl Wall {
     /// Adds the face of a solid voxel beside a cell's air to the walls there.
+    #[allow(clippy::too_many_arguments)]
     pub fn meet(
         walls: &mut Vec<Self>,
         pockets: &Pockets,
@@ -184,15 +194,17 @@ impl Wall {
         side: usize,
         voxel: Face,
         bent: Bent,
+        edge: f64,
     ) {
         let holds = |at: Face| ways.at(voxels, at).holds();
         let Some(own) = holds(voxel) else {
             return;
         };
+        let max_layers = through(edge);
         let (axis, high) = (side / 2, side % 2 == 1);
         let (mut layers, mut stands, mut weight) = (0, 0.0, 0.0);
         let (mut at, mut behind, mut free) = (voxel, None, false);
-        while layers < THROUGH {
+        while layers < max_layers {
             let Some(kind) = holds(at) else {
                 break;
             };
@@ -217,8 +229,9 @@ impl Wall {
             // As a beam: twice as thick is four times as strong.
             stands *= layers as f64;
         } else {
+            let scale = max_layers as f64 / MIN_THROUGH as f64;
             layers = 1;
-            stands = f64::from(own.pressure) * BACKED;
+            stands = f64::from(own.pressure) * BACKED * scale * scale;
             weight = f64::from(own.weight);
         }
         let like = walls.iter_mut().position(|wall| {

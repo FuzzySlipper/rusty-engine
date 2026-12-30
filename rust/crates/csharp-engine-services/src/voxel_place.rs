@@ -330,6 +330,10 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     appearance: Option<*mut RuntimeAppearanceBridge>,
     /// The sibling voxel bodies (`bind_bodies`).
     bodies: Option<*mut RuntimeVoxelBodiesBridge>,
+    /// Previous settle's minimum `place_seq`, providing a 1-frame lag on
+    /// `prune_place_events` so sibling bridges settled after `voxel_place`
+    /// (such as `debris`) still see the current call's body events.
+    last_prune_seq: u64,
     warnings: crate::diagnostics::RequestWarnings,
     #[cfg(test)]
     look_over_calls: usize,
@@ -354,6 +358,7 @@ impl RuntimeVoxelPlaceBridge {
             early: Vec::new(),
             appearance: None,
             bodies: None,
+            last_prune_seq: 0,
             warnings: crate::diagnostics::RequestWarnings::default(),
             #[cfg(test)]
             look_over_calls: 0,
@@ -411,7 +416,11 @@ impl RuntimeVoxelPlaceBridge {
             .map(|place| place.bodies_seq)
             .min()
             .unwrap_or_else(|| bodies.place_seq());
-        bodies.prune_place_events(min_seq);
+        let prune_to = self.last_prune_seq.min(min_seq);
+        if prune_to > 0 {
+            bodies.prune_place_events(prune_to);
+        }
+        self.last_prune_seq = min_seq;
     }
 
     fn appearance_mut(
@@ -631,10 +640,10 @@ impl RuntimeVoxelPlaceBridge {
         let chunk_size = scene.chunk_size();
         let subdivide = request.subdivide.max(1);
         let mut coarsen = 1_u32;
-        if request.subdivide == 0 && request.cell == 0 && voxel < TARGET_FINE_METRES {
+        if subdivide == 1 && request.cell == 0 && voxel < TARGET_FINE_METRES {
             while voxel * f64::from(coarsen) < TARGET_FINE_METRES && coarsen < space::MAX_COARSEN {
                 let next = coarsen * 2;
-                if chunk_size % next != 0 {
+                if !chunk_size.is_multiple_of(next) {
                     break;
                 }
                 coarsen = next;
@@ -642,8 +651,13 @@ impl RuntimeVoxelPlaceBridge {
         }
         let fine = voxel * f64::from(coarsen) / f64::from(subdivide);
         let side = match request.cell {
-            0 => ((DEFAULT_CELL_METRES / fine).round() as u32)
-                .clamp(*CELL_VOXELS.start(), *CELL_VOXELS.end()),
+            0 => [4_u32, 8, 16]
+                .into_iter()
+                .min_by(|a, b| {
+                    let off = |s: u32| (f64::from(s) * fine / DEFAULT_CELL_METRES).ln().abs();
+                    off(*a).total_cmp(&off(*b))
+                })
+                .unwrap_or(16),
             cell => cell,
         };
         if !CELL_VOXELS.contains(&side) {
@@ -968,3 +982,6 @@ unsafe extern "C" fn trace_shock(
 #[cfg(test)]
 #[path = "voxel_place_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod scale_tests;
