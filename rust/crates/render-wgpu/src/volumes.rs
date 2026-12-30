@@ -2872,9 +2872,18 @@ mod tests {
                 sees_out: true,
                 face: 0,
             },
+            // Cell [15, 15, 0] holds entry 256 (low byte 0, high byte 1).
+            Ray {
+                point: [15.5, 15.5, -1.0],
+                start: 0.0,
+                direction: [0.0, 0.0, 1.0],
+                sees_out: true,
+                face: 0,
+            },
         ];
         let hits = fixture.walk("wide_fallback", &rays);
         assert_eq!(hits[0].map(|h| h.entry), Some(1));
         assert_eq!(hits[1].map(|h| h.entry), Some(260));
+        assert_eq!(hits[2].map(|h| h.entry), Some(256));
     }
 }

@@ -388,7 +388,8 @@ impl MapArray {
             let within = (texture.width(), texture.height());
             let slices = texture.depth_or_array_layers();
             missing.iter().all(|(id, source)| {
-                let place = room(&self.held, source.size, source.repeat, within, slices);
+                let size = packed_size(source);
+                let place = room(&self.held, size, source.repeat, within, slices);
                 place.is_some_and(|place| {
                     if place.levels() > texture.mip_level_count() {
                         return false;
@@ -475,6 +476,21 @@ fn levels_of(size: (u32, u32)) -> u32 {
     least.next_power_of_two().ilog2().saturating_sub(2) + 1
 }
 
+/// Dimensions stored in the volume map array for `source`. Mipmapped maps are
+/// rounded up to a multiple of `1 << (levels_of(size) - 1)` so every mip level
+/// divides evenly without truncation and the 1-texel gutter always covers the
+/// full hardware bilinear footprint (power-of-two maps keep their exact size).
+fn packed_size(source: &GpuTexture) -> (u32, u32) {
+    if source.mipped.is_none() {
+        return source.size;
+    }
+    let align = 1u32 << levels_of(source.size).saturating_sub(1);
+    (
+        source.size.0.next_multiple_of(align),
+        source.size.1.next_multiple_of(align),
+    )
+}
+
 /// Border reserved on each side of a map so hardware bilinear sampling across
 /// mip levels up to `levels_of(size) - 1` never bleeds into a neighbour.
 /// A repeating map that fills an entire slice wraps through the sampler with
@@ -489,35 +505,38 @@ fn pad_of(size: (u32, u32), repeats: bool, within: (u32, u32)) -> u32 {
 
 /// So that small maps fill what large ones leave.
 fn largest_first(maps: &mut [(&str, &GpuTexture)]) {
-    maps.sort_by_key(|(_, source)| Reverse(u64::from(source.size.0) * u64::from(source.size.1)));
+    maps.sort_by_key(|(_, source)| {
+        let size = packed_size(source);
+        Reverse(u64::from(size.0) * u64::from(size.1))
+    });
 }
 
 /// Places for `maps` in an array of as few slices as they go into, `most` at
 /// the most, with the slices' extent and how many there are. The extent is a
-/// multiple of `1 << (max_levels - 1)` so every packed map's corner and pad
-/// divide evenly down to its coarsest mip level.
+/// multiple of `1 << (max_levels - 1)` so every packed map's corner, size, and
+/// pad divide evenly down to its coarsest mip level.
 fn packed(maps: &[(&str, &GpuTexture)], most: u32) -> (Vec<Held>, (u32, u32), u32) {
     let max_levels = maps
         .iter()
-        .map(|(_, source)| levels_of(source.size))
+        .map(|(_, source)| levels_of(packed_size(source)))
         .max()
         .unwrap_or(1);
     let align = 1u32 << max_levels.saturating_sub(1);
     let raw = maps.iter().fold((1, 1), |(width, height), (_, source)| {
-        (width.max(source.size.0), height.max(source.size.1))
+        let size = packed_size(source);
+        (width.max(size.0), height.max(size.1))
     });
     let raw_aligned = (raw.0.next_multiple_of(align), raw.1.next_multiple_of(align));
     let needs_outer = maps.iter().any(|(_, source)| {
-        let pad = pad_of(source.size, source.repeat, raw_aligned);
-        source.size.0 + 2 * pad > raw_aligned.0 || source.size.1 + 2 * pad > raw_aligned.1
+        let size = packed_size(source);
+        let pad = pad_of(size, source.repeat, raw_aligned);
+        size.0 + 2 * pad > raw_aligned.0 || size.1 + 2 * pad > raw_aligned.1
     });
     let within = if needs_outer {
         maps.iter().fold((1, 1), |(width, height), (_, source)| {
-            let pad = (1u32 << levels_of(source.size).saturating_sub(1)).max(CORNER_STEP);
-            (
-                width.max(source.size.0 + 2 * pad),
-                height.max(source.size.1 + 2 * pad),
-            )
+            let size = packed_size(source);
+            let pad = (1u32 << levels_of(size).saturating_sub(1)).max(CORNER_STEP);
+            (width.max(size.0 + 2 * pad), height.max(size.1 + 2 * pad))
         })
     } else {
         raw_aligned
@@ -528,14 +547,15 @@ fn packed(maps: &[(&str, &GpuTexture)], most: u32) -> (Vec<Held>, (u32, u32), u3
     );
     let (mut held, mut slices) = (Vec::new(), 1);
     for (id, source) in maps {
-        let pad = pad_of(source.size, source.repeat, within);
-        let place = room(&held, source.size, source.repeat, within, slices).or_else(|| {
+        let size = packed_size(source);
+        let pad = pad_of(size, source.repeat, within);
+        let place = room(&held, size, source.repeat, within, slices).or_else(|| {
             let slice = slices;
             slices = (slices + 1).min(most);
             (slice < most).then_some(Place {
                 slice,
                 corner: (pad, pad),
-                size: source.size,
+                size,
                 pad,
             })
         });

@@ -370,10 +370,13 @@ fn solid_around(grid: VolumeGrid, cell: vec3<i32>) -> vec2<u32> {
 fn cell_entry(tile: vec4<u32>, cell: vec3<i32>) -> u32 {
     let within = vec3<u32>(cell) & vec3<u32>(15u);
     let entry = textureLoad(volume_cells, cell_texel(tile.x, within), slot_layer(tile.x), 0).x;
-    if tile.w == NO_SLOT || entry == 0u {
+    if tile.w == NO_SLOT {
         return entry;
     }
     if (tile.w & LOCAL_PALETTE_TAG) != 0u {
+        if entry == 0u {
+            return 0u;
+        }
         let idx = entry - 1u;
         let word = volume_row((tile.w & LOCAL_PALETTE_BASE) + (idx >> 3u))[(idx >> 1u) & 3u];
         return (word >> ((idx & 1u) * 16u)) & 0xffffu;

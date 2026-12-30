@@ -305,15 +305,18 @@ impl LayerBuilder {
         source: &GpuTexture,
     ) {
         let levels = match &source.mipped {
-            Some(_) => source.texture.mip_level_count().min(place.levels()),
+            Some(_) => place.levels(),
             None => 1,
         };
-        // The place has the texture's texels one for one. wgpu gives each pass
-        // a command buffer and keeps them with the encoder for its next use:
-        // passes for tens of maps would hold tens of megabytes of the driver's
-        // for good.
-        let copied = source.texture.format() == array.format()
-            && (source.texture.usage()).contains(wgpu::TextureUsages::COPY_SRC);
+        // The place has the texture's texels one for one when its stored size
+        // matches `source.size` (power-of-two or already mip-aligned). wgpu
+        // gives each pass a command buffer and keeps them with the encoder for
+        // its next use: passes for tens of maps would hold tens of megabytes of
+        // the driver's for good.
+        let copied = source.size == place.size
+            && source.texture.format() == array.format()
+            && (source.texture.usage()).contains(wgpu::TextureUsages::COPY_SRC)
+            && source.texture.mip_level_count() >= levels;
         let copy_with_gutter = |encoder: &mut wgpu::CommandEncoder,
                                 src: &wgpu::Texture,
                                 src_level: u32,
@@ -371,10 +374,17 @@ impl LayerBuilder {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: array.format(),
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             })
         });
+        let sampler = if source.repeat {
+            &self.repeat
+        } else {
+            &self.clamp
+        };
         for level in 0..levels {
             let [x, y, width, height] =
                 [place.corner.0, place.corner.1, place.size.0, place.size.1]
@@ -389,16 +399,22 @@ impl LayerBuilder {
                 );
                 continue;
             }
-            let from = match level {
-                0 => source.view.clone(),
-                _ => source.texture.create_view(&wgpu::TextureViewDescriptor {
-                    label: Some("render-wgpu layer arrays"),
-                    base_mip_level: level,
-                    mip_level_count: Some(1),
-                    ..Default::default()
-                }),
-            };
             if let Some(scratch) = &scratch {
+                let from = if level == 0 {
+                    source.texture.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("render-wgpu layer arrays"),
+                        base_mip_level: 0,
+                        mip_level_count: Some(1),
+                        ..Default::default()
+                    })
+                } else {
+                    scratch.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("render-wgpu layer gutter scratch"),
+                        base_mip_level: level - 1,
+                        mip_level_count: Some(1),
+                        ..Default::default()
+                    })
+                };
                 let target = scratch.create_view(&wgpu::TextureViewDescriptor {
                     label: Some("render-wgpu layer gutter scratch"),
                     base_mip_level: level,
@@ -410,17 +426,27 @@ impl LayerBuilder {
                     encoder,
                     images,
                     &target,
-                    Some((from, &self.clamp)),
+                    Some((from, sampler)),
                     None,
                 );
                 copy_with_gutter(encoder, scratch, level, level, [x, y, width, height]);
             } else {
+                let from = if level == 0 {
+                    source.texture.create_view(&wgpu::TextureViewDescriptor {
+                        label: Some("render-wgpu layer arrays"),
+                        base_mip_level: 0,
+                        mip_level_count: Some(1),
+                        ..Default::default()
+                    })
+                } else {
+                    slice_level(array, place.slice, level - 1)
+                };
                 self.draw(
                     device,
                     encoder,
                     images,
                     &slice_level(array, place.slice, level),
-                    Some((from, &self.clamp)),
+                    Some((from, sampler)),
                     Some((place, level)),
                 );
             }

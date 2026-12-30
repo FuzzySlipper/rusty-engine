@@ -2867,3 +2867,109 @@ fn a_volume_gives_the_reference_the_surface_it_draws() {
         assert!(apart.abs() < 0.02, "{apart} apart");
     }
 }
+
+/// A constant-colour non-power-of-two mipmapped map (e.g. 63x64 packed into a
+/// padded sub-rect) must stay constant across its wrap seam at coarse integer
+/// and fractional LODs instead of sampling past the 1-texel gutter.
+#[test]
+fn non_power_of_two_mipmapped_constant_map_stays_constant_across_seam() {
+    let mut harness = staged(false);
+    let white_63x64 = vec![255u8; 63 * 64 * 4];
+    let white_63 = harness.resources.filtered_texture(
+        "texture/white-63x64",
+        [63, 64],
+        &white_63x64,
+        TextureFilter::Linear,
+        TextureWrap::Repeat,
+    );
+    // A second texture forces both maps into padded sub-rects (pad > 0) so
+    // sampling past the 1-texel gutter would read zeroed atlas padding.
+    let other_data = vec![0u8; 32 * 32 * 4];
+    let other_tex = harness.resources.filtered_texture(
+        "texture/other-32",
+        [32, 32],
+        &other_data,
+        TextureFilter::Linear,
+        TextureWrap::Repeat,
+    );
+    let mut mat = RenderMaterialDescriptor::plain(voxel_material_id(1));
+    mat.unlit = true;
+    mat.color = [1.0, 1.0, 1.0, 1.0];
+    mat.texture = Some(white_63.id.clone());
+    mat.voxel_surface = Some(VoxelSurfaceDescriptor {
+        schema_version: 1,
+        filter: TextureFilter::Linear,
+        wrap: TextureWrap::Repeat,
+        alpha_mode: VoxelSurfaceAlphaModeDescriptor::Opaque,
+        mapping: VoxelSurfaceMappingDescriptor::Repeat {
+            texture: white_63.id.clone(),
+            texture_version: white_63.version,
+            texture_identity: white_63.identity.clone().unwrap(),
+            tile_scale_cells: [2.0, 2.0],
+            tile_origin_cells: [0.0, 0.0],
+        },
+    });
+    let mut other_mat = RenderMaterialDescriptor::plain(voxel_material_id(2));
+    other_mat.unlit = true;
+    other_mat.texture = Some(other_tex.id.clone());
+    harness.apply(vec![
+        RenderDiff::DefineTexture { texture: white_63 },
+        RenderDiff::DefineTexture { texture: other_tex },
+        RenderDiff::DefineMaterial { material: mat },
+        RenderDiff::DefineMaterial {
+            material: other_mat,
+        },
+    ]);
+
+    // A wide flat wall of repeating 2-cell tiles (4.0m x 2.0m at CELL=0.125)
+    // facing +Z so the camera covers many wrap seams across the center; one
+    // back-row cell holds material 2 so both textures pack into padded sub-rects.
+    let wall = Cells::new([32, 16, 2], |[x, y, z]| {
+        if z == 1 {
+            Some((1, 0))
+        } else if x == 0 && y == 0 {
+            Some((2, 0))
+        } else {
+            None
+        }
+    })
+    .body()
+    .with_pose(VoxelBodyPose::at(WorldPos::new(-2.0, -1.0, 0.0)));
+    let mut shown = Shown::on(harness, wall);
+
+    // Distances chosen to hit coarse integer and fractional LODs (~2.5, ~3.0, ~3.5)
+    // while keeping the wall comfortably wider than the checked center band.
+    for dist in [4.0_f64, 5.4_f64, 7.6_f64] {
+        let view = camera([0.0, 0.0, dist], 0.0, 0.0);
+        let (_, picture) = shown.harness.render(&view);
+        // Sample the central band strictly inside the wall silhouette across
+        // multiple wrap seams: every pixel must stay bright and uniform (no
+        // seam darkening past the 1-texel gutter).
+        let (cx, cy) = (WIDTH / 2, HEIGHT / 2);
+        let first_off = (((cy - 4) * WIDTH + (cx - 12)) * 4) as usize;
+        let expected = [
+            picture[first_off],
+            picture[first_off + 1],
+            picture[first_off + 2],
+        ];
+        assert!(
+            expected.iter().all(|&c| c >= 180),
+            "distance {dist}: expected bright white wall, got {expected:?}"
+        );
+        let mut checked = 0usize;
+        for py in (cy - 4)..=(cy + 4) {
+            for px in (cx - 12)..=(cx + 12) {
+                let off = ((py * WIDTH + px) * 4) as usize;
+                let rgb = [picture[off], picture[off + 1], picture[off + 2]];
+                for ch in 0..3 {
+                    assert!(
+                        rgb[ch].abs_diff(expected[ch]) <= 1,
+                        "distance {dist}: seam darkened at ({px},{py}) -> {rgb:?} vs {expected:?}"
+                    );
+                }
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+    }
+}

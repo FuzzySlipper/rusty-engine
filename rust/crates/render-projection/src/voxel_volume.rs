@@ -205,28 +205,57 @@ fn slabs_of(region: VolumeBox) -> Vec<VolumeBox> {
     slabs
 }
 
+fn box_cells_u64(b: VolumeBox) -> u64 {
+    let [x, y, z] = b.size();
+    u64::from(x) * u64::from(y) * u64::from(z)
+}
+
+fn intersection_cells_u64(a: VolumeBox, b: VolumeBox) -> u64 {
+    let mut vol = 1u64;
+    for axis in 0..3 {
+        let lo = a.min[axis].max(b.min[axis]);
+        let hi = a.max[axis].min(b.max[axis]);
+        if lo >= hi {
+            return 0;
+        }
+        vol *= u64::from(hi - lo);
+    }
+    vol
+}
+
+/// Coalesces two boxes only when their bounding-box union equals their exact
+/// set union (adding zero untouched cells), preventing corner- or edge-touching
+/// disjoint hits from expanding into untouched relief.
 fn merge_boxes(mut boxes: Vec<VolumeBox>) -> Vec<VolumeBox> {
-    let overlaps = |a: VolumeBox, b: VolumeBox| {
+    let touches = |a: VolumeBox, b: VolumeBox| {
         (0..3).all(|axis| a.min[axis] <= b.max[axis] && b.min[axis] <= a.max[axis])
     };
-    let mut i = 0;
-    while i < boxes.len() {
-        let mut merged = false;
-        let mut j = i + 1;
-        while j < boxes.len() {
-            if overlaps(boxes[i], boxes[j]) {
-                let other = boxes.swap_remove(j);
-                for axis in 0..3 {
-                    boxes[i].min[axis] = boxes[i].min[axis].min(other.min[axis]);
-                    boxes[i].max[axis] = boxes[i].max[axis].max(other.max[axis]);
+    loop {
+        let mut changed = false;
+        let mut i = 0;
+        while i < boxes.len() {
+            let mut j = i + 1;
+            while j < boxes.len() {
+                let (a, b) = (boxes[i], boxes[j]);
+                if touches(a, b) {
+                    let union = VolumeBox {
+                        min: std::array::from_fn(|axis| a.min[axis].min(b.min[axis])),
+                        max: std::array::from_fn(|axis| a.max[axis].max(b.max[axis])),
+                    };
+                    let exact = box_cells_u64(a) + box_cells_u64(b) - intersection_cells_u64(a, b);
+                    if box_cells_u64(union) == exact {
+                        boxes.swap_remove(j);
+                        boxes[i] = union;
+                        changed = true;
+                        continue;
+                    }
                 }
-                merged = true;
-            } else {
                 j += 1;
             }
-        }
-        if !merged {
             i += 1;
+        }
+        if !changed {
+            break;
         }
     }
     boxes
@@ -889,5 +918,226 @@ mod tests {
             .expect("apply carved regions");
         assert!(matches!(op, RenderDiff::UpdateVoxelVolume { .. }));
         assert!(volumes.pending_carve(id).is_none());
+    }
+
+    #[test]
+    fn diagonal_corner_touching_hits_keep_off_diagonal_relief_intact() {
+        let dims = ChunkDims::new(96, 96, 8).unwrap();
+        let values = vec![VoxelValue::solid_raw(1); 96 * 96 * 8];
+        let body = VoxelBody::new(dims, 0.03125, &values).unwrap();
+        let mut bodies = VoxelBodies::default();
+        let id = bodies.insert(body);
+
+        let cut: Vec<bool> = (0..64).map(|i| (i % 8) % 2 == 0).collect();
+        let relief = Arc::new(svc_mesh::CubeRelief::new(8, cut, 1, 0.0).unwrap());
+        let reliefs = Arc::new(Reliefs::of([(1, relief)]));
+        let look = Arc::new(VoxelBodyLook {
+            materials: [(1, "stone".to_owned())].into(),
+            relief: Some(reliefs.clone()),
+            ..VoxelBodyLook::default()
+        });
+
+        let body = bodies.get(id).unwrap();
+        let carved = carve(
+            body.cells(),
+            body.texture_origin().to_array(),
+            &look,
+            &reliefs,
+        );
+        let mut volumes = Volumes::new("wall");
+        let mut ops = Vec::new();
+        volumes.show(
+            id,
+            body,
+            look.clone(),
+            Place {
+                visible: true,
+                in_place_of: None,
+            },
+            Some(carved),
+            &mut ops,
+        );
+        let mut live = match ops.into_iter().find_map(|op| match op {
+            RenderDiff::DefineVoxelVolume { volume } => Some(volume),
+            _ => None,
+        }) {
+            Some(volume) => volume,
+            None => panic!("defined initial carved volume"),
+        };
+
+        // Six diagonal hits whose 16x16x8 brick-rounded boxes touch only at corners.
+        let destroyed: Vec<_> = (0..6)
+            .map(|i| LocalVoxelCoord::new(8 + 16 * i, 8 + 16 * i, 0))
+            .collect();
+        let edit = bodies
+            .commit(
+                id,
+                &VoxelBodyPlan {
+                    destroyed,
+                    ..VoxelBodyPlan::default()
+                },
+            )
+            .unwrap();
+        let body = bodies.get(id).unwrap();
+        let op = volumes.edit(&edit, body).expect("partial update");
+        let RenderDiff::UpdateVoxelVolume { edit: vol_edit, .. } = op else {
+            panic!("must stay partial UpdateVoxelVolume");
+        };
+        assert_eq!(
+            vol_edit.patches.len(),
+            6,
+            "corner-touching brick boxes must not collapse into the whole wall"
+        );
+        let dirty_cells: u64 = vol_edit
+            .patches
+            .iter()
+            .map(|patch| {
+                let [x, y, z] = patch.region.size();
+                u64::from(x / 2) * u64::from(y / 2) * u64::from(z / 2)
+            })
+            .sum();
+        assert_eq!(dirty_cells, 6 * 16 * 16 * 8);
+
+        // Off-diagonal surface relief must remain untouched by the immediate patch.
+        let sample_half_cells = |vol: &render_model::VoxelVolume, cell: [u32; 3]| {
+            let mut out = [false; 8];
+            for dz in 0..2 {
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let idx = (dz * 4 + dy * 2 + dx) as usize;
+                        out[idx] =
+                            vol.cells
+                                .get([2 * cell[0] + dx, 2 * cell[1] + dy, 2 * cell[2] + dz])
+                                != 0;
+                    }
+                }
+            }
+            out
+        };
+        let off_diag_before = [
+            sample_half_cells(&live, [0, 88, 0]),
+            sample_half_cells(&live, [88, 0, 0]),
+        ];
+        // Confirm the off-diagonal cells actually have carved half-cube relief (not all-solid).
+        assert!(
+            off_diag_before
+                .iter()
+                .all(|bits| bits.iter().any(|&b| b) && bits.iter().any(|&b| !b)),
+            "off-diagonal cells should carry carved relief: {off_diag_before:?}"
+        );
+        live.apply(&vol_edit);
+        let off_diag_after = [
+            sample_half_cells(&live, [0, 88, 0]),
+            sample_half_cells(&live, [88, 0, 0]),
+        ];
+        assert_eq!(
+            off_diag_after, off_diag_before,
+            "off-diagonal relief must survive immediate update"
+        );
+        // Because the 6 diagonal hits stay 12,288 cells (<= CARVED_AT_ONCE)
+        // instead of collapsing to 73,728, they carve synchronously.
+        assert!(volumes.pending_carve(id).is_none());
+
+        // On a 144x144x8 wall, 9 diagonal corner-touching hits total 18,432
+        // cells (> CARVED_AT_ONCE): they queue async re-carve as 9 separate
+        // regions and leave off-diagonal relief intact immediately, and a
+        // follow-up edit accumulates into pending_carve without collapsing.
+        let wide_dims = ChunkDims::new(144, 144, 8).unwrap();
+        let wide_values = vec![VoxelValue::solid_raw(1); 144 * 144 * 8];
+        let wide_id = bodies.insert(VoxelBody::new(wide_dims, 0.03125, &wide_values).unwrap());
+        let wide_body = bodies.get(wide_id).unwrap();
+        let wide_carved = carve(
+            wide_body.cells(),
+            wide_body.texture_origin().to_array(),
+            &look,
+            &reliefs,
+        );
+        let mut wide_ops = Vec::new();
+        volumes.show(
+            wide_id,
+            wide_body,
+            look.clone(),
+            Place {
+                visible: true,
+                in_place_of: None,
+            },
+            Some(wide_carved),
+            &mut wide_ops,
+        );
+        let mut wide_live = wide_ops
+            .into_iter()
+            .find_map(|op| match op {
+                RenderDiff::DefineVoxelVolume { volume } => Some(volume),
+                _ => None,
+            })
+            .expect("defined wide carved volume");
+        let wide_off_before = [
+            sample_half_cells(&wide_live, [0, 136, 0]),
+            sample_half_cells(&wide_live, [136, 0, 0]),
+        ];
+        assert!(wide_off_before
+            .iter()
+            .all(|bits| bits.iter().any(|&b| b) && bits.iter().any(|&b| !b)));
+
+        let destroyed_9: Vec<_> = (0..9)
+            .map(|i| LocalVoxelCoord::new(8 + 16 * i, 8 + 16 * i, 0))
+            .collect();
+        let edit_9 = bodies
+            .commit(
+                wide_id,
+                &VoxelBodyPlan {
+                    destroyed: destroyed_9,
+                    ..VoxelBodyPlan::default()
+                },
+            )
+            .unwrap();
+        let wide_body = bodies.get(wide_id).unwrap();
+        let RenderDiff::UpdateVoxelVolume {
+            edit: vol_edit_9, ..
+        } = volumes.edit(&edit_9, wide_body).expect("partial update")
+        else {
+            panic!("must stay partial UpdateVoxelVolume");
+        };
+        assert_eq!(vol_edit_9.patches.len(), 9);
+        wide_live.apply(&vol_edit_9);
+        let wide_off_after = [
+            sample_half_cells(&wide_live, [0, 136, 0]),
+            sample_half_cells(&wide_live, [136, 0, 0]),
+        ];
+        assert_eq!(
+            wide_off_after, wide_off_before,
+            "off-diagonal relief must survive immediate async-queued update"
+        );
+        let (_, pending_9) = volumes.pending_carve(wide_id).expect("queued 9 regions");
+        assert_eq!(pending_9.len(), 9);
+
+        // A second corner-touching edit accumulates into pending_carve without
+        // merging into untouched off-diagonal space.
+        let edit_10 = bodies
+            .commit(
+                wide_id,
+                &VoxelBodyPlan {
+                    destroyed: vec![LocalVoxelCoord::new(24, 56, 0)],
+                    ..VoxelBodyPlan::default()
+                },
+            )
+            .unwrap();
+        let wide_body = bodies.get(wide_id).unwrap();
+        let RenderDiff::UpdateVoxelVolume {
+            edit: vol_edit_10, ..
+        } = volumes
+            .edit(&edit_10, wide_body)
+            .expect("second partial update")
+        else {
+            panic!("must stay partial UpdateVoxelVolume");
+        };
+        wide_live.apply(&vol_edit_10);
+        let wide_off_after_2 = [
+            sample_half_cells(&wide_live, [0, 136, 0]),
+            sample_half_cells(&wide_live, [136, 0, 0]),
+        ];
+        assert_eq!(wide_off_after_2, wide_off_before);
+        let (_, pending_10) = volumes.pending_carve(wide_id).expect("queued 10 regions");
+        assert_eq!(pending_10.len(), 10);
     }
 }
