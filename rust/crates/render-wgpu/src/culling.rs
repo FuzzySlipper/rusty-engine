@@ -193,12 +193,13 @@ impl LayerBuffers {
     }
 }
 
-/// The frustum cull, the occluder selection and the cull with occlusion
-/// (`cull.wgsl`).
+/// The frustum cull, the occluder selection, the cull with occlusion,
+/// workgroup stats reduction, and multi-instance batch compaction (`cull.wgsl`).
 struct Pipelines {
     cull: wgpu::ComputePipeline,
     occluders: wgpu::ComputePipeline,
     occluded: wgpu::ComputePipeline,
+    sum_stats: wgpu::ComputePipeline,
     compact: wgpu::ComputePipeline,
 }
 
@@ -320,8 +321,19 @@ fn list_base(list: &DrawList) -> u32 {
     list.batches.first().map_or(0, |batch| batch.first_instance)
 }
 
+/// Bytes needed in `stats` for the 4 summary counters plus two words
+/// `(visible, occluded)` per cull workgroup.
+fn stats_buffer_bytes(candidates: u64) -> u64 {
+    let groups = candidates.max(1).div_ceil(u64::from(WORKGROUP));
+    ((STATS as u64 + groups * 2) * 4).next_power_of_two()
+}
+
 impl GpuCulling {
-    pub fn new(gpu: &Gpu, shader: wgpu::ShaderModule) -> Self {
+    pub fn new(
+        gpu: &Gpu,
+        cull_shader: wgpu::ShaderModule,
+        occluders_shader: wgpu::ShaderModule,
+    ) -> Self {
         let device = &gpu.device;
         let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
             binding,
@@ -381,27 +393,37 @@ impl GpuCulling {
             refused = Some("the device has no indirect first instance".to_owned());
         }
         let pipelines = refused.is_none().then(|| {
-            let pipeline = |layouts: &[Option<&wgpu::BindGroupLayout>], entry| {
-                let pipeline_layout =
-                    device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            let pipeline =
+                |module: &wgpu::ShaderModule, layouts: &[Option<&wgpu::BindGroupLayout>], entry| {
+                    let pipeline_layout =
+                        device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                            label: Some("render-wgpu gpu cull"),
+                            bind_group_layouts: layouts,
+                            immediate_size: 0,
+                        });
+                    device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                         label: Some("render-wgpu gpu cull"),
-                        bind_group_layouts: layouts,
-                        immediate_size: 0,
-                    });
-                device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("render-wgpu gpu cull"),
-                    layout: Some(&pipeline_layout),
-                    module: &shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            };
+                        layout: Some(&pipeline_layout),
+                        module,
+                        entry_point: Some(entry),
+                        compilation_options: Default::default(),
+                        cache: None,
+                    })
+                };
             Pipelines {
-                cull: pipeline(&[Some(&layout)], "cs_cull"),
-                occluders: pipeline(&[Some(&layout)], "cs_occluders"),
-                occluded: pipeline(&[Some(&layout), Some(&pyramid_layout)], "cs_cull_occluded"),
-                compact: pipeline(&[Some(&layout), Some(&compact_layout)], "cs_compact"),
+                cull: pipeline(&cull_shader, &[Some(&layout)], "cs_cull"),
+                occluders: pipeline(&occluders_shader, &[Some(&layout)], "cs_occluders"),
+                occluded: pipeline(
+                    &cull_shader,
+                    &[Some(&layout), Some(&pyramid_layout)],
+                    "cs_cull_occluded",
+                ),
+                sum_stats: pipeline(&cull_shader, &[Some(&layout)], "cs_sum_stats"),
+                compact: pipeline(
+                    &cull_shader,
+                    &[Some(&layout), Some(&compact_layout)],
+                    "cs_compact",
+                ),
             }
         });
         let buffer = |label, size, usage| {
@@ -442,7 +464,7 @@ impl GpuCulling {
             layers: [LayerBuffers::new(device), LayerBuffers::new(device)],
             stats: buffer(
                 "render-wgpu gpu cull stats",
-                (STATS * 4) as u64,
+                stats_buffer_bytes(INITIAL_CANDIDATES),
                 wgpu::BufferUsages::STORAGE
                     | wgpu::BufferUsages::COPY_SRC
                     | wgpu::BufferUsages::COPY_DST,
@@ -561,8 +583,20 @@ impl GpuCulling {
     /// argument template.
     pub fn upload_candidates(&mut self, gpu: &Gpu, layer: ViewLayer, candidates: &CandidateList) {
         let device = &gpu.device;
-        let buffers = &mut self.layers[layer as usize];
         let count = candidates.list.ids.len().max(1) as u64;
+        let stats_needed = stats_buffer_bytes(count);
+        if stats_needed > self.stats.size() {
+            self.stats = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("render-wgpu gpu cull stats"),
+                size: stats_needed,
+                usage: wgpu::BufferUsages::STORAGE
+                    | wgpu::BufferUsages::COPY_SRC
+                    | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.invalidate();
+        }
+        let buffers = &mut self.layers[layer as usize];
         let batches = candidates.list.batches.len().max(1) as u64;
         let compact = candidates.compact_batches.len().max(1) as u64;
         let grow = |buffer: &mut wgpu::Buffer, label: &str, needed: u64, usage| {
@@ -817,7 +851,7 @@ impl GpuCulling {
                 Some(template_bytes),
             );
         }
-        encoder.clear_buffer(&self.stats, 0, None);
+        encoder.clear_buffer(&self.stats, 0, Some((STATS * 4) as u64));
         let count = candidates.list.ids.len() as u32;
         let pipelines = self.pipelines.as_ref().expect("checked above");
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -902,7 +936,7 @@ impl GpuCulling {
         }
         // The occluder selection cleared the stats and counted into them.
         if !std::mem::take(&mut self.occluders_selected) {
-            encoder.clear_buffer(&self.stats, 0, None);
+            encoder.clear_buffer(&self.stats, 0, Some((STATS * 4) as u64));
         }
         if count > 0 {
             let pipelines = self.pipelines.as_ref().expect("checked above");
@@ -919,6 +953,8 @@ impl GpuCulling {
                 None => pass.set_pipeline(&pipelines.cull),
             }
             pass.dispatch_workgroups(count.div_ceil(WORKGROUP), 1, 1);
+            pass.set_pipeline(&pipelines.sum_stats);
+            pass.dispatch_workgroups(1, 1, 1);
             let compact_batches = candidates.compact_batches.len() as u32;
             if compact_batches > 0 {
                 pass.set_pipeline(&pipelines.compact);
@@ -1044,17 +1080,42 @@ mod tests {
         out
     }
 
+    fn make_flat_pyramid(gpu: &Gpu, depth: f32) -> wgpu::Buffer {
+        // 4x4 level 0 -> 2x2 level 1 -> 1x1 level 2 = 21 texels.
+        let mut words: Vec<u32> = Vec::with_capacity(20 + 21);
+        words.extend_from_slice(&[4, 4, 3, 0]);
+        let mut starts = [0u32; 16];
+        starts[0] = 0;
+        starts[1] = 16;
+        starts[2] = 20;
+        words.extend_from_slice(&starts);
+        words.extend(std::iter::repeat_n(depth.to_bits(), 21));
+        crate::gpu::buffer_init(
+            &gpu.device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("culling test pyramid"),
+                contents: bytemuck::cast_slice(&words),
+                usage: wgpu::BufferUsages::STORAGE,
+            },
+        )
+    }
+
     fn run_cull(
         gpu: &Gpu,
         batches_spec: &[&[u32]],
         bounds: &[Aabb],
         view_proj: &Mat4,
-    ) -> (CandidateList, Vec<[u32; 5]>, Vec<u32>) {
+        occluders: Option<Occluders<'_>>,
+        select_occluders: bool,
+    ) -> (CandidateList, Vec<[u32; 5]>, Vec<u32>, GpuCullingReadout) {
         let mut shaders = Shaders::new();
-        let module = shaders
+        let cull_module = shaders
             .module(&gpu.device, Entry::Cull, Features::default())
             .expect("cull shader composes");
-        let mut culling = GpuCulling::new(gpu, module);
+        let occluders_module = shaders
+            .module(&gpu.device, Entry::CullOccluders, Features::default())
+            .expect("cull occluders shader composes");
+        let mut culling = GpuCulling::new(gpu, cull_module, occluders_module);
         assert!(culling.available(), "headless test device has compute");
         culling.reserve_bounds(&gpu.device, bounds.len() as u32);
         culling.write_bounds(&gpu.queue, 0, bounds.iter());
@@ -1084,6 +1145,16 @@ mod tests {
             mapped_at_creation: false,
         });
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        if select_occluders {
+            culling.encode_occluders(
+                gpu,
+                &mut encoder,
+                &instances,
+                ViewLayer::World,
+                &candidates,
+                view_proj,
+            );
+        }
         culling.encode(
             gpu,
             &mut encoder,
@@ -1091,14 +1162,18 @@ mod tests {
             ViewLayer::World,
             &candidates,
             view_proj,
-            None,
+            occluders,
         );
         gpu.queue.submit([encoder.finish()]);
+        culling.submitted();
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        culling.collect(gpu);
+        let readout = culling.readout();
 
         let raw_args = read_u32s(gpu, culling.args(ViewLayer::World), batches_spec.len() * 5);
         let args: Vec<[u32; 5]> = raw_args.as_chunks::<5>().0.to_vec();
         let visible = read_u32s(gpu, &instances, (visible_base + offset) as usize);
-        (candidates, args, visible)
+        (candidates, args, visible, readout)
     }
 
     #[test]
@@ -1119,11 +1194,14 @@ mod tests {
         let single_ids: Vec<[u32; 1]> = (0..100u32).map(|i| [i]).collect();
         let spec: Vec<&[u32]> = single_ids.iter().map(|s| s.as_slice()).collect();
 
-        let (candidates, args, visible) = run_cull(&gpu, &spec, &bounds, &view_proj);
+        let (candidates, args, visible, readout) =
+            run_cull(&gpu, &spec, &bounds, &view_proj, None, false);
         assert!(
             candidates.compact_batches.is_empty(),
             "all-single-instance list must skip cs_compact completely"
         );
+        assert_eq!(readout.visible, 50, "stats visible count");
+        assert_eq!(readout.occluded, 0, "stats occluded count");
         for (batch, arg) in args.iter().enumerate() {
             let expected_count = u32::from(batch % 2 == 0);
             assert_eq!(arg[1], expected_count, "batch {batch} instance_count");
@@ -1164,16 +1242,19 @@ mod tests {
         let b5: Vec<u32> = (185..195).collect();
         let spec: Vec<&[u32]> = vec![&[1], &b1, &[0], &b3, &[2], &b5];
 
-        let (candidates, args, visible) = run_cull(&gpu, &spec, &bounds, &view_proj);
+        let (candidates, args, visible, readout) =
+            run_cull(&gpu, &spec, &bounds, &view_proj, None, false);
         assert_eq!(candidates.compact_batches, vec![1, 3, 5]);
 
         let frustum = Frustum::new(&view_proj);
+        let mut total_expected = 0u32;
         for (batch_idx, (ids, arg)) in spec.iter().zip(&args).enumerate() {
             let expected: Vec<u32> = ids
                 .iter()
                 .copied()
                 .filter(|&id| frustum.intersects(&bounds[id as usize]))
                 .collect();
+            total_expected += expected.len() as u32;
             assert_eq!(
                 arg[1] as usize,
                 expected.len(),
@@ -1187,5 +1268,112 @@ mod tests {
                 "batch {batch_idx} visible order"
             );
         }
+        assert_eq!(readout.visible, total_expected, "stats visible count");
+        assert_eq!(readout.occluded, 0, "stats occluded count");
+    }
+
+    #[test]
+    fn occluded_cull_handles_singleton_and_mixed_batches_with_exact_stats() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let view_proj = crate::depth::orthographic(10.0, 10.0, 0.1, 100.0);
+        // Occluder wall across the whole view at z = -10.
+        let wall_clip = view_proj * glam::Vec4::new(0.0, 0.0, -10.0, 1.0);
+        let wall_depth = wall_clip.z / wall_clip.w;
+        let pyramid = make_flat_pyramid(&gpu, wall_depth);
+        let occluders = || Occluders {
+            pyramid: &pyramid,
+            region: [4, 4],
+            levels: 3,
+        };
+
+        let in_front = Aabb {
+            min: Vec3::new(-1.0, -1.0, -5.0),
+            max: Vec3::new(1.0, 1.0, -3.0),
+        };
+        let behind = Aabb {
+            min: Vec3::new(-1.0, -1.0, -25.0),
+            max: Vec3::new(1.0, 1.0, -23.0),
+        };
+        let outside = Aabb {
+            min: Vec3::new(50.0, 50.0, -5.0),
+            max: Vec3::new(52.0, 52.0, -3.0),
+        };
+
+        // Case 1: all-singleton batches spanning > 1 workgroup (90 parts:
+        // 30 visible, 30 occluded, 30 outside frustum).
+        let bounds: Vec<Aabb> = (0..90u32)
+            .map(|i| match i % 3 {
+                0 => in_front,
+                1 => behind,
+                _ => outside,
+            })
+            .collect();
+        let single_ids: Vec<[u32; 1]> = (0..90u32).map(|i| [i]).collect();
+        let spec: Vec<&[u32]> = single_ids.iter().map(|s| s.as_slice()).collect();
+
+        let (candidates, args, visible, readout) =
+            run_cull(&gpu, &spec, &bounds, &view_proj, Some(occluders()), true);
+        assert!(candidates.compact_batches.is_empty());
+        assert_eq!(readout.visible, 30, "singleton occluded visible stats");
+        assert_eq!(readout.occluded, 30, "singleton occluded hidden stats");
+        // On the first frame (`shown_marked == false`), all 60 in-frustum parts
+        // are selected as occluders, and `cs_sum_stats` preserves `stats[2]`.
+        assert_eq!(readout.occluders, 60, "occluder selection stats preserved");
+        for (batch, arg) in args.iter().enumerate() {
+            let expected = u32::from(batch % 3 == 0);
+            assert_eq!(arg[1], expected, "singleton batch {batch} instance_count");
+            if expected == 1 {
+                assert_eq!(visible[arg[4] as usize], batch as u32);
+            }
+        }
+
+        // Case 2: mixed singleton + multi-instance batches with visible,
+        // occluded, and outside-frustum parts.
+        let mixed_bounds: Vec<Aabb> = (0..180u32)
+            .map(|i| match i % 3 {
+                0 => in_front,
+                1 => behind,
+                _ => outside,
+            })
+            .collect();
+        let m1: Vec<u32> = (10..150).collect();
+        let m3: Vec<u32> = (155..175).collect();
+        let mixed_spec: Vec<&[u32]> = vec![&[0], &[1], &[2], &m1, &[3], &m3];
+
+        let (candidates, args, visible, readout) = run_cull(
+            &gpu,
+            &mixed_spec,
+            &mixed_bounds,
+            &view_proj,
+            Some(occluders()),
+            true,
+        );
+        assert_eq!(candidates.compact_batches, vec![3, 5]);
+        let mut expected_vis = 0u32;
+        let mut expected_occ = 0u32;
+        for (batch_idx, (ids, arg)) in mixed_spec.iter().zip(&args).enumerate() {
+            let kept: Vec<u32> = ids.iter().copied().filter(|&id| id % 3 == 0).collect();
+            let occ = ids.iter().filter(|&&id| id % 3 == 1).count() as u32;
+            expected_vis += kept.len() as u32;
+            expected_occ += occ;
+            assert_eq!(
+                arg[1] as usize,
+                kept.len(),
+                "mixed batch {batch_idx} instance_count"
+            );
+            let first = arg[4] as usize;
+            assert_eq!(
+                &visible[first..first + arg[1] as usize],
+                kept.as_slice(),
+                "mixed batch {batch_idx} visible order"
+            );
+        }
+        assert_eq!(readout.visible, expected_vis, "mixed occluded visible");
+        assert_eq!(readout.occluded, expected_occ, "mixed occluded hidden");
+        assert_eq!(
+            readout.occluders,
+            expected_vis + expected_occ,
+            "mixed occluder count preserved"
+        );
     }
 }

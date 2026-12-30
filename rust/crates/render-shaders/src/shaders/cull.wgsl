@@ -13,7 +13,9 @@
 // the parts the last cull found visible (`cs_occluders`), so a part the
 // test drops is hidden behind geometry this frame draws.
 
+#ifndef CULL_OCCLUDERS
 #import rusty::hiz_test::hiz_occluded
+#endif
 
 struct CullParams {
     // Inward-pointing frustum planes for wgpu clip space.
@@ -37,9 +39,16 @@ struct Bounds {
 };
 
 // `wgpu::util::DrawIndexedIndirectArgs`.
+// Only `cs_occluders` (`CULL_OCCLUDERS`) appends into multi-instance draws
+// concurrently; `cs_cull`, `cs_cull_occluded` and `cs_compact` each have a
+// single writer per batch and use plain non-atomic `u32`.
 struct DrawArgs {
     index_count: u32,
+#ifdef CULL_OCCLUDERS
     instance_count: atomic<u32>,
+#else
+    instance_count: u32,
+#endif
     first_index: u32,
     base_vertex: i32,
     first_instance: u32,
@@ -51,23 +60,32 @@ struct DrawArgs {
 @group(0) @binding(2) var<storage, read> candidates: array<u32>;
 // Each candidate's batch; bit 31 set when its material may not occlude (it
 // may discard, or it draws lines), bit 30 set when its batch has one instance
-// so `cs_cull` writes its visible slot and count directly without `cs_compact`.
+// so `cs_cull` / `cs_cull_occluded` writes its visible slot and count
+// directly without `cs_compact`.
 @group(0) @binding(3) var<storage, read> candidate_batches: array<u32>;
 // Each batch's arguments; `first_instance` is the batch's visible run.
 @group(0) @binding(4) var<storage, read_write> draws: array<DrawArgs>;
 // Visible part ids, one run per batch at its `first_instance`.
 @group(0) @binding(5) var<storage, read_write> visible: array<u32>;
 // 0: visible instances, 1: inside the frustum but occluded, 2: occluders
-// selected.
+// selected, 3: unused; 4 + 2 * workgroup: per-workgroup (visible, occluded)
+// written non-atomically by `cs_cull` / `cs_cull_occluded` and summed into
+// words 0..2 by `cs_sum_stats`.
+#ifdef CULL_OCCLUDERS
 @group(0) @binding(6) var<storage, read_write> stats: array<atomic<u32>, 4>;
+#else
+@group(0) @binding(6) var<storage, read_write> stats: array<u32>;
+#endif
 // Per part slot: SEEN when the last cull of its layer found it visible, which
 // the cull writes and the batches' compaction then reads, and DRAWN when this
 // frame's occluder depth draws it (`volume_world.wgsl` `vs_faces`).
 @group(0) @binding(7) var<storage, read_write> shown: array<u32>;
+#ifndef CULL_OCCLUDERS
 // Multi-instance batch indices (`batch.instances > 1`) compacted by
 // `cs_compact`. Bound in group 1 so every pipeline stays within WebGPU's
 // 8-storage-buffer-per-stage limit.
 @group(1) @binding(1) var<storage, read> compact_batches: array<u32>;
+#endif
 
 const SEEN: u32 = 1u;
 const DRAWN: u32 = 2u;
@@ -91,10 +109,7 @@ fn inside(bounds: Bounds) -> bool {
     return true;
 }
 
-// Bounds lying wholly behind the view's occluders (`rusty::hiz_test`).
-fn occluded(bounds: Bounds) -> bool {
-    return hiz_occluded(params.view_proj, params.occlusion, bounds.min.xyz, bounds.max.xyz);
-}
+#ifdef CULL_OCCLUDERS
 
 // The parts the last cull found visible, inside the frustum, whose
 // materials keep every sample they cover: the occluder depth draws them, in
@@ -125,52 +140,123 @@ fn cs_occluders(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicAdd(&stats[2], 1u);
 }
 
+#else
+
+// Bounds lying wholly behind the view's occluders (`rusty::hiz_test`).
+fn occluded(bounds: Bounds) -> bool {
+    return hiz_occluded(params.view_proj, params.occlusion, bounds.min.xyz, bounds.max.xyz);
+}
+
+var<workgroup> cull_visible: array<u32, 64>;
+var<workgroup> cull_occluded: array<u32, 64>;
+
 @compute @workgroup_size(64)
-fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {
-    let candidate = id.x;
-    if candidate >= params.counts.x {
-        return;
-    }
-    let part = candidates[candidate];
-    let seen = inside(bounds[part]);
-    shown[part] = select(0u, SEEN, seen);
-    if seen {
-        let word = candidate_batches[candidate];
-        if (word & SINGLE_INSTANCE) != 0u {
-            let batch = word & BATCH_MASK;
-            visible[draws[batch].first_instance] = part;
-            atomicStore(&draws[batch].instance_count, 1u);
+fn cs_cull(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let candidate = group.x * WORKGROUP + lane;
+    var vis = 0u;
+    if candidate < params.counts.x {
+        let part = candidates[candidate];
+        let seen = inside(bounds[part]);
+        shown[part] = select(0u, SEEN, seen);
+        if seen {
+            let word = candidate_batches[candidate];
+            if (word & SINGLE_INSTANCE) != 0u {
+                let batch = word & BATCH_MASK;
+                visible[draws[batch].first_instance] = part;
+                draws[batch].instance_count = 1u;
+            }
+            vis = 1u;
         }
-        atomicAdd(&stats[0], 1u);
+    }
+    cull_visible[lane] = vis;
+    workgroupBarrier();
+    for (var stride = WORKGROUP >> 1u; stride > 0u; stride >>= 1u) {
+        if lane < stride {
+            cull_visible[lane] += cull_visible[lane + stride];
+        }
+        workgroupBarrier();
+    }
+    if lane == 0u {
+        let base = 4u + group.x * 2u;
+        stats[base] = cull_visible[0];
+        stats[base + 1u] = 0u;
     }
 }
 
 @compute @workgroup_size(64)
-fn cs_cull_occluded(@builtin(global_invocation_id) id: vec3<u32>) {
-    let candidate = id.x;
-    if candidate >= params.counts.x {
-        return;
+fn cs_cull_occluded(
+    @builtin(workgroup_id) group: vec3<u32>,
+    @builtin(local_invocation_index) lane: u32,
+) {
+    let candidate = group.x * WORKGROUP + lane;
+    var vis = 0u;
+    var occ = 0u;
+    if candidate < params.counts.x {
+        let part = candidates[candidate];
+        let box = bounds[part];
+        let drawn = shown[part] & DRAWN;
+        if !inside(box) {
+            shown[part] = drawn;
+        } else if occluded(box) {
+            shown[part] = drawn;
+            occ = 1u;
+        } else {
+            shown[part] = drawn | SEEN;
+            let word = candidate_batches[candidate];
+            if (word & SINGLE_INSTANCE) != 0u {
+                let batch = word & BATCH_MASK;
+                visible[draws[batch].first_instance] = part;
+                draws[batch].instance_count = 1u;
+            }
+            vis = 1u;
+        }
     }
-    let part = candidates[candidate];
-    let box = bounds[part];
-    let drawn = shown[part] & DRAWN;
-    if !inside(box) {
-        shown[part] = drawn;
-        return;
+    cull_visible[lane] = vis;
+    cull_occluded[lane] = occ;
+    workgroupBarrier();
+    for (var stride = WORKGROUP >> 1u; stride > 0u; stride >>= 1u) {
+        if lane < stride {
+            cull_visible[lane] += cull_visible[lane + stride];
+            cull_occluded[lane] += cull_occluded[lane + stride];
+        }
+        workgroupBarrier();
     }
-    if occluded(box) {
-        shown[part] = drawn;
-        atomicAdd(&stats[1], 1u);
-        return;
+    if lane == 0u {
+        let base = 4u + group.x * 2u;
+        stats[base] = cull_visible[0];
+        stats[base + 1u] = cull_occluded[0];
     }
-    shown[part] = drawn | SEEN;
-    let word = candidate_batches[candidate];
-    if (word & SINGLE_INSTANCE) != 0u {
-        let batch = word & BATCH_MASK;
-        visible[draws[batch].first_instance] = part;
-        atomicStore(&draws[batch].instance_count, 1u);
+}
+
+// Sum the per-workgroup (visible, occluded) counts into `stats[0..2]`,
+// leaving `stats[2]` (selected occluders) untouched.
+@compute @workgroup_size(64)
+fn cs_sum_stats(@builtin(local_invocation_index) lane: u32) {
+    let groups = (params.counts.x + WORKGROUP - 1u) / WORKGROUP;
+    var vis = 0u;
+    var occ = 0u;
+    for (var g = lane; g < groups; g += WORKGROUP) {
+        let base = 4u + g * 2u;
+        vis += stats[base];
+        occ += stats[base + 1u];
     }
-    atomicAdd(&stats[0], 1u);
+    cull_visible[lane] = vis;
+    cull_occluded[lane] = occ;
+    workgroupBarrier();
+    for (var stride = WORKGROUP >> 1u; stride > 0u; stride >>= 1u) {
+        if lane < stride {
+            cull_visible[lane] += cull_visible[lane + stride];
+            cull_occluded[lane] += cull_occluded[lane + stride];
+        }
+        workgroupBarrier();
+    }
+    if lane == 0u {
+        stats[0] = cull_visible[0];
+        stats[1] = cull_occluded[0];
+    }
 }
 
 // One workgroup per multi-instance batch writes its visible candidates, in
@@ -234,6 +320,8 @@ fn cs_compact(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
         workgroupBarrier();
     }
     if lane == 0u {
-        atomicStore(&draws[batch].instance_count, compact_running);
+        draws[batch].instance_count = compact_running;
     }
 }
+
+#endif

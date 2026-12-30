@@ -896,7 +896,10 @@ impl Renderer {
                 ambient_occlusion::AmbientOcclusionPass::new(gpu, occlude, occlusion_layout)
             });
             let cull = module(Entry::Cull);
-            let culling = beside(scope, move || culling::GpuCulling::new(gpu, cull));
+            let cull_occluders = module(Entry::CullOccluders);
+            let culling = beside(scope, move || {
+                culling::GpuCulling::new(gpu, cull, cull_occluders)
+            });
             let assign = module(Entry::LightClusters);
             let light_clusters = beside(scope, move || {
                 light_clusters::LightClusters::new(gpu, assign)

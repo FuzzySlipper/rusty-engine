@@ -26,6 +26,7 @@ pub(crate) fn own(rays: bool) -> Vec<(Entry, Features)> {
         Entry::Skin,
         Entry::AmbientOcclusion,
         Entry::Cull,
+        Entry::CullOccluders,
         Entry::LightClusters,
         Entry::Hiz,
         Entry::Finish,

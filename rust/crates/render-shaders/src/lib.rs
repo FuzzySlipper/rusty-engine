@@ -973,10 +973,11 @@ const PRODUCT_FLAGS: u32 = PRODUCT_CASTS
     | PRODUCT_STANDARD;
 
 /// Shader defs a product keyword may not take.
-const RESERVED_DEFS: [&str; 17] = [
+const RESERVED_DEFS: [&str; 18] = [
     "CELLS_APART",
     "CELLS_LEAVES",
     "CELLS_TILED",
+    "CULL_OCCLUDERS",
     "CUT_OUT",
     "OWN_SUN_RAY",
     "DIFFUSE_WRAP",
@@ -1024,6 +1025,9 @@ pub enum Entry {
     LightClusters,
     /// A view's opaque candidates culled into indirect draws.
     Cull,
+    /// A view's occluder selection into indirect draws (`cull.wgsl` with
+    /// `CULL_OCCLUDERS`, keeping atomics isolated from `Entry::Cull`).
+    CullOccluders,
     /// Distance-field ambient occlusion: cone traces through the chunk
     /// field atlas over a view's depth.
     DistanceField,
@@ -1205,7 +1209,9 @@ impl Entry {
                 "shaders/light_clusters.wgsl",
                 include_str!("shaders/light_clusters.wgsl"),
             ),
-            Self::Cull => ("shaders/cull.wgsl", include_str!("shaders/cull.wgsl")),
+            Self::Cull | Self::CullOccluders => {
+                ("shaders/cull.wgsl", include_str!("shaders/cull.wgsl"))
+            }
             Self::WaterDepth => (
                 "shaders/water_depth.wgsl",
                 include_str!("shaders/water_depth.wgsl"),
@@ -1605,6 +1611,12 @@ impl Shaders {
         // Where the pass binds the pyramid it tests (`hiz_test.wgsl`).
         if matches!(entry, Entry::ScatterSelect) {
             defs.insert("SCATTER_SELECT".to_string(), ShaderDefValue::Bool(true));
+        }
+        // Only occluder selection writes `DrawArgs.instance_count` and `stats`
+        // atomically; `Entry::Cull` keeps `cs_cull`, `cs_cull_occluded`,
+        // `cs_sum_stats` and `cs_compact` free of atomics.
+        if matches!(entry, Entry::CullOccluders) {
+            defs.insert("CULL_OCCLUDERS".to_string(), ShaderDefValue::Bool(true));
         }
         if index != 0 {
             for keyword in &self.products[index - 1].keywords {
@@ -2215,6 +2227,7 @@ mod tests {
             Entry::SkyLight,
             Entry::LightClusters,
             Entry::Cull,
+            Entry::CullOccluders,
             Entry::DistanceField,
             Entry::WaterDepth,
             Entry::ShadowRestore,
@@ -2959,6 +2972,58 @@ fn shade(surface: Surface) -> vec4<f32> {
             "PRODUCT_DISPLACES_NORMAL",
         ] {
             assert!(check_keyword(reserved).is_err(), "{reserved} is reserved");
+        }
+    }
+
+    #[test]
+    fn cull_entry_has_no_atomics() {
+        fn block_has_atomic(block: &naga::Block) -> bool {
+            for stmt in block.iter() {
+                match stmt {
+                    naga::Statement::Atomic { .. } => return true,
+                    naga::Statement::Block(inner) if block_has_atomic(inner) => return true,
+                    naga::Statement::If { accept, reject, .. }
+                        if block_has_atomic(accept) || block_has_atomic(reject) =>
+                    {
+                        return true;
+                    }
+                    naga::Statement::Switch { cases, .. }
+                        if cases.iter().any(|case| block_has_atomic(&case.body)) =>
+                    {
+                        return true;
+                    }
+                    naga::Statement::Loop {
+                        body, continuing, ..
+                    } if block_has_atomic(body) || block_has_atomic(continuing) => return true,
+                    _ => {}
+                }
+            }
+            false
+        }
+
+        let mut shaders = Shaders::new();
+        let module = shaders
+            .compose(Entry::Cull, Features::default())
+            .expect("Entry::Cull composes");
+        for (_, ty) in module.types.iter() {
+            assert!(
+                !matches!(ty.inner, naga::TypeInner::Atomic(_)),
+                "Entry::Cull must not declare any atomic type"
+            );
+        }
+        for (_, func) in module.functions.iter() {
+            assert!(
+                !block_has_atomic(&func.body),
+                "Entry::Cull helper {:?} must not emit atomic statements",
+                func.name
+            );
+        }
+        for ep in &module.entry_points {
+            assert!(
+                !block_has_atomic(&ep.function.body),
+                "Entry::Cull entry point {} must not emit atomic statements",
+                ep.name
+            );
         }
     }
 
