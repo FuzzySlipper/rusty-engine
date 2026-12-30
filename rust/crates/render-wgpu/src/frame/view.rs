@@ -1311,10 +1311,12 @@ impl Renderer {
                 view.target.samples,
             ));
         }
+        let shared_depth = view.start == PassStart::Target;
         self.occlusion.prepare_depth(
             &self.gpu,
             (view.target.width, view.target.height),
             view.target.samples,
+            shared_depth,
         );
         (occluding, created)
     }
@@ -1557,21 +1559,28 @@ impl Renderer {
                 view_proj,
             );
             self.encode_volume_faces(encoder, view, plan, Keeping::Occluders);
-            self.occlusion.encode_depth(encoder, view.viewport, |pass| {
-                self.bind_view_depth(pass, DepthCamera::Drawn, plan);
-                self.draw_batches_indirect(
-                    pass,
-                    view.layer,
-                    self.view_candidates(view.layer),
-                    true,
-                    true,
-                    |_| true,
-                    |pass, features| self.layouts.prepass.sampled(pass, features, samples),
-                    |_, _| {},
-                );
-            });
+            let shared = (view.start == PassStart::Target).then_some(view.target.depth);
             self.occlusion
-                .build(&self.gpu, encoder, view.viewport, true);
+                .encode_depth(encoder, view.viewport, shared, |pass| {
+                    self.bind_view_depth(pass, DepthCamera::Drawn, plan);
+                    self.draw_batches_indirect(
+                        pass,
+                        view.layer,
+                        self.view_candidates(view.layer),
+                        true,
+                        true,
+                        |_| true,
+                        |pass, features| self.layouts.prepass.sampled(pass, features, samples),
+                        |_, _| {},
+                    );
+                });
+            self.occlusion.build(
+                &self.gpu,
+                encoder,
+                view.viewport,
+                shared.map(|depth| (depth, samples)),
+                true,
+            );
         }
         self.culling.encode(
             &self.gpu,
@@ -1601,15 +1610,22 @@ impl Renderer {
         match &plan.occluding {
             Occluding::Copies(occluders) => {
                 let samples = view.target.samples;
+                let shared = (view.start == PassStart::Target).then_some(view.target.depth);
                 self.encode_volume_faces(encoder, view, plan, Keeping::All);
-                self.occlusion.encode_depth(encoder, view.viewport, |pass| {
-                    self.bind_view_depth(pass, DepthCamera::Drawn, plan);
-                    self.draw_depth(pass, occluders, |pass, features| {
-                        self.layouts.prepass.sampled(pass, features, samples)
-                    });
-                });
                 self.occlusion
-                    .build(&self.gpu, encoder, view.viewport, false);
+                    .encode_depth(encoder, view.viewport, shared, |pass| {
+                        self.bind_view_depth(pass, DepthCamera::Drawn, plan);
+                        self.draw_depth(pass, occluders, |pass, features| {
+                            self.layouts.prepass.sampled(pass, features, samples)
+                        });
+                    });
+                self.occlusion.build(
+                    &self.gpu,
+                    encoder,
+                    view.viewport,
+                    shared.map(|depth| (depth, samples)),
+                    false,
+                );
             }
             Occluding::Nothing => {
                 self.encode_volume_faces(encoder, view, plan, Keeping::All);
@@ -2042,7 +2058,7 @@ impl Renderer {
             // its backdrop's.
             depth_stencil_attachment: Some(depth_attachment(
                 view.target.depth,
-                if whole {
+                if whole && matches!(plan.occluding, Occluding::Nothing) {
                     crate::depth::CLEAR
                 } else {
                     wgpu::LoadOp::Load

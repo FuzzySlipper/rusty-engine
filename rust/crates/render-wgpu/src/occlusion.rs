@@ -486,13 +486,18 @@ impl Occlusion {
     }
 
     /// Ready the view's occluder depth for a world pass drawing a target of
-    /// `size` at `samples` per pixel.
-    pub fn prepare_depth(&mut self, gpu: &Gpu, size: (u32, u32), samples: u32) {
+    /// `size` at `samples` per pixel. When `shared` is true, the caller draws
+    /// directly into the world pass's own depth target so no duplicate depth
+    /// texture is allocated.
+    pub fn prepare_depth(&mut self, gpu: &Gpu, size: (u32, u32), samples: u32, shared: bool) {
         for timer in [&mut self.timer, &mut self.depth_timer]
             .into_iter()
             .flatten()
         {
             timer.collect(gpu);
+        }
+        if shared {
+            return;
         }
         let size = (size.0.max(1), size.1.max(1));
         if self
@@ -519,16 +524,17 @@ impl Occlusion {
         }
     }
 
-    /// The view's own occluder depth pass over `region`
-    /// ([`Self::prepare_depth`]): `draw` encodes the occluders into it. It
-    /// is timed as `occlusion-depth`.
+    /// The occluder depth pass over `region` ([`Self::prepare_depth`]): when
+    /// `target` is given, draws straight into the world pass's own depth so it
+    /// doubles as a Z-prepass. Timed as `occlusion-depth`.
     pub fn encode_depth(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         region: PixelRect,
+        target: Option<&wgpu::TextureView>,
         draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
-        let (_, _, depth) = self.depth.as_ref().expect("prepare_depth made it");
+        let depth = target.unwrap_or_else(|| &self.depth.as_ref().expect("prepare_depth made it").2);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("occlusion-depth"),
             color_attachments: &[],
@@ -548,15 +554,16 @@ impl Occlusion {
         draw(&mut pass);
     }
 
-    /// Reduce the view's occluder depth over `region` (its viewport) to the
-    /// pyramid the tests read; `parts`: the cull tests the opaque parts
-    /// against it. Times it as `occlusion`, after resolving the depth
-    /// pass's time.
+    /// Reduce the occluder depth over `region` (its viewport) to the pyramid
+    /// the tests read; `target` names the shared world depth when reused, and
+    /// `parts`: the cull tests the opaque parts against it. Times it as
+    /// `occlusion`, after resolving the depth pass's time.
     pub fn build(
         &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         region: PixelRect,
+        target: Option<(&wgpu::TextureView, u32)>,
         parts: bool,
     ) {
         if let Some(timer) = &mut self.depth_timer {
@@ -565,13 +572,19 @@ impl Occlusion {
         let Ok(pipelines) = &self.pipelines else {
             return;
         };
-        let (_, samples, depth) = self.depth.as_ref().expect("prepare_depth made it");
-        let (samples, depth) = (*samples, depth.clone());
+        let owned;
+        let (depth, samples) = match target {
+            Some((depth, samples)) => (depth, samples),
+            None => {
+                owned = self.depth.as_ref().expect("prepare_depth made it");
+                (&owned.2, owned.1)
+            }
+        };
         let (size, levels) = self.pyramid.build(
             gpu,
             encoder,
             pipelines,
-            (&depth, samples),
+            (depth, samples),
             region,
             1,
             self.timer.as_ref(),
