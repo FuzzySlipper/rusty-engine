@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use core_space::LocalVoxelCoord;
+use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::IVector;
 use parry3d_f64::query::{Ray, RayCast};
 use parry3d_f64::shape::{TriMesh, Voxels};
@@ -23,9 +24,22 @@ use rapier3d_f64::prelude::{Pose, SharedShape, Vector};
 use crate::voxel_body::key;
 use crate::{DynamicsBodyId, DynamicsError, DynamicsSolver};
 
-/// Cells along the edge of the blocks a body's surface is given by. Smaller
-/// hulls follow the surface closer than anyone sees, and cost more to step.
+/// Minimum cells along the edge of the blocks a body's surface is given by.
 pub const VOXEL_BODY_BLOCK: u32 = 8;
+
+/// Target collision-hull block edge in metres for surface voxel bodies, so
+/// 3-4 cm bodies do not explode into hundreds of tiny hulls.
+const SURFACE_BLOCK_METRES: f64 = 0.5;
+
+/// Cells along the edge of a surface body's blocks, scaled to stay near
+/// `0.5 m` (8 cells at 6.25 cm+, 12 at 4 cm, 16 at 3.125 cm).
+pub fn voxel_body_block(cell_size: f64) -> u32 {
+    if !cell_size.is_finite() || cell_size <= 0.0 {
+        return VOXEL_BODY_BLOCK;
+    }
+    let scaled = (SURFACE_BLOCK_METRES / cell_size).round() as u32;
+    ((scaled + 2) / 4 * 4).max(VOXEL_BODY_BLOCK)
+}
 
 /// One block of a body's surface, in metres in the body's frame.
 pub struct VoxelBodyBlock {
@@ -55,8 +69,17 @@ impl VoxelBodyBlock {
         // Cells within a body may lie in one plane; what is around them holds.
         let hull = SharedShape::convex_hull(&points);
         let triangles = indices.as_chunks().0.iter().copied();
+        let aabb = (!surface.is_empty()).then(|| {
+            let (mut min, mut max) = (surface[0], surface[0]);
+            for &pt in &surface[1..] {
+                min = min.min(pt);
+                max = max.max(pt);
+            }
+            Aabb::new(min, max)
+        });
         let part = (!points.is_empty()).then(|| Part {
             hull,
+            aabb,
             surface,
             triangles: triangles.collect(),
             for_rays: OnceLock::new(),
@@ -67,9 +90,11 @@ impl VoxelBodyBlock {
 
 struct Part {
     hull: Option<SharedShape>,
+    /// Precomputed from `surface` so missed blocks never build `for_rays`.
+    aabb: Option<Aabb>,
     surface: Vec<Vector>,
     triangles: Vec<[u32; 3]>,
-    /// Built when a ray first comes by.
+    /// Built when a ray first enters `aabb`.
     for_rays: OnceLock<Option<TriMesh>>,
 }
 
@@ -110,12 +135,15 @@ impl BodySurface {
     pub fn cast_ray(&self, ray: &Ray, distance: f64) -> Option<SurfaceHit> {
         let (mut reach, mut nearest) = (distance, None);
         for part in self.parts.values() {
+            let Some(aabb) = part.aabb else {
+                continue;
+            };
+            if !aabb.intersects_local_ray(ray, reach) {
+                continue;
+            }
             let Some(mesh) = part.for_rays() else {
                 continue;
             };
-            if !mesh.local_aabb().intersects_local_ray(ray, reach) {
-                continue;
-            }
             if let Some(hit) = mesh.cast_local_ray_and_get_normal(ray, reach, false) {
                 reach = hit.time_of_impact;
                 let triangle = mesh.triangle(hit.subshape % mesh.indices().len() as u32);
@@ -183,6 +211,9 @@ impl DynamicsSolver {
                 .clone(),
             parts: BTreeMap::new(),
         });
+        if new {
+            self.surface_body_count += 1;
+        }
         for VoxelBodyBlock { block, part } in blocks {
             match part {
                 Some(part) => surface.parts.insert(block, part),
@@ -201,6 +232,7 @@ impl DynamicsSolver {
         }
         // Rapier sweeps hulls, so nothing has to be predicted for them.
         rigid.set_soft_ccd_prediction(0.0);
+        self.sync_body_bvh(handle, false);
         Ok(())
     }
 }

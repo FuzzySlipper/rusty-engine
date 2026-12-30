@@ -2,7 +2,7 @@
 //! drawn.
 
 use core_space::{LocalVoxelCoord, LocalVoxelRegion};
-use svc_collision::{VoxelBodyBlock, VOXEL_BODY_BLOCK};
+use svc_collision::{voxel_body_block, VoxelBodyBlock};
 use svc_mesh::{mesh_surface_region, MeshError, SurfaceMeshOptions};
 use svc_volume::{VoxelBody, VoxelBodyEdit, BROKEN_SURFACE_REACH};
 
@@ -18,9 +18,10 @@ pub fn voxel_body_surface(
     body: &VoxelBody,
     options: &SurfaceMeshOptions,
 ) -> Result<Vec<VoxelBodyBlock>, MeshError> {
-    let [x, y, z] = (body.dims().to_array()).map(|size| size.div_ceil(VOXEL_BODY_BLOCK));
+    let block = voxel_body_block(body.cell_size());
+    let [x, y, z] = (body.dims().to_array()).map(|size| size.div_ceil(block));
     let blocks = (0..z).flat_map(|z| (0..y).flat_map(move |y| (0..x).map(move |x| [x, y, z])));
-    blocks_of(body, options, blocks.collect())
+    blocks_of(body, options, block, blocks.collect())
 }
 
 /// As [`voxel_body_surface`], what of it `edit` changed.
@@ -29,13 +30,15 @@ pub fn edited_voxel_body_surface(
     edit: &VoxelBodyEdit,
     options: &SurfaceMeshOptions,
 ) -> Result<Vec<VoxelBodyBlock>, MeshError> {
-    let blocks = edit.tiles_reading(VOXEL_BODY_BLOCK, BROKEN_SURFACE_REACH);
-    blocks_of(body, options, blocks)
+    let block = voxel_body_block(body.cell_size());
+    let blocks = edit.tiles_reading(block, BROKEN_SURFACE_REACH);
+    blocks_of(body, options, block, blocks)
 }
 
 fn blocks_of(
     body: &VoxelBody,
     options: &SurfaceMeshOptions,
+    block_edge: u32,
     blocks: Vec<[u32; 3]>,
 ) -> Result<Vec<VoxelBodyBlock>, MeshError> {
     // Only its triangles count.
@@ -46,10 +49,10 @@ fn blocks_of(
         ..options.clone()
     };
     let build = |block: [u32; 3]| {
-        let min = block.map(|at| at * VOXEL_BODY_BLOCK);
+        let min = block.map(|at| at * block_edge);
         let size = body.dims().to_array();
         let max: [u32; 3] =
-            std::array::from_fn(|axis| (min[axis] + VOXEL_BODY_BLOCK).min(size[axis]));
+            std::array::from_fn(|axis| (min[axis] + block_edge).min(size[axis]));
         let cell = |[x, y, z]: [u32; 3]| LocalVoxelCoord::new(x, y, z);
         let region = LocalVoxelRegion::new(cell(min), cell(max));
         let ends = row_ends(body, region);

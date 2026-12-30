@@ -30,11 +30,11 @@ use std::sync::Arc;
 use core_space::{LocalVoxelCoord, WorldPos};
 use core_voxel::VoxelValue;
 use parry3d_f64::math::IVector;
-use parry3d_f64::query::{Ray, RayCast};
+use parry3d_f64::query::Ray;
 use parry3d_f64::shape::Voxels;
 use rapier3d_f64::prelude::{
-    Collider, ColliderBuilder, InteractionGroups, MassProperties, PhysicsWorld, Pose, RigidBody,
-    RigidBodyHandle, RigidBodyType, SharedShape, Vector,
+    Collider, ColliderBuilder, InteractionGroups, MassProperties, PhysicsWorld, Pose, QueryFilter,
+    RigidBody, RigidBodyHandle, RigidBodyType, SharedShape, Vector,
 };
 use svc_volume::{
     VacatedCell, VacatedTo, VoxelBody, VoxelBodyEdit, VoxelBodyKind, VoxelBodyMotion, VoxelBodyPose,
@@ -541,6 +541,7 @@ impl DynamicsSolver {
         self.still.change(handle);
         apply_sleep(&mut self.world.bodies[handle], input.sleep);
         look_ahead(&mut self.world, handle, &input);
+        self.sync_body_bvh(handle, true);
         self.bodies.insert(input.id, handle);
         self.voxels.insert(input.id, voxels);
         self.come_to_float(input.id);
@@ -792,6 +793,7 @@ impl DynamicsSolver {
                     self.world.wake_up(body, true);
                 }
             }
+            self.sync_body_bvh(handle, false);
             Vec::new()
         };
 
@@ -828,50 +830,36 @@ impl DynamicsSolver {
         filter: DynamicsRayFilter,
     ) -> Option<DynamicsRayHit> {
         let ray = Ray::new(vector(origin), vector(direction).try_normalize()?);
-        let mut nearest: Option<DynamicsRayHit> = None;
-        for (&id, &handle) in &self.bodies {
-            let body = &self.world.bodies[handle];
-            if !body.is_enabled() || filter.ignore == Some(id) {
-                continue;
+        let candidate_id = |collider: &Collider| {
+            let parent = collider.parent()?;
+            let body = self.world.bodies.get(parent)?;
+            if !body.is_enabled() {
+                return None;
             }
-            let pose = body.position();
-            let surface = self.voxels.get(&id).and_then(|body| body.surface.as_ref());
-            for &collider in body.colliders() {
-                let collider = &self.world.colliders[collider];
-                let groups: InteractionGroups = collider.collision_groups();
-                let reach = nearest.map_or(distance, |hit| hit.distance);
-                // A collider follows a moved body only in the next step.
-                let place = &(pose * collider.position_wrt_parent().unwrap_or(&Pose::IDENTITY));
-                if groups.memberships.bits() & filter.collision_mask == 0
-                    || !collider
-                        .shape()
-                        .compute_bounding_sphere(place)
-                        .intersects_local_ray(&ray, reach)
-                {
-                    continue;
-                }
-                if let Some(surface) = surface {
-                    let local = ray.inverse_transform_by(pose);
-                    if let Some(hit) = surface.cast_ray(&local, reach) {
-                        nearest = Some(DynamicsRayHit {
-                            body: id,
-                            distance: hit.distance,
-                            point: ray.point_at(hit.distance).to_array(),
-                            normal: pose.transform_vector(hit.normal).to_array(),
-                            voxel: Some(DynamicsVoxelHit {
-                                cell: hit.cell,
-                                local_point: local.point_at(hit.distance).to_array(),
-                            }),
-                        });
-                    }
-                    continue;
-                }
-                let Some(hit) = collider
-                    .shape()
-                    .cast_ray_and_get_normal(place, &ray, reach, true)
-                else {
-                    continue;
-                };
+            let id = crate::dynamics::dynamic_id(body.user_data)?;
+            if filter.ignore == Some(id) {
+                return None;
+            }
+            let groups: InteractionGroups = collider.collision_groups();
+            (groups.memberships.bits() & filter.collision_mask != 0).then_some(id)
+        };
+        let is_surface = |id: DynamicsBodyId| {
+            self.surface_body_count > 0
+                && self.voxels.get(&id).is_some_and(|v| v.surface.is_some())
+        };
+        let non_surface = |_: rapier3d_f64::prelude::ColliderHandle, collider: &Collider| {
+            candidate_id(collider).is_some_and(|id| !is_surface(id))
+        };
+        let mut nearest: Option<DynamicsRayHit> = self
+            .world
+            .query_pipeline_with_filter(QueryFilter::new().predicate(&non_surface))
+            .cast_ray_and_get_normal(&ray, distance, true)
+            .and_then(|(ch, hit)| {
+                let collider = self.world.colliders.get(ch)?;
+                let parent = collider.parent()?;
+                let body = self.world.bodies.get(parent)?;
+                let id = crate::dynamics::dynamic_id(body.user_data)?;
+                let pose = body.position();
                 let point = ray.point_at(hit.time_of_impact);
                 let voxel = collider.shape().as_voxels().and_then(|voxels| {
                     let cell = voxels.voxel_at_flat_id(hit.subshape)?;
@@ -880,13 +868,46 @@ impl DynamicsSolver {
                         local_point: pose.inverse_transform_point(point).to_array(),
                     })
                 });
-                nearest = Some(DynamicsRayHit {
+                Some(DynamicsRayHit {
                     body: id,
                     distance: hit.time_of_impact,
                     point: point.to_array(),
                     normal: hit.normal.to_array(),
                     voxel,
-                });
+                })
+            });
+        if self.surface_body_count > 0 {
+            let mut reach = nearest.map_or(distance, |hit| hit.distance);
+            let surface_only = |_: rapier3d_f64::prelude::ColliderHandle, collider: &Collider| {
+                candidate_id(collider).is_some_and(is_surface)
+            };
+            let qp = self
+                .world
+                .query_pipeline_with_filter(QueryFilter::new().predicate(&surface_only));
+            for (_, collider, _) in qp.intersect_ray(ray, reach, true) {
+                let Some(id) = candidate_id(collider) else {
+                    continue;
+                };
+                let Some(surface) = self.voxels.get(&id).and_then(|v| v.surface.as_ref()) else {
+                    continue;
+                };
+                let Some(pose) = collider.parent().and_then(|p| Some(self.world.bodies.get(p)?.position())) else {
+                    continue;
+                };
+                let local = ray.inverse_transform_by(pose);
+                if let Some(hit) = surface.cast_ray(&local, reach) {
+                    reach = hit.distance;
+                    nearest = Some(DynamicsRayHit {
+                        body: id,
+                        distance: hit.distance,
+                        point: ray.point_at(hit.distance).to_array(),
+                        normal: pose.transform_vector(hit.normal).to_array(),
+                        voxel: Some(DynamicsVoxelHit {
+                            cell: hit.cell,
+                            local_point: local.point_at(hit.distance).to_array(),
+                        }),
+                    });
+                }
             }
         }
         nearest

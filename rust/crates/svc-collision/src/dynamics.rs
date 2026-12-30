@@ -266,6 +266,8 @@ pub struct DynamicsSolver {
     /// `voxels` instead.
     pub(crate) shapes: BTreeMap<DynamicsBodyId, DynamicsShape>,
     pub(crate) voxels: BTreeMap<DynamicsBodyId, SolverVoxelBody>,
+    /// Number of voxel bodies currently holding a `BodySurface` collider.
+    pub(crate) surface_body_count: usize,
     pub(crate) voxel_kinds: KindForms,
     /// How those move, for the solver's contacts between them.
     motions: Arc<RwLock<VoxelMotions>>,
@@ -327,6 +329,7 @@ impl DynamicsSolver {
             tether_readouts: Vec::new(),
             shapes: BTreeMap::new(),
             voxels: BTreeMap::new(),
+            surface_body_count: 0,
             voxel_kinds: KindForms::default(),
             motions,
             nested,
@@ -576,7 +579,31 @@ impl DynamicsSolver {
         inserted.recompute_mass_properties_from_colliders(&self.world.colliders);
         self.still.change(handle);
         apply_sleep(inserted, body.sleep);
+        self.sync_body_bvh(handle, true);
         handle
+    }
+
+    /// Propagate a body's current pose/shape AABB into Rapier's broad-phase BVH
+    /// immediately so `cast_ray` stays exact between steps.
+    pub(crate) fn sync_body_bvh(&mut self, handle: RigidBodyHandle, update_pos: bool) {
+        let Some(body) = self.world.bodies.get(handle) else {
+            return;
+        };
+        let pose = *body.position();
+        let colliders: Vec<_> = body.colliders().to_vec();
+        for ch in colliders {
+            let Some(collider) = self.world.colliders.get_mut(ch) else {
+                continue;
+            };
+            let place = pose * collider.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
+            if update_pos {
+                collider.set_position(place);
+            }
+            let aabb = collider.shape().compute_aabb(&place);
+            self.world
+                .broad_phase
+                .set_aabb(&self.world.integration_parameters, ch, aabb);
+        }
     }
 
     /// A body's mass, its centre and its inertia, in the body's space. A voxel
@@ -613,7 +640,9 @@ impl DynamicsSolver {
         self.joints.retain(|_, joint| !joint.attaches(id));
         self.detach_soft_bodies_from(body);
         self.shapes.remove(&id);
-        self.voxels.remove(&id);
+        if self.voxels.remove(&id).is_some_and(|v| v.surface.is_some()) {
+            self.surface_body_count -= 1;
+        }
         self.floating.remove(&id);
         self.hulls.remove(&id);
         self.blown.remove(&id);
@@ -664,7 +693,13 @@ impl DynamicsSolver {
         if kinematic {
             self.world.bodies[handle].set_body_type(RigidBodyType::KinematicPositionBased, true);
         }
-        self.voxels.remove(&body.id);
+        if self
+            .voxels
+            .remove(&body.id)
+            .is_some_and(|v| v.surface.is_some())
+        {
+            self.surface_body_count -= 1;
+        }
         self.bodies.insert(body.id, handle);
         if let Some(floating) = self.floating.get_mut(&body.id) {
             floating.held = None;
@@ -746,6 +781,7 @@ impl DynamicsSolver {
         } else {
             self.world.wake_up(handle, true);
         }
+        self.sync_body_bvh(handle, true);
         Ok(())
     }
 
@@ -1021,10 +1057,12 @@ impl DynamicsSolver {
     pub fn translate(&mut self, delta: [f64; 3]) {
         self.still.forget();
         let delta = vector(delta);
-        for handle in self.bodies.values() {
-            let body = &mut self.world.bodies[*handle];
+        let handles: Vec<_> = self.bodies.values().copied().collect();
+        for handle in handles {
+            let body = &mut self.world.bodies[handle];
             let translation = body.translation() + delta;
             body.set_translation(translation, false);
+            self.sync_body_bvh(handle, true);
         }
         for target in self.kinematic_targets.values_mut() {
             target.translation += delta;

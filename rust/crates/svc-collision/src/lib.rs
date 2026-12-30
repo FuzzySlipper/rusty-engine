@@ -82,7 +82,7 @@ pub use inspection::{
 };
 pub use near::{NearCollision, Surroundings};
 pub use voxel_body::{DynamicsRayFilter, DynamicsRayHit, DynamicsVoxelBodyInput, DynamicsVoxelHit};
-pub use voxel_surface::{VoxelBodyBlock, VOXEL_BODY_BLOCK};
+pub use voxel_surface::{voxel_body_block, VoxelBodyBlock, VOXEL_BODY_BLOCK};
 pub use water::{
     shape_volume, submerged, submerged_under, DynamicsFluid, DynamicsWaterPlane,
     DynamicsWaterReadout, DynamicsWave, DynamicsWaves, Submerged, WaterSurface,
