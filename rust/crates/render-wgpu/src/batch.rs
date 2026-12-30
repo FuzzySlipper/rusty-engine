@@ -419,17 +419,22 @@ fn volume_order(bounds: &Aabb, eye: Vec3) -> u64 {
 
 /// Bring the volumes of a list of `opaque_candidates`, which outlives the
 /// eye it was made for, to the order `view_list` draws them in from `eye`:
-/// each kind of them is one batch, whose ids change places. Returns where
-/// ids changed.
-pub(crate) fn order_volumes(
+/// each kind of them is one batch, whose ids change places, visiting only the
+/// pre-identified `volume_batches` indices so static chunk worlds with tens of
+/// thousands of batches never scan non-volume batches on camera movement.
+pub(crate) fn order_volume_batches(
     parts: &Parts,
     list: &mut DrawList,
+    volume_batches: &[usize],
     eye: Vec3,
 ) -> Vec<std::ops::Range<usize>> {
+    if volume_batches.is_empty() {
+        return Vec::new();
+    }
     let base = list.batches.first().map_or(0, |batch| batch.first_instance);
-    let volumes = |batch: &&Batch| is_volume(parts.state[batch.part as usize].class.features);
     let mut changed = Vec::new();
-    for batch in list.batches.iter().filter(volumes) {
+    for &index in volume_batches {
+        let batch = &list.batches[index];
         let first = (batch.first_instance - base) as usize;
         let range = first..first + batch.instances as usize;
         let ids = &mut list.ids[range.clone()];
@@ -442,26 +447,28 @@ pub(crate) fn order_volumes(
     changed
 }
 
-/// The opaque parts a view layer may draw, grouped as `view_list` groups
-/// them but not culled: the GPU cull (`culling.rs`) tests each against the
-/// frustum. Rebuilt only when the parts regroup, the volumes among them in no
-/// order of the eye's (`order_volumes`). A scatter run is not a candidate:
-/// its copies draw from their own rows, so the CPU list keeps it
-/// (`cpu_list`), and so it does a part cut by marks, which draws in runs.
-pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> DrawList {
+/// Partition a view layer's shown parts in one pass on regroup: its opaque
+/// GPU-cull candidates (grouped, unculled) and the CPU-listed part ids
+/// (blended parts, scatter runs, and parts cut by marks) so camera movement
+/// only frustum-culls the latter via [`cpu_list_from`].
+pub(crate) fn gpu_view_candidates(
+    parts: &Parts,
+    layer: ViewLayer,
+    base: u32,
+) -> (DrawList, Vec<PartId>) {
     let mut entries: Vec<Entry> = Vec::new();
+    let mut cpu_parts: Vec<PartId> = Vec::new();
     for (id, state) in parts.state.iter().enumerate() {
         if !state.shown
             || state.shadow_only
             || ViewLayer::of(state.layer) != layer
-            || state.copies.is_some()
-            || state.cut
             || !parts.listed(id as PartId)
         {
             continue;
         }
         let pass = Pass::of(state.class, state.mirrored);
-        if pass.blends() {
+        if pass.blends() || state.copies.is_some() || state.cut {
+            cpu_parts.push(id as PartId);
             continue;
         }
         entries.push((
@@ -472,12 +479,57 @@ pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> D
             pass,
         ));
     }
+    (group(parts, entries, base), cpu_parts)
+}
+
+/// The opaque parts a view layer may draw, grouped as `view_list` groups
+/// them but not culled: the GPU cull (`culling.rs`) tests each against the
+/// frustum. Rebuilt only when the parts regroup, the volumes among them in no
+/// order of the eye's (`order_volumes`). A scatter run is not a candidate:
+/// its copies draw from their own rows, so the CPU list keeps it
+/// (`cpu_list`), and so it does a part cut by marks, which draws in runs.
+#[cfg(test)]
+pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> DrawList {
+    gpu_view_candidates(parts, layer, base).0
+}
+
+/// What the CPU lists beside GPU-culled opaque candidates, scanning only the
+/// pre-partitioned `candidates` (blended parts, scatter runs, and cut parts)
+/// collected once per regroup by [`gpu_view_candidates`].
+pub(crate) fn cpu_list_from(
+    parts: &Parts,
+    candidates: &[PartId],
+    frustum: &Frustum,
+    eye: Vec3,
+    base: u32,
+) -> DrawList {
+    if candidates.is_empty() {
+        return DrawList::default();
+    }
+    let mut entries: Vec<Entry> = Vec::with_capacity(candidates.len());
+    for &id in candidates {
+        let state = &parts.state[id as usize];
+        let bounds = parts.cull_bounds(id);
+        if !frustum.intersects(bounds) {
+            continue;
+        }
+        let pass = Pass::of(state.class, state.mirrored);
+        let center = (bounds.min + bounds.max) * 0.5;
+        entries.push((
+            (0, pass.bucket()),
+            Features::default(),
+            farthest_first(center.distance_squared(eye)),
+            id,
+            pass,
+        ));
+    }
     group(parts, entries, base)
 }
 
 /// What the CPU lists beside GPU-culled opaque candidates: the scatter runs
 /// and the parts cut by marks that a view pass sees, then its blended parts
 /// back to front from `eye`, whose order is the camera's.
+#[cfg(test)]
 pub(crate) fn cpu_list(
     parts: &Parts,
     layer: ViewLayer,
@@ -485,31 +537,8 @@ pub(crate) fn cpu_list(
     eye: Vec3,
     base: u32,
 ) -> DrawList {
-    let mut entries: Vec<Entry> = Vec::new();
-    for (id, state) in parts.state.iter().enumerate() {
-        if !state.shown
-            || state.shadow_only
-            || ViewLayer::of(state.layer) != layer
-            || !parts.listed(id as PartId)
-        {
-            continue;
-        }
-        let pass = Pass::of(state.class, state.mirrored);
-        let bounds = parts.cull_bounds(id as PartId);
-        let own = pass.blends() || state.copies.is_some() || state.cut;
-        if !own || !frustum.intersects(bounds) {
-            continue;
-        }
-        let center = (bounds.min + bounds.max) * 0.5;
-        entries.push((
-            (0, pass.bucket()),
-            Features::default(),
-            farthest_first(center.distance_squared(eye)),
-            id as PartId,
-            pass,
-        ));
-    }
-    group(parts, entries, base)
+    let (_, cpu_parts) = gpu_view_candidates(parts, layer, base);
+    cpu_list_from(parts, &cpu_parts, frustum, eye, base)
 }
 
 /// A view list split for occlusion culling (`occlusion.rs`): its opaque
@@ -1389,5 +1418,59 @@ mod tests {
                 "from {x}: {away:?}"
             );
         }
+    }
+
+    #[test]
+    fn gpu_view_candidates_and_cpu_list_from_match_full_scans() {
+        let mut parts = Parts::default();
+        // Add 60 opaque static parts and 4 blended parts in the world layer.
+        for i in 0..64u32 {
+            let blend = i >= 60;
+            let x = (i as f32) * 2.0 - 10.0;
+            let bounds = Aabb {
+                min: Vec3::new(x, 0.0, -5.0),
+                max: Vec3::new(x + 1.0, 1.0, -4.0),
+            };
+            parts.state.push(PartState {
+                class: PartClass {
+                    blend,
+                    double_sided: false,
+                    lines: false,
+                    shadow: !blend,
+                    tinted_shadow: false,
+                    closed_caster: false,
+                    features: Features::default(),
+                },
+                key: i,
+                material: i % 3,
+                place: None,
+                local_bounds: bounds,
+                world_bounds: bounds,
+                listed_bounds: bounds,
+                displacement: 0.0,
+                mirrored: false,
+                local: None,
+                shown: true,
+                layer: RenderLayer::Scene,
+                casts_shadows: !blend,
+                shadow_only: false,
+                view_only: false,
+                carried: false,
+                copies: None,
+                scatter_level: None,
+                cut: false,
+                went: false,
+            });
+            parts.meta.push(None);
+        }
+        let view_proj = depth::orthographic(20.0, 20.0, 0.1, 100.0);
+        let frustum = Frustum::new(&view_proj);
+        let eye = Vec3::ZERO;
+        let (opaque, cpu_parts) = gpu_view_candidates(&parts, ViewLayer::World, 0);
+        assert_eq!(opaque, opaque_candidates(&parts, ViewLayer::World, 0));
+        assert_eq!(cpu_parts, vec![60, 61, 62, 63]);
+        let fast_cpu = cpu_list_from(&parts, &cpu_parts, &frustum, eye, opaque.instances());
+        let full_cpu = cpu_list(&parts, ViewLayer::World, &frustum, eye, opaque.instances());
+        assert_eq!(fast_cpu, full_cpu);
     }
 }

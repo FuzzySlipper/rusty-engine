@@ -19,7 +19,8 @@ struct CullParams {
     // Inward-pointing frustum planes for wgpu clip space.
     planes: array<vec4<f32>, 6>,
     // x: candidate instances, y: batches, z: 1 to select every candidate
-    // inside the frustum as an occluder (no cull has marked any yet).
+    // inside the frustum as an occluder (no cull has marked any yet),
+    // w: multi-instance batches listed in `compact_batches`.
     counts: vec4<u32>,
     // The camera's view and projection, for the occlusion test.
     view_proj: mat4x4<f32>,
@@ -48,8 +49,9 @@ struct DrawArgs {
 @group(0) @binding(1) var<storage, read> bounds: array<Bounds>;
 // Candidate part ids, in batch order.
 @group(0) @binding(2) var<storage, read> candidates: array<u32>;
-// Each candidate's batch; the top bit set when its material may not
-// occlude (it may discard, or it draws lines).
+// Each candidate's batch; bit 31 set when its material may not occlude (it
+// may discard, or it draws lines), bit 30 set when its batch has one instance
+// so `cs_cull` writes its visible slot and count directly without `cs_compact`.
 @group(0) @binding(3) var<storage, read> candidate_batches: array<u32>;
 // Each batch's arguments; `first_instance` is the batch's visible run.
 @group(0) @binding(4) var<storage, read_write> draws: array<DrawArgs>;
@@ -62,12 +64,18 @@ struct DrawArgs {
 // the cull writes and the batches' compaction then reads, and DRAWN when this
 // frame's occluder depth draws it (`volume_world.wgsl` `vs_faces`).
 @group(0) @binding(7) var<storage, read_write> shown: array<u32>;
+// Multi-instance batch indices (`batch.instances > 1`) compacted by
+// `cs_compact`. Bound in group 1 so every pipeline stays within WebGPU's
+// 8-storage-buffer-per-stage limit.
+@group(1) @binding(1) var<storage, read> compact_batches: array<u32>;
 
 const SEEN: u32 = 1u;
 const DRAWN: u32 = 2u;
 
 const WORKGROUP: u32 = 64u;
 const NO_OCCLUDER: u32 = 0x80000000u;
+const SINGLE_INSTANCE: u32 = 0x40000000u;
+const BATCH_MASK: u32 = 0x3fffffffu;
 
 fn inside(bounds: Bounds) -> bool {
     if any(bounds.min.xyz > bounds.max.xyz) {
@@ -99,15 +107,21 @@ fn cs_occluders(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let part = candidates[candidate];
     let seen = shown[part] & SEEN;
-    if (candidate_batches[candidate] & NO_OCCLUDER) != 0u || (params.counts.z == 0u && seen == 0u)
+    let word = candidate_batches[candidate];
+    if (word & NO_OCCLUDER) != 0u || (params.counts.z == 0u && seen == 0u)
         || !inside(bounds[part]) {
         shown[part] = seen;
         return;
     }
     shown[part] = seen | DRAWN;
-    let batch = candidate_batches[candidate] & ~NO_OCCLUDER;
-    let slot = atomicAdd(&draws[batch].instance_count, 1u);
-    visible[draws[batch].first_instance + slot] = part;
+    let batch = word & BATCH_MASK;
+    if (word & SINGLE_INSTANCE) != 0u {
+        visible[draws[batch].first_instance] = part;
+        atomicStore(&draws[batch].instance_count, 1u);
+    } else {
+        let slot = atomicAdd(&draws[batch].instance_count, 1u);
+        visible[draws[batch].first_instance + slot] = part;
+    }
     atomicAdd(&stats[2], 1u);
 }
 
@@ -121,6 +135,12 @@ fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {
     let seen = inside(bounds[part]);
     shown[part] = select(0u, SEEN, seen);
     if seen {
+        let word = candidate_batches[candidate];
+        if (word & SINGLE_INSTANCE) != 0u {
+            let batch = word & BATCH_MASK;
+            visible[draws[batch].first_instance] = part;
+            atomicStore(&draws[batch].instance_count, 1u);
+        }
         atomicAdd(&stats[0], 1u);
     }
 }
@@ -144,37 +164,46 @@ fn cs_cull_occluded(@builtin(global_invocation_id) id: vec3<u32>) {
         return;
     }
     shown[part] = drawn | SEEN;
+    let word = candidate_batches[candidate];
+    if (word & SINGLE_INSTANCE) != 0u {
+        let batch = word & BATCH_MASK;
+        visible[draws[batch].first_instance] = part;
+        atomicStore(&draws[batch].instance_count, 1u);
+    }
     atomicAdd(&stats[0], 1u);
 }
 
-// One workgroup per batch writes its visible candidates, in the list's order,
-// to its run via a 64-lane prefix scan so large single-batch volume lists do
-// not serialize on one thread.
+// One workgroup per multi-instance batch writes its visible candidates, in
+// the list's order, to its run via a 64-lane prefix scan so large single-batch
+// volume lists do not serialize on one thread. Single-instance batches are
+// written directly by `cs_cull` / `cs_cull_occluded` and omitted here.
 var<workgroup> compact_prefix: array<u32, 64>;
 var<workgroup> compact_running: u32;
-var<workgroup> compact_range: vec3<u32>;
+var<workgroup> compact_range: vec4<u32>;
 
 @compute @workgroup_size(64)
 fn cs_compact(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let batch = group.x + group.y * 65535u;
-    let batches = params.counts.y;
-    if batch >= batches {
+    let compact_index = group.x + group.y * 65535u;
+    if compact_index >= params.counts.w {
         return;
     }
     if lane == 0u {
+        let batch = compact_batches[compact_index];
+        let batches = params.counts.y;
         let base = draws[0].first_instance;
         let first = draws[batch].first_instance;
         var end = params.counts.x;
         if batch + 1u < batches {
             end = draws[batch + 1u].first_instance - base;
         }
-        compact_range = vec3<u32>(first, first - base, end);
+        compact_range = vec4<u32>(first, first - base, end, batch);
         compact_running = 0u;
     }
     let range = workgroupUniformLoad(&compact_range);
     let first = range.x;
     let start = range.y;
     let end = range.z;
+    let batch = range.w;
     for (var chunk = start; chunk < end; chunk += WORKGROUP) {
         let candidate = chunk + lane;
         var keep = 0u;

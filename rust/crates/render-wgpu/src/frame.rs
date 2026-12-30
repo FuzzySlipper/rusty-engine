@@ -967,6 +967,9 @@ impl Renderer {
                 moved_layers[ViewLayer::of(state.layer) as usize] = true;
             }
         }
+        if regrouped || moved_layers[ViewLayer::World as usize] || !morphed.is_empty() {
+            self.culling.world_stale();
+        }
         // Each layer a part moved in re-culls on its next pass and uploads
         // only a different list.
         for (view, moved) in self.views.iter_mut().zip(moved_layers) {
@@ -2187,7 +2190,7 @@ impl Renderer {
                 _ => {
                     uploaded += self.upload_instances(base, &full.ids);
                     let (opaque, rest) = batch::split_opaque(&self.tables.parts, full.clone());
-                    let candidates = self.candidate_list(opaque, visible_base);
+                    let candidates = self.candidate_list(opaque, visible_base, Vec::new());
                     self.culling
                         .upload_candidates(&self.gpu, layer, &candidates);
                     (rest, Some(candidates), Some(full))
@@ -2205,17 +2208,23 @@ impl Renderer {
                 }) => candidates,
                 _ => {
                     let started = crate::Instant::now();
-                    let list = batch::opaque_candidates(&self.tables.parts, layer, base);
+                    let (list, cpu_parts) =
+                        batch::gpu_view_candidates(&self.tables.parts, layer, base);
                     self.batch_time += started.elapsed();
                     uploaded += self.upload_instances(base, &list.ids);
-                    let candidates = self.candidate_list(list, visible_base);
+                    let candidates = self.candidate_list(list, visible_base, cpu_parts);
                     self.culling
                         .upload_candidates(&self.gpu, layer, &candidates);
                     candidates
                 }
             };
             let started = crate::Instant::now();
-            let ordered = batch::order_volumes(&self.tables.parts, &mut candidates.list, eye);
+            let ordered = batch::order_volume_batches(
+                &self.tables.parts,
+                &mut candidates.list,
+                &candidates.volume_batches,
+                eye,
+            );
             self.batch_time += started.elapsed();
             for range in ordered {
                 let ids = &candidates.list.ids[range.clone()];
@@ -2227,7 +2236,13 @@ impl Renderer {
             // region.
             let blended_base = base + candidates.list.instances();
             let started = crate::Instant::now();
-            let list = batch::cpu_list(&self.tables.parts, layer, &frustum, eye, blended_base);
+            let list = batch::cpu_list_from(
+                &self.tables.parts,
+                &candidates.cpu_parts,
+                &frustum,
+                eye,
+                blended_base,
+            );
             self.batch_time += started.elapsed();
             uploaded += self.upload_instances(blended_base, &list.ids);
             (list, Some(candidates), None)
@@ -2256,8 +2271,13 @@ impl Renderer {
 
     /// `list`'s opaque batches as GPU-cull candidates (`culling.rs`), whose
     /// visible runs start at `visible_base`.
-    fn candidate_list(&self, list: DrawList, visible_base: u32) -> CandidateList {
-        CandidateList::new(list, visible_base, |batch| {
+    fn candidate_list(
+        &self,
+        list: DrawList,
+        visible_base: u32,
+        cpu_parts: Vec<PartId>,
+    ) -> CandidateList {
+        CandidateList::new(list, visible_base, cpu_parts, |batch| {
             let (part, _, features) = self.drawn_part(batch.part);
             let place = self.tables.parts.state[batch.part as usize].place;
             let range = match place {
@@ -2280,7 +2300,7 @@ impl Renderer {
                 part.wireframe,
                 buffers,
             );
-            (range, occludes, key)
+            (range, occludes, features, key)
         })
     }
 

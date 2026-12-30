@@ -36,8 +36,10 @@ use glam::Mat4;
 use crate::batch::{Batch, DrawList, Frustum};
 use crate::frame::ViewLayer;
 use crate::occlusion::Occluders;
+use crate::pipelines::is_volume;
 use crate::readback::CounterReadback;
-use crate::tables::Aabb;
+use crate::shaders::Features;
+use crate::tables::{Aabb, PartId};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
 
@@ -51,6 +53,10 @@ const PARAMS_BYTES: u64 = 6 * 16 + 16 + 64 + 16;
 const PARAMS_STRIDE: u64 = 256;
 /// A candidate's batch with this bit set never occludes (`cull.wgsl`).
 const NO_OCCLUDER: u32 = 1 << 31;
+/// A candidate's batch with this bit set has a single instance (`cull.wgsl`):
+/// `cs_cull` / `cs_cull_occluded` writes its visible slot and `instance_count`
+/// directly and `cs_compact` skips it.
+const SINGLE_INSTANCE: u32 = 1 << 30;
 /// `wgpu::util::DrawIndexedIndirectArgs`.
 const ARGS_BYTES: u64 = 20;
 const STATS: usize = 4;
@@ -100,6 +106,23 @@ pub(crate) struct CandidateList {
     /// found once when the list is built, so a pass binds and draws per run
     /// rather than looking each batch up.
     pub runs: Vec<std::ops::Range<usize>>,
+    /// Batch indices with `instances > 1`, compacted by `cs_compact`.
+    /// Single-instance batches are written directly by `cs_cull` /
+    /// `cs_cull_occluded`, skipping `cs_compact` altogether when empty.
+    pub compact_batches: Vec<u32>,
+    /// Batch indices whose features satisfy `is_volume` (`order_volume_batches`).
+    pub volume_batches: Vec<usize>,
+    /// Batch indices whose features contain `Features::VOLUME` (`reads_faces`).
+    pub face_batches: Vec<usize>,
+    /// Whether any opaque batch requests `Features::SCREEN_REFLECTION` (and is
+    /// not `SCATTER_SELECTED`), cached to avoid scanning all batches per view.
+    pub has_reflecting: bool,
+    /// Whether every batch in this list occludes (`occludes.iter().all(|&o| o)`).
+    pub all_occlude: bool,
+    /// Non-opaque / scatter-run / cut parts in the same layer, collected once
+    /// per regroup so `cpu_list_from` never scans 100k+ static chunk parts on
+    /// camera movement.
+    pub cpu_parts: Vec<PartId>,
     /// The arguments with `instance_count` 0, copied over `args` each pass.
     /// Each batch's run of visible ids starts at the visible base plus its
     /// offset within the candidates, so the visible region mirrors them.
@@ -112,9 +135,11 @@ pub(crate) struct CandidateList {
 struct LayerBuffers {
     candidates: wgpu::Buffer,
     candidate_batches: wgpu::Buffer,
+    compact_batches: wgpu::Buffer,
     args: wgpu::Buffer,
     args_template: wgpu::Buffer,
     bind_group: Option<wgpu::BindGroup>,
+    compact_bind_group: Option<wgpu::BindGroup>,
 }
 
 impl LayerBuffers {
@@ -128,6 +153,14 @@ impl LayerBuffers {
             })
         };
         let storage = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
+        let args_usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::INDIRECT
+            | wgpu::BufferUsages::COPY_DST
+            | if cfg!(test) {
+                wgpu::BufferUsages::COPY_SRC
+            } else {
+                wgpu::BufferUsages::empty()
+            };
         Self {
             candidates: buffer(
                 "render-wgpu gpu cull candidates",
@@ -139,12 +172,15 @@ impl LayerBuffers {
                 INITIAL_CANDIDATES * 4,
                 storage,
             ),
+            compact_batches: buffer(
+                "render-wgpu gpu cull compact batches",
+                INITIAL_BATCHES * 4,
+                storage,
+            ),
             args: buffer(
                 "render-wgpu gpu cull draws",
                 INITIAL_BATCHES * ARGS_BYTES,
-                wgpu::BufferUsages::STORAGE
-                    | wgpu::BufferUsages::INDIRECT
-                    | wgpu::BufferUsages::COPY_DST,
+                args_usage,
             ),
             args_template: buffer(
                 "render-wgpu gpu cull draw template",
@@ -152,6 +188,7 @@ impl LayerBuffers {
                 wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
             ),
             bind_group: None,
+            compact_bind_group: None,
         }
     }
 }
@@ -170,6 +207,7 @@ pub(crate) struct GpuCulling {
     refused: Option<String>,
     layout: wgpu::BindGroupLayout,
     pyramid_layout: wgpu::BindGroupLayout,
+    compact_layout: wgpu::BindGroupLayout,
     /// The cull's group over the occlusion pyramid, made when it was.
     pyramid_group: Option<(wgpu::Buffer, wgpu::BindGroup)>,
     params: wgpu::Buffer,
@@ -180,6 +218,11 @@ pub(crate) struct GpuCulling {
     shown: wgpu::Buffer,
     /// A cull has written `shown` since it was made.
     shown_marked: bool,
+    /// Drawn view-proj of the last completed world cull, and whether any world
+    /// part moved or regrouped since then (used to tell when `occlusion-depth`
+    /// already covers every visible occluder).
+    world_view_proj: Option<Mat4>,
+    world_stale: bool,
     /// This view's occluders were selected, and their count is in the stats.
     occluders_selected: bool,
     /// The world layer's and the viewmodel layer's uploads (`ViewLayer`).
@@ -206,20 +249,41 @@ impl CandidateList {
     /// Arguments for `list`'s batches: each one's index range, the base
     /// vertex its mesh starts at in the buffers it draws from, and its
     /// visible run. `drawn` gives a batch's first index, index count and
-    /// base vertex, whether it occludes, and its run's key: batches with
-    /// equal keys next to each other draw as one run.
+    /// base vertex, whether it occludes, its features, and its run's key:
+    /// batches with equal keys next to each other draw as one run.
     pub fn new<K: PartialEq>(
         list: DrawList,
         visible_base: u32,
-        drawn: impl Fn(&Batch) -> ((u32, u32, i32), bool, K),
+        cpu_parts: Vec<PartId>,
+        drawn: impl Fn(&Batch) -> ((u32, u32, i32), bool, Features, K),
     ) -> Self {
         let mut template = Vec::with_capacity(list.batches.len() * ARGS_BYTES as usize);
         let mut occludes = Vec::with_capacity(list.batches.len());
         let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
+        let mut compact_batches = Vec::new();
+        let mut volume_batches = Vec::new();
+        let mut face_batches = Vec::new();
+        let mut has_reflecting = false;
+        let mut all_occlude = true;
         let mut previous: Option<K> = None;
         for (index, batch) in list.batches.iter().enumerate() {
-            let ((first_index, index_count, base_vertex), occluder, key) = drawn(batch);
+            let ((first_index, index_count, base_vertex), occluder, features, key) = drawn(batch);
             occludes.push(occluder);
+            all_occlude &= occluder;
+            if batch.instances > 1 {
+                compact_batches.push(index as u32);
+            }
+            if is_volume(features) {
+                volume_batches.push(index);
+            }
+            if features.contains(Features::VOLUME) {
+                face_batches.push(index);
+            }
+            if features.contains(Features::SCREEN_REFLECTION)
+                && !features.contains(Features::SCATTER_SELECTED)
+            {
+                has_reflecting = true;
+            }
             match runs.last_mut() {
                 Some(run) if previous.as_ref() == Some(&key) => run.end = index + 1,
                 _ => runs.push(index..index + 1),
@@ -240,6 +304,12 @@ impl CandidateList {
             list,
             occludes,
             runs,
+            compact_batches,
+            volume_batches,
+            face_batches,
+            has_reflecting,
+            all_occlude,
+            cpu_parts,
             template,
         }
     }
@@ -289,6 +359,10 @@ impl GpuCulling {
             label: Some("render-wgpu gpu cull occluders"),
             entries: &[crate::occlusion::pyramid_entry(0)],
         });
+        let compact_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("render-wgpu gpu cull compact batches"),
+            entries: &[storage(1, true)],
+        });
         let mut refused = gpu.compute_refusal([WORKGROUP, 1, 1], 0);
         if refused.is_none()
             && !gpu
@@ -327,7 +401,7 @@ impl GpuCulling {
                 cull: pipeline(&[Some(&layout)], "cs_cull"),
                 occluders: pipeline(&[Some(&layout)], "cs_occluders"),
                 occluded: pipeline(&[Some(&layout), Some(&pyramid_layout)], "cs_cull_occluded"),
-                compact: pipeline(&[Some(&layout)], "cs_compact"),
+                compact: pipeline(&[Some(&layout), Some(&compact_layout)], "cs_compact"),
             }
         });
         let buffer = |label, size, usage| {
@@ -344,6 +418,7 @@ impl GpuCulling {
             refused,
             layout,
             pyramid_layout,
+            compact_layout,
             pyramid_group: None,
             params: buffer(
                 "render-wgpu gpu cull params",
@@ -361,6 +436,8 @@ impl GpuCulling {
                 wgpu::BufferUsages::STORAGE,
             ),
             shown_marked: false,
+            world_view_proj: None,
+            world_stale: true,
             occluders_selected: false,
             layers: [LayerBuffers::new(device), LayerBuffers::new(device)],
             stats: buffer(
@@ -406,6 +483,20 @@ impl GpuCulling {
         self.bounds_complete = false;
     }
 
+    /// A world part moved or regrouped: the previous frame's `shown` set no
+    /// longer guarantees that `occlusion-depth` covers every visible occluder.
+    pub fn world_stale(&mut self) {
+        self.world_stale = true;
+    }
+
+    /// Whether `occlusion-depth` drawn for `view_proj` is guaranteed to have
+    /// already rasterized every visible occluder in the world layer (either on
+    /// the first frame when `cs_occluders` selects all in-frustum occluders, or
+    /// on a steady camera frame with no world part changes since the last cull).
+    pub fn occlusion_depth_complete(&self, view_proj: &Mat4) -> bool {
+        !self.shown_marked || (!self.world_stale && self.world_view_proj == Some(*view_proj))
+    }
+
     /// Room for `slots` part bounds rows. Returns whether every row must
     /// upload: the buffer was replaced, or the rows fell behind.
     pub fn reserve_bounds(&mut self, device: &wgpu::Device, slots: u32) -> bool {
@@ -430,6 +521,8 @@ impl GpuCulling {
             mapped_at_creation: false,
         });
         self.shown_marked = false;
+        self.world_view_proj = None;
+        self.world_stale = true;
         self.invalidate();
         true
     }
@@ -471,6 +564,7 @@ impl GpuCulling {
         let buffers = &mut self.layers[layer as usize];
         let count = candidates.list.ids.len().max(1) as u64;
         let batches = candidates.list.batches.len().max(1) as u64;
+        let compact = candidates.compact_batches.len().max(1) as u64;
         let grow = |buffer: &mut wgpu::Buffer, label: &str, needed: u64, usage| {
             if needed > buffer.size() {
                 *buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -497,13 +591,27 @@ impl GpuCulling {
             count * 4,
             storage,
         );
+        if grow(
+            &mut buffers.compact_batches,
+            "render-wgpu gpu cull compact batches",
+            compact * 4,
+            storage,
+        ) {
+            buffers.compact_bind_group = None;
+        }
+        let args_usage = wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::INDIRECT
+            | wgpu::BufferUsages::COPY_DST
+            | if cfg!(test) {
+                wgpu::BufferUsages::COPY_SRC
+            } else {
+                wgpu::BufferUsages::empty()
+            };
         replaced |= grow(
             &mut buffers.args,
             "render-wgpu gpu cull draws",
             batches * ARGS_BYTES,
-            wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::INDIRECT
-                | wgpu::BufferUsages::COPY_DST,
+            args_usage,
         );
         replaced |= grow(
             &mut buffers.args_template,
@@ -528,11 +636,13 @@ impl GpuCulling {
                 .zip(&candidates.occludes)
                 .enumerate()
             {
-                let entry = if *occludes {
-                    index as u32
-                } else {
-                    index as u32 | NO_OCCLUDER
-                };
+                let mut entry = index as u32;
+                if !*occludes {
+                    entry |= NO_OCCLUDER;
+                }
+                if batch.instances == 1 {
+                    entry |= SINGLE_INSTANCE;
+                }
                 batch_of.extend(std::iter::repeat_n(entry, batch.instances as usize));
             }
             gpu.queue.write_buffer(
@@ -540,6 +650,13 @@ impl GpuCulling {
                 0,
                 bytemuck::cast_slice(&batch_of),
             );
+            if !candidates.compact_batches.is_empty() {
+                gpu.queue.write_buffer(
+                    &buffers.compact_batches,
+                    0,
+                    bytemuck::cast_slice(&candidates.compact_batches),
+                );
+            }
             gpu.queue
                 .write_buffer(&buffers.args_template, 0, &candidates.template);
         }
@@ -558,6 +675,8 @@ impl GpuCulling {
     pub fn skipped(&mut self, layer: ViewLayer) {
         self.enabled = false;
         if layer == ViewLayer::World {
+            self.world_view_proj = None;
+            self.world_stale = true;
             for timer in [&mut self.timer, &mut self.select_timer]
                 .into_iter()
                 .flatten()
@@ -570,8 +689,9 @@ impl GpuCulling {
     /// The layer's bind group, made after its buffers or the shared ones
     /// were replaced.
     fn bind_group(&mut self, device: &wgpu::Device, instances: &wgpu::Buffer, layer: ViewLayer) {
-        let (layout, params, bounds, stats, shown) = (
+        let (layout, compact_layout, params, bounds, stats, shown) = (
             &self.layout,
+            &self.compact_layout,
             &self.params,
             &self.bounds,
             &self.stats,
@@ -607,6 +727,16 @@ impl GpuCulling {
                 ],
             })
         });
+        buffers.compact_bind_group.get_or_insert_with(|| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("render-wgpu gpu cull compact batches"),
+                layout: compact_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: buffers.compact_batches.as_entire_binding(),
+                }],
+            })
+        });
     }
 
     /// The params at `offset`: the frustum of `view_proj`, the counts and,
@@ -628,7 +758,7 @@ impl GpuCulling {
             candidates.list.ids.len() as u32,
             candidates.list.batches.len() as u32,
             u32::from(every_occluder),
-            0,
+            candidates.compact_batches.len() as u32,
         ];
         for value in counts {
             params.extend_from_slice(&value.to_le_bytes());
@@ -789,13 +919,18 @@ impl GpuCulling {
                 None => pass.set_pipeline(&pipelines.cull),
             }
             pass.dispatch_workgroups(count.div_ceil(WORKGROUP), 1, 1);
-            pass.set_pipeline(&pipelines.compact);
-            let batches = candidates.list.batches.len() as u32;
-            if batches > 0 {
+            let compact_batches = candidates.compact_batches.len() as u32;
+            if compact_batches > 0 {
+                pass.set_pipeline(&pipelines.compact);
+                pass.set_bind_group(
+                    1,
+                    buffers.compact_bind_group.as_ref().expect("bound above"),
+                    &[],
+                );
                 const COMPACT_ACROSS: u32 = 65535;
                 pass.dispatch_workgroups(
-                    batches.min(COMPACT_ACROSS),
-                    batches.div_ceil(COMPACT_ACROSS),
+                    compact_batches.min(COMPACT_ACROSS),
+                    compact_batches.div_ceil(COMPACT_ACROSS),
                     1,
                 );
             }
@@ -812,6 +947,10 @@ impl GpuCulling {
             }
         }
         self.shown_marked = true;
+        if layer == ViewLayer::World {
+            self.world_view_proj = Some(*view_proj);
+            self.world_stale = false;
+        }
         self.enabled = true;
         self.last_candidates = count;
         self.last_batches = candidates.list.batches.len() as u32;
@@ -869,6 +1008,184 @@ impl GpuCulling {
             occluders: self.occluders,
             multi_draws: self.last_multi_draws,
             multi_draw: self.multi_draw,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::batch::Pass;
+    use crate::shaders::{Entry, Shaders};
+    use glam::Vec3;
+
+    fn read_u32s(gpu: &Gpu, buffer: &wgpu::Buffer, count: usize) -> Vec<u32> {
+        let bytes = (count * 4) as u64;
+        let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("culling test readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(buffer, 0, &staging, 0, bytes);
+        gpu.queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range().expect("mapped");
+        let out = bytemuck::cast_slice::<u8, u32>(&data).to_vec();
+        drop(data);
+        staging.unmap();
+        out
+    }
+
+    fn run_cull(
+        gpu: &Gpu,
+        batches_spec: &[&[u32]],
+        bounds: &[Aabb],
+        view_proj: &Mat4,
+    ) -> (CandidateList, Vec<[u32; 5]>, Vec<u32>) {
+        let mut shaders = Shaders::new();
+        let module = shaders
+            .module(&gpu.device, Entry::Cull, Features::default())
+            .expect("cull shader composes");
+        let mut culling = GpuCulling::new(gpu, module);
+        assert!(culling.available(), "headless test device has compute");
+        culling.reserve_bounds(&gpu.device, bounds.len() as u32);
+        culling.write_bounds(&gpu.queue, 0, bounds.iter());
+
+        let mut list = DrawList::default();
+        let mut offset = 0u32;
+        for ids in batches_spec {
+            list.batches.push(Batch {
+                pass: Pass::Opaque,
+                part: ids[0],
+                first_instance: offset,
+                instances: ids.len() as u32,
+            });
+            list.ids.extend_from_slice(ids);
+            offset += ids.len() as u32;
+        }
+        let visible_base = 16u32;
+        let candidates = CandidateList::new(list, visible_base, Vec::new(), |batch| {
+            ((0, 36, 0), true, Features::default(), batch.part)
+        });
+        culling.upload_candidates(gpu, ViewLayer::World, &candidates);
+
+        let instances = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("culling test visible"),
+            size: u64::from(visible_base + offset.max(1)) * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        culling.encode(
+            gpu,
+            &mut encoder,
+            &instances,
+            ViewLayer::World,
+            &candidates,
+            view_proj,
+            None,
+        );
+        gpu.queue.submit([encoder.finish()]);
+
+        let raw_args = read_u32s(gpu, culling.args(ViewLayer::World), batches_spec.len() * 5);
+        let args: Vec<[u32; 5]> = raw_args.as_chunks::<5>().0.to_vec();
+        let visible = read_u32s(gpu, &instances, (visible_base + offset) as usize);
+        (candidates, args, visible)
+    }
+
+    #[test]
+    fn single_instance_batches_bypass_compact_and_write_visible_directly() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let view_proj = crate::depth::orthographic(10.0, 10.0, 0.1, 100.0);
+        let inside = Aabb {
+            min: Vec3::new(-1.0, -1.0, -5.0),
+            max: Vec3::new(1.0, 1.0, -3.0),
+        };
+        let outside = Aabb {
+            min: Vec3::new(50.0, 50.0, -5.0),
+            max: Vec3::new(52.0, 52.0, -3.0),
+        };
+        let bounds: Vec<Aabb> = (0..100u32)
+            .map(|i| if i % 2 == 0 { inside } else { outside })
+            .collect();
+        let single_ids: Vec<[u32; 1]> = (0..100u32).map(|i| [i]).collect();
+        let spec: Vec<&[u32]> = single_ids.iter().map(|s| s.as_slice()).collect();
+
+        let (candidates, args, visible) = run_cull(&gpu, &spec, &bounds, &view_proj);
+        assert!(
+            candidates.compact_batches.is_empty(),
+            "all-single-instance list must skip cs_compact completely"
+        );
+        for (batch, arg) in args.iter().enumerate() {
+            let expected_count = u32::from(batch % 2 == 0);
+            assert_eq!(arg[1], expected_count, "batch {batch} instance_count");
+            if expected_count == 1 {
+                let slot = arg[4] as usize;
+                assert_eq!(visible[slot], batch as u32, "batch {batch} visible part");
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_single_and_multi_instance_batches_preserve_order_and_counts() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let view_proj = crate::depth::orthographic(10.0, 10.0, 0.1, 100.0);
+        let inside = Aabb {
+            min: Vec3::new(-1.0, -1.0, -5.0),
+            max: Vec3::new(1.0, 1.0, -3.0),
+        };
+        let outside = Aabb {
+            min: Vec3::new(50.0, 50.0, -5.0),
+            max: Vec3::new(52.0, 52.0, -3.0),
+        };
+        // Parts 0..200: visible when (id % 3 != 0) except batch 3 (all culled).
+        let mut bounds: Vec<Aabb> = (0..200u32)
+            .map(|id| if id % 3 != 0 { inside } else { outside })
+            .collect();
+        for b in &mut bounds[170..180] {
+            *b = outside;
+        }
+        // Batch 0: single visible (part 1)
+        // Batch 1: multi (150 instances spanning 3 64-lane chunks: parts 10..160)
+        // Batch 2: single culled (part 0)
+        // Batch 3: multi all-culled (parts 170..180)
+        // Batch 4: single visible (part 2)
+        // Batch 5: multi (10 instances: parts 185..195)
+        let b1: Vec<u32> = (10..160).collect();
+        let b3: Vec<u32> = (170..180).collect();
+        let b5: Vec<u32> = (185..195).collect();
+        let spec: Vec<&[u32]> = vec![&[1], &b1, &[0], &b3, &[2], &b5];
+
+        let (candidates, args, visible) = run_cull(&gpu, &spec, &bounds, &view_proj);
+        assert_eq!(candidates.compact_batches, vec![1, 3, 5]);
+
+        let frustum = Frustum::new(&view_proj);
+        for (batch_idx, (ids, arg)) in spec.iter().zip(&args).enumerate() {
+            let expected: Vec<u32> = ids
+                .iter()
+                .copied()
+                .filter(|&id| frustum.intersects(&bounds[id as usize]))
+                .collect();
+            assert_eq!(
+                arg[1] as usize,
+                expected.len(),
+                "batch {batch_idx} instance_count"
+            );
+            let first = arg[4] as usize;
+            let actual = &visible[first..first + arg[1] as usize];
+            assert_eq!(
+                actual,
+                expected.as_slice(),
+                "batch {batch_idx} visible order"
+            );
         }
     }
 }

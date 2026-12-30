@@ -58,6 +58,9 @@ struct ViewPlan<'a> {
     occluding: Occluding,
     /// `occlusion-depth` draws directly into `view.target.depth` as a Z-prepass.
     shared_occlusion_depth: bool,
+    /// `occlusion-depth` for this view is guaranteed to already contain every
+    /// visible occluder (captured before `encode_culling` updates `culling`).
+    occlusion_depth_complete: bool,
     /// The CPU list's opaque batches, for the passes that draw the view's
     /// opaque depth: the occlusion's pre-pass and the ray mask's.
     prepass: Vec<batch::Batch>,
@@ -923,8 +926,13 @@ impl Renderer {
         let mut volume_faces = false;
         let mut material_cells = false;
         let mut volume_edges: Vec<EdgeDraw> = Vec::new();
-        for draw in (cache.list.batches.iter())
-            .chain((cache.candidates.iter()).flat_map(|candidates| &candidates.list.batches))
+        for draw in
+            (cache.list.batches.iter()).chain((cache.candidates.iter()).flat_map(|candidates| {
+                candidates
+                    .face_batches
+                    .iter()
+                    .map(|&i| &candidates.list.batches[i])
+            }))
         {
             let features = self.features_of(draw);
             if !reads_faces(hdr_format, features) {
@@ -954,6 +962,11 @@ impl Renderer {
         let shared_occlusion_depth = !matches!(occluding, Occluding::Nothing)
             && view.start == PassStart::Target
             && !(volume_faces && samples > 1);
+        let occlusion_depth_complete = shared_occlusion_depth
+            && matches!(occluding, Occluding::Parts)
+            && self
+                .culling
+                .occlusion_depth_complete(&view.drawn_camera().view_proj);
         if !matches!(occluding, Occluding::Nothing) {
             self.occlusion.prepare_depth(
                 &self.gpu,
@@ -1096,6 +1109,7 @@ impl Renderer {
             selected,
             occluding,
             shared_occlusion_depth,
+            occlusion_depth_complete,
             prepass,
             volume_faces,
             material_cells,
@@ -1348,10 +1362,11 @@ impl Renderer {
         let part_reflects =
             |batch: &batch::Batch| reflects(format, self.features_of(batch), batch.pass);
         let any = opaque.iter().any(part_reflects)
-            || cache
-                .candidates
-                .as_ref()
-                .is_some_and(|candidates| candidates.list.batches.iter().any(part_reflects));
+            || (!format.ray_gi
+                && cache
+                    .candidates
+                    .as_ref()
+                    .is_some_and(|candidates| candidates.has_reflecting));
         any.then(|| {
             let opaque = || opaque.iter().copied();
             let first =
@@ -1837,8 +1852,11 @@ impl Renderer {
         self.encode_ray_mask(encoder, size, view.viewport);
     }
 
-    /// Trace the view's direct light from a depth pre-pass of its own, drawn
-    /// as the view draws: each surface traced from is a fragment's own.
+    /// Trace the view's direct light from the view's opaque depth, drawn as
+    /// the view draws: reuses `shared_occlusion_depth` when every opaque part
+    /// is already a solid occluder (skipping the depth prepass completely on
+    /// steady frames, or loading into `view.target.depth` with early-Z on
+    /// moving frames) instead of clearing and redrawing a second depth target.
     fn encode_ray_direct(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -1849,24 +1867,38 @@ impl Renderer {
             return;
         }
         let size = plan.target_size();
-        let direct = self.ray_direct.as_ref().expect("the plan prepared it");
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("render-wgpu ray direct depth"),
-            color_attachments: &[],
-            depth_stencil_attachment: Some(depth_attachment(
-                direct.depth(size).expect("the plan prepared it"),
-                crate::depth::CLEAR,
-            )),
-            timestamp_writes: direct
-                .timer()
-                .and_then(|timer| timer.render_writes_between(true, false)),
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        view.viewport.set_on(&mut pass);
-        let samples = view.target.samples;
-        self.draw_view_depth(&mut pass, view.layer, plan, DepthCamera::Drawn, samples);
-        drop(pass);
+        let can_share = plan.shared_occlusion_depth
+            && !plan.debris
+            && !plan.selected
+            && plan.prepass.is_empty()
+            && self.ground_marks.draws().is_empty()
+            && plan.culled
+            && self.view_candidates(view.layer).all_occlude;
+        let skip_depth = can_share && plan.occlusion_depth_complete;
+        let shared_depth = can_share.then_some(view.target.depth);
+        if !skip_depth {
+            let direct = self.ray_direct.as_ref().expect("the plan prepared it");
+            let (depth_view, load) = match shared_depth {
+                Some(target_depth) => (target_depth, wgpu::LoadOp::Load),
+                None => (
+                    direct.depth(size).expect("the plan prepared it"),
+                    crate::depth::CLEAR,
+                ),
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("render-wgpu ray direct depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(depth_attachment(depth_view, load)),
+                timestamp_writes: direct
+                    .timer()
+                    .and_then(|timer| timer.render_writes_between(true, false)),
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            view.viewport.set_on(&mut pass);
+            let samples = view.target.samples;
+            self.draw_view_depth(&mut pass, view.layer, plan, DepthCamera::Drawn, samples);
+        }
         let Some(shadows) = &self.ray_shadows else {
             return;
         };
@@ -1876,7 +1908,18 @@ impl Renderer {
             self.slow_passes.compute(SlowPass::Lamps),
         ) {
             let (frame, area) = (&self.frame_bind_group, view.viewport);
-            direct.encode(encoder, pipeline, size, area, frame, rays, &shadows.glow);
+            direct.encode(
+                &self.gpu.device,
+                encoder,
+                pipeline,
+                size,
+                area,
+                frame,
+                rays,
+                &shadows.glow,
+                shared_depth,
+                !skip_depth,
+            );
         }
     }
 

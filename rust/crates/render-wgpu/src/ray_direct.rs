@@ -60,6 +60,12 @@ struct View {
     params: wgpu::Buffer,
     /// The pass's group 1, dropped when what it binds is made again.
     pass_group: Option<wgpu::BindGroup>,
+    /// Cached group 1 reading a shared single-sample target depth directly
+    /// (`shared_occlusion_depth`), avoiding a redundant depth prepass copy.
+    shared_pass: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// Cached `SAMPLED` group reading a shared multisampled target depth into
+    /// `nearest_depth_pipeline`.
+    shared_sampled: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     /// The world pipelines' group 4 over the stores, and what it was made
     /// from (`RayShadows::bound`).
     world: Option<(crate::ray_shadows::Bound, wgpu::BindGroup)>,
@@ -67,6 +73,7 @@ struct View {
 
 pub(crate) struct RayDirect {
     layout: wgpu::BindGroupLayout,
+    sampled_layout: wgpu::BindGroupLayout,
     /// Keeps the nearest of each pixel's samples, made with the first view
     /// that has several.
     nearest: Option<wgpu::RenderPipeline>,
@@ -86,6 +93,7 @@ impl RayDirect {
     pub fn new(gpu: &crate::Gpu) -> Self {
         Self {
             layout: pass_layout(&gpu.device),
+            sampled_layout: gpu.device.create_bind_group_layout(&SAMPLED),
             nearest: None,
             views: Vec::new(),
             glow_layout: glow_layout(&gpu.device),
@@ -117,11 +125,14 @@ impl RayDirect {
         )
     }
 
-    /// Trace a view of `size`, whose pre-pass has drawn, with `pipeline`
-    /// ([`work`]), then read the pass's time.
+    /// Trace a view of `size`, whose depth is in `shared_depth` (reused from
+    /// `shared_occlusion_depth`) or in `self.depth(size)`, with `pipeline`
+    /// ([`work`]). `depth_drawn` says whether a depth prepass wrote the start
+    /// timestamp for this timer already.
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
+        device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         pipeline: &wgpu::ComputePipeline,
         size: (u32, u32),
@@ -129,43 +140,102 @@ impl RayDirect {
         frame: &wgpu::BindGroup,
         rays: &wgpu::BindGroup,
         glow: &RayGlow,
+        shared_depth: Option<&wgpu::TextureView>,
+        depth_drawn: bool,
     ) {
-        let view = self.views.iter().find(|view| view.size == size);
-        let (Some(group), Some((_, glowing))) = (
-            view.and_then(|view| view.pass_group.as_ref()),
-            &self.glow_group,
-        ) else {
+        let Some(at) = self.views.iter().position(|view| view.size == size) else {
             return;
         };
-        if let Some(((_, group), pipeline)) = view
-            .and_then(|view| view.sampled.as_ref())
-            .zip(self.nearest.as_ref())
-        {
-            let depth = &view.expect("its samples were found").depth;
+        let Some((_, glowing)) = &self.glow_group else {
+            return;
+        };
+        let view = &mut self.views[at];
+        let use_shared_single = shared_depth.is_some() && view.samples == 1;
+        if let Some(target_depth) = shared_depth {
+            if view.samples > 1 {
+                if view
+                    .shared_sampled
+                    .as_ref()
+                    .is_none_or(|(cached, _)| cached != target_depth)
+                {
+                    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("render-wgpu ray direct shared nearest depth"),
+                        layout: &self.sampled_layout,
+                        entries: &[wgpu::BindGroupEntry {
+                            binding: SAMPLED.entries[0].binding,
+                            resource: wgpu::BindingResource::TextureView(target_depth),
+                        }],
+                    });
+                    view.shared_sampled = Some((target_depth.clone(), group));
+                }
+            } else if view
+                .shared_pass
+                .as_ref()
+                .is_none_or(|(cached, _)| cached != target_depth)
+            {
+                let texture = |binding, view| wgpu::BindGroupEntry {
+                    binding,
+                    resource: wgpu::BindingResource::TextureView(view),
+                };
+                let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("render-wgpu ray direct light shared"),
+                    layout: &self.layout,
+                    entries: &[
+                        texture(0, target_depth),
+                        texture(1, &view.light),
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: view.params.as_entire_binding(),
+                        },
+                        texture(3, view.glow.as_ref().unwrap_or(&self.unbound_glow)),
+                        texture(4, view.sun_tint.as_ref().unwrap_or(&self.unbound_sun_tint)),
+                    ],
+                });
+                view.shared_pass = Some((target_depth.clone(), group));
+            }
+        }
+        let sampled_group = if shared_depth.is_some() {
+            view.shared_sampled.as_ref().map(|(_, group)| group)
+        } else {
+            view.sampled.as_ref().map(|(_, group)| group)
+        };
+        let group = if use_shared_single {
+            view.shared_pass.as_ref().map(|(_, group)| group)
+        } else {
+            view.pass_group.as_ref()
+        };
+        let Some(group) = group else {
+            return;
+        };
+        if let (Some(sampled_group), Some(nearest)) = (sampled_group, self.nearest.as_ref()) {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("render-wgpu ray direct nearest depth"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(crate::target::depth_attachment(
-                    depth,
+                    &view.depth,
                     crate::depth::CLEAR,
                 )),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, group, &[]);
+            pass.set_pipeline(nearest);
+            pass.set_bind_group(0, sampled_group, &[]);
             pass.draw(0..3, 0..1);
         }
         {
+            let writes = self.timer.as_ref().and_then(|timer| {
+                if depth_drawn {
+                    timer.compute_writes_between(false, true)
+                } else {
+                    timer.compute_writes()
+                }
+            });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("render-wgpu ray direct light"),
-                timestamp_writes: self
-                    .timer
-                    .as_ref()
-                    .and_then(|timer| timer.compute_writes_between(false, true)),
+                timestamp_writes: writes,
             });
-            if view.is_some_and(|view| view.glow.is_some()) {
+            if view.glow.is_some() {
                 glow.pick(&mut pass, frame, rays);
             }
             pass.set_pipeline(pipeline);
@@ -226,7 +296,7 @@ impl RayDirect {
                     let depth = depth(samples);
                     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("render-wgpu ray direct nearest depth"),
-                        layout: &device.create_bind_group_layout(&SAMPLED),
+                        layout: &self.sampled_layout,
                         entries: &[wgpu::BindGroupEntry {
                             binding: SAMPLED.entries[0].binding,
                             resource: wgpu::BindingResource::TextureView(&depth),
@@ -249,6 +319,8 @@ impl RayDirect {
                         mapped_at_creation: false,
                     }),
                     pass_group: None,
+                    shared_pass: None,
+                    shared_sampled: None,
                     world: None,
                 });
                 self.views.len() - 1
@@ -257,11 +329,13 @@ impl RayDirect {
         if glows != view.glow.is_some() {
             view.glow = glows.then(|| store(device, size, GLOW_FORMAT));
             view.pass_group = None;
+            view.shared_pass = None;
             view.world = None;
         }
         if tinted != view.sun_tint.is_some() {
             view.sun_tint = tinted.then(|| store(device, size, SUN_TINT_FORMAT));
             view.pass_group = None;
+            view.shared_pass = None;
             view.world = None;
         }
         if view.pass_group.is_none() {
