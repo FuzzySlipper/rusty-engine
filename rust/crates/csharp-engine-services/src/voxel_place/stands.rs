@@ -189,9 +189,12 @@ impl PlaceAir {
         (self.reading.as_ref()).map_or_else(Vec::new, |reading| reading.held_by(id))
     }
 
-    /// What gave way at a fine voxel of a material; none before it was read.
-    pub(crate) fn broke(&self, voxel: [usize; 3], slot: u16, speed: [f32; 3]) -> Option<Break> {
-        Some(self.reading.as_ref()?.broke(voxel, slot, speed))
+    /// What goes as a fine voxel of a material gives way: all of the session's
+    /// solid voxels inside it (when coarsened), or the solid/body itself.
+    pub(crate) fn breaks_of(&self, voxel: [usize; 3], slot: u16, speed: [f32; 3]) -> Vec<Break> {
+        self.reading
+            .as_ref()
+            .map_or_else(Vec::new, |reading| reading.breaks_of(voxel, slot, speed))
     }
 }
 
@@ -244,11 +247,57 @@ impl Reading {
         Whose::Ground([0, 1, 2].map(|axis| self.area.min[axis] + at[axis]))
     }
 
-    /// What goes as a fine voxel of a material gives way: all of the session's
-    /// voxel it is in, or of the solid.
-    pub(super) fn broke(&self, voxel: [usize; 3], slot: u16, speed: [f32; 3]) -> Break {
+    /// What goes as a fine voxel of a material gives way: every solid (non-open)
+    /// session voxel inside its `coarsen³` block when coarsened, or the single
+    /// session voxel / solid / body otherwise.
+    pub(super) fn breaks_of(&self, voxel: [usize; 3], slot: u16, speed: [f32; 3]) -> Vec<Break> {
         let whose = self.whose(voxel);
         let middle = voxel.map(|along| along as f64 + 0.5);
+        if let Whose::Ground(low) = whose {
+            let k = self.area.coarsen;
+            if k > 1 {
+                if let Some(chunks) = &self.chunks {
+                    let edge = self.area.chunk;
+                    let corner = low.map(|along| along.div_euclid(edge) * edge);
+                    if let Some(chunk) = chunks.get(&corner) {
+                        let [lx0, ly0, lz0] =
+                            [0, 1, 2].map(|axis| (low[axis] - corner[axis]) as usize);
+                        let inv_k = 1.0 / k as f64;
+                        let mut out = Vec::new();
+                        for dz in 0..k {
+                            let rz = (lz0 + dz) as u32;
+                            for dy in 0..k {
+                                let ry = (ly0 + dy) as u32;
+                                let row = chunk.row(ry, rz);
+                                for dx in 0..k {
+                                    let Some(raw) =
+                                        row.at(lx0 + dx).material().map(|mat| mat.raw())
+                                    else {
+                                        continue;
+                                    };
+                                    if self.open_slots.contains(&raw) {
+                                        continue;
+                                    }
+                                    let d = [dx, dy, dz];
+                                    out.push(Break {
+                                        whose: Whose::Ground(
+                                            [0, 1, 2].map(|axis| low[axis] + d[axis] as i64),
+                                        ),
+                                        slot: raw,
+                                        at: [0, 1, 2].map(|axis| {
+                                            voxel[axis] as f64 + (d[axis] as f64 + 0.5) * inv_k
+                                        }),
+                                        size: inv_k,
+                                        speed,
+                                    });
+                                }
+                            }
+                        }
+                        return out;
+                    }
+                }
+            }
+        }
         let (at, size) = match whose {
             Whose::Ground(_) => {
                 let size = self.area.subdivide;
@@ -259,13 +308,13 @@ impl Reading {
             Whose::Solid(id) => (self.panel(id).map_or(middle, |panel| panel.middle), 0.0),
             Whose::Body(_) => (middle, 1.0),
         };
-        Break {
+        vec![Break {
             whose,
             slot,
             at,
             size,
             speed,
-        }
+        }]
     }
 
     /// The same of a solid that goes as one.

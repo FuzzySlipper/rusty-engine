@@ -85,11 +85,13 @@ pub(super) struct Reading {
     pub(super) pockets: Arc<Pockets>,
     /// What is other in the pockets than in the reading before; none where
     /// they are the same.
-    change: Option<Change>,
+    pub(super) change: Option<Change>,
     /// The material slots of its solid voxels, that of kind 1 first, and those
     /// that let things through.
     pub(super) materials: Arc<[u16]>,
     pub(super) overflow: Option<(u16, u32)>,
+    pub(super) open_slots: Arc<BTreeSet<u16>>,
+    pub(super) chunks: Option<Arc<BTreeMap<[i64; 3], Arc<VoxelChunk>>>>,
     pub(super) gratings: Arc<Gratings>,
     pub(super) stands: Arc<Stands>,
     /// How often its voxels were read, the first time counted.
@@ -238,6 +240,8 @@ impl Voxels {
             change,
             materials,
             overflow: self.space.overflow(),
+            open_slots: self.space.open_slots(),
+            chunks: self.space.chunks(),
             gratings: self.space.gratings().clone(),
             stands: self.space.stands().clone(),
             reads,
@@ -547,6 +551,8 @@ mod tests {
                     change,
                     materials: Arc::default(),
                     overflow: None,
+                    open_slots: Arc::default(),
+                    chunks: None,
                     gratings: Arc::default(),
                     stands: Arc::default(),
                     reads: 0,

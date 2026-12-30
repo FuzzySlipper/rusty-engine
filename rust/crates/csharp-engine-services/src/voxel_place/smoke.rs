@@ -306,10 +306,7 @@ impl Place {
         let point = metres(point);
         let fine = self.area.fine();
         let at = [0, 1, 2].map(|axis| ((point[axis] - corner[axis]) / fine).floor());
-        let size = self
-            .area
-            .size
-            .map(|along| (along * self.area.subdivide) as f64);
+        let size = self.area.fine_size().map(|along| along as f64);
         if !(0..3).all(|axis| (0.0..size[axis]).contains(&at[axis])) {
             return NativeSmokeSample::default();
         }

@@ -20,6 +20,8 @@ use super::{
 /// The most materials a place tells apart; those met after them count as the
 /// last and are reported through runtime diagnostics.
 const MATERIALS: usize = u8::MAX as usize;
+/// Largest session-to-fine pooling edge supported by `pool_block` (4³ = 64).
+pub(super) const MAX_COARSEN: u32 = 4;
 /// Standard doorway width that `voxel-pockets` throat parting keeps separated
 /// regardless of fine voxel size.
 const DOORWAY_METRES: f64 = 1.0;
@@ -167,7 +169,7 @@ pub(super) enum Read {
 /// retained `Arc<VoxelChunk>`s with no duplicate `Ground` grid.
 enum Base {
     Direct {
-        chunks: BTreeMap<[i64; 3], Arc<VoxelChunk>>,
+        chunks: Arc<BTreeMap<[i64; 3], Arc<VoxelChunk>>>,
         /// Sparse open-material slots (grass, gratings) indexed by fine voxel.
         open: BTreeMap<usize, u16>,
     },
@@ -180,7 +182,7 @@ impl Base {
             Self::Subdivided(Ground::new(area.size, area.subdivide))
         } else {
             Self::Direct {
-                chunks: BTreeMap::new(),
+                chunks: Arc::default(),
                 open: BTreeMap::new(),
             }
         }
@@ -214,7 +216,7 @@ impl Base {
 pub(super) struct Space {
     area: Area,
     /// Materials that are as good as air.
-    open: BTreeSet<u16>,
+    open: Arc<BTreeSet<u16>>,
     /// The material of each kind of solid voxel, the first being kind 1, and
     /// its O(1) reverse map.
     materials: Vec<u16>,
@@ -236,7 +238,7 @@ impl Space {
     pub(super) fn new(area: Area, open: BTreeSet<u16>) -> Self {
         Self {
             area,
-            open,
+            open: Arc::new(open),
             materials: Vec::new(),
             material_kinds: HashMap::new(),
             overflow_first: None,
@@ -255,6 +257,19 @@ impl Space {
 
     pub(super) fn stands(&self) -> &Arc<Stands> {
         &self.stands
+    }
+
+    /// Retained session chunks for direct (non-subdivided) places, shared with
+    /// readings so coarsened ground breaks expand to every solid session voxel.
+    pub(super) fn chunks(&self) -> Option<Arc<BTreeMap<[i64; 3], Arc<VoxelChunk>>>> {
+        match &self.base {
+            Base::Direct { chunks, .. } => Some(Arc::clone(chunks)),
+            Base::Subdivided(_) => None,
+        }
+    }
+
+    pub(super) fn open_slots(&self) -> Arc<BTreeSet<u16>> {
+        Arc::clone(&self.open)
     }
 
     /// The material slots of its solid voxels, that of kind 1 first.
@@ -410,12 +425,17 @@ impl Space {
             let fine_size = area.fine_size();
             let k = area.coarsen;
             let prev = match &mut self.base {
-                Base::Direct { chunks, .. } => chunks.insert(corner, Arc::clone(&chunk)),
+                Base::Direct { chunks, .. } => {
+                    if chunks
+                        .get(&corner)
+                        .is_some_and(|old| Arc::ptr_eq(old, &chunk))
+                    {
+                        return None;
+                    }
+                    Arc::make_mut(chunks).insert(corner, Arc::clone(&chunk))
+                }
                 Base::Subdivided(_) => unreachable!(),
             };
-            if prev.as_ref().is_some_and(|old| Arc::ptr_eq(old, &chunk)) {
-                return None;
-            }
             let bmin = min.map(|along| along / k);
             let bmax = max.map(|along| along / k);
             let mut changed: Option<[[usize; 3]; 2]> = None;
@@ -847,7 +867,7 @@ fn pool_block(
     solids: &mut [u16; 64],
     opens: &mut [u16; 64],
 ) -> (Option<u16>, Option<u16>) {
-    debug_assert!(k * k * k <= 64);
+    debug_assert!(k <= MAX_COARSEN as usize);
     let mut n_solid = 0usize;
     let mut n_open = 0usize;
     for dz in 0..k {
@@ -1427,5 +1447,78 @@ mod tests {
             space.kind(1000 + slot);
         }
         assert_eq!(space.overflow(), Some((1255, 6)));
+    }
+
+    #[test]
+    fn coarsened_ground_breaks_emit_every_solid_session_voxel_and_open_the_wall() {
+        use super::super::stands::Whose;
+        use super::super::worker::Reading;
+        let area = Area {
+            min: [0, 0, 0],
+            size: [32, 32, 32],
+            subdivide: 1,
+            coarsen: 2,
+            side: 16,
+            chunk: i64::from(CHUNK),
+            voxel: 0.03,
+        };
+        // 1-voxel-thick wall at x = 31 (half the 2x2x2 block [30..32, 2..4, 2..4]);
+        // top half of block has open grass at x = 30 to confirm open slots are skipped.
+        let mut space = Space::new(area, BTreeSet::from([GRASS]));
+        let wall = |at: [i64; 3]| {
+            if at[0] == 31 && (2..4).contains(&at[1]) && (2..4).contains(&at[2]) {
+                Some(STONE)
+            } else if at == [30, 2, 2] {
+                Some(GRASS)
+            } else {
+                None
+            }
+        };
+        let (pockets, _) = space.change(chunks(&area, wall), BTreeMap::new(), BTreeMap::new());
+        assert_ne!(space.voxels.get([15, 1, 1]), AIR);
+        let reading = Reading {
+            number: 1,
+            area,
+            pockets,
+            change: None,
+            materials: space.materials().into(),
+            overflow: None,
+            open_slots: space.open_slots(),
+            chunks: space.chunks(),
+            gratings: space.gratings().clone(),
+            stands: space.stands().clone(),
+            reads: 1,
+            cells: 1,
+            microseconds: 0,
+        };
+        let breaks = reading.breaks_of([15, 1, 1], STONE, [1.0, 0.0, 0.0]);
+        let mut addrs: Vec<[i64; 3]> = breaks
+            .iter()
+            .map(|b| match b.whose {
+                Whose::Ground(addr) => addr,
+                other => panic!("expected Ground break, got {other:?}"),
+            })
+            .collect();
+        addrs.sort();
+        assert_eq!(
+            addrs,
+            vec![[31, 2, 2], [31, 2, 3], [31, 3, 2], [31, 3, 3]],
+            "must emit all 4 solid stone voxels and no air/open grass voxels"
+        );
+        for b in &breaks {
+            assert_eq!(b.slot, STONE);
+            let told = b.told([0.0; 3], area.fine());
+            assert!((told.size - 0.03).abs() < 1e-6, "{told:?}");
+        }
+        // Removing the emitted voxels re-pools the block to AIR.
+        let cleared = |at: [i64; 3]| {
+            if addrs.contains(&at) {
+                None
+            } else {
+                wall(at)
+            }
+        };
+        space.change(chunks(&area, cleared), BTreeMap::new(), BTreeMap::new());
+        assert_eq!(space.voxels.get([15, 1, 1]), AIR);
     }
 }

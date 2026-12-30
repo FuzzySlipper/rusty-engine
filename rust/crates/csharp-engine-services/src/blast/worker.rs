@@ -612,17 +612,16 @@ impl Held {
             };
             self.broke.insert(cell_of(broken.voxel));
             raise(slot, fine.powi(3), broken.voxel, broken.speed);
-            let Some(broke) = place.broke(broken.voxel, slot, broken.speed) else {
-                continue;
-            };
-            let fresh = match broke.whose {
-                Whose::Ground(address) => self.gone.insert(address),
-                Whose::Solid(id) => self.burst.insert(id),
-                Whose::Body(_) => true,
-            };
-            if fresh {
-                self.broken += 1;
-                self.done.breaks.push(broke);
+            for broke in place.breaks_of(broken.voxel, slot, broken.speed) {
+                let fresh = match broke.whose {
+                    Whose::Ground(address) => self.gone.insert(address),
+                    Whose::Solid(id) => self.burst.insert(id),
+                    Whose::Body(_) => true,
+                };
+                if fresh {
+                    self.broken += 1;
+                    self.done.breaks.push(broke);
+                }
             }
         }
         for burst in air.take_burst() {

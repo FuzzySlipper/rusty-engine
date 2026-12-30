@@ -532,7 +532,7 @@ impl RuntimeVoxelPlaceBridge {
         let subdivide = request.subdivide.max(1);
         let mut coarsen = 1_u32;
         if request.subdivide == 0 && request.cell == 0 && voxel < TARGET_FINE_METRES {
-            while voxel * f64::from(coarsen) < TARGET_FINE_METRES {
+            while voxel * f64::from(coarsen) < TARGET_FINE_METRES && coarsen < space::MAX_COARSEN {
                 let next = coarsen * 2;
                 if chunk_size % next != 0 {
                     break;

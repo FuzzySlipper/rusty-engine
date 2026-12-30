@@ -341,14 +341,15 @@ impl WaterHeld {
             let Some(slot) = reading.materials.get(usize::from(gave.kind) - 1) else {
                 continue;
             };
-            let broke = reading.broke(gave.voxel, *slot, gave.speed);
-            let fresh = match broke.whose {
-                Whose::Ground(address) => self.gone.insert(address),
-                Whose::Solid(id) => self.walls.goes(id),
-                Whose::Body(_) => true,
-            };
-            if fresh {
-                self.breaks.push(broke);
+            for broke in reading.breaks_of(gave.voxel, *slot, gave.speed) {
+                let fresh = match broke.whose {
+                    Whose::Ground(address) => self.gone.insert(address),
+                    Whose::Solid(id) => self.walls.goes(id),
+                    Whose::Body(_) => true,
+                };
+                if fresh {
+                    self.breaks.push(broke);
+                }
             }
         }
         let bursts = gave.pieces.iter();

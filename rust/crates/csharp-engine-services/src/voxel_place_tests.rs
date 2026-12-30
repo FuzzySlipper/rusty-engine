@@ -935,5 +935,135 @@ fn auto_coarsens_three_centimetre_places_and_aligns_min() {
     assert_eq!(readout.size_x % 32, 0);
     assert_eq!(readout.size_y % 32, 0);
     assert_eq!(readout.size_z % 32, 0);
+
+    // Bug #1 regression: sampling between 1x and 2x the coarsened place width
+    // must report `inside == false` rather than panicking in `part_at`.
+    let far_x = (readout.min.x as f64 + readout.size_x as f64 * 1.5) as f32 * 0.03;
+    let point = at(far_x, 0.2, 0.0);
+    let sample_req = NativeSmokeSampleRequest {
+        place,
+        points: &point,
+        points_len: 1,
+    };
+    let mut sample_res = NativeSmokeSamplesResult {
+        samples: std::ptr::null(),
+        samples_len: 0,
+    };
+    let status = unsafe {
+        (api.smoke.sample)(
+            api.smoke.context,
+            &sample_req,
+            &mut sample_res,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+    let samples = unsafe { std::slice::from_raw_parts(sample_res.samples, sample_res.samples_len) };
+    assert_eq!(samples.len(), 1);
+    assert!(!samples[0].inside);
     let _ = services.finish_call();
+}
+
+#[test]
+fn auto_coarsen_caps_at_max_coarsen_for_one_centimetre_voxels() {
+    let mut services = EngineServiceSet::new(
+        parse_runtime_appearance_catalog(None).expect("default catalog"),
+        BTreeMap::new(),
+        None,
+        RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
+    )
+    .expect("service set");
+    services.begin_call(binding());
+    let api = services.api();
+    let config = NativeSpatialSessionConfig {
+        collision_voxel_size: 0.01,
+        collision_chunk_size: 32,
+        voxel_surface_mode: NativeVoxelSurfaceMode::GreedyCubes,
+    };
+    let mut session = NativeSpatialSessionHandle::default();
+    let status = unsafe {
+        (api.spatial.create_session)(
+            api.spatial.context,
+            config,
+            &mut session,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+    let edit = NativeVoxelEdit {
+        state: 0,
+        kind: NativeVoxelEditKind::Set,
+        address: address(2, 2, 2),
+        material_slot: STONE,
+    };
+    let transaction = NativeVoxelEditTransaction {
+        session,
+        edits: &edit,
+        edits_len: 1,
+        ..Default::default()
+    };
+    let status = unsafe {
+        (api.voxel.apply_edits)(
+            api.voxel.context,
+            &transaction,
+            &mut NativeVoxelEditReceipt::default(),
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+    let request = NativeVoxelPlaceCreateRequest {
+        session,
+        min: address(0, 0, 0),
+        size_x: 64,
+        size_y: 64,
+        size_z: 64,
+        cell: 0,
+        subdivide: 0,
+        open_slots: std::ptr::null(),
+        open_slots_len: 0,
+    };
+    let mut place = NativeVoxelPlaceHandle::default();
+    let status = unsafe {
+        (api.voxel_place.create)(
+            api.voxel_place.context,
+            &request,
+            &mut place,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+    let mut readout = NativeVoxelPlaceReadout::default();
+    let status = unsafe {
+        (api.voxel_place.read)(
+            api.voxel_place.context,
+            place,
+            &mut readout,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+    // 0.01 m caps at MAX_COARSEN = 4 (0.04 m fine, side = 16 -> 0.64 m cell),
+    // never 8 (which would overflow pool_block's 4^3 buffer).
+    assert!((readout.cell_size - 0.64).abs() < 1e-4, "{readout:?}");
+    let _ = services.finish_call();
+    // Force a reading on the worker so pool_block actually executes on the edit.
+    for _ in 0..PATIENCE {
+        services.begin_call(binding());
+        let api = services.api();
+        let status = unsafe {
+            (api.voxel_place.read)(
+                api.voxel_place.context,
+                place,
+                &mut readout,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(status, ABI_OK);
+        let _ = services.finish_call();
+        if readout.reads > 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(readout.reads > 0, "{readout:?}");
 }
