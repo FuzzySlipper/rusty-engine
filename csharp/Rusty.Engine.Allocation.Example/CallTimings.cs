@@ -50,6 +50,42 @@ internal static class CallTimings
         }
     }
 
+    /// <summary>A listener that, at its first call, lets another game in this process make one on its own thread.</summary>
+    private sealed class Beside(IEngineContext engine) : IEngineCallListener
+    {
+        internal int Calls;
+        internal Exception? Other;
+        internal bool Refused;
+        public void Called(string service, string operation, long began, long ended)
+        {
+            if (Interlocked.Increment(ref Calls) > 1) return;
+            Thread other = new(() =>
+            {
+                try
+                {
+                    using EngineTestHost host = EngineTestHost.Create();
+                    host.Call(static engine => engine.Graphics.PublishChanges(new(default, default, default)));
+                }
+                catch (Exception error) { Other = error; }
+            });
+            other.Start();
+            other.Join();
+            try { engine.Graphics.PublishSnapshot([]); }
+            catch (InvalidOperationException) { Refused = true; }
+        }
+    }
+
+    /// <summary>While one game's listener is told, only that game's own thread is refused the Engine.</summary>
+    internal static void TwoGames(IEngineContext engine)
+    {
+        Beside listener = new(engine);
+        EngineCalls.Listener = listener;
+        engine.Graphics.PublishChanges(new(default, default, default));
+        EngineCalls.Listener = null;
+        if (listener.Other is not null || listener.Calls < 2 || !listener.Refused)
+            throw new InvalidOperationException($"Another game called beside a listener; {listener.Calls} calls told, its own call refused: {listener.Refused}.", listener.Other);
+    }
+
     /// <summary>The answer a listener is told of reaches the caller whole, though the listener left and asked for another.</summary>
     internal static void AnswerSurvives(IEngineContext engine)
     {

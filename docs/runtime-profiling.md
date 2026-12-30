@@ -77,6 +77,9 @@ EngineCalls.Listener = callTimes;   // null again when the tool is closed
   `EngineCalls.Listener` to something else, which counts from the next call on.
   A listener that throws is reported to the error stream and told no more; the
   call goes on.
+- One listener serves the process. Where several games run in it, as tests do in
+  parallel, it is told of every game's calls, each on that game's thread and at
+  times on several at once.
 - With nobody listening a call pays for one test of a static field, less than a
   nanosecond. A listener costs some 60 ns a call (Core i7-12700K).
 

@@ -15,3 +15,4 @@ CallAllocations.AnswerFromOwnService();
 host.Call(CallAllocations.PublishOverlaySet);
 host.Call(CallTimings.Listen);
 host.Call(CallTimings.AnswerSurvives);
+host.Call(CallTimings.TwoGames);
