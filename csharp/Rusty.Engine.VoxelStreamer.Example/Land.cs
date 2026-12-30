@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Rusty.Engine;
 using Rusty.Engine.Testing;
 
@@ -21,6 +22,9 @@ internal sealed class Land : IVoxelChunkSampler
     public readonly ConcurrentDictionary<VoxelAddress, uint> Edits = new();
     /// <summary>How often each chunk was made.</summary>
     public readonly ConcurrentDictionary<VoxelChunkIdentity, int> Made = new();
+    /// <summary>What chunks were made in, for as long as anybody keeps it, and how many of them there have been.</summary>
+    public readonly ConditionalWeakTable<VoxelChunkSamples, object> Kept = [];
+    public int Taken;
     /// <summary>Shut, workers wait in it with the land as it was when they came.</summary>
     public readonly ManualResetEventSlim Open = new(true);
     public volatile int SlowMilliseconds, Waiting;
@@ -43,6 +47,7 @@ internal sealed class Land : IVoxelChunkSampler
     public void Fill(VoxelChunkSamples chunk)
     {
         if (Fails) throw new InvalidDataException("a hole in the recipe");
+        Kept.GetValue(chunk, _ => Interlocked.Increment(ref Taken));
         Made.AddOrUpdate(chunk.Chunk, 1, (_, times) => times + 1);
         for (int z = 0; z < Edge; z++)
         for (int y = 0; y < Edge; y++)

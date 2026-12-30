@@ -7,6 +7,7 @@ Places.LeftWhileItsGroundIsMade(host);
 Places.AboveAndBelow(host);
 Ground.IsSaidToBeInOnlyOnceItHolds(host);
 Ground.IsThereAtOnce(host);
+Ground.TakesLittleRoomAtOnce(host);
 Ground.IsMadeAgain(host);
 Ground.IsAirOnlyOnceTheOldIsGone(host);
 Ground.GoesALittleAtATime(host);

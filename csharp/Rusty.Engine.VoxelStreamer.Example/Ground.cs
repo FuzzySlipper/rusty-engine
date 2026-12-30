@@ -62,6 +62,21 @@ internal static class Ground
         Check.That(world.Walks(900, 0, 40), "somebody walks there");
     }
 
+    /// <summary>A whole land made in one call takes room for a part of it at a time, and gives that back.</summary>
+    public static void TakesLittleRoomAtOnce(EngineTestHost host)
+    {
+        using World world = new(host);
+        host.Call(_ =>
+        {
+            world.Ground.SetCentres([new(0, 0, 0, Reach: 100)]);
+            world.Ground.FillNow();
+        });
+        Check.That(host.Call(_ => world.Ground.AllIsIn) && world.Land.Taken < world.Ground.Resident / 3, $"room for a third of {world.Ground.Resident} chunks did for all, and not for {world.Land.Taken}");
+        world.AgreesWithTheLand(World.VoxelAt(0, 0, 0), World.VoxelAt(60, 0, -60), World.VoxelAt(-90, 0, 0));
+        GC.Collect();
+        Check.That(!world.Land.Kept.Any(), "none of it is kept once all is in");
+    }
+
     /// <summary>The recipe changes: the old ground stands until the new is in.</summary>
     public static void IsMadeAgain(EngineTestHost host)
     {

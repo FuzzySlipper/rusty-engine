@@ -234,7 +234,9 @@ new frame. After a move, refresh the presentation whatever `Update` says.
 - **At once.** `MakeNow` makes what is missing round a point in the call, for
   the ground under somebody's feet, and `FillNow` all of it, for a level's
   start or a jump behind a loading screen. Both wait for the session's deferred
-  changes, so call them before `Update`.
+  changes, so call them before `Update`. They make and put in 64 columns at a time,
+  so a large region takes no more memory for it than a part of it does; the
+  ground itself stays in the session.
 - **Edits.** Store them where the sampler reads them, then call `Edit`. It
   changes the chunks that are in and says how many edits are for chunks that
   are not (`Later`): those have them when they come. A chunk that was being

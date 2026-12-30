@@ -135,6 +135,9 @@ public sealed class VoxelStreamer : IDisposable
     private const int LeastInFlight = 8;
     // Far enough for a column without an end, near enough to add to.
     private const long Endless = long.MaxValue / 4;
+    // Columns made and put in together when a whole region is made in one call. Each chunk takes its arrays twice over until
+    // it is in: 1.3 GB for the 2,600 chunks of a level at once, 50 MB so.
+    private const int MostAtOnce = 64;
 
     /// <summary>Chunks of a column, both ends included; none when the first is above the last.</summary>
     private readonly record struct Span(long From, long To)
@@ -730,36 +733,46 @@ public sealed class VoxelStreamer : IDisposable
     /// <summary>Makes all that these columns lack in this call, and has nothing left under way in the session.</summary>
     private void Make(List<Column> all)
     {
-        now.Clear();
-        foreach (Column column in all)
+        int idle;
+        lock (idleSamples) idle = idleSamples.Count;
+        for (int next = 0; next < all.Count;)
         {
-            Span range = Lacks(column, all: true), again = column.Again.And(column.Out?.Again ?? Span.None);
-            if (!range.IsEmpty || !again.IsEmpty) now.Add(Rent(column, range, again));
-        }
-        // A page in a browser has one thread.
-        if (now.Count < 2 || OperatingSystem.IsBrowser()) now.ForEach(Sample);
-        else Parallel.ForEach(now, Sample);
-        foreach (Work work in now)
-        {
-            if (work.Column.Out is { } older)
+            now.Clear();
+            for (; next < all.Count && now.Count < MostAtOnce; next++)
             {
-                older.Abandoned = true;
-                if (taking == older)
-                {
-                    Release(older);
-                    taking = null;
-                }
+                Column column = all[next];
+                Span range = Lacks(column, all: true), again = column.Again.And(column.Out?.Again ?? Span.None);
+                if (!range.IsEmpty || !again.IsEmpty) now.Add(Rent(column, range, again));
             }
-            (work.Column.Out, work.Column.Again) = (work, Span.None);
-            int budget = int.MaxValue;
-            HandOver(work, ref budget);
+            // A page in a browser has one thread.
+            if (now.Count < 2 || OperatingSystem.IsBrowser()) now.ForEach(Sample);
+            else Parallel.ForEach(now, Sample);
+            foreach (Work work in now)
+            {
+                if (work.Column.Out is { } older)
+                {
+                    older.Abandoned = true;
+                    if (taking == older)
+                    {
+                        Release(older);
+                        taking = null;
+                    }
+                }
+                (work.Column.Out, work.Column.Again) = (work, Span.None);
+                int budget = int.MaxValue;
+                HandOver(work, ref budget);
+            }
+            if (next < all.Count && !batch.IsEmpty) Apply(deferred: false);
         }
         foreach (Column column in all)
             for (int index = column.Chunks.Count - 1; index >= 0; index--)
                 if (column.Chunks[index].Air) Release(column, index);
         // Also with nothing new: what was put in before collides once this returns.
         Apply(deferred: false);
+        // What this took goes, or a level's start would keep it for as long as the game runs.
         batch.Shrink();
+        lock (idleSamples)
+            while (idleSamples.Count > idle) idleSamples.Pop();
     }
 
     /// <summary>Puts a column's chunks into the change, so many at most. True once all of them are.</summary>
