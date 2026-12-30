@@ -686,6 +686,7 @@ enum Triangles {
 }
 
 /// What an instance is made of.
+#[derive(PartialEq, Eq)]
 enum Shape {
     Range(BlasKey),
     /// A voxel volume, in the box all volumes share.
@@ -715,6 +716,7 @@ struct Users {
 
 /// A shown part's instance: its BLAS, transform (3×4, row-major), mask and
 /// its material's wind bend (0: no wind).
+#[derive(PartialEq)]
 struct Instance {
     shape: Shape,
     part: PartId,
@@ -798,6 +800,21 @@ pub(crate) struct RayScene {
     corners: Option<crate::cube_corners::CornerKernel>,
     /// Since which frame each range waiting for a build has waited.
     waiting_since: HashMap<BlasKey, u64>,
+    /// BLAS keys whose compaction is still pending (`Compaction::Preparing`),
+    /// so `compact()` inspects only pending entries rather than scanning all
+    /// BLASes every frame.
+    pending_compaction: Vec<BlasKey>,
+    /// Whether instances, BLAS handles, or scatter tables changed since the
+    /// last TLAS build; static frames skip the CPU upload and GPU TLAS build.
+    tlas_dirty: bool,
+    /// Number of live part instances with `bend > 0.0` (sway in wind).
+    swaying_instances: u32,
+    /// Environment/camera inputs of the last TLAS build for static-frame skip.
+    last_wind: [f32; 4],
+    last_time: f32,
+    last_eye: glam::Vec3,
+    last_reach: f32,
+    last_view_measure: [f32; 2],
     frames: u64,
     /// Every shown part's geometry and row is for rays to read, not only
     /// the masked ones' (`ray_gi.rs`).
@@ -871,6 +888,14 @@ impl RayScene {
             boxes: None,
             corners: None,
             waiting_since: HashMap::new(),
+            pending_compaction: Vec::new(),
+            tlas_dirty: true,
+            swaying_instances: 0,
+            last_wind: [0.0; 4],
+            last_time: 0.0,
+            last_eye: glam::Vec3::ZERO,
+            last_reach: 0.0,
+            last_view_measure: [0.0; 2],
             frames: 0,
             blas_builds: 0,
             tlas_builds: 0,
@@ -945,21 +970,39 @@ impl RayScene {
         }
         let at = match (at, instance.flatten()) {
             (Some(at), Some(instance)) => {
-                self.instances[at as usize] = instance;
+                let prev = &mut self.instances[at as usize];
+                if *prev != instance {
+                    if prev.bend > 0.0 {
+                        self.swaying_instances -= 1;
+                    }
+                    if instance.bend > 0.0 {
+                        self.swaying_instances += 1;
+                    }
+                    *prev = instance;
+                    self.tlas_dirty = true;
+                }
                 Some(at)
             }
             (None, Some(instance)) => {
+                if instance.bend > 0.0 {
+                    self.swaying_instances += 1;
+                }
                 self.instances.push(instance);
+                self.tlas_dirty = true;
                 Some(self.instances.len() as u32 - 1)
             }
             (Some(at), None) => {
-                self.instances.swap_remove(at as usize);
+                let removed = self.instances.swap_remove(at as usize);
+                if removed.bend > 0.0 {
+                    self.swaying_instances -= 1;
+                }
                 // The last one is in its place now.
                 if let Some(moved) = self.instances.get(at as usize) {
                     if let Some((_, place)) = &mut self.parts[moved.part as usize] {
                         *place = Some(at);
                     }
                 }
+                self.tlas_dirty = true;
                 None
             }
             (None, None) => None,
@@ -989,6 +1032,50 @@ impl RayScene {
     pub fn traced(&self) -> Option<(&wgpu::Tlas, u64)> {
         let built = self.built.as_ref().filter(|_| self.traceable)?;
         Some((&built.tlas, self.generation))
+    }
+
+    /// Whether the TLAS needs a CPU row upload and GPU rebuild for this frame's
+    /// camera and environment inputs.
+    fn needs_tlas_build(
+        &self,
+        eye: glam::Vec3,
+        reach: f32,
+        view_measure: [f32; 2],
+        wind: [f32; 4],
+        time: f32,
+    ) -> bool {
+        self.needs_tlas_build_with(
+            self.built.is_some(),
+            self.runs.is_some(),
+            eye,
+            reach,
+            view_measure,
+            wind,
+            time,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn needs_tlas_build_with(
+        &self,
+        has_built: bool,
+        has_runs: bool,
+        eye: glam::Vec3,
+        reach: f32,
+        view_measure: [f32; 2],
+        wind: [f32; 4],
+        time: f32,
+    ) -> bool {
+        let wind_moved = wind != self.last_wind || (wind[2] > 0.0 && time != self.last_time);
+        !self.traceable
+            || !has_built
+            || self.tlas_dirty
+            || (self.swaying_instances > 0 && wind_moved)
+            || (has_runs
+                && (eye != self.last_eye
+                    || reach != self.last_reach
+                    || view_measure != self.last_view_measure
+                    || wind_moved))
     }
 
     /// Whether the built TLAS holds any tinted-shadow caster (`MASK_TINTED_SHADOW`).
@@ -1069,6 +1156,9 @@ impl RayScene {
     fn collect_counters(&mut self) {
         if let Some(counted) = self.counters_readback.take(&self.device) {
             self.counted.copy_from_slice(counted);
+            if self.counted[2] > 0 {
+                self.tlas_dirty = true;
+            }
         }
     }
 }
@@ -1303,6 +1393,7 @@ impl Renderer {
         for key in left {
             scene.waiting_since.remove(&key);
             if let Some(entry) = scene.blases.remove(&key) {
+                scene.tlas_dirty = true;
                 scene.retire(&self.gpu.queue, Retired::Blas(entry.blas));
             }
         }
@@ -1622,7 +1713,9 @@ impl Renderer {
                         vertex_buffer: &corners.buffer,
                         first_vertex: corners.first[*range],
                         vertex_stride: CORNER_BYTES,
-                        index_buffer: Some(&mesh.indices.buffer),
+                        index_buffer: Some(
+                            self.cube_pages.indices().unwrap_or(&mesh.indices.buffer),
+                        ),
                         first_index: Some(0),
                         transform_buffer: None,
                         transform_buffer_offset: None,
@@ -1688,9 +1781,11 @@ impl Renderer {
         for (key, mesh, blas, boxes, triangles, bytes, compactable) in built {
             if compactable {
                 blas.prepare_compaction_async(|_| {});
+                scene.pending_compaction.push(key.clone());
             }
             scene.waiting_since.remove(key);
             scene.replaced(key);
+            scene.tlas_dirty = true;
             let replaced = scene.blases.insert(
                 key.clone(),
                 BlasEntry {
@@ -1745,15 +1840,16 @@ impl Renderer {
 
     /// Build the TLAS from `eye` once a frame, at its first world view: the
     /// parts' rows from the CPU, the copies' from the instance pass, then
-    /// the build through wgpu-hal.
+    /// the build through wgpu-hal. Skipped on static frames when nothing
+    /// affecting the TLAS changed.
     pub(crate) fn build_ray_tlas(&mut self, camera: &crate::camera::CameraMatrices) {
         let Some(mut scene) = self.ray_scene.take() else {
             return;
         };
         if !scene.built_this_frame {
             scene.built_this_frame = true;
-            self.encode_tlas(&mut scene, camera);
-            if !scene.counted_once {
+            let rebuilt = self.encode_tlas(&mut scene, camera);
+            if rebuilt && !scene.counted_once {
                 // The first build has no count of the copies in reach to
                 // take rows for, so it dropped them: wait for the count it
                 // made and build again with room for them, so the first
@@ -1762,6 +1858,7 @@ impl Renderer {
                 scene.collect_counters();
                 scene.counted_once = true;
                 if scene.counted[0] > 0 {
+                    scene.tlas_dirty = true;
                     self.encode_tlas(&mut scene, camera);
                 }
             }
@@ -1769,20 +1866,34 @@ impl Renderer {
         self.ray_scene = Some(scene);
     }
 
-    fn encode_tlas(&mut self, scene: &mut RayScene, camera: &crate::camera::CameraMatrices) {
+    fn encode_tlas(
+        &mut self,
+        scene: &mut RayScene,
+        camera: &crate::camera::CameraMatrices,
+    ) -> bool {
         let eye = camera.eye;
-        let started = Instant::now();
-        scene.reach = scene
+        let reach = scene
             .reach_override
             .unwrap_or_else(|| self.sun_shadow_reach());
+        scene.reach = reach;
         if scene.runs_stale {
             scene.runs = self.scatter_tables(scene);
             scene.run_tables += 1;
             scene.runs_stale = false;
+            scene.tlas_dirty = true;
         }
-        // The parts' rows, leaning in the wind where they sway.
         let wind = crate::frame::wind_uniform(self.tables.environment.wind);
         let time = self.presentation_time as f32;
+        let view_measure = crate::scatter_select::view_measure(&camera.projection);
+        if !scene.needs_tlas_build(eye, reach, view_measure, wind, time) {
+            scene.tlas_cpu_ms = 0.0;
+            if let Some(timer) = &mut scene.timer {
+                timer.restart();
+            }
+            return false;
+        }
+        let started = Instant::now();
+        // The parts' rows, leaning in the wind where they sway.
         let mut rows: Vec<u32> = Vec::with_capacity(scene.instances.len() * INSTANCE_WORDS);
         let mut has_tinted = false;
         for instance in &scene.instances {
@@ -1849,7 +1960,7 @@ impl Renderer {
             ));
         }
         let Some(built) = scene.built.as_mut() else {
-            return;
+            return false;
         };
         // The build takes the rows the copies needed the frame before, and an
         // eighth more: a build's cost follows its rows, written or inactive.
@@ -1878,9 +1989,7 @@ impl Renderer {
         let chunks = scene.runs.as_ref().map_or(0, |runs| runs.chunk_count);
         params[8..12].copy_from_slice(&[chunks, ROW_CHUNKS, part_rows, rows_built]);
         params[12] = time.to_bits();
-        params[13..15].copy_from_slice(
-            &crate::scatter_select::view_measure(&camera.projection).map(f32::to_bits),
-        );
+        params[13..15].copy_from_slice(&view_measure.map(f32::to_bits));
         queue.write_buffer(&scene.params, 0, bytemuck::cast_slice(&params));
 
         // The copies' rows, after the cleared rest of the buffer.
@@ -1970,9 +2079,16 @@ impl Renderer {
         if recorded {
             scene.tlas_builds += 1;
             scene.traceable = true;
+            scene.tlas_dirty = false;
+            scene.last_wind = wind;
+            scene.last_time = time;
+            scene.last_eye = eye;
+            scene.last_reach = reach;
+            scene.last_view_measure = view_measure;
         }
         scene.tlas_cpu_ms = started.elapsed().as_secs_f64() * 1e3;
         scene.build_cpu_ms_total += scene.tlas_cpu_ms;
+        recorded
     }
 
     /// How far the sun's cascades reach from the camera: the farthest of
@@ -2419,18 +2535,38 @@ fn made_for(gpu: &Gpu, capacity: u32) -> Option<Built> {
     })
 }
 
-/// Compact the BLAS whose builds have completed, within the budget.
+/// Compact the BLAS whose builds have completed, within the budget,
+/// inspecting only the pending-compaction queue rather than every BLAS.
 fn compact(gpu: &Gpu, scene: &mut RayScene) {
+    if scene.pending_compaction.is_empty() {
+        return;
+    }
     let mut swapped = Vec::new();
-    for (key, entry) in &mut scene.blases {
-        if swapped.len() == COMPACTIONS_PER_FRAME {
-            break;
+    let mut still_pending = Vec::new();
+    let pending = std::mem::take(&mut scene.pending_compaction);
+    let mut iter = pending.into_iter();
+    for key in iter.by_ref() {
+        let Some(entry) = scene.blases.get_mut(&key) else {
+            continue;
+        };
+        if entry.compaction != Compaction::Preparing {
+            continue;
         }
-        if entry.compaction == Compaction::Preparing && entry.blas.ready_for_compaction() {
+        if entry.blas.ready_for_compaction() {
             let compacted = gpu.queue.compact_blas(&entry.blas);
-            swapped.push((key.clone(), std::mem::replace(&mut entry.blas, compacted)));
+            swapped.push((key, std::mem::replace(&mut entry.blas, compacted)));
             entry.compaction = Compaction::Compacted;
+            if swapped.len() == COMPACTIONS_PER_FRAME {
+                break;
+            }
+        } else {
+            still_pending.push(key);
         }
+    }
+    still_pending.extend(iter);
+    scene.pending_compaction = still_pending;
+    if !swapped.is_empty() {
+        scene.tlas_dirty = true;
     }
     for (key, old) in swapped {
         scene.replaced(&key);
@@ -2461,7 +2597,11 @@ fn take_over(scene: &mut RayScene, gone: &[BlasKey]) {
         // One BLAS stands in; what stays under `key` is retired.
         if !scene.blases.contains_key(next) {
             if let Some(entry) = scene.blases.remove(key) {
+                if entry.compaction == Compaction::Preparing {
+                    scene.pending_compaction.push(next.clone());
+                }
                 scene.blases.insert(next.clone(), entry);
+                scene.tlas_dirty = true;
             }
         }
         if let Some(since) = scene.waiting_since.remove(key) {
@@ -2620,5 +2760,132 @@ mod tests {
             assert_ne!(mask & MASK_SHADOW, 0);
             assert_ne!(mask & MASK_GI, 0);
         }
+    }
+
+    #[test]
+    fn static_frame_tlas_skip_and_pending_compaction_tracking() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut scene = RayScene::new(&gpu);
+        let eye = glam::Vec3::new(1.0, 2.0, 3.0);
+        let wind_off = [1.0, 0.0, 0.0, 0.0];
+        let wind_on = [1.0, 0.0, 0.5, 0.2];
+        let measure = [1.0, 1.0];
+
+        // Initially untraceable -> must build.
+        assert!(scene.needs_tlas_build(eye, 100.0, measure, wind_off, 0.0));
+
+        // Simulate a built, clean TLAS with no scatter runs and no swaying parts.
+        scene.traceable = true;
+        scene.tlas_dirty = false;
+        scene.last_eye = eye;
+        scene.last_reach = 100.0;
+        scene.last_view_measure = measure;
+        scene.last_wind = wind_off;
+        scene.last_time = 0.0;
+
+        // Static frame skips rebuild even when time advances or camera moves
+        // (no scatter runs, no swaying parts).
+        assert!(
+            !scene.needs_tlas_build_with(true, false, eye, 100.0, measure, wind_off, 5.0),
+            "static frame must skip TLAS rebuild"
+        );
+        assert!(
+            !scene.needs_tlas_build_with(
+                true,
+                false,
+                glam::Vec3::new(9.0, 2.0, 3.0),
+                100.0,
+                measure,
+                wind_off,
+                5.0,
+            ),
+            "camera movement without scatter runs skips TLAS rebuild"
+        );
+        // With scatter runs: static camera skips, moved eye/reach rebuilds.
+        assert!(
+            !scene.needs_tlas_build_with(true, true, eye, 100.0, measure, wind_off, 5.0),
+            "static frame with scatter runs and zero wind skips TLAS rebuild"
+        );
+        assert!(
+            scene.needs_tlas_build_with(
+                true,
+                true,
+                glam::Vec3::new(9.0, 2.0, 3.0),
+                100.0,
+                measure,
+                wind_off,
+                5.0,
+            ),
+            "moved eye with scatter runs rebuilds TLAS"
+        );
+        assert!(
+            scene.needs_tlas_build_with(true, true, eye, 200.0, measure, wind_off, 5.0),
+            "changed reach with scatter runs rebuilds TLAS"
+        );
+
+        // Verify list() dirty tracking & swaying count maintenance.
+        let listed = |bend: f32, tx: f32| {
+            Some((
+                Listed {
+                    key: None,
+                    level: None,
+                    pooled: None,
+                },
+                Some(Instance {
+                    shape: Shape::Volume,
+                    part: 0,
+                    transform: [1.0, 0.0, 0.0, tx, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+                    mask: MASK_SHADOW | MASK_GI,
+                    bend,
+                }),
+            ))
+        };
+        let mut left = Vec::new();
+        scene.list(0, listed(0.0, 0.0), &mut left);
+        assert!(scene.tlas_dirty, "adding an instance marks TLAS dirty");
+        assert_eq!(scene.swaying_instances, 0);
+
+        // Re-listing an identical instance leaves `tlas_dirty` false.
+        scene.tlas_dirty = false;
+        scene.list(0, listed(0.0, 0.0), &mut left);
+        assert!(!scene.tlas_dirty, "unchanged instance keeps TLAS clean");
+
+        // Moving an instance marks `tlas_dirty`.
+        scene.list(0, listed(0.0, 5.0), &mut left);
+        assert!(scene.tlas_dirty, "moved instance marks TLAS dirty");
+
+        // Switching to a swaying instance tracks `swaying_instances`.
+        scene.tlas_dirty = false;
+        scene.list(0, listed(0.3, 5.0), &mut left);
+        assert!(scene.tlas_dirty);
+        assert_eq!(scene.swaying_instances, 1);
+
+        // Swaying instance with wind off & unchanged skips; wind on rebuilds.
+        scene.tlas_dirty = false;
+        assert!(!scene.needs_tlas_build_with(true, false, eye, 100.0, measure, wind_off, 5.0));
+        assert!(scene.needs_tlas_build_with(true, false, eye, 100.0, measure, wind_on, 1.0));
+
+        // Removing the swaying instance drops swaying_instances back to 0.
+        scene.list(0, None, &mut left);
+        assert_eq!(scene.swaying_instances, 0);
+        assert!(scene.tlas_dirty);
+
+        // Pending-only `compact()` is an O(1) no-op when queue is empty and
+        // drops stale keys when entries no longer exist in `blases`.
+        compact(&gpu, &mut scene);
+        assert!(scene.pending_compaction.is_empty());
+        let stale_key = BlasKey {
+            mesh: (MeshRef::Static(1), 0),
+            first_index: 0,
+            index_count: 3,
+            owner: 0,
+            opaque: true,
+        };
+        scene.pending_compaction.push(stale_key);
+        compact(&gpu, &mut scene);
+        assert!(
+            scene.pending_compaction.is_empty(),
+            "stale pending keys are pruned by compact()"
+        );
     }
 }
