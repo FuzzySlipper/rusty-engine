@@ -803,6 +803,23 @@ pub(crate) fn reads_marks(pass: Pass, features: Features) -> ReadsMarks {
     }
 }
 
+/// Dedicated storage buffer holding cube mesh headers and faces (`cube_pages.rs`,
+/// `rusty::cubes` binding 28).
+pub(crate) const CUBE_PAGES_BINDING: u32 = 28;
+
+fn cube_pages_entry() -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding: CUBE_PAGES_BINDING,
+        visibility: wgpu::ShaderStages::VERTEX,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only: true },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
 /// `rusty::view` `fog_grid`.
 pub(crate) const FOG_GRID_BINDING: u32 = 18;
 /// `rusty::view` `sun_tint_maps`.
@@ -904,10 +921,10 @@ impl Layouts {
             if entry.binding == 15 {
                 entry.visibility |= wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE;
             }
-            // The sky's irradiance lights fragments and the fog's froxels:
-            // its storage leaves the vertex stage room for the previous
-            // models within WebGPU's eight.
-            if entry.binding == 10 {
+            // Lights, clusters, sky irradiance, and cloud regions are read only
+            // by fragment and compute stages, leaving vertex storage slots free
+            // within WebGPU's eight (`cube_pages` uses one).
+            if matches!(entry.binding, 2 | 7 | 10 | 13) {
                 entry.visibility = wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE;
             }
             // The shadow atlas and its sampler: a scatter copy that sinks
@@ -919,7 +936,11 @@ impl Layouts {
             entry
         });
         // Which only vertex stages read, but for the marks (`frame_marks`).
-        let mut frame_entries: Vec<_> = frame_entries.into_iter().chain(texel_runs()).collect();
+        let mut frame_entries: Vec<_> = frame_entries
+            .into_iter()
+            .chain(texel_runs())
+            .chain(std::iter::once(cube_pages_entry()))
+            .collect();
         if tinted_shadows {
             frame_entries.push(wgpu::BindGroupLayoutEntry {
                 binding: SUN_TINT_BINDING,
@@ -963,6 +984,7 @@ impl Layouts {
             storage_entry(14),
         ];
         caster_entries.extend(texel_runs());
+        caster_entries.push(cube_pages_entry());
         let casters = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("render-wgpu casters"),
             entries: &caster_entries,

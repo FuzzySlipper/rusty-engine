@@ -5,15 +5,16 @@
 // no vertex stream: every such mesh draws one index buffer, whose indices name
 // a face and one of its corners, and what the vertex is follows from the face.
 //
-// The faces lie in the heightfield pages' texture (`rusty::terrain`), two to a
-// texel, after two of the mesh's own:
+// The faces lie in a dedicated storage buffer (`cube_pages.rs`), two to a
+// `vec4<u32>` element, after two header elements per 64-byte-aligned mesh:
 // - the cell its faces' cells count from, and a cell's width;
 // - the light at a corner of each of the four levels.
 
-#import rusty::terrain::{terrain_texel, terrain_two}
 #import rusty::types::Part
 
-// The bits of `Part.palette.x`: the mesh's first texel, how many times a cell
+@group(0) @binding(28) var<storage, read> cube_page_data: array<vec4<u32>>;
+
+// The bits of `Part.palette.x`: the mesh's first 64-byte block, how many times a cell
 // is twice as wide as half of one of its pictures' (`cube_cells`), whether it shades
 // its corners, and whether a face is split between its brighter corners. The
 // rest of the palette is where its pictures' places count from.
@@ -106,10 +107,9 @@ struct CubeVertex {
 // have gone. A face not there is a point.
 fn cube_vertex(row: Part, index: u32, share: f32) -> CubeVertex {
     let mesh = row.palette.x;
-    let first = mesh & CUBE_FIRST;
-    let texels = terrain_two(first, first + CUBE_HEADER + (index >> 3u));
-    let header = texels.a;
-    let pair = texels.b;
+    let first = (mesh & CUBE_FIRST) << 2u;
+    let header = cube_page_data[first];
+    let pair = cube_page_data[first + CUBE_HEADER + (index >> 3u)];
     let face = select(pair.xy, pair.zw, (index & 4u) != 0u);
     let corner = (index + select(0u, 1u, cube_split(mesh, face))) & 3u;
     let place = f32(((index >> 2u) * 2654435769u) >> 8u) / 16777216.0;
@@ -119,7 +119,7 @@ fn cube_vertex(row: Part, index: u32, share: f32) -> CubeVertex {
     let cell = vec3<f32>(bitcast<vec3<i32>>(header.xyz)) + cube_place(face, along, over);
     var light = 1.0;
     if (mesh & CUBE_SHADED) != 0u {
-        light = bitcast<vec4<f32>>(terrain_texel(first + 1u))[cube_level(face, corner)];
+        light = bitcast<vec4<f32>>(cube_page_data[first + 1u])[cube_level(face, corner)];
     }
     return CubeVertex(
         cell * bitcast<f32>(header.w),
@@ -134,10 +134,9 @@ fn cube_vertex(row: Part, index: u32, share: f32) -> CubeVertex {
 // skipping normal, tile coordinates, and the corner-occlusion texel read.
 fn cube_position(row: Part, index: u32, share: f32) -> vec3<f32> {
     let mesh = row.palette.x;
-    let first = mesh & CUBE_FIRST;
-    let texels = terrain_two(first, first + CUBE_HEADER + (index >> 3u));
-    let header = texels.a;
-    let pair = texels.b;
+    let first = (mesh & CUBE_FIRST) << 2u;
+    let header = cube_page_data[first];
+    let pair = cube_page_data[first + CUBE_HEADER + (index >> 3u)];
     let face = select(pair.xy, pair.zw, (index & 4u) != 0u);
     let corner = (index + select(0u, 1u, cube_split(mesh, face))) & 3u;
     let place = f32(((index >> 2u) * 2654435769u) >> 8u) / 16777216.0;

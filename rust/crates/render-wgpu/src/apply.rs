@@ -3415,7 +3415,7 @@ impl Renderer {
         if more || self.options.cube_triangles {
             return None;
         }
-        let ranges = (self.cube_pages).mesh(&self.gpu, &mut self.terrain_pages, cubes)?;
+        let ranges = (self.cube_pages).mesh(&self.gpu, &self.terrain_pages, cubes)?;
         let bounds = Aabb {
             min: payload.bounds.min.into(),
             max: payload.bounds.max.into(),

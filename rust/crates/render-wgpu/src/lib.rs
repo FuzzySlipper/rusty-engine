@@ -915,6 +915,7 @@ impl Renderer {
                 occlusion,
             )
         });
+        let cube_pages = cube_pages::CubePages::new(gpu);
         let [frame_bind_group, marks_bind_group, ground_fog_bind_group] = frame::frame_bind_groups(
             device,
             &layouts,
@@ -932,6 +933,7 @@ impl Renderer {
                 copies: scatter_copies.buffer(),
                 temporal: &temporal,
                 texels: [&terrain_pages.runs, &ground_marks.runs],
+                cube_pages: cube_pages.buffer(),
                 fog: volumetric_fog.frame_view(),
             },
         );
@@ -946,6 +948,7 @@ impl Renderer {
                     &shadows,
                     scatter_copies.buffer(),
                     [&terrain_pages.runs, &ground_marks.runs],
+                    cube_pages.buffer(),
                 )
             });
         let white = white_texture(gpu);
@@ -1102,7 +1105,7 @@ impl Renderer {
             volumes,
             defined_kinds: SceneKinds::default(),
             terrain_pages,
-            cube_pages: Default::default(),
+            cube_pages,
             ground_marks,
             terrain_horizon: Default::default(),
             volume_faces,
@@ -2002,7 +2005,9 @@ impl Renderer {
             ambient_occlusion: self.ambient_occlusion.readout(),
             distance_fields: self.distance_fields.readout(),
             volumes: self.volumes.readout(),
-            terrain_pages: self.terrain_pages.readout(&self.ground_marks.runs),
+            terrain_pages: self
+                .terrain_pages
+                .readout(&self.ground_marks.runs, &self.cube_pages),
             ground_marks: self.ground_marks.readout(),
             terrain_shadows: self.terrain_horizon.readout(),
             light_clusters: self.light_clusters.readout(),

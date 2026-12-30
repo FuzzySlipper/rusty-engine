@@ -22,6 +22,7 @@ use render_model::{MeshPayloadSource, StaticMeshAsset};
 use wgpu::util::DeviceExt;
 
 use crate::arena::BufferRange;
+use crate::cube_pages::CubePages;
 use crate::shaders::Features;
 use crate::tables::{Aabb, CpuGeometry, GpuMesh, MorphStream, Topology};
 use crate::texel_runs::{TexelRuns, TexelRunsReadout, Texels, TEXELS_ACROSS, TEXEL_BYTES};
@@ -561,9 +562,10 @@ impl TerrainPages {
         )
     }
 
-    /// `marks`: the runs of the ground's (`ground_marks.rs`).
-    pub fn readout(&self, marks: &TexelRuns) -> TerrainPageReadout {
-        let all = [&self.runs, marks].map(TexelRuns::readout);
+    /// `marks`: the runs of the ground's (`ground_marks.rs`), `cubes`: the
+    /// dedicated cube-face storage buffer (`cube_pages.rs`).
+    pub fn readout(&self, marks: &TexelRuns, cubes: &CubePages) -> TerrainPageReadout {
+        let all = [self.runs.readout(), marks.readout(), cubes.readout()];
         let sum = |of: fn(&TexelRunsReadout) -> u64| all.iter().map(of).sum();
         let pages = self.held.iter().filter_map(Weak::upgrade);
         let (pages, texels) = pages.fold((0, 0), |(pages, texels), page| {
@@ -577,7 +579,7 @@ impl TerrainPages {
             taken_bytes: sum(|runs| runs.taken_bytes),
             derived: self.derived,
             staged_bytes: self.staged_bytes,
-            overflowed: self.overflowed,
+            overflowed: self.overflowed + cubes.overflowed(),
             grown: sum(|runs| runs.grown),
             shrunk: sum(|runs| runs.shrunk),
             moved_bytes: sum(|runs| runs.moved_bytes),

@@ -60,7 +60,7 @@ impl Renderer {
         self.ready_particles()?;
         let mut cubes = Vec::new();
         for turns in 0..4 {
-            let made = (self.cube_pages).mesh(&self.gpu, &mut self.terrain_pages, &cube(turns));
+            let made = (self.cube_pages).mesh(&self.gpu, &self.terrain_pages, &cube(turns));
             cubes.push(made.ok_or("there is no room for its cubes' faces")?);
         }
         let cubes = cubes.try_into().ok().expect("four were made");
@@ -94,6 +94,7 @@ impl Renderer {
             &self.shadows,
             self.scatter_copies.buffer(),
             [&self.terrain_pages.runs, &self.ground_marks.runs],
+            self.cube_pages.buffer(),
         );
         if let Some(card) = &mut self.debris.card {
             (card.frame, card.caster) = (Some(frame), Some(caster));

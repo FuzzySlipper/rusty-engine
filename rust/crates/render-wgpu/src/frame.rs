@@ -880,9 +880,11 @@ impl Renderer {
         self.volumes
             .prepare(&self.gpu, &self.layer_builder, &self.tables);
         self.terrain_pages.prepare(&self.gpu);
-        let left = self.terrain_pages.runs.moved();
-        if !left.is_empty() {
-            self.follow_pages(&left);
+        self.cube_pages.prepare(&self.gpu);
+        let terrain_left = self.terrain_pages.runs.moved();
+        let cube_left = self.cube_pages.moved();
+        if !terrain_left.is_empty() || !cube_left.is_empty() {
+            self.follow_pages(&terrain_left, &cube_left);
         }
         self.ground_marks.prepare(
             &self.gpu,
@@ -891,7 +893,8 @@ impl Renderer {
             &mut self.tables.parts,
         );
         let runs = [&mut self.terrain_pages.runs, &mut self.ground_marks.runs];
-        if runs.map(TexelRuns::renewed).contains(&true) {
+        let cubes_renewed = self.cube_pages.renewed();
+        if runs.map(TexelRuns::renewed).contains(&true) || cubes_renewed {
             self.rebind_frame();
         }
         // After the pages, since a row says where its page is: marks are told
@@ -1110,30 +1113,35 @@ impl Renderer {
     }
 
     /// Say again where the pages are that parts draw from, of which some moved
-    /// from the places in `left` (`texel_runs.rs`).
-    fn follow_pages(&mut self, left: &IdSet<u32>) {
+    /// from the places in `terrain_left` (`texel_runs.rs`) or `cube_left`
+    /// (`cube_pages.rs`).
+    fn follow_pages(&mut self, terrain_left: &IdSet<u32>, cube_left: &IdSet<u32>) {
         let parts = &self.tables.parts;
         let mut cubes = Vec::new();
-        // A look at each part's mesh would take longer than all the rest: a
-        // place of cubes may be a hundred thousand parts.
-        for (id, row) in parts.rows.iter().enumerate() {
-            if !left.contains(&CubePage::first_of(row.palette)) {
-                continue;
-            }
-            if let Some(part) = &parts.meta[id] {
-                if let Some(mesh) = self.part_mesh(part).filter(|mesh| mesh.cubes.is_some()) {
-                    cubes.push((id as PartId, mesh.palette(part.first_index)));
+        if !cube_left.is_empty() {
+            // A look at each part's mesh would take longer than all the rest: a
+            // place of cubes may be a hundred thousand parts.
+            for (id, row) in parts.rows.iter().enumerate() {
+                if !cube_left.contains(&CubePage::first_of(row.palette)) {
+                    continue;
+                }
+                if let Some(part) = &parts.meta[id] {
+                    if let Some(mesh) = self.part_mesh(part).filter(|mesh| mesh.cubes.is_some()) {
+                        cubes.push((id as PartId, mesh.palette(part.first_index)));
+                    }
                 }
             }
         }
         let mut tiles = Vec::new();
-        for &id in &parts.terrain {
-            let [x, y, base, owner] = parts.rows[id as usize].instance;
-            let mesh = (parts.meta[id as usize].as_ref()).and_then(|part| self.part_mesh(part));
-            let page = mesh.and_then(|mesh| mesh.terrain.as_ref());
-            let now = page.map_or(base, |page| crate::tables::row_word(page.base()));
-            if now.to_bits() != base.to_bits() {
-                tiles.push((id, [x, y, now, owner]));
+        if !terrain_left.is_empty() {
+            for &id in &parts.terrain {
+                let [x, y, base, owner] = parts.rows[id as usize].instance;
+                let mesh = (parts.meta[id as usize].as_ref()).and_then(|part| self.part_mesh(part));
+                let page = mesh.and_then(|mesh| mesh.terrain.as_ref());
+                let now = page.map_or(base, |page| crate::tables::row_word(page.base()));
+                if now.to_bits() != base.to_bits() {
+                    tiles.push((id, [x, y, now, owner]));
+                }
             }
         }
         let parts = &mut self.tables.parts;
@@ -2060,6 +2068,7 @@ impl Renderer {
             &self.shadows,
             self.scatter_copies.buffer(),
             [&self.terrain_pages.runs, &self.ground_marks.runs],
+            self.cube_pages.buffer(),
         );
         self.bind_cast_copies();
         self.bind_debris();
@@ -2080,6 +2089,7 @@ impl Renderer {
             copies: self.scatter_copies.buffer(),
             temporal: &self.temporal,
             texels: [&self.terrain_pages.runs, &self.ground_marks.runs],
+            cube_pages: self.cube_pages.buffer(),
             fog: self.volumetric_fog.frame_view(),
         }
     }
@@ -2096,6 +2106,7 @@ impl Renderer {
             &self.shadows,
             self.scatter_copies.buffer(),
             [&self.terrain_pages.runs, &self.ground_marks.runs],
+            self.cube_pages.buffer(),
         );
     }
 
@@ -4609,6 +4620,8 @@ pub(crate) struct FrameBindings<'a> {
     /// The heightfield pages (`terrain_pages.rs`), and the marks in the
     /// ground (`ground_marks.rs`).
     pub texels: [&'a TexelRuns; 2],
+    /// Dedicated cube-face storage buffer (`cube_pages.rs`).
+    pub cube_pages: &'a wgpu::Buffer,
     /// The volumetric fog's integrated grid (`volumetric_fog.rs`).
     pub fog: &'a wgpu::TextureView,
 }
@@ -4693,6 +4706,10 @@ pub(crate) fn frame_bind_groups(
     ];
     let mut entries: Vec<_> = (entries.into_iter())
         .chain(texel_runs(bindings.texels))
+        .chain(std::iter::once(wgpu::BindGroupEntry {
+            binding: crate::pipelines::CUBE_PAGES_BINDING,
+            resource: bindings.cube_pages.as_entire_binding(),
+        }))
         .collect();
     if layouts.tinted_shadows {
         entries.push(wgpu::BindGroupEntry {
@@ -4734,6 +4751,7 @@ pub(crate) fn caster_bind_group(
     shadows: &ShadowMaps,
     copies: &wgpu::Buffer,
     texels: [&TexelRuns; 2],
+    cube_pages: &wgpu::Buffer,
 ) -> wgpu::BindGroup {
     let entries = [
         (0, frame),
@@ -4741,6 +4759,7 @@ pub(crate) fn caster_bind_group(
         (3, instances),
         (6, &shadows.views_buffer),
         (14, copies),
+        (crate::pipelines::CUBE_PAGES_BINDING, cube_pages),
     ];
     let entries: Vec<_> = (entries.into_iter())
         .map(|(binding, buffer)| wgpu::BindGroupEntry {

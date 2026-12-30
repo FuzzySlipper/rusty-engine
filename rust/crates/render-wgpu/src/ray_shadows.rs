@@ -72,6 +72,8 @@ const DIRECT_BINDING: u32 = VOLUMES_BINDING + 8;
 const DIRECT_TINT_BINDING: u32 = 34;
 /// Where it binds the sea's outer coast (`ray_sea.wgsl` `ray_sea_outer_coast`).
 const SEA_OUTER_COAST_BINDING: u32 = 35;
+/// Dedicated cube-face storage buffer (`cube_pages.rs`, `rusty::cubes_ray`).
+pub(crate) const CUBE_PAGES_BINDING: u32 = 36;
 /// Where it binds the sea's rows, its map and its coast (`ray_sea.wgsl`).
 const SEA_BINDING: u32 = DIRECT_BINDING + 2;
 /// Where it binds the pool's buffers past the first of each: the vertices',
@@ -964,6 +966,7 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
             },
         ])
         .chain((POOL_BINDING..POOL_BINDING + POOL_LATER).map(storage))
+        .chain(std::iter::once(storage(CUBE_PAGES_BINDING)))
         .collect::<Vec<_>>(),
     })
 }
@@ -1721,6 +1724,10 @@ impl Renderer {
                             )
                             .map(|(binding, page)| entry(binding, page)),
                     )
+                    .chain(std::iter::once(entry(
+                        CUBE_PAGES_BINDING,
+                        self.cube_pages.buffer(),
+                    )))
                     .collect::<Vec<_>>(),
                 }),
         )

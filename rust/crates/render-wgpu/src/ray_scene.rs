@@ -77,7 +77,7 @@ use std::sync::{Arc, Weak};
 use svc_cube_faces::{FACE_INDICES, FACE_VERTICES};
 
 use crate::cube_corners::{CornerKernel, Faces, CORNER_BYTES};
-use crate::ray_shadows::{Masked, Pooled, PAGES_BINDINGS};
+use crate::ray_shadows::{Masked, Pooled, CUBE_PAGES_BINDING, PAGES_BINDINGS};
 use crate::readback::CounterReadback;
 use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
 use crate::texel_runs::group_entries;
@@ -1609,7 +1609,7 @@ impl Renderer {
             .as_ref()
             .filter(|_| !faces.is_empty())
             .and_then(|kernel| {
-                kernel.corners(gpu, &mut encoder, self.terrain_pages.runs.views(), &faces)
+                kernel.corners(gpu, &mut encoder, self.cube_pages.buffer(), &faces)
             });
         if corners.is_none() {
             made.retain(|(_, _, (_, from), ..)| matches!(from, Triangles::Streams(_)));
@@ -2182,7 +2182,10 @@ impl Renderer {
                 entry(2, &output),
             ],
         });
-        let mut pages = vec![entry(9, &self.parts_buffer)];
+        let mut pages = vec![
+            entry(9, &self.parts_buffer),
+            entry(CUBE_PAGES_BINDING, self.cube_pages.buffer()),
+        ];
         pages.extend(group_entries(
             &PAGES_BINDINGS,
             self.terrain_pages.runs.views(),
