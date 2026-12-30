@@ -57,6 +57,10 @@ const STEP_BLOCKS: u32 = 1 << 16;
 /// more draws as streams.
 const FIRST_FACES: u32 = 1 << 14;
 const MOST_FACES: u32 = 1 << 21;
+/// Faces of a single cube (used for tiny standalone draws like debris that keep
+/// their own small index reference without pinning the growing shared `quads`
+/// buffer).
+const UNIT_FACES: u32 = 6;
 /// `Place::chunk` of the shared cube index buffer, past any of the mesh
 /// arena's.
 const PLACES: u32 = 1 << 31;
@@ -143,6 +147,71 @@ impl Room {
             self.free.give(m.from, m.count);
         }
     }
+
+    /// Plan left-sliding in-place moves starting at the lowest free hole, so
+    /// runs larger than every individual hole still coalesce free space into a
+    /// contiguous tail using a bounded staging buffer.
+    fn plan_slide(&self, step_blocks: u32) -> (Vec<Move>, Vec<Move>) {
+        let mut cursor = 0u32;
+        let mut applied: Vec<Move> = Vec::new();
+        let mut copies: Vec<Move> = Vec::new();
+        let mut moved_blocks = 0u32;
+        for (&from, &(count, _)) in &self.runs {
+            if applied.is_empty() && from == cursor {
+                cursor += count;
+                continue;
+            }
+            if applied.len() == STEP_RUNS
+                || (!applied.is_empty() && moved_blocks.saturating_add(count) > step_blocks)
+            {
+                break;
+            }
+            let to = cursor;
+            cursor += count;
+            if to < from {
+                applied.push(Move { from, to, count });
+                moved_blocks += count;
+                match copies.last_mut() {
+                    Some(last) if last.from + last.count == from && last.to + last.count == to => {
+                        last.count += count;
+                    }
+                    _ => copies.push(Move { from, to, count }),
+                }
+            }
+        }
+        (applied, copies)
+    }
+
+    /// Commit overlapping left-sliding moves planned by [`Self::plan_slide`]
+    /// after staging buffer allocation has succeeded.
+    fn apply_slide(&mut self, applied: &[Move], total_blocks: u32) {
+        let mut moved = Vec::with_capacity(applied.len());
+        for &m in applied {
+            let run = self.runs.remove(&m.from).expect("listed in plan_slide");
+            run.1.store(m.to, Ordering::Relaxed);
+            self.left.insert(m.from);
+            moved.push((m.to, run));
+        }
+        for (to, run) in moved {
+            self.runs.insert(to, run);
+        }
+        self.rebuild_free(total_blocks);
+    }
+
+    fn rebuild_free(&mut self, total_blocks: u32) {
+        let mut free = Ranges::default();
+        let mut cursor = 0u32;
+        for (&first, &(count, _)) in &self.runs {
+            if first > cursor {
+                free.give(cursor, first - cursor);
+            }
+            cursor = first + count;
+        }
+        if total_blocks > cursor {
+            free.give(cursor, total_blocks - cursor);
+        }
+        self.free = free;
+    }
 }
 
 fn lock(room: &Mutex<Room>) -> MutexGuard<'_, Room> {
@@ -214,6 +283,9 @@ impl CubePage {
 /// The shared index buffer and dedicated face storage buffer for cube meshes.
 pub(crate) struct CubePages {
     quads: Option<wgpu::Buffer>,
+    /// Tiny 6-face index buffer for standalone unit-cube draws (e.g. debris) so
+    /// they never pin historical grown `quads` buffers in VRAM.
+    unit_quads: Option<wgpu::Buffer>,
     faces: u32,
     data: wgpu::Buffer,
     blocks: u32,
@@ -255,6 +327,7 @@ impl CubePages {
         lock(&room).reaches(0, blocks);
         Self {
             quads: None,
+            unit_quads: None,
             faces: 0,
             data,
             blocks,
@@ -295,13 +368,41 @@ impl CubePages {
         std::mem::take(&mut lock(&self.room).left)
     }
 
-    /// Compact and shrink when capacity has been spare for `ROOMY`.
+    /// Compact in-place when fragmented or spare, and shrink when capacity has
+    /// been spare for `ROOMY`.
     pub fn prepare(&mut self, gpu: &Gpu) {
         let now = crate::Instant::now();
         let held = self.room.clone();
         let mut room = lock(&held);
         let enough = enough_blocks(room.taken).min(self.max_blocks);
-        if enough + (enough / 2).min(LARGE_BLOCKS) > self.blocks {
+        let roomy = enough + (enough / 2).min(LARGE_BLOCKS) <= self.blocks;
+        let waste = room.end().saturating_sub(room.taken);
+        let fragmented = waste >= STEP_BLOCKS.min(self.blocks / 8).max(1)
+            && room.end() >= self.blocks - self.blocks / 4;
+        if fragmented {
+            let (planned, copies) = room.plan_moves(room.taken);
+            if !planned.is_empty() {
+                if let Some((between, count)) = alloc_staging(gpu, &copies) {
+                    room.apply_moves(&planned);
+                    drop(room);
+                    self.moved_blocks += u64::from(count);
+                    self.carry(gpu, &between, &copies);
+                    return;
+                }
+            } else {
+                let (planned, copies) = room.plan_slide(STEP_BLOCKS);
+                if !planned.is_empty() {
+                    if let Some((between, count)) = alloc_staging(gpu, &copies) {
+                        room.apply_slide(&planned, self.blocks);
+                        drop(room);
+                        self.moved_blocks += u64::from(count);
+                        self.carry(gpu, &between, &copies);
+                        return;
+                    }
+                }
+            }
+        }
+        if !roomy {
             self.roomy = None;
             return;
         }
@@ -313,16 +414,7 @@ impl CubePages {
             // Keep `room` locked across staging allocation so no concurrent
             // slot drop races with the plan; only mutate `room` once `between`
             // is allocated.
-            let count: u32 = copies.iter().map(|run| run.count).sum();
-            let Some(between) = crate::gpu::allocating(&gpu.device, || {
-                gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("render-wgpu cube pages move"),
-                    size: u64::from(count) * BLOCK_BYTES,
-                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            })
-            .ok() else {
+            let Some((between, count)) = alloc_staging(gpu, &copies) else {
                 return;
             };
             room.apply_moves(&planned);
@@ -330,6 +422,19 @@ impl CubePages {
             self.moved_blocks += u64::from(count);
             self.carry(gpu, &between, &copies);
             return;
+        }
+        if room.end() > enough && waste > 0 {
+            let (planned, copies) = room.plan_slide(STEP_BLOCKS);
+            if !planned.is_empty() {
+                let Some((between, count)) = alloc_staging(gpu, &copies) else {
+                    return;
+                };
+                room.apply_slide(&planned, self.blocks);
+                drop(room);
+                self.moved_blocks += u64::from(count);
+                self.carry(gpu, &between, &copies);
+                return;
+            }
         }
         let end = room
             .end()
@@ -340,6 +445,45 @@ impl CubePages {
             drop(room);
             let _ = self.resize(gpu, end);
         }
+    }
+
+    /// Compact live runs in-place using bounded staging buffers until `blocks`
+    /// contiguous blocks are free or no holes remain.
+    fn compact_take(&mut self, gpu: &Gpu, blocks: u32) -> Option<u32> {
+        let target = self.blocks.saturating_sub(blocks);
+        loop {
+            let held = self.room.clone();
+            let mut room = lock(&held);
+            if let Some(first) = room.free.take(blocks) {
+                return Some(first);
+            }
+            let (planned, copies) = room.plan_moves(target);
+            if planned.is_empty() {
+                break;
+            }
+            let (between, count) = alloc_staging(gpu, &copies)?;
+            room.apply_moves(&planned);
+            drop(room);
+            self.moved_blocks += u64::from(count);
+            self.carry(gpu, &between, &copies);
+        }
+        loop {
+            let held = self.room.clone();
+            let mut room = lock(&held);
+            if let Some(first) = room.free.take(blocks) {
+                return Some(first);
+            }
+            let (planned, copies) = room.plan_slide(STEP_BLOCKS);
+            if planned.is_empty() {
+                break;
+            }
+            let (between, count) = alloc_staging(gpu, &copies)?;
+            room.apply_slide(&planned, self.blocks);
+            drop(room);
+            self.moved_blocks += u64::from(count);
+            self.carry(gpu, &between, &copies);
+        }
+        lock(&self.room).free.take(blocks)
     }
 
     fn carry(&mut self, gpu: &Gpu, between: &wgpu::Buffer, moves: &[Move]) {
@@ -369,11 +513,26 @@ impl CubePages {
         let first = match taken {
             Some(first) => first,
             None => {
-                let grow = self.larger(blocks)?;
-                if !self.resize(gpu, grow) {
+                let spare = self.blocks.saturating_sub(lock(&self.room).taken);
+                let prefer_compact = spare >= blocks
+                    && (self.blocks >= self.max_blocks
+                        || self.blocks >= LARGE_BLOCKS
+                        || self.larger(blocks).is_none());
+                if prefer_compact {
+                    self.compact_take(gpu, blocks)?
+                } else if let Some(grow) = self.larger(blocks) {
+                    if self.resize(gpu, grow) {
+                        lock(&self.room).free.take(blocks)?
+                    } else if spare >= blocks {
+                        self.compact_take(gpu, blocks)?
+                    } else {
+                        return None;
+                    }
+                } else if spare >= blocks {
+                    self.compact_take(gpu, blocks)?
+                } else {
                     return None;
                 }
-                lock(&self.room).free.take(blocks)?
             }
         };
         let place = Arc::new(AtomicU32::new(first));
@@ -471,7 +630,12 @@ impl CubePages {
         if !halves.is_power_of_two() {
             return None;
         }
-        let indices = self.quads(gpu, faces)?;
+        self.ensure_quads(gpu, faces)?;
+        let indices = if faces <= UNIT_FACES {
+            BufferRange::own(self.unit_quads(gpu)?)
+        } else {
+            pages.no_vertices()
+        };
         let [x, y, z] = shape.base.map(|cell| cell as u32);
         let light = shape.corner_light.unwrap_or([1.0; 4]);
         let count = HEADER + cubes.faces.len().div_ceil(2);
@@ -494,7 +658,7 @@ impl CubePages {
         let flag = |has: bool, flag: u32| if has { flag } else { 0 };
         Some(CubeRanges {
             vertices: pages.no_vertices(),
-            indices: BufferRange::own(indices),
+            indices,
             place: Place {
                 chunk: PLACES,
                 index_chunk: PLACES,
@@ -533,10 +697,12 @@ impl CubePages {
         self.take(gpu, texels.div_ceil(BLOCK_TEXELS))
     }
 
-    /// The indices of `faces` faces or more.
-    fn quads(&mut self, gpu: &Gpu, faces: u32) -> Option<wgpu::Buffer> {
-        if let Some(held) = self.quads.as_ref().filter(|_| faces <= self.faces) {
-            return Some(held.clone());
+    /// Ensure the shared index buffer holds indices for at least `faces` faces.
+    /// `CubePages` is the sole owner of `self.quads`, so growing releases the
+    /// obsolete smaller buffer immediately rather than pinning it per mesh.
+    fn ensure_quads(&mut self, gpu: &Gpu, faces: u32) -> Option<()> {
+        if self.quads.is_some() && faces <= self.faces {
+            return Some(());
         }
         let room = faces.max(FIRST_FACES).next_power_of_two();
         let indices: Vec<u32> = quads(room).collect();
@@ -552,8 +718,43 @@ impl CubePages {
         });
         let made = made.ok()?;
         self.faces = room;
-        Some(self.quads.insert(made).clone())
+        self.quads = Some(made);
+        Some(())
     }
+
+    /// Tiny fixed-size index buffer for unit cubes (<= 6 faces).
+    fn unit_quads(&mut self, gpu: &Gpu) -> Option<wgpu::Buffer> {
+        if let Some(held) = &self.unit_quads {
+            return Some(held.clone());
+        }
+        let indices: Vec<u32> = quads(UNIT_FACES).collect();
+        let made = crate::gpu::allocating(&gpu.device, || {
+            crate::gpu::buffer_init(
+                &gpu.device,
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("render-wgpu unit cube faces"),
+                    contents: bytemuck::cast_slice(&indices),
+                    usage: wgpu::BufferUsages::INDEX | crate::arena::mesh_usage(&gpu.device),
+                },
+            )
+        });
+        let made = made.ok()?;
+        Some(self.unit_quads.insert(made).clone())
+    }
+}
+
+fn alloc_staging(gpu: &Gpu, copies: &[Move]) -> Option<(wgpu::Buffer, u32)> {
+    let count: u32 = copies.iter().map(|run| run.count).sum();
+    let between = crate::gpu::allocating(&gpu.device, || {
+        gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("render-wgpu cube pages move"),
+            size: u64::from(count) * BLOCK_BYTES,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    })
+    .ok()?;
+    Some((between, count))
 }
 
 fn allocate_buffer(gpu: &Gpu, blocks: u32) -> Option<wgpu::Buffer> {
@@ -600,5 +801,138 @@ mod tests {
         assert_eq!(pages.overflowed(), 2);
         drop(held);
         assert!(pages.hold_texels(&gpu, 4).is_some());
+    }
+
+    #[test]
+    fn cube_ranges_do_not_pin_obsolete_quads_index_buffers() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut pages = CubePages::new(&gpu);
+        let mut shaders = crate::shaders::Shaders::new();
+        let derive = shaders
+            .module(
+                &gpu.device,
+                crate::shaders::Entry::TerrainDerive,
+                crate::shaders::Features::default(),
+            )
+            .expect("terrain derive shader composes");
+        let terrain = TerrainPages::new(&gpu, derive);
+        let payload = |faces: usize| CubeFacesPayload {
+            shape: svc_cube_faces::CubeShape {
+                base: [0, 0, 0],
+                cell_size: 0.04,
+                tile_scale: 1.0,
+                corner_light: None,
+                brighter_diagonal: false,
+            },
+            faces: vec![[0u32, 0u32]; faces].into(),
+            runs: vec![],
+        };
+        // A tiny unit cube (<= 6 faces, e.g. debris) uses the fixed 144-byte
+        // `unit_quads` buffer rather than pinning the growing shared `quads`.
+        let unit = pages
+            .mesh(&gpu, &terrain, &payload(6))
+            .expect("unit cube fits");
+        assert_eq!(unit.indices.size, u64::from(UNIT_FACES) * 6 * 4);
+
+        // Regular meshes (> 6 faces) do not hold a reference to `self.quads`,
+        // so growing `quads` drops the obsolete smaller buffer immediately.
+        let small = pages
+            .mesh(&gpu, &terrain, &payload(100))
+            .expect("100-face mesh fits");
+        let small_quads_size = pages.indices().expect("quads allocated").size();
+        assert_eq!(small_quads_size, u64::from(FIRST_FACES) * 6 * 4);
+        assert!(
+            small.indices.size < small_quads_size,
+            "mesh range must not pin the shared quads buffer"
+        );
+        let large = pages
+            .mesh(&gpu, &terrain, &payload(FIRST_FACES as usize * 2))
+            .expect("large mesh fits");
+        let grown_quads_size = pages.indices().expect("quads grown").size();
+        assert!(grown_quads_size > small_quads_size);
+        assert!(large.indices.size < small_quads_size);
+    }
+
+    #[test]
+    fn fragmented_high_occupancy_pages_compact_in_place_without_overflow() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut pages = CubePages::new(&gpu);
+        // Pin max_blocks to a small 64-block buffer so no buffer growth (2x
+        // headroom) is possible; compaction must reclaim fragmented holes in
+        // place even above 80% occupancy.
+        let cap: u32 = 64;
+        pages.data = allocate_buffer(&gpu, cap).expect("small test buffer");
+        pages.blocks = cap;
+        pages.max_blocks = cap;
+        {
+            let mut room = lock(&pages.room);
+            room.free = Ranges::default();
+            room.free.give(0, cap);
+        }
+
+        // Fill all 64 blocks with 16 runs of 4 blocks, writing a distinct u32
+        // tag per block so we can verify bit-exact GPU copy integrity.
+        let mut slots: Vec<Option<(CubeSlot, u32)>> = Vec::new();
+        for i in 0..16u32 {
+            let slot = pages.take(&gpu, 4).expect("initial fill");
+            let tag = 0x1000_0000 + i;
+            let data = vec![tag; (4 * BLOCK_BYTES / 4) as usize];
+            gpu.queue.write_buffer(
+                &pages.data,
+                u64::from(slot.first()) * BLOCK_BYTES,
+                bytemuck::cast_slice(&data),
+            );
+            slots.push(Some((slot, tag)));
+        }
+        // Free two non-adjacent 4-block runs (blocks 4..8 and 24..28) -> 87.5%
+        // occupied (56/64 blocks taken), max contiguous hole is only 4 blocks!
+        slots[1] = None;
+        slots[6] = None;
+        assert_eq!(lock(&pages.room).taken, 56);
+
+        // Request an 8-block run: larger than every individual hole (4), at
+        // 87.5% occupancy with zero growth headroom. Left-slide compaction must
+        // coalesce both holes into an 8-block contiguous tail and succeed.
+        let big = pages
+            .take(&gpu, 8)
+            .expect("in-place compaction must satisfy 8-block allocation at 87.5% occupancy");
+        assert_eq!(pages.overflowed(), 0);
+        assert_eq!(pages.grown, 0);
+        assert!(pages.moved_blocks > 0);
+        assert!(!pages.moved().is_empty());
+
+        // Read back the whole buffer and verify every surviving slot's payload
+        // landed bit-for-bit at its updated `slot.first()` offset.
+        let bytes = u64::from(cap) * BLOCK_BYTES;
+        let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("cube pages compaction readback"),
+            size: bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&pages.data, 0, &staging, 0, bytes);
+        gpu.queue.submit([encoder.finish()]);
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().unwrap().unwrap();
+        let words: Vec<u32> = bytemuck::cast_slice(&slice.get_mapped_range().unwrap()).to_vec();
+        staging.unmap();
+
+        let words_per_block = (BLOCK_BYTES / 4) as usize;
+        for (slot, tag) in slots.iter().flatten() {
+            let start = slot.first() as usize * words_per_block;
+            let end = start + 4 * words_per_block;
+            assert!(
+                words[start..end].iter().all(|&w| w == *tag),
+                "moved slot at {} corrupted (expected {tag:#x})",
+                slot.first()
+            );
+        }
+        drop(big);
     }
 }
