@@ -8,8 +8,8 @@ use render_model::{
     MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor, MeshBufferLayout,
     MeshDistanceField, MeshGroupDescriptor, MeshIndexWidth, MeshPayloadDescriptor,
     MeshPayloadSource, MeshProvenance, MeshStream, MeshTextureSpace, RenderDiff, RenderFrameDiff,
-    RenderHandle, RenderLayer, RenderMaterialDescriptor, RenderMetadata, RenderNode, Transform,
-    CUBE_RELIEF_TAG, SCENE_OF_CUBES_TAG,
+    RenderHandle, RenderLayer, RenderMaterialDescriptor, RenderMetadata, RenderNode, ShadowCasting,
+    Transform, CUBE_RELIEF_TAG, SCENE_OF_CUBES_TAG,
 };
 use svc_cube_faces::{CubeShape, PackedFace, FACE_INDICES};
 use svc_mesh::texture_mapping::voxel_tile_offset;
@@ -149,6 +149,13 @@ struct InstanceSnapshot {
     cubes: bool,
     relief: bool,
     chunks: BTreeMap<DrawnMesh, ChunkSnapshot>,
+    /// Whole-cube `ShadowCasting::Only` siblings for level-0 chunks in relief
+    /// scenes so shadows, indirect probes, and ray-tracing stay on whole cubes
+    /// while view nodes swap whole-cube and relief meshes.
+    shadow_chunks: BTreeMap<[i64; 3], ChunkSnapshot>,
+    /// Whether level-0 view chunks were last created with `ShadowCasting::None`
+    /// paired with `shadow_chunks` (`ShadowCasting::Only`).
+    shadow_decoupled: bool,
     /// The pieces a scene of cubes is drawn in while it has a level of
     /// detail.
     pieces: DrawnPieces,
@@ -174,6 +181,12 @@ pub(crate) enum VoxelRenderKey {
     Chunk {
         instance: String,
         drawn: DrawnMesh,
+    },
+    /// Whole-cube shadow/probe caster sibling for a level-0 chunk whose view
+    /// mesh may carry half-cube relief.
+    ChunkShadow {
+        instance: String,
+        coord: [i64; 3],
     },
     /// A chunk's patch of one scatter (`voxel_scatter`).
     Scatter {
@@ -615,6 +628,12 @@ impl VoxelRenderProjector {
                     drawn: *drawn,
                 });
             }
+            for coord in previous.shadow_chunks.keys() {
+                self.registry.remove(&VoxelRenderKey::ChunkShadow {
+                    instance: instance_id.clone(),
+                    coord: *coord,
+                });
+            }
             for (chunk, scatter) in previous.scatter.patches.keys() {
                 self.registry.remove(&VoxelRenderKey::Scatter {
                     instance: instance_id.clone(),
@@ -690,6 +709,8 @@ impl VoxelRenderProjector {
                         cubes: scene.has_cube_levels(),
                         relief: scene.reliefs().is_some(),
                         chunks: BTreeMap::new(),
+                        shadow_chunks: BTreeMap::new(),
+                        shadow_decoupled: false,
                         pieces: DrawnPieces::default(),
                         coarse: BTreeMap::new(),
                         coarse_level: None,
@@ -729,6 +750,7 @@ impl VoxelRenderProjector {
                 instance_id: &instance.instance_id,
                 root,
                 retained: &mut snapshot.chunks,
+                shadow_retained: &mut snapshot.shadow_chunks,
                 slots: plan.slots,
                 periods: &periods,
                 remapped: &plan.remapped,
@@ -740,6 +762,29 @@ impl VoxelRenderProjector {
             // A scene of cubes with a level of detail is drawn in the pieces
             // chosen for it, whichever of its chunks changed.
             let pieces = &mut snapshot.pieces;
+            let decouple = scene.reliefs().is_some();
+            let shadow_mode_changed = snapshot.shadow_decoupled != decouple;
+            let mut recreated_level0 = Vec::new();
+            if shadow_mode_changed {
+                // Existing level-0 view nodes carry the old `ShadowCasting`
+                // policy; recreate them under the new policy.
+                recreated_level0 = chunks
+                    .retained
+                    .keys()
+                    .copied()
+                    .filter(|((piece_level, _), _)| *piece_level == 0)
+                    .collect();
+                for &drawn in &recreated_level0 {
+                    chunks.project_mesh(drawn, None);
+                }
+                if !decouple {
+                    let shadows: Vec<_> = chunks.shadow_retained.keys().copied().collect();
+                    for coord in shadows {
+                        chunks.project_shadow_chunk(coord, None);
+                    }
+                }
+                snapshot.shadow_decoupled = decouple;
+            }
             let level = self
                 .levels
                 .get(&instance.instance_id)
@@ -747,7 +792,9 @@ impl VoxelRenderProjector {
             let mut visit = &plan.visit;
             if let Some(level) = level {
                 visit = &ChunkVisit::None;
-                let every_mesh = !matches!(plan.remapped, Remapped::None) || !pieces.is_chosen();
+                let every_mesh = !matches!(plan.remapped, Remapped::None)
+                    || !pieces.is_chosen()
+                    || shadow_mode_changed;
                 let first = chunks.operations.len();
                 let changes = pieces.update(scene, level);
                 let coarse = (changes.refined.iter())
@@ -766,33 +813,57 @@ impl VoxelRenderProjector {
                     .collect();
                 if every_mesh {
                     changed.extend(chunks.retained.keys());
+                    changed.extend(recreated_level0);
                 }
                 for drawn in changed {
                     let mesh = match drawn {
                         (piece, None) => pieces.mesh(piece),
                         (piece, Some(side)) => pieces.seam((piece, side)),
                     };
-                    chunks.project_mesh(drawn, mesh);
+                    let view_shadow = if decouple && drawn.0 .0 == 0 {
+                        ShadowCasting::None
+                    } else {
+                        ShadowCasting::Cast
+                    };
+                    chunks.project_mesh_with_shadow(drawn, mesh, view_shadow);
+                    if decouple && drawn.0 .0 == 0 && drawn.1.is_none() {
+                        let coord = drawn.0 .1;
+                        let plain = mesh.and_then(|_| scene.mesh_chunk(coord));
+                        chunks.project_shadow_chunk(coord, plain);
+                    }
                 }
                 if changes.detail_alone && !every_mesh {
                     chunks.keep_light(first, coarse);
                 }
-            } else if pieces.is_chosen() {
-                *pieces = DrawnPieces::default();
-                let far: Vec<_> = chunks.retained.keys().copied().collect();
-                for drawn in far {
-                    if drawn.0 .0 > 0 || drawn.1.is_some() {
-                        chunks.project_mesh(drawn, None);
+            } else {
+                if pieces.is_chosen() {
+                    *pieces = DrawnPieces::default();
+                    let far: Vec<_> = chunks.retained.keys().copied().collect();
+                    for drawn in far {
+                        if drawn.0 .0 > 0 || drawn.1.is_some() {
+                            chunks.project_mesh(drawn, None);
+                        }
                     }
+                    visit = &ChunkVisit::All;
+                } else if shadow_mode_changed {
+                    visit = &ChunkVisit::All;
                 }
-                visit = &ChunkVisit::All;
             }
+            let project_plain = |chunks: &mut ChunkProjection<'_>, coord: [i64; 3], mesh| {
+                if decouple {
+                    chunks.project_mesh_with_shadow(((0, coord), None), mesh, ShadowCasting::None);
+                    let plain = mesh.and_then(|_| scene.mesh_chunk(coord));
+                    chunks.project_shadow_chunk(coord, plain);
+                } else {
+                    chunks.project(coord, mesh);
+                }
+            };
             match visit {
                 ChunkVisit::None => {}
                 ChunkVisit::Dirty(coords) => {
                     for coord in coords {
                         level_changes.remove(coord);
-                        chunks.project(*coord, drawn(*coord));
+                        project_plain(&mut chunks, *coord, drawn(*coord));
                     }
                 }
                 ChunkVisit::All => {
@@ -804,15 +875,15 @@ impl VoxelRenderProjector {
                         .filter(|coord| scene.mesh_chunk(*coord).is_none())
                         .collect();
                     for coord in gone {
-                        chunks.project(coord, None);
+                        project_plain(&mut chunks, coord, None);
                     }
                     for chunk in scene.mesh_chunks() {
-                        chunks.project(chunk.chunk, drawn(chunk.chunk));
+                        project_plain(&mut chunks, chunk.chunk, drawn(chunk.chunk));
                     }
                 }
             }
             for coord in level_changes {
-                chunks.project(coord, drawn(coord));
+                project_plain(&mut chunks, coord, drawn(coord));
             }
             if !chunks.unbound.is_empty() {
                 unbound_slots.insert(
@@ -932,6 +1003,7 @@ struct ChunkProjection<'a> {
     instance_id: &'a str,
     root: RenderHandle,
     retained: &'a mut BTreeMap<DrawnMesh, ChunkSnapshot>,
+    shadow_retained: &'a mut BTreeMap<[i64; 3], ChunkSnapshot>,
     slots: &'a VoxelMaterialSlotMapping,
     /// Each renderer slot's tile repeat (`voxel_tile_period`).
     periods: &'a BTreeMap<u16, f64>,
@@ -980,6 +1052,15 @@ impl ChunkProjection<'_> {
     }
 
     fn project_mesh(&mut self, drawn: DrawnMesh, chunk: Option<&VoxelMeshChunk>) {
+        self.project_mesh_with_shadow(drawn, chunk, ShadowCasting::Cast);
+    }
+
+    fn project_mesh_with_shadow(
+        &mut self,
+        drawn: DrawnMesh,
+        chunk: Option<&VoxelMeshChunk>,
+        shadow_casting: ShadowCasting,
+    ) {
         self.visited += 1;
         let key = VoxelRenderKey::Chunk {
             instance: self.instance_id.to_string(),
@@ -1010,10 +1091,12 @@ impl ChunkProjection<'_> {
                 .expect("retained voxel chunk has a render handle"),
             None => {
                 let handle = self.registry.allocate(key);
+                let mut node = chunk_node(self.instance_id, drawn, chunk);
+                node.shadow_casting = shadow_casting;
                 self.operations.push(RenderDiff::Create {
                     handle,
                     parent: Some(self.root),
-                    node: chunk_node(self.instance_id, drawn, chunk),
+                    node,
                 });
                 handle
             }
@@ -1040,6 +1123,73 @@ impl ChunkProjection<'_> {
             });
         }
         // A rebuilt chunk can also move (a world-origin rebase does both).
+        if previous.is_some_and(|previous| previous.translation != chunk.translation) {
+            self.operations.push(RenderDiff::Update {
+                handle,
+                transform: Some(Transform {
+                    translation: chunk.translation,
+                    ..Transform::IDENTITY
+                }),
+                material: None,
+                visible: None,
+                metadata: None,
+            });
+        }
+    }
+
+    fn project_shadow_chunk(&mut self, coord: [i64; 3], chunk: Option<&VoxelMeshChunk>) {
+        let key = VoxelRenderKey::ChunkShadow {
+            instance: self.instance_id.to_string(),
+            coord,
+        };
+        let Some(chunk) = chunk else {
+            if self.shadow_retained.remove(&coord).is_some() {
+                let handle = self
+                    .registry
+                    .remove(&key)
+                    .expect("retained voxel shadow chunk has a render handle");
+                self.operations.push(RenderDiff::Destroy { handle });
+            }
+            return;
+        };
+        let previous = self.shadow_retained.insert(
+            coord,
+            ChunkSnapshot {
+                content_hash: chunk.content_hash,
+                field_hash: chunk.field_hash,
+                translation: chunk.translation,
+            },
+        );
+        let handle = match previous {
+            Some(_) => self
+                .registry
+                .handle_of(&key)
+                .expect("retained voxel shadow chunk has a render handle"),
+            None => {
+                let handle = self.registry.allocate(key);
+                let mut node = chunk_node(self.instance_id, ((0, coord), None), chunk);
+                node.shadow_casting = ShadowCasting::Only;
+                self.operations.push(RenderDiff::Create {
+                    handle,
+                    parent: Some(self.root),
+                    node,
+                });
+                handle
+            }
+        };
+        if previous.is_none_or(|previous| {
+            previous.content_hash != chunk.content_hash || self.remapped.redraws(chunk)
+        }) {
+            self.operations.push(RenderDiff::ReplaceMeshPayload {
+                handle,
+                payload: voxel_mesh_payload_with_material_slots(
+                    chunk,
+                    self.slots,
+                    self.periods,
+                    None,
+                ),
+            });
+        }
         if previous.is_some_and(|previous| previous.translation != chunk.translation) {
             self.operations.push(RenderDiff::Update {
                 handle,
@@ -3275,5 +3425,126 @@ mod vertex_occlusion_tests {
             *chunk.triangles().occlusion,
             "the colours carry the occlusion"
         );
+    }
+
+    #[test]
+    fn relief_chunks_keep_whole_cube_shadow_siblings_across_relief_swaps() {
+        let voxels = (0..8).flat_map(|z| {
+            (0..8).flat_map(move |y| {
+                (0..8).map(move |x| MaterialVoxel {
+                    state: 0,
+                    address: [x, y, z],
+                    material_slot: 1,
+                })
+            })
+        });
+        let options = SurfaceMeshOptions::with_mode(SurfaceMode::GreedyCubes);
+        let mut scene =
+            VoxelCollisionScene::from_material_voxels_with_mesh_options(0.5, 8, voxels, options)
+                .unwrap();
+        scene.set_coarse_meshes(true);
+        let cut = [
+            "########", "#......#", "#......#", "#......#", "#......#", "#......#", "#......#",
+            "########",
+        ]
+        .iter()
+        .flat_map(|row| row.bytes().map(|b| b == b'.'))
+        .collect();
+        let relief = Arc::new(svc_mesh::CubeRelief::new(8, cut, 1, 0.0).unwrap());
+        scene.set_reliefs(Arc::new(svc_mesh::Reliefs::of([(1, relief)])));
+        let materials = BTreeMap::from([(
+            1,
+            RenderMaterialDescriptor::plain(crate::voxel_material_id(1)),
+        )]);
+
+        let mut projector = VoxelRenderProjector::new();
+        // Start far enough that the chunk is level 0 whole-cube (no relief yet).
+        projector.set_level_of_detail(
+            "hall",
+            Some(VoxelLevelOfDetail {
+                viewer: [20.0, 2.0, 2.0],
+                coarse_distance: 40.0,
+                relief_distance: 8.0,
+                zoom: None,
+            }),
+        );
+        fn instance(scene: &VoxelCollisionScene) -> VoxelProjectionInstance<'_> {
+            VoxelProjectionInstance {
+                instance_id: "hall".to_owned(),
+                asset_id: "hall".to_owned(),
+                transform: Transform::IDENTITY,
+                scene,
+            }
+        }
+        let is_chunk = |node: &RenderNode| node.metadata.tags.iter().any(|t| t == "voxel-chunk");
+        let first = projector.project(&[instance(&scene)], &materials);
+        let mut shadow_only_handles = BTreeSet::new();
+        let mut view_none_handles = BTreeSet::new();
+        for op in &first.frame.ops {
+            if let RenderDiff::Create { handle, node, .. } = op {
+                if is_chunk(node) {
+                    match node.shadow_casting {
+                        ShadowCasting::Only => {
+                            shadow_only_handles.insert(*handle);
+                        }
+                        ShadowCasting::None => {
+                            view_none_handles.insert(*handle);
+                        }
+                        ShadowCasting::Cast => panic!("level-0 relief chunk should decouple"),
+                    }
+                }
+            }
+        }
+        assert_eq!(shadow_only_handles.len(), 1);
+        assert_eq!(view_none_handles.len(), 1);
+
+        // Move viewer close so relief builds and swaps in on the view node.
+        scene.keep_relief(&BTreeSet::from([[0, 0, 0]]));
+        let _ = scene.relief([0, 0, 0]);
+        scene.await_relief(&[[0, 0, 0]], std::time::Duration::from_secs(5));
+        scene.take_in_relief();
+        projector.set_level_of_detail(
+            "hall",
+            Some(VoxelLevelOfDetail {
+                viewer: [2.0, 2.0, 2.0],
+                coarse_distance: 40.0,
+                relief_distance: 8.0,
+                zoom: None,
+            }),
+        );
+        let swap = projector.project(&[instance(&scene)], &materials);
+        let touched_shadow = swap.frame.ops.iter().any(|op| match op {
+            RenderDiff::Create { handle, .. }
+            | RenderDiff::Destroy { handle }
+            | RenderDiff::ReplaceMeshPayload { handle, .. }
+            | RenderDiff::Update { handle, .. } => shadow_only_handles.contains(handle),
+            _ => false,
+        });
+        assert!(
+            !touched_shadow,
+            "relief swap must not touch the whole-cube shadow sibling"
+        );
+        let replaced_view = swap.frame.ops.iter().any(|op| {
+            matches!(
+                op,
+                RenderDiff::ReplaceMeshPayload { handle, .. } if view_none_handles.contains(handle)
+            )
+        });
+        assert!(replaced_view, "relief swap should update the view node");
+
+        // Clearing all reliefs tears down the shadow-only sibling and restores `Cast`.
+        scene.set_reliefs(Arc::new(svc_mesh::Reliefs::default()));
+        let plain = projector.project(&[instance(&scene)], &materials);
+        let destroyed_shadow = plain.frame.ops.iter().any(|op| {
+            matches!(op, RenderDiff::Destroy { handle } if shadow_only_handles.contains(handle))
+        });
+        let created_cast = plain.frame.ops.iter().any(|op| {
+            matches!(
+                op,
+                RenderDiff::Create { node, .. }
+                    if is_chunk(node) && node.shadow_casting == ShadowCasting::Cast
+            )
+        });
+        assert!(destroyed_shadow && created_cast);
     }
 }

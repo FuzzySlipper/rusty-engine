@@ -960,7 +960,7 @@ impl Renderer {
         let mut moved_layers = [false; 3];
         for id in moved.iter() {
             let state = &self.tables.parts.state[id as usize];
-            if state.shown {
+            if state.shown && !state.shadow_only {
                 moved_layers[ViewLayer::of(state.layer) as usize] = true;
             }
         }
@@ -1353,7 +1353,7 @@ impl Renderer {
                 self.tables.lights_dirty = true;
                 self.tables.changed_lights.insert(handle);
             }
-            let casts = node.shadow_casting.is_cast();
+            let casts = node.shadow_casting.casts();
             let parts = node.parts.clone();
             stack.extend(node.children.iter().copied());
             for part in parts {

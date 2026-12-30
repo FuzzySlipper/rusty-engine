@@ -2328,8 +2328,18 @@ enum Pools {
 }
 
 /// What a part is to a ray: it casts (honouring `shadowCasting`), and it
-/// is opaque.
+/// is opaque. Non-casting cube-face view nodes (half-cube relief paired with a
+/// whole-cube `ShadowCasting::Only` sibling) are left out so rays trace the
+/// whole-cube sibling without double hits or BLAS churn while walking.
 pub(crate) fn part_mask(state: &crate::tables::PartState) -> u8 {
+    if !state.casts_shadows
+        && state
+            .class
+            .features
+            .contains(crate::shaders::Features::CUBE_FACES)
+    {
+        return 0;
+    }
     let mut mask = 0;
     if state.casts_shadows && state.class.shadow {
         mask |= MASK_SHADOW;

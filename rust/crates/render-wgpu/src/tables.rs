@@ -1533,8 +1533,11 @@ pub(crate) struct PartState {
     pub shown: bool,
     /// The root's layer.
     pub layer: RenderLayer,
-    /// The part casts into shadow layers (`ShadowCasting::Cast`).
+    /// The part casts into shadow layers (`ShadowCasting::Cast` or `Only`).
     pub casts_shadows: bool,
+    /// The part casts shadows and bounces indirect light without drawing in
+    /// camera views (`ShadowCasting::Only`).
+    pub shadow_only: bool,
     /// `NodeRow::carried`.
     pub carried: bool,
     /// A scatter run (`NodeKind::Scatter`): one mesh group's copies, rows of
@@ -1787,6 +1790,7 @@ impl Parts {
             shown: false,
             layer: RenderLayer::Scene,
             casts_shadows: true,
+            shadow_only: false,
             carried: false,
             copies: None,
             scatter_level: None,
@@ -2151,6 +2155,11 @@ impl Parts {
         if !state.shown
             || (state.scatter_level.is_some() && stand.is_none())
             || state.layer != RenderLayer::Scene
+            || (!state.casts_shadows
+                && state
+                    .class
+                    .features
+                    .contains(crate::shaders::Features::CUBE_FACES))
             || (state.class.blend && !(state.casts_shadows && state.class.tinted_shadow))
             || state.class.lines
         {

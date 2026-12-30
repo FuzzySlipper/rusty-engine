@@ -1670,18 +1670,31 @@ impl RenderLayer {
 
 /// Whether a part casts shadows. Receiving is unchanged; `None` keeps a
 /// water plane, glass or a fog card out of every shadow layer and saves the
-/// caster cost of small clutter.
+/// caster cost of small clutter; `Only` casts shadows and bounces indirect
+/// light without drawing in camera views.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ShadowCasting {
     #[default]
     Cast,
     None,
+    Only,
 }
 
 impl ShadowCasting {
+    /// True for the default variant (`Cast`), used by serde `skip_serializing_if`.
     pub fn is_cast(&self) -> bool {
         *self == Self::Cast
+    }
+
+    /// Whether the node casts into shadow layers (`Cast` or `Only`).
+    pub fn casts(&self) -> bool {
+        matches!(self, Self::Cast | Self::Only)
+    }
+
+    /// Whether the node casts shadows without drawing in camera views.
+    pub fn is_only(&self) -> bool {
+        *self == Self::Only
     }
 }
 

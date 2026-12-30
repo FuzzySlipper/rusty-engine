@@ -1912,7 +1912,11 @@ impl Renderer {
             scattered = None;
         }
         let (world, shown, layer) = (node.world, node.world_visible, node.world_layer);
-        let (casts, carried) = (node.shadow_casting.is_cast(), node.carried);
+        let (casts, shadow_only, carried) = (
+            node.shadow_casting.casts(),
+            node.shadow_casting.is_only(),
+            node.carried,
+        );
         let mut made = Vec::with_capacity(parts.len());
         // A scattered node's copies' bounds under it, by mesh, and how far a
         // copy reaches from its origin.
@@ -2249,6 +2253,7 @@ impl Renderer {
             // anything the indirect light reads.
             let level = part_levels.get(index).copied();
             self.tables.parts.state[id as usize].scatter_level = level;
+            self.tables.parts.state[id as usize].shadow_only = shadow_only;
             if let (Some((_, rows, _)), Some(0)) = (&scattered, level) {
                 // A part the selection draws has no rows of its own.
                 let copies = if self.tables.parts.whole(class, layer) {

@@ -1897,7 +1897,7 @@ impl Renderer {
                 &node.world,
                 node.world_visible,
                 node.world_layer,
-                node.shadow_casting.is_cast(),
+                node.shadow_casting.casts(),
                 node.carried,
             );
         }
@@ -2112,7 +2112,7 @@ impl Renderer {
                 (NodeKind::AnimatedMesh(descriptor), Some(a))
                     if layered(a)
                         && a.shadow_caster == render_model::SplatShadowCaster::Core
-                        && descriptor.shadow_casting.is_cast() =>
+                        && descriptor.shadow_casting.casts() =>
                 {
                     layer_meshes(instance, asset, descriptor, multiplier, node.world, true)
                 }
@@ -2185,7 +2185,7 @@ impl Renderer {
                 .filter(|appearance| appearance.lighting == render_model::SplatLighting::Lit)
                 .map(|appearance| (appearance.light_floor, appearance.diffuse_wrap));
             let casts = match &node.kind {
-                NodeKind::AnimatedMesh(descriptor) => descriptor.shadow_casting.is_cast(),
+                NodeKind::AnimatedMesh(descriptor) => descriptor.shadow_casting.casts(),
                 _ => false,
             };
             let caster = appearance
@@ -2236,7 +2236,7 @@ impl Renderer {
                         // A gridded or see-through figure's base meshes and
                         // core cast here too.
                         NodeKind::AnimatedMesh(descriptor) => {
-                            descriptor.shadow_casting.is_cast()
+                            descriptor.shadow_casting.casts()
                                 && (!descriptor.splat.shadow_caster.is_none()
                                     || layered(&descriptor.splat))
                         }

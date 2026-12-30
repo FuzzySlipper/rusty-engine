@@ -342,6 +342,7 @@ pub(crate) fn view_list(
     let mut entries: Vec<Entry> = Vec::new();
     for (id, state) in parts.state.iter().enumerate() {
         if !state.shown
+            || state.shadow_only
             || ViewLayer::of(state.layer) != layer
             || !parts.listed(id as PartId)
             || !frustum.intersects(parts.cull_bounds(id as PartId))
@@ -451,6 +452,7 @@ pub(crate) fn opaque_candidates(parts: &Parts, layer: ViewLayer, base: u32) -> D
     let mut entries: Vec<Entry> = Vec::new();
     for (id, state) in parts.state.iter().enumerate() {
         if !state.shown
+            || state.shadow_only
             || ViewLayer::of(state.layer) != layer
             || state.copies.is_some()
             || state.cut
@@ -485,7 +487,11 @@ pub(crate) fn cpu_list(
 ) -> DrawList {
     let mut entries: Vec<Entry> = Vec::new();
     for (id, state) in parts.state.iter().enumerate() {
-        if !state.shown || ViewLayer::of(state.layer) != layer || !parts.listed(id as PartId) {
+        if !state.shown
+            || state.shadow_only
+            || ViewLayer::of(state.layer) != layer
+            || !parts.listed(id as PartId)
+        {
             continue;
         }
         let pass = Pass::of(state.class, state.mirrored);
@@ -1093,6 +1099,7 @@ mod tests {
             shown: true,
             layer: RenderLayer::Scene,
             casts_shadows: true,
+            shadow_only: false,
             copies,
             carried: false,
             scatter_level: None,
