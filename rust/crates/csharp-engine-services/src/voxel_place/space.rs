@@ -2,14 +2,14 @@
 //! from both.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
 use core_space::LocalVoxelCoord;
 use flow_water::Gratings;
 use svc_volume::VoxelChunk;
-use voxel_pockets::{Change, Pockets, Voxels, AIR};
+use voxel_pockets::{spread, Change, Pockets, Voxels, AIR, DEFAULT_WIDEST};
 
 use super::{
     bodies::{Block, Cast},
@@ -18,8 +18,11 @@ use super::{
 };
 
 /// The most materials a place tells apart; those met after them count as the
-/// last.
+/// last and are reported through runtime diagnostics.
 const MATERIALS: usize = u8::MAX as usize;
+/// Standard doorway width that `voxel-pockets` throat parting keeps separated
+/// regardless of fine voxel size.
+const DOORWAY_METRES: f64 = 1.0;
 
 /// Which voxels of a session a place is, and how finely it reads them.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -27,8 +30,11 @@ pub(super) struct Area {
     /// The lowest voxel, in the session's addresses, and voxels along x, y, z.
     pub(super) min: [i64; 3],
     pub(super) size: [usize; 3],
-    /// Fine voxels along a voxel's side, and along a cell's.
+    /// Fine voxels along a voxel's side, session voxels pooled into one fine
+    /// voxel along a side (`coarsen > 1` only when `subdivide == 1`), and fine
+    /// voxels along a cell's side.
     pub(super) subdivide: usize,
+    pub(super) coarsen: usize,
     pub(super) side: usize,
     /// The session's voxels along a chunk's side.
     pub(super) chunk: i64,
@@ -39,11 +45,23 @@ pub(super) struct Area {
 impl Area {
     /// Metres along a fine voxel's side.
     pub(super) fn fine(&self) -> f64 {
-        self.voxel / self.subdivide as f64
+        self.voxel * self.coarsen as f64 / self.subdivide as f64
+    }
+
+    /// Fine voxels along x, y and z.
+    pub(super) fn fine_size(&self) -> [usize; 3] {
+        self.size.map(|along| along * self.subdivide / self.coarsen)
     }
 
     pub(super) fn cells(&self) -> [usize; 3] {
-        self.size.map(|along| along * self.subdivide / self.side)
+        self.fine_size().map(|along| along / self.side)
+    }
+
+    /// Throat half-width in fine voxels sized so standard doorways remain
+    /// parted into separate rooms at fine voxel resolutions.
+    pub(super) fn widest(&self) -> usize {
+        let needed = (DOORWAY_METRES * 0.5 / self.fine()).ceil() as usize;
+        needed.clamp(DEFAULT_WIDEST.min(self.side), self.side)
     }
 
     /// The part of the box from `min` up to but not with `max`, in session
@@ -144,15 +162,69 @@ pub(super) enum Read {
     Changed(Change),
 }
 
+/// Where the session's voxels are read from. When `subdivide == 1` (including
+/// all `coarsen >= 1` places), the place pools directly from the session's
+/// retained `Arc<VoxelChunk>`s with no duplicate `Ground` grid.
+enum Base {
+    Direct {
+        chunks: BTreeMap<[i64; 3], Arc<VoxelChunk>>,
+        /// Sparse open-material slots (grass, gratings) indexed by fine voxel.
+        open: BTreeMap<usize, u16>,
+    },
+    Subdivided(Ground),
+}
+
+impl Base {
+    fn new(area: Area) -> Self {
+        if area.subdivide > 1 {
+            Self::Subdivided(Ground::new(area.size, area.subdivide))
+        } else {
+            Self::Direct {
+                chunks: BTreeMap::new(),
+                open: BTreeMap::new(),
+            }
+        }
+    }
+
+    fn may_be_open(&self) -> bool {
+        match self {
+            Self::Direct { open, .. } => !open.is_empty(),
+            Self::Subdivided(ground) => ground.may_be_open(),
+        }
+    }
+
+    fn open(&self, fine_at: [usize; 3], fine_size: [usize; 3], subdivide: usize) -> Option<u16> {
+        match self {
+            Self::Direct { open, .. } => {
+                let index = fine_at[0] + fine_size[0] * (fine_at[1] + fine_size[1] * fine_at[2]);
+                open.get(&index).copied()
+            }
+            Self::Subdivided(ground) => ground.open(fine_at.map(|along| along / subdivide)),
+        }
+    }
+
+    fn draw_by(&mut self, surfaces: Surfaces) {
+        if let Self::Subdivided(ground) = self {
+            ground.draw_by(surfaces);
+        }
+    }
+}
+
 /// The voxels and what is known of them, owned by the places' worker.
 pub(super) struct Space {
     area: Area,
     /// Materials that are as good as air.
     open: BTreeSet<u16>,
-    /// The material of each kind of solid voxel, the first being kind 1.
+    /// The material of each kind of solid voxel, the first being kind 1, and
+    /// its O(1) reverse map.
     materials: Vec<u16>,
+    material_kinds: HashMap<u16, u8>,
+    /// First material slot that exceeded [`MATERIALS`], and how many distinct
+    /// overflowed slots were seen.
+    overflow_first: Option<u16>,
+    overflow_slots: BTreeSet<u16>,
     /// The session's voxels, and the fine ones with every solid set in.
-    ground: Ground,
+    base: Base,
     voxels: Voxels,
     stands: Arc<Stands>,
     pockets: Option<Arc<Pockets>>,
@@ -166,8 +238,11 @@ impl Space {
             area,
             open,
             materials: Vec::new(),
-            ground: Ground::new(area.size, area.subdivide),
-            voxels: Voxels::filled(area.size.map(|along| along * area.subdivide), AIR),
+            material_kinds: HashMap::new(),
+            overflow_first: None,
+            overflow_slots: BTreeSet::new(),
+            base: Base::new(area),
+            voxels: Voxels::filled(area.fine_size(), AIR),
             stands: Arc::default(),
             pockets: None,
             gratings: Arc::default(),
@@ -187,10 +262,17 @@ impl Space {
         &self.materials
     }
 
+    /// First material slot that aliased to the last kind and total distinct
+    /// overflowed slots, if the place exceeded [`MATERIALS`].
+    pub(super) fn overflow(&self) -> Option<(u16, u32)> {
+        self.overflow_first
+            .map(|first| (first, self.overflow_slots.len() as u32))
+    }
+
     /// Takes how the session draws its materials, before the chunks that go by
     /// it.
     pub(super) fn draw_by(&mut self, surfaces: Surfaces) {
-        self.ground.draw_by(surfaces);
+        self.base.draw_by(surfaces);
     }
 
     /// Reads the place with changed chunks of the session, and solids and voxel
@@ -204,7 +286,7 @@ impl Space {
     ) -> (Arc<Pockets>, Read) {
         let mut boxes = Vec::new();
         for (corner, chunk) in chunks {
-            boxes.extend(self.write_chunk(corner, &chunk));
+            boxes.extend(self.write_chunk(corner, chunk));
         }
         for (id, solid) in solids {
             let old = self.stands.solids.get(&id).copied();
@@ -255,11 +337,18 @@ impl Space {
             Some(pockets) => {
                 touched.sort_unstable();
                 touched.dedup();
-                Read::Changed(Arc::make_mut(pockets).edit(&self.voxels, touched))
+                let pockets = Arc::make_mut(pockets);
+                let todo = pockets.to_read_again(touched, true);
+                let read = spread(todo.len(), |i| pockets.read_again(&self.voxels, todo[i]));
+                let change = pockets.put(read);
+                let faces = pockets.faces_of(&change);
+                let read_faces = spread(faces.len(), |i| pockets.read_face_again(faces[i]));
+                pockets.put_faces(read_faces);
+                Read::Changed(change)
             }
         };
-        let (voxels, side) = (&self.voxels, self.area.side);
-        let read_all = || Arc::new(Pockets::read(voxels, side));
+        let (voxels, side, widest) = (&self.voxels, self.area.side, self.area.widest());
+        let read_all = || Arc::new(Pockets::read_with_widest(voxels, side, widest));
         (self.pockets.get_or_insert_with(read_all).clone(), read)
     }
 
@@ -270,7 +359,7 @@ impl Space {
             .filter(|solid| self.open.contains(&solid.material))
             .map(|solid| Stamp::of(*solid, size, AIR))
             .collect();
-        if stamps.is_empty() && !self.ground.may_be_open() && self.gratings.is_empty() {
+        if stamps.is_empty() && !self.base.may_be_open() && self.gratings.is_empty() {
             return;
         }
         let (subdivide, side, cells) = (self.area.subdivide, self.area.side, self.area.cells());
@@ -293,7 +382,7 @@ impl Space {
                 }
                 let solid = stamps.iter().rev().find(|stamp| stamp.holds(at));
                 let slot = solid.map(|stamp| stamp.solid.material);
-                let slot = slot.or_else(|| self.ground.open(at.map(|along| along / subdivide)));
+                let slot = slot.or_else(|| self.base.open(at, size, subdivide));
                 Some((voxel as u16, slot?))
             });
             let voxels: Vec<(u16, u16)> = voxels.collect();
@@ -309,13 +398,156 @@ impl Space {
         }
     }
 
-    /// Writes a chunk whose lowest voxel is `corner` into the session's
-    /// voxels, and gives the fine box around those that are not as they were.
-    fn write_chunk(&mut self, corner: [i64; 3], chunk: &VoxelChunk) -> Option<[[usize; 3]; 2]> {
+    /// Writes a chunk whose lowest voxel is `corner` into the place's backing
+    /// store, and gives the fine box around those that are not as they were.
+    fn write_chunk(&mut self, corner: [i64; 3], chunk: Arc<VoxelChunk>) -> Option<[[usize; 3]; 2]> {
         let far = corner.map(|along| along + self.area.chunk);
         let [min, max] = self.area.within(corner, far)?;
         // Where the area's corner is in the chunk.
         let into = [0, 1, 2].map(|axis| self.area.min[axis] - corner[axis]);
+        if matches!(self.base, Base::Direct { .. }) {
+            let area = self.area;
+            let fine_size = area.fine_size();
+            let k = area.coarsen;
+            let prev = match &mut self.base {
+                Base::Direct { chunks, .. } => chunks.insert(corner, Arc::clone(&chunk)),
+                Base::Subdivided(_) => unreachable!(),
+            };
+            if prev.as_ref().is_some_and(|old| Arc::ptr_eq(old, &chunk)) {
+                return None;
+            }
+            let bmin = min.map(|along| along / k);
+            let bmax = max.map(|along| along / k);
+            let mut changed: Option<[[usize; 3]; 2]> = None;
+            let mut grow = |at: [usize; 3]| {
+                let [low, high] = changed.get_or_insert([at, at]);
+                for axis in 0..3 {
+                    low[axis] = low[axis].min(at[axis]);
+                    high[axis] = high[axis].max(at[axis] + 1);
+                }
+            };
+            let mut open_updates: Vec<(usize, Option<u16>)> = Vec::new();
+            let has_open = match &self.base {
+                Base::Direct { open, .. } => !open.is_empty(),
+                Base::Subdivided(_) => false,
+            };
+            let open_slots = &self.open;
+            if k == 1 {
+                for z in bmin[2]..bmax[2] {
+                    for y in bmin[1]..bmax[1] {
+                        let [ry, rz] = [y as i64 + into[1], z as i64 + into[2]].map(|at| at as u32);
+                        let new_row = chunk.row(ry, rz);
+                        let xs = [bmin[0], bmax[0]].map(|x| (x as i64 + into[0]) as usize);
+                        let row_base = fine_size[0] * (y + fine_size[1] * z);
+                        if let Some(old) = &prev {
+                            let old_row = old.row(ry, rz);
+                            if old_row
+                                .columns(xs[0]..xs[1])
+                                .runs()
+                                .eq(new_row.columns(xs[0]..xs[1]).runs())
+                            {
+                                continue;
+                            }
+                            for x in bmin[0]..bmax[0] {
+                                let lx = (x as i64 + into[0]) as usize;
+                                let nv = new_row.at(lx);
+                                let ov = old_row.at(lx);
+                                if nv != ov {
+                                    grow([x, y, z]);
+                                    let slot = nv.material().map(|s| s.raw());
+                                    let open = slot.filter(|s| open_slots.contains(s));
+                                    if open.is_some() || has_open {
+                                        open_updates.push((row_base + x, open));
+                                    }
+                                }
+                            }
+                        } else {
+                            let mut offset = 0usize;
+                            for (value, count) in new_row.columns(xs[0]..xs[1]).runs() {
+                                if let Some(slot) = value.material().map(|s| s.raw()) {
+                                    grow([bmin[0] + offset, y, z]);
+                                    grow([bmin[0] + offset + count - 1, y, z]);
+                                    if open_slots.contains(&slot) {
+                                        for dx in 0..count {
+                                            open_updates.push((
+                                                row_base + bmin[0] + offset + dx,
+                                                Some(slot),
+                                            ));
+                                        }
+                                    }
+                                }
+                                offset += count;
+                            }
+                        }
+                    }
+                }
+            } else {
+                let mut solids = [0_u16; 64];
+                let mut opens = [0_u16; 64];
+                for bz in bmin[2]..bmax[2] {
+                    for by in bmin[1]..bmax[1] {
+                        let base_z = (bz * k) as i64 + into[2];
+                        let base_y = (by * k) as i64 + into[1];
+                        let row_base = fine_size[0] * (by + fine_size[1] * bz);
+                        for bx in bmin[0]..bmax[0] {
+                            let base_x = (bx * k) as i64 + into[0];
+                            if let Some(old) = &prev {
+                                let mut same = true;
+                                'cmp: for dz in 0..k {
+                                    let rz = (base_z + dz as i64) as u32;
+                                    for dy in 0..k {
+                                        let ry = (base_y + dy as i64) as u32;
+                                        let x0 = base_x as usize;
+                                        if !old
+                                            .row(ry, rz)
+                                            .columns(x0..x0 + k)
+                                            .runs()
+                                            .eq(chunk.row(ry, rz).columns(x0..x0 + k).runs())
+                                        {
+                                            same = false;
+                                            break 'cmp;
+                                        }
+                                    }
+                                }
+                                if same {
+                                    continue;
+                                }
+                            }
+                            let (solid, open_slot) = pool_block(
+                                &chunk,
+                                [base_x as usize, base_y as usize, base_z as usize],
+                                k,
+                                open_slots,
+                                &mut solids,
+                                &mut opens,
+                            );
+                            if prev.is_some() || solid.is_some() || open_slot.is_some() {
+                                grow([bx, by, bz]);
+                            }
+                            let open = open_slot.filter(|_| solid.is_none());
+                            if open.is_some() || has_open {
+                                open_updates.push((row_base + bx, open));
+                            }
+                        }
+                    }
+                }
+            }
+            if !open_updates.is_empty() {
+                if let Base::Direct { open, .. } = &mut self.base {
+                    for (idx, slot) in open_updates {
+                        match slot {
+                            Some(slot) => {
+                                open.insert(idx, slot);
+                            }
+                            None => {
+                                open.remove(&idx);
+                            }
+                        }
+                    }
+                }
+            }
+            return changed;
+        }
         let mut changed: Option<[[usize; 3]; 2]> = None;
         let mut grow = |at: [usize; 3]| {
             let [low, high] = changed.get_or_insert([at, at]);
@@ -333,7 +565,9 @@ impl Space {
             for y in min[1]..max[1] {
                 let [row_y, row_z] = [y as i64 + into[1], z as i64 + into[2]].map(|at| at as u32);
                 let row = chunk.row(row_y, row_z);
-                if !self.ground.smooth() {
+                let ground_smooth =
+                    matches!(&self.base, Base::Subdivided(ground) if ground.smooth());
+                if !ground_smooth {
                     let xs = [min[0], max[0]].map(|x| (x as i64 + into[0]) as usize);
                     kinds.clear();
                     let mut open = false;
@@ -346,9 +580,11 @@ impl Space {
                         kinds.resize(kinds.len() + count, last.1);
                     }
                     if !open {
-                        let others = self.ground.write([min[0], y, z], &kinds);
-                        for x in others.into_iter().flatten() {
-                            grow([min[0] + x, y, z]);
+                        if let Base::Subdivided(ground) = &mut self.base {
+                            let others = ground.write([min[0], y, z], &kinds);
+                            for x in others.into_iter().flatten() {
+                                grow([min[0] + x, y, z]);
+                            }
                         }
                         continue;
                     }
@@ -361,15 +597,19 @@ impl Space {
                     if material != last.0 {
                         last = (material, material.map_or(AIR, |raw| self.kind(raw)));
                     }
-                    let density = (self.ground.smooth())
+                    let density = ground_smooth
                         .then(|| chunk.density(LocalVoxelCoord::new(row_x, row_y, row_z)))
-                        .flatten();
-                    let density = density.unwrap_or(EMPTY);
+                        .flatten()
+                        .unwrap_or(EMPTY);
                     let at = [x, y, z];
-                    match self.ground.set(at, material, last.1, density) {
-                        Wrote::Same => {}
-                        Wrote::Depth => deeper.push(at),
-                        Wrote::Other => others = Some([others.map_or(x, |[first, _]| first), x]),
+                    if let Base::Subdivided(ground) = &mut self.base {
+                        match ground.set(at, material, last.1, density) {
+                            Wrote::Same => {}
+                            Wrote::Depth => deeper.push(at),
+                            Wrote::Other => {
+                                others = Some([others.map_or(x, |[first, _]| first), x])
+                            }
+                        }
                     }
                 }
                 for x in others.into_iter().flatten() {
@@ -378,9 +618,12 @@ impl Space {
             }
         }
         // That matters only where the surface runs by.
-        let beside = |at: &[usize; 3]| matches!(self.ground.fill(*at), Fill::Cut(_));
-        deeper.into_iter().filter(beside).for_each(grow);
-        changed.map(|corners| self.ground.reach(corners))
+        if let Base::Subdivided(ground) = &self.base {
+            let beside = |at: &[usize; 3]| matches!(ground.fill(*at), Fill::Cut(_));
+            deeper.into_iter().filter(beside).for_each(grow);
+            return changed.map(|corners| ground.reach(corners));
+        }
+        None
     }
 
     /// The kind a material's voxels are, air for one that lets air through.
@@ -388,14 +631,21 @@ impl Space {
         if self.open.contains(&material) {
             return AIR;
         }
-        let index = self.materials.iter().position(|known| *known == material);
-        let index = index.unwrap_or_else(|| {
-            if self.materials.len() < MATERIALS {
-                self.materials.push(material);
-            }
-            self.materials.len() - 1
-        });
-        index as u8 + 1
+        if let Some(&kind) = self.material_kinds.get(&material) {
+            return kind;
+        }
+        if self.materials.len() < MATERIALS {
+            let kind = self.materials.len() as u8 + 1;
+            self.materials.push(material);
+            self.material_kinds.insert(material, kind);
+            kind
+        } else {
+            self.overflow_first.get_or_insert(material);
+            self.overflow_slots.insert(material);
+            let kind = MATERIALS as u8;
+            self.material_kinds.insert(material, kind);
+            kind
+        }
     }
 
     /// Makes the fine voxels from `min` up to but not with `max` from the
@@ -413,7 +663,14 @@ impl Space {
             .map(|cast| (&**cast, cast.bounds()))
             .filter(|(_, bounds)| meet(*bounds, [min, max]))
             .collect();
-        let (subdivide, side, cells) = (self.area.subdivide, self.area.side, self.area.cells());
+        let (subdivide, coarsen, side, cells) = (
+            self.area.subdivide,
+            self.area.coarsen,
+            self.area.side,
+            self.area.cells(),
+        );
+        let chunk_edge = self.area.chunk;
+        let area_min = self.area.min;
         // A row of smooth ground's voxels, and where it is; and how far the
         // middle of each fine voxel in one is from its own, in voxels.
         let voxels = min[0] / subdivide..max[0].div_ceil(subdivide);
@@ -422,30 +679,120 @@ impl Space {
         let offs: Vec<f32> = (0..subdivide).map(off).collect();
         // The fine voxels of a row, by kind.
         let mut fine = Vec::with_capacity(max[0] - min[0]);
+        let mut pool_solids = [0_u16; 64];
+        let mut pool_opens = [0_u16; 64];
+        let mut last = (None, AIR);
+        let Self {
+            base,
+            open,
+            materials,
+            material_kinds,
+            overflow_first,
+            overflow_slots,
+            voxels: out_voxels,
+            pockets,
+            ..
+        } = self;
+        let mut lookup_kind = |raw: u16| -> u8 {
+            if open.contains(&raw) {
+                return AIR;
+            }
+            if let Some(&kind) = material_kinds.get(&raw) {
+                return kind;
+            }
+            if materials.len() < MATERIALS {
+                let kind = materials.len() as u8 + 1;
+                materials.push(raw);
+                material_kinds.insert(raw, kind);
+                kind
+            } else {
+                overflow_first.get_or_insert(raw);
+                overflow_slots.insert(raw);
+                let kind = MATERIALS as u8;
+                material_kinds.insert(raw, kind);
+                kind
+            }
+        };
         for z in min[2]..max[2] {
             for y in min[1]..max[1] {
                 let now = [y, z].map(|along| along / subdivide);
                 fine.clear();
-                if self.ground.smooth() {
-                    if row_at != Some(now) {
-                        let voxels = voxels.clone();
-                        row.clear();
-                        row.extend(voxels.map(|x| self.ground.fill([x, now[0], now[1]])));
-                        row_at = Some(now);
+                match base {
+                    Base::Subdivided(ground) if ground.smooth() => {
+                        if row_at != Some(now) {
+                            let voxels = voxels.clone();
+                            row.clear();
+                            row.extend(voxels.map(|x| ground.fill([x, now[0], now[1]])));
+                            row_at = Some(now);
+                        }
+                        let [off_y, off_z] = [y, z].map(|along| offs[along % subdivide]);
+                        fine.extend((min[0]..max[0]).map(|x| {
+                            let fill = &row[x / subdivide - voxels.start];
+                            fill.kind([offs[x % subdivide], off_y, off_z])
+                        }));
                     }
-                    let [off_y, off_z] = [y, z].map(|along| offs[along % subdivide]);
-                    fine.extend((min[0]..max[0]).map(|x| {
-                        let fill = &row[x / subdivide - voxels.start];
-                        fill.kind([offs[x % subdivide], off_y, off_z])
-                    }));
-                } else {
-                    let row = [voxels.start, now[0], now[1]];
-                    let row = self.ground.row(row, voxels.len());
-                    if subdivide == 1 {
-                        fine.extend_from_slice(row);
-                    } else {
-                        let voxel = |x: usize| row[x / subdivide - voxels.start];
-                        fine.extend((min[0]..max[0]).map(voxel));
+                    Base::Subdivided(ground) => {
+                        let row = [voxels.start, now[0], now[1]];
+                        let row = ground.row(row, voxels.len());
+                        if subdivide == 1 {
+                            fine.extend_from_slice(row);
+                        } else {
+                            let voxel = |x: usize| row[x / subdivide - voxels.start];
+                            fine.extend((min[0]..max[0]).map(voxel));
+                        }
+                    }
+                    Base::Direct { chunks, .. } => {
+                        let sz0 = area_min[2] + (z * coarsen) as i64;
+                        let sy0 = area_min[1] + (y * coarsen) as i64;
+                        let cz = sz0.div_euclid(chunk_edge) * chunk_edge;
+                        let cy = sy0.div_euclid(chunk_edge) * chunk_edge;
+                        let ly = (sy0 - cy) as usize;
+                        let lz = (sz0 - cz) as usize;
+                        let mut x = min[0];
+                        while x < max[0] {
+                            let sx0 = area_min[0] + (x * coarsen) as i64;
+                            let cx = sx0.div_euclid(chunk_edge) * chunk_edge;
+                            let lx = (sx0 - cx) as usize;
+                            let left_in_chunk = ((chunk_edge - (sx0 - cx)) as usize) / coarsen;
+                            let count = left_in_chunk.min(max[0] - x);
+                            let Some(chunk) = chunks.get(&[cx, cy, cz]) else {
+                                fine.resize(fine.len() + count, AIR);
+                                x += count;
+                                continue;
+                            };
+                            if coarsen == 1 {
+                                let grow_row = chunk.row(ly as u32, lz as u32);
+                                for (value, run) in grow_row.columns(lx..lx + count).runs() {
+                                    let slot = value.material().map(|s| s.raw());
+                                    if slot != last.0 {
+                                        last = (slot, slot.map_or(AIR, &mut lookup_kind));
+                                    }
+                                    fine.resize(fine.len() + run, last.1);
+                                }
+                            } else {
+                                for step in 0..count {
+                                    let (solid, _) = pool_block(
+                                        chunk,
+                                        [lx + step * coarsen, ly, lz],
+                                        coarsen,
+                                        open,
+                                        &mut pool_solids,
+                                        &mut pool_opens,
+                                    );
+                                    let kind = match solid {
+                                        None => AIR,
+                                        Some(raw) if last.0 == Some(raw) => last.1,
+                                        Some(raw) => {
+                                            let k = lookup_kind(raw);
+                                            last = (Some(raw), k);
+                                            k
+                                        }
+                                    };
+                                    fine.push(kind);
+                                }
+                            }
+                            x += count;
+                        }
                     }
                 }
                 // Where in the row something stands that holds any of it.
@@ -468,8 +815,8 @@ impl Space {
                         }
                     }
                 }
-                if self.pockets.is_none() {
-                    self.voxels.write([min[0], y, z], &fine);
+                if pockets.is_none() {
+                    out_voxels.write([min[0], y, z], &fine);
                     continue;
                 }
                 let row = cells[0] * (y / side + cells[1] * (z / side));
@@ -478,7 +825,7 @@ impl Space {
                     let cell = from / side;
                     let to = ((cell + 1) * side).min(max[0]);
                     let own = &fine[from - min[0]..to - min[0]];
-                    if self.voxels.write([from, y, z], own).is_some() {
+                    if out_voxels.write([from, y, z], own).is_some() {
                         touched.push((cell + row) as u32);
                     }
                     from = to;
@@ -486,6 +833,70 @@ impl Space {
             }
         }
     }
+}
+
+/// Pools a `k * k * k` block of session voxels with the `AnySolid` rule: any
+/// non-open solid voxel makes the pooled voxel solid (modal solid material).
+/// Returns `(modal_solid, modal_open)` where `modal_open` is populated only
+/// when no solid voxel was present.
+fn pool_block(
+    chunk: &VoxelChunk,
+    [x0, y0, z0]: [usize; 3],
+    k: usize,
+    open_slots: &BTreeSet<u16>,
+    solids: &mut [u16; 64],
+    opens: &mut [u16; 64],
+) -> (Option<u16>, Option<u16>) {
+    debug_assert!(k * k * k <= 64);
+    let mut n_solid = 0usize;
+    let mut n_open = 0usize;
+    for dz in 0..k {
+        let rz = (z0 + dz) as u32;
+        for dy in 0..k {
+            let ry = (y0 + dy) as u32;
+            let row = chunk.row(ry, rz);
+            for dx in 0..k {
+                if let Some(slot) = row.at(x0 + dx).material().map(|s| s.raw()) {
+                    if open_slots.contains(&slot) {
+                        if n_solid == 0 {
+                            opens[n_open] = slot;
+                            n_open += 1;
+                        }
+                    } else {
+                        solids[n_solid] = slot;
+                        n_solid += 1;
+                    }
+                }
+            }
+        }
+    }
+    if n_solid > 0 {
+        (Some(modal_slot(&solids[..n_solid])), None)
+    } else if n_open > 0 {
+        (None, Some(modal_slot(&opens[..n_open])))
+    } else {
+        (None, None)
+    }
+}
+
+fn modal_slot(slots: &[u16]) -> u16 {
+    let first = slots[0];
+    if slots.iter().all(|&s| s == first) {
+        return first;
+    }
+    let mut best = first;
+    let mut best_n = 0usize;
+    for (i, &slot) in slots.iter().enumerate() {
+        if slots[..i].contains(&slot) {
+            continue;
+        }
+        let n = slots[i..].iter().filter(|&&x| x == slot).count();
+        if n > best_n {
+            best_n = n;
+            best = slot;
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -505,6 +916,7 @@ mod tests {
             min: [-8, 0, 100],
             size,
             subdivide,
+            coarsen: 1,
             side: 8,
             chunk: i64::from(CHUNK),
             voxel: 0.125 * subdivide as f64,
@@ -551,7 +963,7 @@ mod tests {
 
     /// The same as reading everything anew.
     fn as_fresh(space: &Space) {
-        let fresh = Pockets::read(&space.voxels, space.area.side);
+        let fresh = Pockets::read_with_widest(&space.voxels, space.area.side, space.area.widest());
         let kept = space.pockets.as_ref().unwrap();
         for cell in 0..kept.cell_count() as u32 {
             assert_eq!(kept.pockets(cell), fresh.pockets(cell));
@@ -977,5 +1389,43 @@ mod tests {
             let deeper = read(&mut space, hills(&area, ball, 3.0));
             assert!(matches!(deeper, Read::Same));
         }
+    }
+
+    #[test]
+    fn coarsened_any_solid_seals_thin_walls_and_preserves_open_slots_in_gratings() {
+        let area = Area {
+            min: [0, 0, 0],
+            size: [64, 32, 32],
+            subdivide: 1,
+            coarsen: 2,
+            side: 16,
+            chunk: i64::from(CHUNK),
+            voxel: 0.03,
+        };
+        let mut space = Space::new(area, BTreeSet::from([GRASS]));
+        let wall = |at: [i64; 3]| {
+            if at[1] == 16 || (at[0] == 31 && at[1] < 16) {
+                Some(STONE)
+            } else if at[0] == 31 && at[1] > 16 {
+                Some(GRASS)
+            } else {
+                None
+            }
+        };
+        space.change(chunks(&area, wall), BTreeMap::new(), BTreeMap::new());
+        assert_eq!(space.voxels.size(), [32, 16, 16]);
+        assert!(!joined(&space, [2, 2, 2], [30, 2, 2]));
+        assert!(joined(&space, [2, 12, 2], [30, 12, 2]));
+        assert!(
+            !space.gratings.is_empty(),
+            "open slot grass must remain in gratings under coarsening"
+        );
+        as_fresh(&space);
+        assert_eq!(space.overflow(), None);
+        // Overflow past MATERIALS records first aliased slot and count (STONE is slot 1 of 255).
+        for slot in 1..=260_u16 {
+            space.kind(1000 + slot);
+        }
+        assert_eq!(space.overflow(), Some((1255, 6)));
     }
 }

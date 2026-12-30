@@ -303,8 +303,9 @@ impl WaterHeld {
         // What was taken away can stand and go again.
         let area = &reading.area;
         self.gone.retain(|address| {
-            let corner =
-                [0, 1, 2].map(|axis| (address[axis] - area.min[axis]) as usize * area.subdivide);
+            let corner = [0, 1, 2].map(|axis| {
+                (address[axis] - area.min[axis]) as usize * area.subdivide / area.coarsen
+            });
             let along = || 0..area.subdivide;
             along().any(|z| {
                 along().any(|y| {

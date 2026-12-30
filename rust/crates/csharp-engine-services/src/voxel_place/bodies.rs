@@ -419,6 +419,7 @@ mod tests {
         min: [0; 3],
         size: [32, 16, 24],
         subdivide: 1,
+        coarsen: 1,
         side: 8,
         chunk: 16,
         voxel: 0.25,

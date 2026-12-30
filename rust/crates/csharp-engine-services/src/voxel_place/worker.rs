@@ -89,6 +89,7 @@ pub(super) struct Reading {
     /// The material slots of its solid voxels, that of kind 1 first, and those
     /// that let things through.
     pub(super) materials: Arc<[u16]>,
+    pub(super) overflow: Option<(u16, u32)>,
     pub(super) gratings: Arc<Gratings>,
     pub(super) stands: Arc<Stands>,
     /// How often its voxels were read, the first time counted.
@@ -236,6 +237,7 @@ impl Voxels {
             pockets,
             change,
             materials,
+            overflow: self.space.overflow(),
             gratings: self.space.gratings().clone(),
             stands: self.space.stands().clone(),
             reads,
@@ -536,6 +538,7 @@ mod tests {
                         min: [0; 3],
                         size: [64, 8, 8],
                         subdivide: 1,
+                        coarsen: 1,
                         side: 8,
                         chunk: 16,
                         voxel: 1.0,
@@ -543,6 +546,7 @@ mod tests {
                     pockets: pockets.clone(),
                     change,
                     materials: Arc::default(),
+                    overflow: None,
                     gratings: Arc::default(),
                     stands: Arc::default(),
                     reads: 0,

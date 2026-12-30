@@ -52,6 +52,40 @@ pub(super) struct Stirring {
     awake: BTreeSet<u64>,
 }
 
+fn stirring_delta(
+    was: &mut Stirring,
+    bodies: &BTreeMap<u64, BoundVoxelBody>,
+    solver: &engine_spatial::DynamicsSolver,
+    include_new_awake: bool,
+) -> Vec<(VoxelBodyId, bool)> {
+    let awake: BTreeSet<u64> = solver
+        .awake()
+        .map(|body| body.0)
+        .filter(|body| bodies.contains_key(body))
+        .collect();
+    let new = bodies.range(was.newest + 1..).map(|(body, _)| body);
+    let rest = was
+        .awake
+        .iter()
+        .chain(new)
+        .filter(|body| !awake.contains(body))
+        .map(|body| (body, true));
+    let stirred = awake
+        .difference(&was.awake)
+        .filter(|body| include_new_awake || **body <= was.newest)
+        .map(|body| (body, false));
+    let told = rest
+        .chain(stirred)
+        .filter_map(|(body, rests)| Some((bodies.get(body)?.id(), rests)))
+        .collect();
+    let newest = bodies.last_key_value().map_or(0, |(body, _)| *body);
+    *was = Stirring {
+        newest: was.newest.max(newest),
+        awake,
+    };
+    told
+}
+
 impl RuntimeDynamicsBridge {
     /// Put a voxel body into a world where it stands, on the `surface` it is
     /// drawn with if it has one, its materials as heavy as `weights` say. Returns
@@ -109,26 +143,34 @@ impl RuntimeDynamicsBridge {
         world: u64,
     ) -> Result<Vec<(VoxelBodyId, bool)>, CsharpEngineServicesError> {
         let world = self.active_world_mut(world)?;
-        let bodies = &world.voxel_bodies;
-        let awake = world.solver.awake().map(|body| body.0);
-        let awake: BTreeSet<u64> = awake.filter(|body| bodies.contains_key(body)).collect();
-        let was = &world.stirring;
-        let new = bodies.range(was.newest + 1..).map(|(body, _)| body);
-        let rest = was.awake.iter().chain(new);
-        let rest = rest
-            .filter(|body| !awake.contains(body))
-            .map(|body| (body, true));
-        let stirred = awake.difference(&was.awake);
-        let stirred = stirred.filter(|body| **body <= was.newest);
-        let told = rest.chain(stirred.map(|body| (body, false)));
-        let told = told.filter_map(|(body, rests)| Some((bodies.get(body)?.id(), rests)));
-        let told = told.collect();
-        let newest = bodies.last_key_value().map_or(0, |(body, _)| *body);
-        world.stirring = Stirring {
-            newest: was.newest.max(newest),
-            awake,
-        };
-        Ok(told)
+        Ok(stirring_delta(
+            &mut world.stirring,
+            &world.voxel_bodies,
+            &world.solver,
+            false,
+        ))
+    }
+
+    /// As [`Self::voxel_bodies_rested`], across every live world using a
+    /// separate cursor so `voxel_place` never steals events from product
+    /// `read_rests` calls. Also reports newly added awake bodies as `false`.
+    pub(crate) fn voxel_bodies_place_delta(&mut self) -> Vec<(VoxelBodyId, bool)> {
+        let mut told = Vec::new();
+        for world in self.worlds.live.values_mut() {
+            told.extend(stirring_delta(
+                &mut world.place_stirring,
+                &world.voxel_bodies,
+                &world.solver,
+                true,
+            ));
+        }
+        told.extend(
+            self.parted_voxel_bodies
+                .keys()
+                .copied()
+                .map(|id| (id, true)),
+        );
+        told
     }
 
     /// Where a voxel body stood when its Dynamics body went, told once.

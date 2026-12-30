@@ -58,6 +58,10 @@ use worker::{Reading, Shared, VoxelChanges, Weather, Workers};
 
 /// The cell size aimed for where the product names none, in metres.
 const DEFAULT_CELL_METRES: f64 = 1.0;
+/// Fine voxel size below which default places (`cell == 0 && subdivide == 0`)
+/// pool session voxels by powers of two (`AnySolid`) so cells stay near 1 m
+/// without multiplying RAM and `TraceShock` cost.
+const TARGET_FINE_METRES: f64 = 0.06;
 /// Simulated seconds from one reading of a place to the next at the least,
 /// while its voxels go on changing: a fire takes some away many times a second.
 const BETWEEN_READINGS: f64 = 0.1;
@@ -95,9 +99,11 @@ struct Place {
     /// Whether the session changed since it was last looked over.
     late: bool,
     load: ReadingLoad,
-    /// The session's publication last looked at, and its chunks there. A
-    /// chunk is another once it is written to, for as long as this looks on.
+    /// The session's publication and mesh state last looked at, and its chunks
+    /// there. A chunk is another once it is written to, for as long as this
+    /// looks on.
     publication: Option<u64>,
+    mesh_state: Option<u64>,
     seen: BTreeMap<ChunkCoord, Weak<VoxelChunk>>,
     /// How the session drew its materials then.
     surfaces: Surfaces,
@@ -147,11 +153,18 @@ impl ReadingLoad {
 
 impl Place {
     /// Takes in what its workers published.
-    fn read(&mut self) {
+    fn read(&mut self, warnings: &mut crate::diagnostics::RequestWarnings) {
         for reading in self.shared.voxels.read() {
             let reads = self.reading.as_ref().map_or(0, |last| last.reads);
             if reading.reads != reads {
                 self.load.microseconds += reading.microseconds;
+            }
+            if let Some((first, count)) = reading.overflow {
+                warnings.warn("CSHARP_VOXEL_PLACE_MATERIALS", || {
+                    format!(
+                        "a voxel place met more than 255 solid materials (first overflow slot {first}, {count} total); extra slots alias to kind 255"
+                    )
+                });
             }
             self.reading = Some(reading);
         }
@@ -192,7 +205,13 @@ impl Place {
 
     /// The place's chunks in a scene that are not those last seen, by their
     /// lowest voxels. One that went stays as it was: its room is still there.
-    fn look(&mut self, scene: &VoxelCollisionScene) -> BTreeMap<[i64; 3], Arc<VoxelChunk>> {
+    /// Uses `scene.dirty_chunks_since` when available to avoid scanning the
+    /// entire chunk bounding box.
+    fn look(
+        &mut self,
+        scene: &VoxelCollisionScene,
+        force_full: bool,
+    ) -> BTreeMap<[i64; 3], Arc<VoxelChunk>> {
         let (world, area) = (scene.voxel_world(), &self.area);
         let corner = |past: [i64; 3]| {
             let at = [0, 1, 2].map(|axis| area.min[axis] + past[axis]);
@@ -203,21 +222,48 @@ impl Place {
         let first = corner([0; 3]);
         let last = corner(area.size.map(|along| along as i64 - 1));
         let mut changed = BTreeMap::new();
-        for x in first.x..=last.x {
-            for y in first.y..=last.y {
-                for z in first.z..=last.z {
-                    let at = ChunkCoord::new(x, y, z);
-                    let Some(chunk) = world.get_shared(at) else {
-                        continue;
-                    };
-                    let seen = self.seen.insert(at, Arc::downgrade(chunk));
-                    if !seen.is_some_and(|seen| seen.as_ptr() == Arc::as_ptr(chunk)) {
-                        let lowest = world.grid().chunk_origin_voxel(at);
-                        changed.insert(lowest.to_array(), chunk.clone());
+        let dirty = if force_full {
+            None
+        } else {
+            self.mesh_state
+                .and_then(|prev| scene.dirty_chunks_since(prev))
+        };
+        if let Some(dirty) = dirty {
+            for [x, y, z] in dirty {
+                if !(first.x..=last.x).contains(&x)
+                    || !(first.y..=last.y).contains(&y)
+                    || !(first.z..=last.z).contains(&z)
+                {
+                    continue;
+                }
+                let at = ChunkCoord::new(x, y, z);
+                let Some(chunk) = world.get_shared(at) else {
+                    continue;
+                };
+                let seen = self.seen.insert(at, Arc::downgrade(chunk));
+                if !seen.is_some_and(|seen| seen.as_ptr() == Arc::as_ptr(chunk)) {
+                    let lowest = world.grid().chunk_origin_voxel(at);
+                    changed.insert(lowest.to_array(), chunk.clone());
+                }
+            }
+        } else {
+            for x in first.x..=last.x {
+                for y in first.y..=last.y {
+                    for z in first.z..=last.z {
+                        let at = ChunkCoord::new(x, y, z);
+                        let Some(chunk) = world.get_shared(at) else {
+                            continue;
+                        };
+                        let seen = self.seen.insert(at, Arc::downgrade(chunk));
+                        if !seen.is_some_and(|seen| seen.as_ptr() == Arc::as_ptr(chunk)) {
+                            let lowest = world.grid().chunk_origin_voxel(at);
+                            changed.insert(lowest.to_array(), chunk.clone());
+                        }
                     }
                 }
             }
         }
+        self.mesh_state = Some(scene.mesh_state());
         changed
     }
 
@@ -278,6 +324,7 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     appearance: Option<*mut RuntimeAppearanceBridge>,
     /// The sibling voxel bodies (`bind_bodies`).
     bodies: Option<*mut RuntimeVoxelBodiesBridge>,
+    warnings: crate::diagnostics::RequestWarnings,
 }
 
 impl RuntimeVoxelPlaceBridge {
@@ -297,7 +344,15 @@ impl RuntimeVoxelPlaceBridge {
             early: Vec::new(),
             appearance: None,
             bodies: None,
+            warnings: crate::diagnostics::RequestWarnings::default(),
         }
+    }
+
+    pub(crate) fn bind_diagnostics_sink(
+        &mut self,
+        sink: runtime_diagnostics::RuntimeDiagnosticsSink,
+    ) {
+        self.warnings.bind(sink);
     }
 
     pub(crate) fn bind_appearance(&mut self, appearance: &mut RuntimeAppearanceBridge) {
@@ -339,7 +394,10 @@ impl RuntimeVoxelPlaceBridge {
         self.admitted = update.map_or(0.0, |facts| {
             facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
         });
-        self.places.values_mut().for_each(Place::read);
+        let warnings = &mut self.warnings;
+        self.places
+            .values_mut()
+            .for_each(|place| place.read(warnings));
     }
 
     /// Finds the chunks of a place's session that changed, and the bodies that
@@ -361,13 +419,15 @@ impl RuntimeVoxelPlaceBridge {
             if let Ok(scene) = self.spatial.scene(place.session) {
                 place.publication = Some(publication);
                 let drawn = Surfaces::of(scene.mesh_options());
-                if drawn != place.surfaces {
+                let force_full = drawn != place.surfaces;
+                if force_full {
                     // Every chunk is read again, by how it is drawn now.
                     place.seen.clear();
+                    place.mesh_state = None;
                     place.surfaces = drawn.clone();
                     surfaces = Some(drawn);
                 }
-                chunks = place.look(&scene);
+                chunks = place.look(&scene, force_full);
             }
         }
         let fine = place.area.fine();
@@ -467,10 +527,22 @@ impl RuntimeVoxelPlaceBridge {
             )?
         };
         let scene = self.spatial.scene(request.session)?;
-        let subdivide = request.subdivide.max(1);
         let voxel = scene.voxel_size();
+        let chunk_size = scene.chunk_size();
+        let subdivide = request.subdivide.max(1);
+        let mut coarsen = 1_u32;
+        if request.subdivide == 0 && request.cell == 0 && voxel < TARGET_FINE_METRES {
+            while voxel * f64::from(coarsen) < TARGET_FINE_METRES {
+                let next = coarsen * 2;
+                if chunk_size % next != 0 {
+                    break;
+                }
+                coarsen = next;
+            }
+        }
+        let fine = voxel * f64::from(coarsen) / f64::from(subdivide);
         let side = match request.cell {
-            0 => ((DEFAULT_CELL_METRES * f64::from(subdivide) / voxel).round() as u32)
+            0 => ((DEFAULT_CELL_METRES / fine).round() as u32)
                 .clamp(*CELL_VOXELS.start(), *CELL_VOXELS.end()),
             cell => cell,
         };
@@ -485,15 +557,28 @@ impl RuntimeVoxelPlaceBridge {
                 "a voxel place is at least one voxel along each axis",
             ));
         }
-        // Whole cells of whole voxels.
-        let step = side / greatest_common_divisor(side, subdivide);
-        let NativeVoxelAddress { x, y, z } = request.min;
+        // Whole cells of whole voxels (and aligned to `coarsen` so blocks never
+        // straddle chunk boundaries).
+        let align = i64::from(coarsen);
+        let min = [request.min.x, request.min.y, request.min.z]
+            .map(|along| along.div_euclid(align) * align);
+        let pad = [
+            (request.min.x - min[0]) as u32,
+            (request.min.y - min[1]) as u32,
+            (request.min.z - min[2]) as u32,
+        ];
+        let step = if coarsen > 1 {
+            side * coarsen
+        } else {
+            side / greatest_common_divisor(side, subdivide)
+        };
         let area = Area {
-            min: [x, y, z],
-            size: size.map(|along| along.next_multiple_of(step) as usize),
+            min,
+            size: [0, 1, 2].map(|k| (size[k] + pad[k]).next_multiple_of(step) as usize),
             subdivide: subdivide as usize,
+            coarsen: coarsen as usize,
             side: side as usize,
-            chunk: i64::from(scene.chunk_size()),
+            chunk: i64::from(chunk_size),
             voxel,
         };
         let open: BTreeSet<u16> = open.iter().map(|slot| *slot as u16).collect();
@@ -521,6 +606,7 @@ impl RuntimeVoxelPlaceBridge {
                 late: false,
                 load: ReadingLoad::default(),
                 publication: None,
+                mesh_state: None,
                 seen: BTreeMap::new(),
                 surfaces: Surfaces::default(),
                 bodies: BTreeMap::new(),

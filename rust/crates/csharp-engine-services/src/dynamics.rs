@@ -170,6 +170,7 @@ struct DynamicsWorld {
     ear: Option<heard::Ear>,
     /// Which voxel bodies the product last knew awake, once it asks.
     stirring: voxel_body::Stirring,
+    place_stirring: voxel_body::Stirring,
     /// The bodies with a sound of their own, by the product's number for it.
     sounds: BTreeMap<u64, u32>,
 }
@@ -431,6 +432,7 @@ impl RuntimeDynamicsBridge {
                 water_clock: Default::default(),
                 session: 0,
                 stirring: Default::default(),
+                place_stirring: Default::default(),
                 heard: None,
                 knocks: None,
                 ear: None,

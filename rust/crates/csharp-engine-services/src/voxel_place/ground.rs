@@ -2,6 +2,8 @@
 //! every fine voxel is what the voxel is. Of smooth ground, one is solid where
 //! its middle is inside the surface that the voxels' densities place.
 
+use std::collections::BTreeMap;
+
 use engine_spatial::{
     MaterialSurface, SurfaceCharacter, SurfaceMaterials, SurfaceMeshOptions, SurfaceMode,
     VertexPlacement,
@@ -56,9 +58,9 @@ pub(super) struct Ground {
     /// How far each voxel's middle is from the surface, in voxels and less than
     /// nothing inside. Empty where every voxel is a cube.
     levels: Vec<f32>,
-    /// The slots of voxels that let things through as air does. Empty where
-    /// there never were any.
-    open: Vec<Option<u16>>,
+    /// The slots of voxels that let things through as air does, stored sparsely
+    /// by `kinds` index so large places with few gratings pay almost nothing.
+    open: BTreeMap<usize, u16>,
 }
 
 /// What writing a voxel changed.
@@ -84,7 +86,7 @@ impl Ground {
             kinds: Voxels::filled(size, AIR),
             surfaces: Surfaces::default(),
             levels: Vec::new(),
-            open: Vec::new(),
+            open: BTreeMap::new(),
         }
     }
 
@@ -95,7 +97,7 @@ impl Ground {
 
     /// The slot of such a voxel.
     pub(super) fn open(&self, at: [usize; 3]) -> Option<u16> {
-        *self.open.get(self.kinds.index(at))?
+        self.open.get(&self.kinds.index(at)).copied()
     }
 
     /// Takes how the session draws its materials now. What is written after
@@ -123,11 +125,13 @@ impl Ground {
         let mut others = self.kinds.write(at, kinds);
         if self.may_be_open() {
             let from = self.kinds.index(at);
-            for (x, open) in self.open[from..][..kinds.len()].iter_mut().enumerate() {
-                if open.take().is_some() {
-                    let [first, last] = others.unwrap_or([x, x]);
-                    others = Some([first.min(x), last.max(x)]);
-                }
+            let end = from + kinds.len();
+            let cleared: Vec<usize> = self.open.range(from..end).map(|(&idx, _)| idx).collect();
+            for idx in cleared {
+                self.open.remove(&idx);
+                let x = idx - from;
+                let [first, last] = others.unwrap_or([x, x]);
+                others = Some([first.min(x), last.max(x)]);
             }
         }
         others
@@ -146,13 +150,13 @@ impl Ground {
             false => Wrote::Same,
         };
         let open = material.filter(|_| kind == AIR);
-        if open.is_some() && self.open.is_empty() {
-            self.open = vec![None; self.kinds.materials().len()];
-        }
-        if let Some(was) = self.open.get_mut(self.kinds.index(at)) {
-            if std::mem::replace(was, open) != open {
-                wrote = Wrote::Other;
-            }
+        let index = self.kinds.index(at);
+        let changed_open = match open {
+            Some(slot) => self.open.insert(index, slot) != Some(slot),
+            None => !self.open.is_empty() && self.open.remove(&index).is_some(),
+        };
+        if changed_open {
+            wrote = Wrote::Other;
         }
         if self.smooth() {
             // The mesher reads what is not a finite number as one, too, and a
@@ -165,7 +169,7 @@ impl Ground {
                 Some(slot) if self.surfaces.smooth(slot) => -far,
                 Some(_) => CUBE,
             };
-            let old = std::mem::replace(&mut self.levels[self.kinds.index(at)], level);
+            let old = std::mem::replace(&mut self.levels[index], level);
             if (old == CUBE) != (level == CUBE) {
                 wrote = Wrote::Other;
             } else if old != level && wrote == Wrote::Same {

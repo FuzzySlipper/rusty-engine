@@ -185,7 +185,7 @@ impl Shown {
 /// The voxels a side of the cells to draw on: `cell_size` metres, or the
 /// finest, and as many as one region holds.
 fn voxels_a_side(area: &Area, cell_size: f32) -> usize {
-    let voxels = area.size.map(|along| along * area.subdivide);
+    let voxels = area.fine_size();
     let wanted = match f64::from(cell_size) {
         size if size > 0.0 => (size / area.fine()).round(),
         _ => (FINEST / area.fine()).ceil(),

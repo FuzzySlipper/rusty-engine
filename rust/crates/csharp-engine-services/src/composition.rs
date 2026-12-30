@@ -194,8 +194,9 @@ impl EngineServiceSet {
         let mut vegetation =
             crate::vegetation::RuntimeVegetationBridge::new(spatial.collision_source());
         vegetation.bind_diagnostics_sink(diagnostics_sink.clone());
-        let voxel_place =
+        let mut voxel_place =
             crate::voxel_place::RuntimeVoxelPlaceBridge::new(spatial.collision_source());
+        voxel_place.bind_diagnostics_sink(diagnostics_sink.clone());
         let mut ground_marks =
             crate::ground_marks::RuntimeGroundMarksBridge::new(spatial.collision_source());
         ground_marks.bind_diagnostics_sink(diagnostics_sink.clone());

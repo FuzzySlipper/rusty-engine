@@ -681,7 +681,7 @@ impl RuntimeVoxelPlaceBridge {
                 let level = f64::from(center.y) + f64::from(half.y) - corner[1];
                 // The voxel its surface is in is filled so far.
                 let top = (level / area.fine()).ceil().max(0.0) as usize;
-                max[1] = max[1].max(top).min(area.size[1] * area.subdivide);
+                max[1] = max[1].max(top).min(area.fine_size()[1]);
                 let level = level as f32;
                 tanks.push(Tank { min, max, level });
             }

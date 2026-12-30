@@ -264,7 +264,7 @@ pub(super) fn voxels(
         if low >= high {
             (low, high) = (at.floor(), at.floor() + 1.0);
         }
-        let most = (area.size[axis] * area.subdivide) as f64;
+        let most = area.fine_size()[axis] as f64;
         corners[0][axis] = low.clamp(0.0, most) as usize;
         corners[1][axis] = high.clamp(0.0, most) as usize;
     }

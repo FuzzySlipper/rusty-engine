@@ -67,6 +67,9 @@ pub(crate) struct RuntimeVoxelBodiesBridge {
     /// The Dynamics body of each that has one, as last heard: the product may
     /// have disposed it since ([`Self::follow`]).
     bound: BTreeMap<VoxelBodyId, u64>,
+    /// Bodies currently awake in Dynamics, tracked incrementally for
+    /// [`Self::still`] without querying sleeping bodies.
+    place_awake: std::collections::BTreeSet<VoxelBodyId>,
     /// The sibling Dynamics bridge (`bind_dynamics`).
     dynamics: Option<*mut RuntimeDynamicsBridge>,
     /// The sibling Spatial bridge (`bind_spatial`).
@@ -151,6 +154,7 @@ impl RuntimeVoxelBodiesBridge {
         }
         if live.is_none() {
             self.bound.remove(&id);
+            self.place_awake.remove(&id);
         }
         live.map(|_| handle)
     }
@@ -187,20 +191,29 @@ impl RuntimeVoxelBodiesBridge {
     }
 
     /// The bodies that stand still, where they stand, and whether each has a
-    /// support cell to hold it there.
+    /// support cell to hold it there. Updates only awake or newly transitioned
+    /// bodies from Dynamics (`O(awake)` instead of scanning every sleeping body).
     pub(crate) fn still(&mut self) -> Vec<(VoxelBodyId, bool, &VoxelBody)> {
-        let bound: Vec<_> = self.bound.keys().copied().collect();
-        for id in bound {
+        let mut to_follow: Vec<VoxelBodyId> = self.place_awake.iter().copied().collect();
+        if let Some(dynamics) = sibling(self.dynamics) {
+            for (id, rests) in dynamics.voxel_bodies_place_delta() {
+                if rests {
+                    self.place_awake.remove(&id);
+                } else {
+                    self.place_awake.insert(id);
+                }
+                to_follow.push(id);
+            }
+        }
+        to_follow.sort_unstable();
+        to_follow.dedup();
+        for id in to_follow {
             self.follow(id);
         }
-        let dynamics = sibling(self.dynamics);
+        let place_awake = &self.place_awake;
         (self.bodies.iter())
             .map(|(id, body)| (id, body.support().count() > 0, body))
-            .filter(|(id, held, _)| {
-                // Nothing moves a body without a Dynamics body but the product.
-                let world = dynamics.as_ref().zip(self.bound.get(id));
-                *held || world.is_none_or(|(dynamics, body)| dynamics.voxel_body_rests(*body))
-            })
+            .filter(|(id, held, _)| *held || !place_awake.contains(id))
             .collect()
     }
 
@@ -340,6 +353,7 @@ impl RuntimeVoxelBodiesBridge {
     fn destroy(&mut self, body: NativeVoxelBodyHandle) -> Result<(), CsharpEngineServicesError> {
         if let Some(id) = self.named(body.value)? {
             self.bodies.remove(id);
+            self.place_awake.remove(&id);
             self.surfaces.remove(&id);
             if let (Some(handle), Some(dynamics)) = (self.bound.remove(&id), sibling(self.dynamics))
             {

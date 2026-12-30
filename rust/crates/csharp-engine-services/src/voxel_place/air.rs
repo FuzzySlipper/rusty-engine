@@ -69,15 +69,17 @@ impl PlaceAir {
             if !(0..self.area.size[axis] as i64).contains(&from) {
                 return None;
             }
-            voxel[axis] = from as usize * self.area.subdivide + self.area.subdivide / 2;
+            voxel[axis] =
+                from as usize * self.area.subdivide / self.area.coarsen + self.area.subdivide / 2;
         }
         Some(voxel)
     }
 
-    /// The voxel of the session's that a fine one is of.
+    /// The voxel of the session's that a fine one is of (its low corner when
+    /// coarsened).
     pub(crate) fn address(&self, voxel: [usize; 3]) -> [i64; 3] {
         let area = &self.area;
-        [0, 1, 2].map(|axis| area.min[axis] + (voxel[axis] / area.subdivide) as i64)
+        [0, 1, 2].map(|axis| area.min[axis] + (voxel[axis] * area.coarsen / area.subdivide) as i64)
     }
 
     /// Whether a point is under water: in the session's voxels, from the
@@ -88,7 +90,7 @@ impl PlaceAir {
         let Some((pockets, water)) = both else {
             return false;
         };
-        let edge = (self.area.subdivide as f64 * self.area.fine()) as f32;
+        let edge = self.area.voxel as f32;
         let point = [0, 1, 2].map(|axis| (point[axis] - self.area.min[axis] as f32) * edge);
         let sample = water.readings.sample(pockets, point);
         sample.is_some_and(|sample| sample.wet)
@@ -126,10 +128,14 @@ impl PlaceAir {
             return false;
         }
         let Area {
-            subdivide, side, ..
+            subdivide,
+            coarsen,
+            side,
+            ..
         } = self.area;
+        let span = side * coarsen;
         let [xs, ys, zs] = spans.map(|(first, last)| {
-            first as usize * subdivide / side..=(last as usize * subdivide + subdivide - 1) / side
+            first as usize * subdivide / span..=(last as usize * subdivide + subdivide - 1) / span
         });
         let [wide, high, _] = self.area.cells();
         zs.into_iter().any(|z| {
@@ -220,9 +226,14 @@ impl PlaceAir {
             return Some(Vec::new());
         }
         let side = self.area.side;
+        let extra = self.area.coarsen.saturating_sub(1) as i64;
         let cells = is.read_since(before).map(|cell| {
             let low = is.cell_place(cell).map(|along| along * side);
-            [low, low.map(|along| along + side - 1)].map(|voxel| self.address(voxel))
+            [
+                self.address(low),
+                self.address(low.map(|along| along + side - 1))
+                    .map(|along| along + extra),
+            ]
         });
         Some(cells.collect())
     }
@@ -269,8 +280,13 @@ impl RuntimeVoxelPlaceBridge {
     pub(crate) fn solids(&self, place: u64) -> impl Iterator<Item = Standing> + '_ {
         let place = self.places.get(&place).into_iter();
         place.flat_map(|place| {
-            let Area { min, subdivide, .. } = place.area;
-            let voxels = 1.0 / subdivide as f64;
+            let Area {
+                min,
+                subdivide,
+                coarsen,
+                ..
+            } = place.area;
+            let voxels = coarsen as f64 / subdivide as f64;
             let solids = place.solids.iter();
             solids.map(move |(id, (number, solid))| {
                 let Solid { centre, half, .. } = *solid;
@@ -296,10 +312,15 @@ impl RuntimeVoxelPlaceBridge {
         let Some(place) = self.places.get_mut(&place) else {
             return;
         };
-        let Area { min, subdivide, .. } = place.area;
+        let Area {
+            min,
+            subdivide,
+            coarsen,
+            ..
+        } = place.area;
         let puffs = gifts.iter().map(|gift| {
             let at = [0, 1, 2].map(|axis| (gift.at[axis] - min[axis]) as usize);
-            let at = at.map(|along| along * subdivide + subdivide / 2);
+            let at = at.map(|along| along * subdivide / coarsen + subdivide / 2);
             Puff {
                 min: at,
                 max: at.map(|along| along + 1),

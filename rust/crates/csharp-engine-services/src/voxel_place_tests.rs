@@ -866,3 +866,74 @@ fn the_weather_outside_airs_a_house_and_rains_through_its_roof() {
     // 10 g a square metre each second.
     assert!((0.5e-3..0.65e-3).contains(&given), "{given} m³");
 }
+
+#[test]
+fn auto_coarsens_three_centimetre_places_and_aligns_min() {
+    let mut services = EngineServiceSet::new(
+        parse_runtime_appearance_catalog(None).expect("default catalog"),
+        BTreeMap::new(),
+        None,
+        RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
+    )
+    .expect("service set");
+    services.begin_call(binding());
+    let api = services.api();
+    let config = NativeSpatialSessionConfig {
+        collision_voxel_size: 0.03,
+        collision_chunk_size: 32,
+        voxel_surface_mode: NativeVoxelSurfaceMode::GreedyCubes,
+    };
+    let mut session = NativeSpatialSessionHandle::default();
+    let status = unsafe {
+        (api.spatial.create_session)(
+            api.spatial.context,
+            config,
+            &mut session,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+    let request = NativeVoxelPlaceCreateRequest {
+        session,
+        min: address(1, 3, -5),
+        size_x: 64,
+        size_y: 64,
+        size_z: 64,
+        cell: 0,
+        subdivide: 0,
+        open_slots: std::ptr::null(),
+        open_slots_len: 0,
+    };
+    let mut place = NativeVoxelPlaceHandle::default();
+    let status = unsafe {
+        (api.voxel_place.create)(
+            api.voxel_place.context,
+            &request,
+            &mut place,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+    let mut readout = NativeVoxelPlaceReadout::default();
+    let status = unsafe {
+        (api.voxel_place.read)(
+            api.voxel_place.context,
+            place,
+            &mut readout,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(status, ABI_OK);
+    // 0.03 m auto-coarsens by 2 to 0.06 m fine voxels, side = 16 -> 0.96 m cells,
+    // and aligns `min` down to an even voxel boundary.
+    assert!((readout.cell_size - 0.96).abs() < 1e-4, "{readout:?}");
+    assert_eq!(
+        (readout.min.x, readout.min.y, readout.min.z),
+        (0, 2, -6),
+        "{readout:?}"
+    );
+    assert_eq!(readout.size_x % 32, 0);
+    assert_eq!(readout.size_y % 32, 0);
+    assert_eq!(readout.size_z % 32, 0);
+    let _ = services.finish_call();
+}

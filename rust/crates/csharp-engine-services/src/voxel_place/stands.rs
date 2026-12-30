@@ -210,7 +210,7 @@ impl Reading {
     }
 
     pub(super) fn held_by(&self, id: u64) -> Vec<[usize; 3]> {
-        let size = self.area.size.map(|along| along * self.area.subdivide);
+        let size = self.area.fine_size();
         let from = self.stands.solids.range(id..);
         let mut stamps = from.map(|(_, solid)| Stamp::of(*solid, size, AIR));
         let Some(own) = stamps.next() else {
@@ -240,7 +240,7 @@ impl Reading {
         if let Some((id, _)) = stands.bodies.iter().rev().find(|(_, cast)| holds(cast)) {
             return Whose::Body(*id);
         }
-        let at = voxel.map(|along| (along / self.area.subdivide) as i64);
+        let at = voxel.map(|along| (along * self.area.coarsen / self.area.subdivide) as i64);
         Whose::Ground([0, 1, 2].map(|axis| self.area.min[axis] + at[axis]))
     }
 
