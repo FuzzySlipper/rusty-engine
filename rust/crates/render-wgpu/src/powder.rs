@@ -485,7 +485,17 @@ impl Powder {
             device,
             label,
             fragment,
-            &[(0, Uniform), (12, Picture), (13, Picture)],
+            &[
+                (0, Uniform),
+                (2, Read),
+                (5, Sampler),
+                (6, Volume),
+                (9, Volume),
+                (10, Volume),
+                (11, Sampler),
+                (12, Picture),
+                (13, Picture),
+            ],
         );
         let cells = standard(shaders.module(device, Entry::PowderCells, Features::default()));
         let view = standard(shaders.module(device, Entry::PowderView, Features::default()));
@@ -611,7 +621,7 @@ impl Powder {
         }
         self.hold(gpu, &binned);
         let index = self.view_for(gpu, view);
-        self.write_params(gpu, index, view, scene, &boxes, binned.clouds);
+        self.write_params(gpu, index, view, scene, &boxes);
         let device = &gpu.device;
         let state = &self.views[index];
         let (params, smooth) = (Bound::Buffer(&self.params), Bound::Sampler(&self.smooth));
@@ -666,6 +676,12 @@ impl Powder {
             &self.layouts.over,
             &[
                 (0, Bound::Buffer(&self.params)),
+                (2, Bound::Buffer(&self.bricks)),
+                (5, Bound::Sampler(&self.smooth)),
+                (6, Bound::View(&state.cells[1])),
+                (9, Bound::View(&state.light)),
+                (10, Bound::View(&self.noise)),
+                (11, Bound::Sampler(&self.tiling)),
                 (12, Bound::View(&state.pictures[1])),
                 (13, Bound::View(&state.marched[1])),
             ],
@@ -902,7 +918,6 @@ impl Powder {
         view: &SmokeView<'_>,
         scene: &SmokeScene<'_>,
         boxes: &[Cells; LEVELS],
-        clouds: usize,
     ) {
         let state = &self.views[index];
         let smoke = scene.smoke;
@@ -930,7 +945,10 @@ impl Powder {
         ]);
         let drifted = Vec3::from(smoke.drifted);
         words.extend(drifted.extend(smoke.billows.clamp(0.0, 1.0)).to_array());
-        words.extend(scene.wind.extend(clouds as f32).to_array());
+        let ends = (smoke.clouds.0.iter())
+            .map(|cloud| bounds(cloud).furthest(view.matrices.eye))
+            .fold(0.0, f32::max);
+        words.extend(scene.wind.extend(ends).to_array());
         words.extend(state.view_proj.to_cols_array());
         words.extend(state.eye.extend(if cut { 1.0 } else { WEIGHT }).to_array());
         let area = view.viewport;

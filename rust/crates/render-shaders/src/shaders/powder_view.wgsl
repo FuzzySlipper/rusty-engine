@@ -2,7 +2,8 @@
 // each ray of a picture half the view's size through the boxes of cells, as
 // far as the world drawn there; `fs_gather` joins that with the frames
 // before; `fs_over` draws it over the world, each pixel from those of the
-// reduced picture whose world lies as far as its own.
+// reduced picture whose world lies as far as its own, or by a walk of its own
+// where there are none: in a gap or on a barrel a pixel wide.
 
 #import rusty::types::PI
 #import rusty::view::{frame, lights}
@@ -237,8 +238,11 @@ fn shade_on(p: vec3<f32>) -> f32 {
 }
 
 const STEPS: u32 = 112u;
+// How much longer the steps of a pixel are that walks by itself: a few do, and
+// the whole pass waits for the last.
+const STRIDE: f32 = 2.0;
 
-fn march_from(start: f32, share: vec2<f32>, until: f32) -> Marched {
+fn march_from(start: f32, share: vec2<f32>, until: f32, stride: f32) -> Marched {
     let way = normalize(world_at(share, 0.001) - frame.camera.xyz);
     var out: Marched;
     out.far = vec2<f32>(NOWHERE, until);
@@ -258,7 +262,7 @@ fn march_from(start: f32, share: vec2<f32>, until: f32) -> Marched {
             continue;
         }
         let cell = powder.levels[from_here.level].corner.w;
-        let long = min(clamp(0.55 * cell, 0.03 + 0.02 * at, 0.12 + 0.035 * at), until - at + 0.01);
+        let long = min(stride * clamp(0.55 * cell, 0.03 + 0.02 * at, 0.12 + 0.035 * at), until - at + 0.01);
         // Somewhere in the step, by the pixel and the frame.
         let off = at + long * start;
         let p = frame.camera.xyz + way * off;
@@ -311,12 +315,12 @@ const PHASES: u32 = 8u;
 fn march(position: vec4<f32>, share: vec2<f32>, until: f32) -> Marched {
     let own = grain(position.xy);
     if powder.now.w < 1.0 {
-        return march_from(fract(own + powder.now.w), share, until);
+        return march_from(fract(own + powder.now.w), share, until, 1.0);
     }
     var all: Marched;
     var weight = 0.0;
     for (var phase = 0u; phase < PHASES; phase += 1u) {
-        let one = march_from(fract(own + f32(phase) / f32(PHASES)), share, until);
+        let one = march_from(fract(own + f32(phase) / f32(PHASES)), share, until, 1.0);
         all.color += one.color / f32(PHASES);
         if one.far.x < NOWHERE {
             all.far.x += one.far.x * one.color.a;
@@ -339,9 +343,11 @@ fn fs_march_multisampled(@builtin(position) position: vec4<f32>) -> Marched {
     return march(position, share, world_far(share, textureLoad(scene_depth_multisampled, world_pixel(share), 0)));
 }
 
-// Whether the world of two pixels lies equally far off, from 1 down to 0.
+// Whether the world of two pixels lies equally far off, from 1 down to 0. Past
+// the last of the smoke all does.
 fn alike(far: f32, own: f32) -> f32 {
-    return exp2(-24.0 * abs(far - own) / (min(own, far) + 0.5));
+    let ends = powder.wind.w;
+    return exp2(-24.0 * abs(min(far, ends) - min(own, ends)) / (min(own, far) + 0.5));
 }
 
 @fragment
@@ -411,16 +417,25 @@ fn over(position: vec4<f32>, depth: f32, mask: u32) -> Over {
     var color = vec4<f32>(0.0);
     var stands = 0.0;
     var weights = 0.0;
+    var nearest = 0.0;
     for (var index = 0u; index < 4u; index += 1u) {
         let corner = vec2<f32>(f32(index & 1u), f32(index >> 1u));
         let pixel = vec2<i32>(clamp(first + corner, vec2<f32>(0.0), last));
         let far = textureLoad(distances, pixel, 0).xy;
         let near = mix(1.0 - part, part, corner);
         // As far off as this pixel's world, by its own distance.
-        let weight = (near.x * near.y + 0.002) * (alike(far.y, own) + 1e-4);
+        let like = alike(far.y, own);
+        nearest = max(nearest, like);
+        let weight = (near.x * near.y + 0.002) * like;
         color += textureLoad(picture, pixel, 0) * weight;
         stands += min(far.x, 8000.0) * weight;
         weights += weight;
+    }
+    if nearest < 0.05 {
+        let walked = march_from(grain(position.xy), share, own, STRIDE);
+        color = walked.color;
+        stands = min(walked.far.x, 8000.0);
+        weights = 1.0;
     }
     color /= weights;
     if color.a <= 0.002 {

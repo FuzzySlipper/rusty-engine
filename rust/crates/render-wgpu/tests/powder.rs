@@ -341,3 +341,54 @@ fn what_stands_before_it_has_no_edge_of_what_is_behind_it() {
         );
     }
 }
+
+/// Through a gap between two things before the smoke, and on what is as thin
+/// before it, one pixel wide, is what is there further off: dark smoke, and a
+/// wire that shines. The smoke's own picture has half as many pixels and sees
+/// them only at every other place.
+#[test]
+fn what_is_a_pixel_wide_before_it_is_as_the_rest() {
+    let across = WIDTH / 2;
+    for at in [0, 1] {
+        let mut harness = scene();
+        let unlit = |name: &str, light: f32| {
+            let mut paint = material(name, [light, light, light, 1.0], None);
+            paint.unlit = true;
+            RenderDiff::DefineMaterial { material: paint }
+        };
+        // Metres a pixel is wide at the front of what stands there.
+        let (deep, front) = (0.02, 3.0);
+        let pixel = 2.0 * front * 30.0_f32.to_radians().tan() / HEIGHT as f32;
+        let slab = |handle, mesh: &str, from: f32, to: f32, y: f32| {
+            let (middle, wide) = (0.5 * (from + to) * pixel, (to - from) * pixel);
+            let place = [middle, y, -front - 0.5 * deep];
+            instance(handle, None, mesh, transform(place, 0.0, [wide, 0.5, deep]))
+        };
+        let gap = at as f32;
+        harness.apply(vec![
+            smoke(&bank(40, 6.0), 0.0, 0.0),
+            unlit("material/dark", 0.0),
+            unlit("material/wire", 1.0),
+            static_mesh("mesh/dark", cube(), "material/dark"),
+            static_mesh("mesh/wire", cube(), "material/wire"),
+            slab(21, "mesh/dark", gap - 30.0, gap, 1.5),
+            slab(22, "mesh/dark", gap + 1.0, gap + 30.0, 1.5),
+            slab(23, "mesh/wire", gap, gap + 1.0, 2.1),
+        ]);
+        let frame = settled(&mut harness);
+        if !draws(&harness) {
+            return;
+        }
+        let light = |x: u32, y: u32| srgb_linear(mean(&frame, x..x + 1, y - 5..y + 5)[1] as u8);
+        let up = HEIGHT / 2 - (0.6 / pixel) as u32;
+        let row = |y| {
+            (across - 3..across + 5)
+                .map(|x| light(x, y))
+                .collect::<Vec<_>>()
+        };
+        println!("gap {at}: {:.2?}, wire {:.2?}", row(HEIGHT / 2), row(up));
+        let further = light(across - 40, HEIGHT / 2);
+        assert!(light(across + at, HEIGHT / 2) < further + 0.02);
+        assert!(light(across + at, up) > 0.9);
+    }
+}

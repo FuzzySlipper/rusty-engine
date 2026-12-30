@@ -674,6 +674,12 @@ impl Aabb {
         self.min.x > self.max.x
     }
 
+    /// How far its furthest corner is.
+    pub fn furthest(&self, from: Vec3) -> f32 {
+        let (low, high) = ((self.min - from).abs(), (self.max - from).abs());
+        low.max(high).length()
+    }
+
     pub fn include(&mut self, point: Vec3) {
         self.min = self.min.min(point);
         self.max = self.max.max(point);

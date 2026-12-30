@@ -30,7 +30,7 @@ struct Powder {
     // xyz: how far the wind has taken smoke at two metres' height, metres;
     // w: how strongly its thickness billows.
     drifted: vec4<f32>,
-    // xyz: the wind, metres per second; w: the clouds.
+    // xyz: the wind, metres per second; w: no smoke is further from the eye.
     wind: vec4<f32>,
     // The frame before: its view and eye, and the weight of its picture.
     previous_view_proj: mat4x4<f32>,
