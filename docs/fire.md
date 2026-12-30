@@ -219,6 +219,14 @@ simulated second. A worker that cannot keep up drops time and counts it
 (`DroppedSeconds`). It runs below the game's priority, so where processors are short
 the fire gives way first. It then burns more slowly, but still step by step.
 
+A [browser page](../web/README.md) has one thread, so there the update runs the fire,
+step by step and with the same result. A step is not cut up, so the update it falls in
+is that much longer. A fire gets at most a quarter of a page's time: one that needs more
+drops the rest and burns more slowly. Nothing of this holds where there are threads.
+The demo's field on a page (Chromium at 1920 by 1080, a Core i7-12700K that had much else
+to do, an RX 9070 XT) keeps 55 to 60 frames a second. All of its fire is on time with
+1,200 columns alight; with 5,000 it had dropped 14 of 250 seconds.
+
 One worker carries a large house: up to 34,000 voxels of the
 [quarter](../fixtures/csharp-quarter/README.md)'s warehouse burn at once, a load of
 65 % on a Ryzen 7 3700X and of 45 % on a Ryzen AI Max+ 395. With the storm at the end

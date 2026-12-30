@@ -35,8 +35,6 @@ use worker::{
     Blocks, Cells, Changes, Event, Picture, Put, Snapshot, Spot, Weather, Worker, COLUMNS, SOLID,
 };
 
-/// Worker seconds a fire may owe before admitted time is dropped.
-const MAX_BACKLOG_SECONDS: f64 = 1.0;
 /// The share of a fire's watts that leaves it as light.
 const SHINES: f32 = 0.3;
 /// How many of its widths away a cluster of fires is one light.
@@ -593,12 +591,13 @@ impl Burns {
         if burns {
             let load = runtime_replay::value("fire load", self.latest.load);
             let mut pending = self.worker.lane.queue();
-            pending.admit(seconds, load, MAX_BACKLOG_SECONDS);
+            pending.admit(seconds, load, self.worker.most_owed());
             self.admitted += seconds;
         }
         if waits || burns {
             self.worker.wake();
         }
+        self.worker.go_on();
     }
 
     fn readout(&self) -> NativeFireReadout {
@@ -797,7 +796,7 @@ impl RuntimeFireBridge {
         self.next += 1;
         let fire = Burns {
             session: request.session,
-            worker: Worker::spawn(scene.voxel_size(), chunk, request.seed)?,
+            worker: Worker::new(crate::job::WORKERS, scene.voxel_size(), chunk, request.seed)?,
             latest: Arc::default(),
             events: Vec::new(),
             revision: 0,

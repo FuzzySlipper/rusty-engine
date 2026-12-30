@@ -74,7 +74,7 @@ pub struct EngineServiceSet {
     ground_marks: crate::ground_marks::RuntimeGroundMarksBridge,
     vegetation: crate::vegetation::RuntimeVegetationBridge,
     voxel_place: crate::voxel_place::RuntimeVoxelPlaceBridge,
-    fire: crate::fire::RuntimeFireBridge,
+    pub(crate) fire: crate::fire::RuntimeFireBridge,
     pub(crate) crowd: crate::crowd::RuntimeCrowdBridge,
     blast: crate::blast::RuntimeBlastBridge,
     debris: crate::debris::RuntimeDebris,

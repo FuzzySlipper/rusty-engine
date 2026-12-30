@@ -678,6 +678,52 @@ fn a_field_is_asked_for_as_it_burns_and_a_path_stops_it() {
     assert!(world.tiles < 40, "{}", world.tiles);
 }
 
+/// A field on fire, on a worker's thread or in the calls.
+fn lit_field(threads: bool) -> World {
+    let mut world = World::new(1.0, true, &[grass()]);
+    world.tile = meadow;
+    for fire in world.services.fire.fires.values_mut() {
+        fire.worker = Worker::new(threads, 1.0, 32, 7).unwrap();
+    }
+    world.set_matters(&[grass()]);
+    world.weather(at(1.5, 0.0, 0.0), 0.0);
+    world.torch(at(0.5, 0.2, 0.5), Some(3_000.0));
+    world
+}
+
+#[test]
+fn a_fire_does_the_same_where_there_is_no_thread_to_run_it() {
+    let burn = |threads: bool| {
+        let mut world = lit_field(threads);
+        world.run(4.0);
+        world.torch(at(0.0, 0.0, 0.0), None);
+        let after = world.run(100.0);
+        assert_eq!(after.dropped_seconds, 0.0);
+        let bared = world.count(NativeFireEvent::Bared);
+        assert!(bared > 60, "{bared} bared, {after:?}");
+        let ran = (after.time * 10.0).round();
+        format!("{ran} {} {} {:?}", after.caught, after.burnt, world.changes)
+    };
+    assert_eq!(burn(true), burn(false));
+}
+
+#[test]
+fn a_call_that_runs_a_fire_does_not_run_all_that_waits() {
+    let mut world = lit_field(false);
+    world.run(8.0);
+    // A minute at once, which a call would be long over.
+    world.step += 3_600;
+    let facts = crate::ocean::tests::update(world.step, 3_600);
+    world.services.begin_update_call(binding(), facts);
+    world.services.finish_call().expect("a call");
+    let after = world.read();
+    println!("{after:?}");
+    assert!(after.pending_seconds + after.dropped_seconds > 50.0);
+    // It goes on with it in the calls that follow, whatever they are for.
+    let later = world.run(0.1);
+    assert!(later.time > after.time && later.pending_seconds < 1e-6);
+}
+
 #[test]
 fn a_field_in_the_rain_does_not_catch() {
     let mut world = World::new(1.0, true, &[grass()]);

@@ -1,5 +1,6 @@
 //! A fire's worker: one thread that owns its cells and runs them in admitted
-//! time ([`crate::admitted_work`]).
+//! time ([`crate::admitted_work`]). A module without threads has the calls run
+//! them ([`Here`]).
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
@@ -24,6 +25,13 @@ use crate::{
     voxel_place::{Gift, PlaceAir, Wet},
     CsharpEngineServicesError,
 };
+
+/// Worker seconds a fire may owe before admitted time is dropped.
+const MAX_BACKLOG_SECONDS: f64 = 1.0;
+/// Of the time on the clock, what the calls give a fire at most where they run
+/// it, and how long one of them goes on with steps that are short.
+const SHARE_OF_CALLS: f64 = 0.25;
+const CALL: Duration = Duration::from_millis(4);
 
 /// Millimetres that stay on what stood in water: as much as anything holds.
 const SOAKS: f32 = 1_000.0;
@@ -367,17 +375,36 @@ impl Snapshot {
 pub(super) struct Worker {
     pub(super) lane: Arc<Lane>,
     bell: Arc<Bell>,
+    here: Option<Here>,
+}
+
+/// A fire that the calls run, for want of a thread: a step at a time, and then
+/// none until it has had no more than its share of the time.
+struct Here {
+    held: Box<Held>,
+    rests_until: Option<Instant>,
 }
 
 impl Worker {
     /// `edge` is a cell's, in metres, and `chunk` the session's voxels along a
     /// chunk's side.
-    pub(super) fn spawn(
+    pub(super) fn new(
+        threads: bool,
         edge: f64,
         chunk: i64,
         seed: u64,
     ) -> Result<Self, CsharpEngineServicesError> {
         let bell = Arc::new(Bell::default());
+        if !threads {
+            return Ok(Self {
+                lane: Arc::new(Lane::in_pieces(bell.clone(), STEP)),
+                bell,
+                here: Some(Here {
+                    held: Box::new(Held::new(edge, chunk, seed)),
+                    rests_until: None,
+                }),
+            });
+        }
         let lane = Arc::new(Lane::new(bell.clone(), STEP));
         let own = (lane.clone(), bell.clone());
         std::thread::Builder::new()
@@ -387,11 +414,37 @@ impl Worker {
                 Held::new(edge, chunk, seed).work(&own.0, &own.1);
             })
             .map_err(|error| refused(format!("the fire worker did not start: {error}")))?;
-        Ok(Self { lane, bell })
+        Ok(Self {
+            lane,
+            bell,
+            here: None,
+        })
     }
 
     pub(super) fn wake(&self) {
         self.bell.ring();
+    }
+
+    /// Worker seconds it may owe before admitted time is dropped.
+    pub(super) fn most_owed(&self) -> f64 {
+        match self.here {
+            None => MAX_BACKLOG_SECONDS,
+            Some(_) => MAX_BACKLOG_SECONDS * SHARE_OF_CALLS,
+        }
+    }
+
+    /// As a call finishes: runs what waits, where no thread does.
+    pub(super) fn go_on(&mut self) {
+        let Some(here) = &mut self.here else {
+            return;
+        };
+        let started = Instant::now();
+        if here.rests_until.is_some_and(|until| started < until) {
+            return;
+        }
+        while here.held.turn(&self.lane) && started.elapsed() < CALL {}
+        let rest = started.elapsed().mul_f64(1.0 / SHARE_OF_CALLS - 1.0);
+        here.rests_until = Some(Instant::now() + rest);
     }
 }
 
@@ -456,13 +509,19 @@ impl Held {
 
     fn work(mut self, lane: &Lane, bell: &Bell) {
         while bell.wait() {
-            let Some(segments) = lane.take() else {
-                continue;
-            };
-            self.run(segments);
-            let done = std::mem::take(&mut self.done);
-            lane.publish((Arc::new(self.snapshot()), done));
+            self.turn(lane);
         }
+    }
+
+    /// Runs the next batch of what waits; false when nothing does.
+    fn turn(&mut self, lane: &Lane) -> bool {
+        let Some(segments) = lane.take() else {
+            return false;
+        };
+        self.run(segments);
+        let done = std::mem::take(&mut self.done);
+        lane.publish((Arc::new(self.snapshot()), done));
+        true
     }
 
     /// Runs what waited.

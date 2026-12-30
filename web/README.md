@@ -730,13 +730,14 @@ host are not in the browser build:
   (`csharp-engine-services/src/job.rs`). The weather's land is worked out by
   the call that sets it, and its maps some rows with each call, about 2 ms at
   a time. A crowd is stepped, and a changed grid taken in for it, as the update
-  settles ([what that costs](../docs/crowds.md#cost)). Of these the weather,
-  deferred foliage meshes (Crossroads' storm and island) and crowds (the crowds
-  demo) have been run on a page; the others have not. What a thread has to go
-  on with while the game runs is not here yet: fires, blasts, water fields, and
-  voxel places with their smoke refuse with that error where their product
-  reads a refusal, and the air graph goes without (so no sound is heard round a
-  corner). The SDK's own
+  settles ([what that costs](../docs/crowds.md#cost)), and so is a fire, for at
+  most a quarter of the page's time ([what that costs](../docs/fire.md#what-it-costs)).
+  Of these the weather, deferred foliage meshes (Crossroads' storm and island),
+  crowds (the crowds demo) and fires (the fire demo's field) have been run on a
+  page; the others have not. What a thread has to go on with while the game runs
+  is not here yet: blasts, water fields, and voxel places with their smoke refuse
+  with that error where their product reads a refusal, and the air graph goes
+  without (so no sound is heard round a corner). The SDK's own
   pool work, a product's heightfield and vegetation samplers and its
   preparation jobs (`EngineWorker`), runs on
   the page's worker between its frames, one job at a time.
