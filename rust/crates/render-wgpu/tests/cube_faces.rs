@@ -975,3 +975,565 @@ fn cube_meshes_stay_batched_after_index_buffer_grows() {
         "world pass should issue one multi-draw call for all three cube meshes"
     );
 }
+
+/// Relief decoupling keeps indirect-light probe bakes (and ray-scene entries
+/// where ray queries exist) pinned to the whole-cube `ShadowCasting::Only`
+/// sibling across relief swaps in both packed `CUBE_FACES` and expanded
+/// `cube_triangles: true` stream modes, while unrelated `ShadowCasting::None`
+/// packed cubes still contribute to probes.
+#[test]
+fn relief_decoupling_holds_in_packed_and_stream_modes_and_preserves_none_gi() {
+    let gpu = gpu();
+    let mut base_voxels = Vec::new();
+    for x in 0..8 {
+        for y in 0..8 {
+            for z in 0..8 {
+                if y == 0 || x == 0 || z == 0 {
+                    base_voxels.push(MaterialVoxel {
+                        address: [x, y, z],
+                        material_slot: 1,
+                        state: 0,
+                    });
+                }
+            }
+        }
+    }
+    let cut: Vec<bool> = (0..16 * 16)
+        .map(|at| (at % 16 / 2 + at / 16 / 2) % 2 == 0)
+        .collect();
+    let reliefs = std::sync::Arc::new(svc_mesh::Reliefs::of([(
+        1,
+        std::sync::Arc::new(svc_mesh::CubeRelief::new(16, cut, 2, 0.2).unwrap()),
+    )]));
+
+    let mut whole_tris = Vec::new();
+    for cube_triangles in [false, true] {
+        let mut scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+            0.25,
+            8,
+            base_voxels.iter().copied(),
+            SurfaceMeshOptions::default(),
+        )
+        .unwrap();
+        scene.set_coarse_meshes(true);
+        scene.set_reliefs(reliefs.clone());
+        let materials = BTreeMap::from([(
+            1,
+            material(&voxel_material_id(1), [0.8, 0.7, 0.6, 1.0], None),
+        )]);
+        let mut projector = VoxelRenderProjector::new();
+        projector.set_level_of_detail(
+            "hall",
+            Some(VoxelLevelOfDetail {
+                viewer: [100.0, 100.0, 100.0],
+                coarse_distance: 200.0,
+                relief_distance: 6.0,
+                zoom: None,
+            }),
+        );
+        let mut harness = Harness::on(
+            gpu.clone(),
+            RendererOptions {
+                default_world_lights: false,
+                cube_triangles,
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
+        );
+        harness.apply(vec![
+            RenderDiff::DefineMaterial {
+                material: materials[&1].clone(),
+            },
+            directional([-0.5, -0.8, -0.4], true),
+            RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+                indirect_light: Some(IndirectLightDescriptor {
+                    center: [1.0; 3],
+                    extent: [8.0; 3],
+                    spacing: 1.0,
+                    bounces: 1,
+                    ambient: IndirectAmbient::Sky,
+                    origin: [0; 3],
+                }),
+            }),
+        ]);
+        let project = |projector: &mut VoxelRenderProjector, scene: &VoxelCollisionScene| {
+            projector
+                .project(
+                    &[VoxelProjectionInstance {
+                        instance_id: "hall".to_owned(),
+                        asset_id: "hall".to_owned(),
+                        transform: Transform::IDENTITY,
+                        scene,
+                    }],
+                    &materials,
+                )
+                .frame
+                .ops
+        };
+        let first_ops = project(&mut projector, &scene);
+        harness.apply(first_ops);
+        let view = camera([4.0, 2.0, 4.0], -135.0, -20.0);
+        harness.renderer.bake_indirect_light_now();
+        harness.render(&view);
+        let before = harness.renderer.indirect_light_readout();
+        assert!(before.triangles > 0, "sibling must contribute to probes");
+        whole_tris.push(before.triangles);
+
+        // Walk close to swap the view node to half-cube relief; neither
+        // triangle count nor bake count may change in packed or stream mode.
+        scene.keep_relief(&std::collections::BTreeSet::from([[0, 0, 0]]));
+        let _ = scene.relief([0, 0, 0]);
+        scene.await_relief(&[[0, 0, 0]], std::time::Duration::from_secs(5));
+        scene.take_in_relief();
+        projector.set_level_of_detail(
+            "hall",
+            Some(VoxelLevelOfDetail {
+                viewer: [1.0, 1.0, 1.0],
+                coarse_distance: 200.0,
+                relief_distance: 6.0,
+                zoom: None,
+            }),
+        );
+        let swap_ops = project(&mut projector, &scene);
+        assert!(
+            swap_ops
+                .iter()
+                .any(|op| matches!(op, RenderDiff::ReplaceMeshPayload { .. })),
+            "relief swap must replace view payload"
+        );
+        harness.apply(swap_ops);
+        harness.renderer.bake_indirect_light_now();
+        harness.render(&view);
+        let after = harness.renderer.indirect_light_readout();
+        assert_eq!(
+            after.bakes, before.bakes,
+            "cube_triangles={cube_triangles}: relief swap must not trigger probe rebake"
+        );
+        assert_eq!(
+            after.triangles, before.triangles,
+            "cube_triangles={cube_triangles}: only whole-cube sibling should enter probes"
+        );
+    }
+    assert_eq!(
+        whole_tris[0], whole_tris[1],
+        "packed and stream modes must bake the exact same whole-cube sibling triangles"
+    );
+
+    // Where ray queries are supported, verify ray-scene BLAS/TLAS entries also
+    // stay on the whole-cube sibling across relief swaps in both packed and
+    // stream modes.
+    let (_turn, rgpu) = ray_gpu();
+    if !rgpu.is_software() {
+        let mut ray_tris = Vec::new();
+        for cube_triangles in [false, true] {
+            let mut scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+                0.25,
+                8,
+                base_voxels.iter().copied(),
+                SurfaceMeshOptions::default(),
+            )
+            .unwrap();
+            scene.set_coarse_meshes(true);
+            scene.set_reliefs(reliefs.clone());
+            let materials = BTreeMap::from([(
+                1,
+                material(&voxel_material_id(1), [0.8, 0.7, 0.6, 1.0], None),
+            )]);
+            let mut projector = VoxelRenderProjector::new();
+            projector.set_level_of_detail(
+                "hall",
+                Some(VoxelLevelOfDetail {
+                    viewer: [100.0, 100.0, 100.0],
+                    coarse_distance: 200.0,
+                    relief_distance: 6.0,
+                    zoom: None,
+                }),
+            );
+            let mut harness = Harness::on(
+                rgpu.clone(),
+                RendererOptions {
+                    default_world_lights: false,
+                    cube_triangles,
+                    settings: RendererSettingsDescriptor {
+                        shadows: true,
+                        ray_traced_shadows: true,
+                        ..RendererSettingsDescriptor::DEFAULT
+                    },
+                    ..RendererOptions::default()
+                },
+            );
+            harness.apply(vec![
+                RenderDiff::DefineMaterial {
+                    material: materials[&1].clone(),
+                },
+                directional([-0.5, -0.8, -0.4], true),
+            ]);
+            let project = |projector: &mut VoxelRenderProjector, scene: &VoxelCollisionScene| {
+                projector
+                    .project(
+                        &[VoxelProjectionInstance {
+                            instance_id: "hall".to_owned(),
+                            asset_id: "hall".to_owned(),
+                            transform: Transform::IDENTITY,
+                            scene,
+                        }],
+                        &materials,
+                    )
+                    .frame
+                    .ops
+            };
+            let first_ops = project(&mut projector, &scene);
+            harness.apply(first_ops);
+            let view = camera([4.0, 2.0, 4.0], -135.0, -20.0);
+            harness.render(&view);
+            let before = harness
+                .renderer
+                .gpu_readout()
+                .ray_scene
+                .expect("ray scene active");
+            assert_eq!(
+                before.part_instances, 1,
+                "cube_triangles={cube_triangles}: only the whole-cube sibling enters the ray scene"
+            );
+            ray_tris.push(before.triangles);
+
+            scene.keep_relief(&std::collections::BTreeSet::from([[0, 0, 0]]));
+            let _ = scene.relief([0, 0, 0]);
+            scene.await_relief(&[[0, 0, 0]], std::time::Duration::from_secs(5));
+            scene.take_in_relief();
+            projector.set_level_of_detail(
+                "hall",
+                Some(VoxelLevelOfDetail {
+                    viewer: [1.0, 1.0, 1.0],
+                    coarse_distance: 200.0,
+                    relief_distance: 6.0,
+                    zoom: None,
+                }),
+            );
+            let swap_ops = project(&mut projector, &scene);
+            harness.apply(swap_ops);
+            harness.render(&view);
+            let after = harness
+                .renderer
+                .gpu_readout()
+                .ray_scene
+                .expect("ray scene active");
+            assert_eq!(
+                after.part_instances, before.part_instances,
+                "cube_triangles={cube_triangles}: relief swap must not change ray-scene instances"
+            );
+            assert_eq!(
+                after.triangles, before.triangles,
+                "cube_triangles={cube_triangles}: relief swap must not change ray-scene triangles"
+            );
+        }
+        assert_eq!(
+            ray_tris[0], ray_tris[1],
+            "packed and stream modes must place identical whole-cube sibling triangles in the ray scene"
+        );
+    }
+
+    // Unrelated ShadowCasting::None packed cubes still contribute to probes (GI).
+    let mut harness = Harness::on(
+        gpu.clone(),
+        RendererOptions {
+            default_world_lights: false,
+            cube_triangles: false,
+            ..RendererOptions::default()
+        },
+    );
+    let dims = ChunkDims::cubic(4).unwrap();
+    let cells = vec![VoxelValue::solid_raw(1); dims.volume() as usize];
+    let body = VoxelBody::new(dims, 0.25, &cells).unwrap();
+    let look = VoxelBodyLook {
+        materials: BTreeMap::from([(1, voxel_material_id(1))]),
+        ..VoxelBodyLook::default()
+    };
+    let mesh = cube_mesh(
+        CubeMeshCells {
+            cells: body.cells(),
+            cell_size: 0.25,
+            foot: [0; 3],
+            texture_origin: [0; 3],
+            doublings: 0,
+        },
+        &look,
+        |_| None,
+    )
+    .unwrap()
+    .unwrap();
+    harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: material(&voxel_material_id(1), [0.8, 0.4, 0.3, 1.0], None),
+        },
+        RenderDiff::DefineStaticMesh {
+            asset: StaticMeshAsset {
+                asset: "mesh/noncasting-cube".to_owned(),
+                payload: mesh.payload,
+                material_slots: mesh.materials,
+                collision: MeshCollisionPolicy::VisualOnly,
+                deferred: false,
+            },
+        },
+        RenderDiff::CreateStaticMeshInstance {
+            handle: RenderHandle::new(50),
+            parent: None,
+            instance: StaticMeshInstanceDescriptor {
+                asset: "mesh/noncasting-cube".to_owned(),
+                transform: Transform::IDENTITY,
+                visible: true,
+                material_overrides: Vec::new(),
+                metadata: RenderMetadata::default(),
+                layer: RenderLayer::Scene,
+                shadow_casting: ShadowCasting::None,
+            },
+        },
+        directional([-0.5, -0.8, -0.4], false),
+        RenderDiff::Environment(EnvironmentOp::SetIndirectLight {
+            indirect_light: Some(IndirectLightDescriptor {
+                center: [0.5; 3],
+                extent: [6.0; 3],
+                spacing: 1.0,
+                bounces: 1,
+                ambient: IndirectAmbient::Sky,
+                origin: [0; 3],
+            }),
+        }),
+    ]);
+    harness.renderer.bake_indirect_light_now();
+    harness.render(&camera([3.0, 2.0, 3.0], -135.0, -20.0));
+    let none_readout = harness.renderer.indirect_light_readout();
+    assert!(
+        none_readout.triangles > 0,
+        "unrelated ShadowCasting::None packed cubes must still contribute to GI probes"
+    );
+}
+
+/// Closed opaque cube casters (including mixed scenes whose masked slots are
+/// marked `non_occluding`) enable safe back-face culling and stay bit-exact
+/// with triangle streams, while open-boundary masked/swaying scenes fall back
+/// to double-sided casting without light leaks.
+#[test]
+fn closed_opaque_cube_casters_cull_and_open_boundaries_fall_back() {
+    let gpu = gpu();
+    let materials = BTreeMap::from([
+        (
+            1,
+            material(&voxel_material_id(1), [0.8, 0.7, 0.6, 1.0], None),
+        ),
+        (
+            2,
+            material(&voxel_material_id(2), [0.3, 0.7, 0.3, 1.0], None),
+        ),
+    ]);
+    let mut open_materials = materials.clone();
+    open_materials.get_mut(&2).unwrap().alpha_mode =
+        MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 };
+    open_materials.get_mut(&2).unwrap().double_sided = true;
+
+    let voxels = [
+        MaterialVoxel {
+            address: [0, 0, 0],
+            material_slot: 1,
+            state: 0,
+        },
+        MaterialVoxel {
+            address: [1, 0, 0],
+            material_slot: 2,
+            state: 0,
+        },
+    ];
+    let inspect_closed = |scene: &VoxelCollisionScene,
+                          mats: &BTreeMap<u16, RenderMaterialDescriptor>| {
+        let mut projector = VoxelRenderProjector::new();
+        let mut frame = projector.project(
+            &[VoxelProjectionInstance {
+                instance_id: "wall".to_owned(),
+                asset_id: "wall".to_owned(),
+                transform: Transform::IDENTITY,
+                scene,
+            }],
+            mats,
+        );
+        frame
+            .frame
+            .mesh_payloads_mut()
+            .map(|p| p.closed_solid.clone())
+            .collect::<Vec<_>>()
+    };
+
+    let closed_scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+        0.5,
+        8,
+        voxels,
+        SurfaceMeshOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        inspect_closed(&closed_scene, &materials),
+        vec![Some(vec![])]
+    );
+    assert_eq!(
+        inspect_closed(&closed_scene, &open_materials),
+        vec![None],
+        "unmarked masked neighbor opens the opaque solid and must fall back"
+    );
+
+    let mut swaying_materials = materials.clone();
+    swaying_materials.get_mut(&2).unwrap().wind = Some(MaterialWindDescriptor {
+        bend: 0.4,
+        flutter: 0.2,
+        bow: 0.0,
+    });
+    assert_eq!(
+        inspect_closed(&closed_scene, &swaying_materials),
+        vec![None],
+        "unmarked swaying neighbor opens the opaque solid and must fall back"
+    );
+
+    let non_occluding_scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+        0.5,
+        8,
+        voxels,
+        SurfaceMeshOptions {
+            non_occluding: std::collections::BTreeSet::from([2]),
+            ..SurfaceMeshOptions::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        inspect_closed(&non_occluding_scene, &open_materials),
+        vec![Some(vec![2])],
+        "masked slot in non_occluding keeps opaque faces sealed"
+    );
+    assert_eq!(
+        inspect_closed(&non_occluding_scene, &swaying_materials),
+        vec![Some(vec![2])],
+        "swaying slot in non_occluding keeps opaque faces sealed"
+    );
+
+    // Visual shadow parity for mixed opaque + non_occluding masked scene across
+    // Faces, Triangles, and Streams.
+    let mixed_case = Case {
+        name: "mixed-non-occluding",
+        settings: RendererSettingsDescriptor {
+            shadows: true,
+            ..RendererSettingsDescriptor::DEFAULT
+        },
+        second: masked,
+        ..CASE
+    };
+    let render_mixed = |drawn: Drawn| {
+        let (mut harness, mats) = stage(&gpu, &mixed_case, drawn);
+        let mut projector = VoxelRenderProjector::new();
+        let mut voxels = Vec::new();
+        for x in 0..16 {
+            for z in 0..16 {
+                let height = 3 + (x * 5 + z * 3) % 5;
+                for y in 0..height {
+                    voxels.push(MaterialVoxel {
+                        address: [CORNER[0] + x, CORNER[1] + y, CORNER[2] + z],
+                        material_slot: 1 + ((x / 4 + y) as u16 % 2),
+                        state: 0,
+                    });
+                }
+            }
+        }
+        let scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+            1.0,
+            16,
+            voxels,
+            SurfaceMeshOptions {
+                non_occluding: std::collections::BTreeSet::from([2]),
+                ..SurfaceMeshOptions::default()
+            },
+        )
+        .unwrap();
+        let mut frame = projector.project(
+            &[VoxelProjectionInstance {
+                instance_id: "hills".to_owned(),
+                asset_id: "hills".to_owned(),
+                transform: transform([-110_264.0, -14.0, 36_880.0], 0.0, [1.0; 3]),
+                scene: &scene,
+            }],
+            &mats,
+        );
+        for payload in frame.frame.mesh_payloads_mut() {
+            assert!(payload.closed_solid.is_some());
+            if drawn == Drawn::Streams {
+                let MeshPayloadSource::CubeFaces(cubes) = &payload.source else {
+                    panic!("expected CubeFaces");
+                };
+                payload.source = cubes.inline();
+            }
+        }
+        harness.apply(frame.frame.ops);
+        harness.render(&camera([0.0, 0.0, 0.0], 0.0, -30.0)).1
+    };
+    let faces = render_mixed(Drawn::Faces);
+    let triangles = render_mixed(Drawn::Triangles);
+    let streams = render_mixed(Drawn::Streams);
+    assert_eq!(
+        faces, triangles,
+        "mixed closed-opaque faces must match triangles"
+    );
+    assert_eq!(
+        faces, streams,
+        "mixed closed-opaque faces must match streams"
+    );
+
+    // Renderer-side safety net: even if a cube mesh arrives marked closed_solid
+    // without listing a masked or swaying neighbor slot in non_occluding_slots
+    // (as in cube_mesh / wood tests), rebuild_parts falls back to CastFaces::Both
+    // so shadows match an unmarked mesh bit-for-bit with no light leaks.
+    for (label, modify) in [
+        ("masked", masked as fn(&mut RenderMaterialDescriptor)),
+        (
+            "swaying",
+            (|mat: &mut RenderMaterialDescriptor| {
+                mat.wind = Some(MaterialWindDescriptor {
+                    bend: 0.4,
+                    flutter: 0.2,
+                    bow: 0.0,
+                });
+            }) as fn(&mut RenderMaterialDescriptor),
+        ),
+    ] {
+        let render_open = |force_closed: bool| {
+            let open_case = Case {
+                name: "open-fallback",
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                second: modify,
+                ..CASE
+            };
+            let (mut harness, mats) = stage(&gpu, &open_case, Drawn::Faces);
+            let mut projector = VoxelRenderProjector::new();
+            let scene = hills(false);
+            let mut frame = projector.project(
+                &[VoxelProjectionInstance {
+                    instance_id: "hills".to_owned(),
+                    asset_id: "hills".to_owned(),
+                    transform: transform([-110_264.0, -14.0, 36_880.0], 0.0, [1.0; 3]),
+                    scene: &scene,
+                }],
+                &mats,
+            );
+            for payload in frame.frame.mesh_payloads_mut() {
+                payload.closed_solid = force_closed.then(Vec::new);
+            }
+            harness.apply(frame.frame.ops);
+            harness.render(&camera([0.0, 0.0, 0.0], 0.0, -30.0)).1
+        };
+        assert_eq!(
+            render_open(true),
+            render_open(false),
+            "{label}: renderer open-boundary fallback must match double-sided casting bit-for-bit"
+        );
+    }
+}

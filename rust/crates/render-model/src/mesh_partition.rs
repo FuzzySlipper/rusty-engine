@@ -149,6 +149,7 @@ pub fn partition_mesh_spatially(
                 }),
             product_data: out_data.map(Into::into),
             water_bed: out_bed.map(Into::into),
+            closed_solid: None,
             source: MeshPayloadSource::Inline {
                 positions: out_positions.into(),
                 normals: out_normals.into(),

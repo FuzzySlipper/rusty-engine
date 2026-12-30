@@ -1724,7 +1724,7 @@ impl Renderer {
             pass.set_bind_group(0, &self.caster_bind_group, &[]);
         }
         if plan.selected {
-            self.draw_selected(pass, None, layer, |pass, features| {
+            self.draw_selected(pass, None, layer, |pass, features, _| {
                 Some(pipeline(pass, features))
             });
         }
@@ -2250,8 +2250,8 @@ impl Renderer {
         if plan.selected {
             // Leaves lie many deep: the nearest is found before any is lit
             // (`pipelines::depth_first`).
-            let depth = |pass, features| pipelines.cut_out.get(&(features, pass));
-            let light = |pass, features| Some(pipeline(pass, features));
+            let depth = |pass, features, _| pipelines.cut_out.get(&(features, pass));
+            let light = |pass, features, _| Some(pipeline(pass, features));
             drawn.encoded += self.draw_selected(pass, None, view.layer, depth);
             drawn.encoded += self.draw_selected(pass, None, view.layer, light);
         }

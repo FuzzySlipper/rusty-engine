@@ -210,6 +210,10 @@ pub(crate) struct GpuMesh {
     /// What the patches of its marked ground are made from
     /// (`ground_marks/meshes.rs`): a payload's whose streams are in memory.
     pub corners: Option<crate::ground_marks::MeshCorners>,
+    /// Solid boundaries of this cube mesh are closed (`CubeFacesPayload::closed_solid`).
+    pub closed_solid: bool,
+    /// Drawn material slots whose voxels were all `non_occluding` when meshed.
+    pub non_occluding_slots: Vec<u16>,
 }
 
 /// A skinned mesh's vertices as the last frame with motion drew them
@@ -276,6 +280,8 @@ impl GpuMesh {
             terrain: None,
             cubes: None,
             corners: None,
+            closed_solid: false,
+            non_occluding_slots: Vec::new(),
         }
     }
 
@@ -1495,6 +1501,9 @@ pub(crate) struct PartClass {
     /// (`shadow_transmission` non-zero on a blended mesh or on a cell of a
     /// voxel volume).
     pub tinted_shadow: bool,
+    /// Single-sided closed opaque cube caster: safe to cull back faces
+    /// (`CastFaces::Toward`) in sun and lamp shadow layers.
+    pub closed_caster: bool,
     /// The material's features: opaque draws group by them, so parts sharing
     /// a pipeline draw together.
     pub features: crate::shaders::Features,
@@ -1538,6 +1547,9 @@ pub(crate) struct PartState {
     /// The part casts shadows and bounces indirect light without drawing in
     /// camera views (`ShadowCasting::Only`).
     pub shadow_only: bool,
+    /// The part draws in camera views only, staying out of shadows,
+    /// indirect-light probes and ray-traced scenes (`ShadowCasting::ViewOnly`).
+    pub view_only: bool,
     /// `NodeRow::carried`.
     pub carried: bool,
     /// A scatter run (`NodeKind::Scatter`): one mesh group's copies, rows of
@@ -1791,6 +1803,7 @@ impl Parts {
             layer: RenderLayer::Scene,
             casts_shadows: true,
             shadow_only: false,
+            view_only: false,
             carried: false,
             copies: None,
             scatter_level: None,
@@ -2155,11 +2168,7 @@ impl Parts {
         if !state.shown
             || (state.scatter_level.is_some() && stand.is_none())
             || state.layer != RenderLayer::Scene
-            || (!state.casts_shadows
-                && state
-                    .class
-                    .features
-                    .contains(crate::shaders::Features::CUBE_FACES))
+            || state.view_only
             || (state.class.blend && !(state.casts_shadows && state.class.tinted_shadow))
             || state.class.lines
         {

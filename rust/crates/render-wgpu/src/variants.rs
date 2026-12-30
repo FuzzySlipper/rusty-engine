@@ -34,7 +34,7 @@ use std::collections::hash_map;
 use crate::batch::Pass;
 use crate::frame::ViewLayer;
 use crate::pipelines::{
-    compiled, edges_apart, Drawn, Layouts, Pipelines, ShadowPipelines, VariantLayouts,
+    compiled, edges_apart, CasterCull, Drawn, Layouts, Pipelines, ShadowPipelines, VariantLayouts,
 };
 use crate::shaders::{Entry, Features, ProductShader, Shaders};
 use crate::target::ColorTarget;
@@ -57,7 +57,7 @@ enum Need {
     Edges { seen_through: bool },
     Caster {
         features: Features,
-        cull: Option<wgpu::Face>,
+        cull: CasterCull,
     },
     DepthOnly {
         features: Features,
@@ -99,7 +99,7 @@ pub(crate) struct MadeVariant {
     /// Each with the `Need::World` it was made for.
     world: Vec<(Need, wgpu::RenderPipeline)>,
     volume_edges: Vec<(bool, EdgesPipelines)>,
-    casters: Vec<((Features, Option<wgpu::Face>), wgpu::RenderPipeline)>,
+    casters: Vec<((Features, CasterCull), wgpu::RenderPipeline)>,
     depth_only: Vec<((Features, Pass, u32), wgpu::RenderPipeline)>,
     /// The shader did not compose under some of the features; those draw
     /// with the standard shade stage. Each names its file and line.
@@ -665,6 +665,7 @@ mod tests {
             morph: None,
             product_data: None,
             water_bed: None,
+            closed_solid: None,
         }
     }
 

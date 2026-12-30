@@ -571,42 +571,81 @@ pub(crate) enum CastFaces {
     Toward,
 }
 
+/// Face culling and slope-bias mode of a depth-only caster pipeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct CasterCull {
+    pub cull: Option<wgpu::Face>,
+    /// True only for `CastFaces::Back` (sky shadows, rendering faces away from
+    /// the light), which uses the gentler `BACK_FACE_SLOPE_BIAS`. Both
+    /// double-sided (`CastFaces::Both`) and front-face (`CastFaces::Toward`)
+    /// casters use full `CASTER_SLOPE_BIAS`.
+    pub back_faces_only: bool,
+}
+
 /// Depth-only caster pipelines by caster features and face culling.
 #[derive(Default)]
 pub(crate) struct ShadowPipelines {
-    pub(crate) pipelines: IdMap<(Features, Option<wgpu::Face>), wgpu::RenderPipeline>,
+    pub(crate) pipelines: IdMap<(Features, CasterCull), wgpu::RenderPipeline>,
 }
 
 impl ShadowPipelines {
     /// The faces a part of `pass` with `features` that casts from `faces`
     /// leaves out. Caster lists only hold the opaque passes. A voxel volume
     /// leaves none out: they are its box's, and its shader finds the cells'.
-    pub(crate) fn cull(pass: Pass, features: Features, faces: CastFaces) -> Option<wgpu::Face> {
+    pub(crate) fn cull(pass: Pass, features: Features, faces: CastFaces) -> CasterCull {
         let mirrored = matches!(pass, Pass::OpaqueMirrored | Pass::BlendMirrored);
         let double_sided = matches!(pass, Pass::OpaqueDoubleSided | Pass::BlendDoubleSided);
+        let none = CasterCull {
+            cull: None,
+            back_faces_only: false,
+        };
         match faces {
-            _ if features.contains(Features::VOLUME) => None,
-            CastFaces::Both => None,
-            CastFaces::Back if double_sided => None,
-            CastFaces::Back if mirrored => Some(wgpu::Face::Back),
-            CastFaces::Back => Some(wgpu::Face::Front),
-            CastFaces::Toward if mirrored => Some(wgpu::Face::Front),
-            CastFaces::Toward => Some(wgpu::Face::Back),
+            _ if features.contains(Features::VOLUME) => none,
+            CastFaces::Both => none,
+            CastFaces::Back if double_sided => none,
+            CastFaces::Back if mirrored => CasterCull {
+                cull: Some(wgpu::Face::Back),
+                back_faces_only: true,
+            },
+            CastFaces::Back => CasterCull {
+                cull: Some(wgpu::Face::Front),
+                back_faces_only: true,
+            },
+            CastFaces::Toward if mirrored => CasterCull {
+                cull: Some(wgpu::Face::Front),
+                back_faces_only: false,
+            },
+            CastFaces::Toward => CasterCull {
+                cull: Some(wgpu::Face::Back),
+                back_faces_only: false,
+            },
         }
     }
 
     /// What `cull` answers for the parts of `pass` with `features`, whichever
     /// faces they cast from. Through a near view, one casts from its front
-    /// faces or, mirrored, its back ones, a double-sided part too.
-    pub(crate) fn culls(
-        pass: Pass,
-        features: Features,
-    ) -> impl Iterator<Item = Option<wgpu::Face>> {
-        let near = crate::batch::casts_near(features) && !features.contains(Features::VOLUME);
+    /// faces or, mirrored, its back ones, a double-sided part too; closed
+    /// single-sided opaque cube casters also cast from `CastFaces::Toward`
+    /// into sun and lamp layers.
+    pub(crate) fn culls(pass: Pass, features: Features) -> impl Iterator<Item = CasterCull> {
+        let both = Self::cull(pass, features, CastFaces::Both);
         let away = Self::cull(pass, features, CastFaces::Back);
-        [None, Some(wgpu::Face::Front), Some(wgpu::Face::Back)]
-            .into_iter()
-            .filter(move |cull| cull.is_none() || near || *cull == away)
+        let toward = Self::cull(pass, features, CastFaces::Toward);
+        let near = crate::batch::casts_near(features) && !features.contains(Features::VOLUME);
+        let closed_opaque = !matches!(pass, Pass::OpaqueDoubleSided | Pass::BlendDoubleSided)
+            && !features.contains(Features::MASK)
+            && !features.contains(Features::WIND)
+            && !features.contains(Features::VOLUME)
+            && features.product() == 0;
+        let want_away = away != both;
+        let want_toward = (near || closed_opaque) && toward != both && toward != away;
+        [
+            Some(both),
+            want_away.then_some(away),
+            want_toward.then_some(toward),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     /// A pipeline `Layouts::prepare_caster` made before the pass was encoded.
@@ -2174,7 +2213,7 @@ impl VariantLayouts {
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
         features: Features,
-        cull_mode: Option<wgpu::Face>,
+        cull_mode: CasterCull,
     ) -> wgpu::RenderPipeline {
         self.caster_pipeline_with(shader, features, cull_mode, |descriptor| {
             device.create_render_pipeline(descriptor)
@@ -2186,7 +2225,7 @@ impl VariantLayouts {
         &self,
         shader: &wgpu::ShaderModule,
         features: Features,
-        cull_mode: Option<wgpu::Face>,
+        cull_mode: CasterCull,
         make: impl FnOnce(&wgpu::RenderPipelineDescriptor<'_>) -> R,
     ) -> R {
         let buffers = mesh_buffers(features, false);
@@ -2200,7 +2239,7 @@ impl VariantLayouts {
                 buffers: &buffers,
             },
             primitive: wgpu::PrimitiveState {
-                cull_mode,
+                cull_mode: cull_mode.cull,
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -2212,10 +2251,10 @@ impl VariantLayouts {
                 // cast further back. Receivers also look up from along their
                 // normal and from nearer the light
                 // (`rusty::lighting::shadow_lookup`).
-                bias: depth::farther_bias(if cull_mode.is_none() {
-                    CASTER_SLOPE_BIAS
-                } else {
+                bias: depth::farther_bias(if cull_mode.back_faces_only {
                     BACK_FACE_SLOPE_BIAS
+                } else {
+                    CASTER_SLOPE_BIAS
                 }),
             }),
             multisample: Default::default(),
@@ -2372,3 +2411,47 @@ const TRIANGLES: wgpu::PrimitiveTopology = wgpu::PrimitiveTopology::TriangleList
 const BACK: Option<wgpu::Face> = Some(wgpu::Face::Back);
 const CCW: wgpu::FrontFace = wgpu::FrontFace::Ccw;
 const CW: wgpu::FrontFace = wgpu::FrontFace::Cw;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closed_opaque_cube_casters_cull_back_faces_with_full_slope_bias() {
+        let toward = ShadowPipelines::cull(Pass::Opaque, Features::CUBE_FACES, CastFaces::Toward);
+        assert_eq!(
+            toward,
+            CasterCull {
+                cull: Some(wgpu::Face::Back),
+                back_faces_only: false,
+            }
+        );
+        let mirrored = ShadowPipelines::cull(
+            Pass::OpaqueMirrored,
+            Features::CUBE_FACES,
+            CastFaces::Toward,
+        );
+        assert_eq!(
+            mirrored,
+            CasterCull {
+                cull: Some(wgpu::Face::Front),
+                back_faces_only: false,
+            }
+        );
+        let sky = ShadowPipelines::cull(Pass::Opaque, Features::CUBE_FACES, CastFaces::Back);
+        assert_eq!(
+            sky,
+            CasterCull {
+                cull: Some(wgpu::Face::Front),
+                back_faces_only: true,
+            }
+        );
+        let prepared: Vec<_> = ShadowPipelines::culls(Pass::Opaque, Features::CUBE_FACES).collect();
+        assert!(prepared.contains(&toward));
+        assert!(prepared.contains(&sky));
+        assert!(prepared.contains(&CasterCull {
+            cull: None,
+            back_faces_only: false,
+        }));
+    }
+}

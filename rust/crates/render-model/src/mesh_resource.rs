@@ -261,6 +261,7 @@ fn with_source(
         morph,
         product_data,
         water_bed,
+        closed_solid,
     } = payload;
     MeshPayloadDescriptor {
         layout: layout.clone(),
@@ -277,6 +278,7 @@ fn with_source(
         morph: morph.clone(),
         product_data: product_data.clone(),
         water_bed: water_bed.clone(),
+        closed_solid: closed_solid.clone(),
     }
 }
 
@@ -617,6 +619,7 @@ mod tests {
             morph: None,
             product_data: None,
             water_bed: None,
+            closed_solid: None,
         }
     }
 

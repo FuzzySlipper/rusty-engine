@@ -13,7 +13,7 @@
 #import rusty::view::{frame, parts}
 #import rusty::depth::DEPTH_FAR
 #import rusty::eye::projection_eye
-#import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, box_depth, screen_across, point_across, rays_across, sample_place, volume_direction, volume_normal, kept_face, kept_part, kept_time, is_kept_of, is_one_surface, NO_PART, Across, VolumeGrid}
+#import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, box_depth, screen_across, point_across, rays_across, sample_place, volume_direction, volume_normal, kept_face, kept_part, kept_time, is_kept_of, is_one_surface, NO_AXIS, NO_PART, Across, VolumeGrid}
 #import rusty::volume_material::face_drawer
 #ifdef SEEN_THROUGH
 #import rusty::volume::kept_hit
@@ -48,10 +48,31 @@ struct EdgeDraw {
     first_surface: u32,
 };
 
-// How many surfaces are listed, and the draws, each of all of them.
+struct EdgeDrawRead {
+    vertices: u32,
+    surfaces: u32,
+    first_vertex: u32,
+    first_surface: u32,
+};
+
+// Indirect dispatch for `cs_scatter`, whether per-draw compaction is active,
+// how many unsorted surfaces were claimed, and each draw's indirect arguments.
 struct Drawn {
+    scatter_x: u32,
+    scatter_y: u32,
+    scatter_z: u32,
+    compact: u32,
     count: atomic<u32>,
     draws: array<EdgeDraw>,
+};
+
+struct DrawnRead {
+    scatter_x: u32,
+    scatter_y: u32,
+    scatter_z: u32,
+    compact: u32,
+    count: u32,
+    draws: array<EdgeDrawRead>,
 };
 
 struct EdgeSurface {
@@ -69,12 +90,27 @@ struct EdgeSurface {
 @group(3) @binding(1) var own_samples: texture_storage_2d<rg32uint, write>;
 @group(3) @binding(2) var<storage, read> edges: Blocks;
 @group(3) @binding(3) var<storage, read_write> drawn: Drawn;
-@group(3) @binding(4) var<storage, read_write> surfaces: array<EdgeSurface>;
-// Each draw's identity: its volume kind number, or `MATERIAL_TAG | material`
-// for a material-cell draw.
-@group(3) @binding(5) var<storage, read> draw_tags: array<u32>;
+// Unsorted edge surfaces written by `cs_rays`; read directly when `!compact`,
+// or scattered by `cs_scatter` into per-draw compacted runs in `surfaces`.
+@group(3) @binding(4) var<storage, read_write> unsorted: array<EdgeSurface>;
+// Open-addressed power-of-two table mapping `(tag, draw_index)` where `tag` is
+// a volume kind number or `MATERIAL_TAG | material` and empty slots hold
+// `NO_DRAW` in `.y`.
+@group(3) @binding(5) var<storage, read> draw_map: array<vec2<u32>>;
+// Per-unsorted-surface `(draw_index, slot_in_draw)`, or `(NO_DRAW, 0)` when
+// skipped on overflow.
+@group(3) @binding(6) var<storage, read_write> surface_order: array<vec2<u32>>;
+// Compacted edge surfaces ordered by draw: draw `d` owns
+// `[drawn.draws[d].first_surface .. + drawn.draws[d].surfaces)`.
+@group(3) @binding(7) var<storage, read_write> surfaces: array<EdgeSurface>;
+// Read-only view of `drawn` for `cs_scatter`, which also consumes `drawn` as
+// its indirect dispatch buffer (WebGPU forbids STORAGE_READ_WRITE + INDIRECT
+// on the same buffer within a dispatch).
+@group(3) @binding(8) var<storage, read> drawn_read: DrawnRead;
 
 const MATERIAL_TAG: u32 = 0x80000000u;
+const NO_DRAW: u32 = 0xffffffffu;
+const SCATTER_ACROSS: u32 = 64u;
 
 // A block has four samples of each of four pixels, though a view of two uses
 // two of them.
@@ -174,14 +210,32 @@ var<workgroup> seen: array<array<vec2<u32>, BLOCK_SAMPLES>, BLOCKS>;
 // see a surface that it does not.
 var<workgroup> own: array<atomic<u32>, BLOCKS>;
 var<workgroup> firsts: array<atomic<u32>, BLOCKS>;
-// Where in the list the surfaces of the first go, and those of each after them.
+// Where in the unsorted list the surfaces of the first go, and those of each
+// after them.
 var<workgroup> first_place: u32;
-var<workgroup> emitted_count: u32;
+var<workgroup> raw_place: u32;
 var<workgroup> places: array<u32, BLOCKS>;
-var<workgroup> emitted_tags: array<u32, 64>;
 // Where the list has no room for them: each pixel's samples then all see what
 // its own ray does.
 const NO_ROOM: u32 = 0xffffffffu;
+
+// O(1) lookup of the draw index owning `tag` in `draw_map`.
+fn draw_of_tag(tag: u32) -> u32 {
+    let len = arrayLength(&draw_map);
+    let mask = len - 1u;
+    var slot = (tag * 0x9e3779b1u) & mask;
+    for (var probe = 0u; probe < len; probe++) {
+        let entry = draw_map[slot];
+        if entry.y == NO_DRAW {
+            return NO_DRAW;
+        }
+        if entry.x == tag {
+            return entry.y;
+        }
+        slot = (slot + 1u) & mask;
+    }
+    return NO_DRAW;
+}
 
 // Which draw's the surface is that this sample sees.
 var<private> drawer: u32;
@@ -260,8 +314,17 @@ fn cs_rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
         }
     }
     let is_first = covers != 0u && countTrailingZeros(covers) == at;
+    var draw_index = NO_DRAW;
     if is_first {
-        atomicOr(&firsts[slot], 1u << at);
+        let tag = select(
+            u32(parts[kept_part(face)].instance.y),
+            (drawer - 2u) | MATERIAL_TAG,
+            drawer >= 2u,
+        );
+        draw_index = draw_of_tag(tag);
+        if draw_index != NO_DRAW {
+            atomicOr(&firsts[slot], 1u << at);
+        }
     }
     workgroupBarrier();
     if lane == 0u {
@@ -270,43 +333,84 @@ fn cs_rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
             places[of_group] = count;
             count += countOneBits(atomicLoad(&firsts[of_group]));
         }
-        emitted_count = count;
         if count != 0u {
             let start = atomicAdd(&drawn.count, count);
-            first_place = start;
-            if start + count > arrayLength(&surfaces) {
-                first_place = NO_ROOM;
-            }
+            raw_place = start;
+            first_place = select(start, NO_ROOM, start + count > arrayLength(&unsorted));
+        } else {
+            raw_place = 0u;
+            first_place = 0u;
         }
     }
     let start = workgroupUniformLoad(&first_place);
+    let raw_start = workgroupUniformLoad(&raw_place);
     if is_edge && at == 0u {
         textureStore(own_samples, block, vec4<u32>(select(owned, ALL_SAMPLES, start == NO_ROOM)));
     }
-    if is_first && start != NO_ROOM {
+    if is_first && draw_index != NO_DRAW {
         let local = places[slot] + countOneBits(atomicLoad(&firsts[slot]) & ((1u << at) - 1u));
-        emitted_tags[local] = select(
-            u32(parts[kept_part(face)].instance.y),
-            (drawer - 2u) | MATERIAL_TAG,
-            drawer >= 2u,
-        );
-        surfaces[start + local] = EdgeSurface(block.x | (block.y << 16u), covers | (drawer << 16u), face);
-    }
-    workgroupBarrier();
-    let count = emitted_count;
-    if count != 0u && start != NO_ROOM {
-        let draws = arrayLength(&drawn.draws);
-        for (var draw = lane; draw < draws; draw += 64u) {
-            let tag = draw_tags[draw];
-            var last = 0u;
-            for (var i = 0u; i < count; i++) {
-                if emitted_tags[i] == tag {
-                    last = i + 1u;
-                }
-            }
-            if last != 0u {
-                atomicMax(&drawn.draws[draw].surfaces, start + last);
-            }
+        if start != NO_ROOM {
+            let slot_in_draw = atomicAdd(&drawn.draws[draw_index].surfaces, 1u);
+            unsorted[start + local] = EdgeSurface(block.x | (block.y << 16u), covers | (drawer << 16u), face);
+            surface_order[start + local] = vec2<u32>(draw_index, slot_in_draw);
+        } else if raw_start + local < arrayLength(&surface_order) {
+            unsorted[raw_start + local] = EdgeSurface(0u, 0u, vec2<u32>(0u, NO_AXIS << 30u));
+            surface_order[raw_start + local] = vec2<u32>(NO_DRAW, 0u);
         }
     }
+}
+
+// Compute exclusive per-draw `first_surface` offsets and indirect dispatch
+// dimensions for `cs_scatter`.
+@compute @workgroup_size(1)
+fn cs_offsets() {
+    let total = min(atomicLoad(&drawn.count), arrayLength(&surfaces));
+    let draws = arrayLength(&drawn.draws);
+    if drawn.compact == 0u {
+        for (var draw = 0u; draw < draws; draw++) {
+            let count = atomicLoad(&drawn.draws[draw].surfaces);
+            drawn.draws[draw].first_surface = 0u;
+            atomicStore(&drawn.draws[draw].surfaces, select(0u, total, count != 0u));
+        }
+        drawn.scatter_x = 0u;
+        drawn.scatter_y = 1u;
+        drawn.scatter_z = 1u;
+        return;
+    }
+    var offset = 0u;
+    for (var draw = 0u; draw < draws; draw++) {
+        let count = atomicLoad(&drawn.draws[draw].surfaces);
+        drawn.draws[draw].first_surface = offset;
+        offset += count;
+    }
+    let groups = (total + 63u) / 64u;
+    if groups == 0u {
+        drawn.scatter_x = 0u;
+        drawn.scatter_y = 1u;
+        drawn.scatter_z = 1u;
+    } else if groups <= SCATTER_ACROSS {
+        drawn.scatter_x = groups;
+        drawn.scatter_y = 1u;
+        drawn.scatter_z = 1u;
+    } else {
+        drawn.scatter_x = SCATTER_ACROSS;
+        drawn.scatter_y = (groups + SCATTER_ACROSS - 1u) / SCATTER_ACROSS;
+        drawn.scatter_z = 1u;
+    }
+}
+
+// Scatter unsorted edge surfaces into each draw's compact contiguous range in
+// `surfaces`.
+@compute @workgroup_size(64)
+fn cs_scatter(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let total = min(drawn_read.count, arrayLength(&surfaces));
+    let index = (group.x + group.y * SCATTER_ACROSS) * 64u + lane;
+    if index >= total {
+        return;
+    }
+    let ord = surface_order[index];
+    if ord.x == NO_DRAW {
+        return;
+    }
+    surfaces[drawn_read.draws[ord.x].first_surface + ord.y] = unsorted[index];
 }

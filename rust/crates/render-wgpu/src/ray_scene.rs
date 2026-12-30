@@ -2328,16 +2328,12 @@ enum Pools {
 }
 
 /// What a part is to a ray: it casts (honouring `shadowCasting`), and it
-/// is opaque. Non-casting cube-face view nodes (half-cube relief paired with a
-/// whole-cube `ShadowCasting::Only` sibling) are left out so rays trace the
-/// whole-cube sibling without double hits or BLAS churn while walking.
+/// is opaque. `ShadowCasting::ViewOnly` parts (such as half-cube relief views
+/// paired with a whole-cube `ShadowCasting::Only` sibling) are left out
+/// regardless of GPU storage so rays trace the whole-cube sibling without
+/// double hits or BLAS churn while walking.
 pub(crate) fn part_mask(state: &crate::tables::PartState) -> u8 {
-    if !state.casts_shadows
-        && state
-            .class
-            .features
-            .contains(crate::shaders::Features::CUBE_FACES)
-    {
+    if state.view_only {
         return 0;
     }
     let mut mask = 0;
@@ -2570,5 +2566,60 @@ mod tests {
             leaning(transform, 1.0, [0.6, 0.8, 1.0e30, 0.0], 7.0),
             transform
         );
+    }
+
+    #[test]
+    fn part_mask_uses_view_only_independently_of_cube_faces_storage() {
+        let state = |casts_shadows, view_only, features| crate::tables::PartState {
+            class: crate::tables::PartClass {
+                blend: false,
+                double_sided: false,
+                lines: false,
+                shadow: true,
+                tinted_shadow: false,
+                closed_caster: false,
+                features,
+            },
+            key: 0,
+            material: 0,
+            place: None,
+            local_bounds: crate::tables::Aabb::EMPTY,
+            world_bounds: crate::tables::Aabb::EMPTY,
+            listed_bounds: crate::tables::Aabb::EMPTY,
+            displacement: 0.0,
+            mirrored: false,
+            local: None,
+            shown: true,
+            layer: render_model::RenderLayer::Scene,
+            casts_shadows,
+            shadow_only: false,
+            view_only,
+            carried: false,
+            copies: None,
+            scatter_level: None,
+            cut: false,
+            went: false,
+        };
+        // Paired relief view nodes stay out of ray tracing in both packed and stream modes.
+        assert_eq!(
+            part_mask(&state(false, true, crate::shaders::Features::CUBE_FACES)),
+            0
+        );
+        assert_eq!(
+            part_mask(&state(false, true, crate::shaders::Features::default())),
+            0
+        );
+        // Unrelated ShadowCasting::None packed cubes still bounce GI without casting shadows.
+        let non_casting = part_mask(&state(false, false, crate::shaders::Features::CUBE_FACES));
+        assert_eq!(non_casting, MASK_GI);
+        // Paired ShadowCasting::Only siblings cast shadows and bounce GI in either mode.
+        for features in [
+            crate::shaders::Features::CUBE_FACES,
+            crate::shaders::Features::default(),
+        ] {
+            let mask = part_mask(&state(true, false, features));
+            assert_ne!(mask & MASK_SHADOW, 0);
+            assert_ne!(mask & MASK_GI, 0);
+        }
     }
 }

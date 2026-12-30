@@ -4,12 +4,12 @@ use std::sync::Arc;
 use core_space::Direction6;
 use engine_spatial::{VoxelCollisionScene, VoxelMeshChunk, VoxelSurface};
 use render_model::{
-    wrap_by_period, CubeFaceRun, CubeFacesPayload, Geometry, Material, MeshAttribute,
-    MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor, MeshBufferLayout,
+    wrap_by_period, CubeFaceRun, CubeFacesPayload, Geometry, Material, MaterialAlphaModeDescriptor,
+    MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor, MeshBufferLayout,
     MeshDistanceField, MeshGroupDescriptor, MeshIndexWidth, MeshPayloadDescriptor,
     MeshPayloadSource, MeshProvenance, MeshStream, MeshTextureSpace, RenderDiff, RenderFrameDiff,
     RenderHandle, RenderLayer, RenderMaterialDescriptor, RenderMetadata, RenderNode, ShadowCasting,
-    Transform, CUBE_RELIEF_TAG, SCENE_OF_CUBES_TAG,
+    Transform, VoxelSurfaceAlphaModeDescriptor, CUBE_RELIEF_TAG, SCENE_OF_CUBES_TAG,
 };
 use svc_cube_faces::{CubeShape, PackedFace, FACE_INDICES};
 use svc_mesh::texture_mapping::voxel_tile_offset;
@@ -130,6 +130,7 @@ struct ChunkSnapshot {
     content_hash: u64,
     field_hash: u64,
     translation: [f32; 3],
+    closed_solid: bool,
 }
 
 /// What the renderer holds for one instance.
@@ -153,9 +154,13 @@ struct InstanceSnapshot {
     /// scenes so shadows, indirect probes, and ray-tracing stay on whole cubes
     /// while view nodes swap whole-cube and relief meshes.
     shadow_chunks: BTreeMap<[i64; 3], ChunkSnapshot>,
-    /// Whether level-0 view chunks were last created with `ShadowCasting::None`
-    /// paired with `shadow_chunks` (`ShadowCasting::Only`).
+    /// Whether level-0 view chunks were last created with
+    /// `ShadowCasting::ViewOnly` paired with `shadow_chunks`
+    /// (`ShadowCasting::Only`).
     shadow_decoupled: bool,
+    /// Whether this scene's non-`non_occluding` materials were all closed rigid
+    /// opaque casters during the last projection.
+    closed_solid: bool,
     /// The pieces a scene of cubes is drawn in while it has a level of
     /// detail.
     pieces: DrawnPieces,
@@ -711,6 +716,7 @@ impl VoxelRenderProjector {
                         chunks: BTreeMap::new(),
                         shadow_chunks: BTreeMap::new(),
                         shadow_decoupled: false,
+                        closed_solid: false,
                         pieces: DrawnPieces::default(),
                         coarse: BTreeMap::new(),
                         coarse_level: None,
@@ -744,6 +750,11 @@ impl VoxelRenderProjector {
                     .map(Arc::as_ref)
                     .or_else(|| scene.mesh_chunk(coord))
             };
+            let non_occluding = &scene.mesh_options().non_occluding;
+            let closed_solid =
+                scene_closed_solid(materials, plan.slots, plan.mapped, non_occluding);
+            let closed_mode_changed = snapshot.closed_solid != closed_solid;
+            snapshot.closed_solid = closed_solid;
             let mut chunks = ChunkProjection {
                 registry: &mut self.registry,
                 operations: &mut operations,
@@ -755,6 +766,8 @@ impl VoxelRenderProjector {
                 periods: &periods,
                 remapped: &plan.remapped,
                 mapped: plan.mapped,
+                closed_solid,
+                non_occluding,
                 visited: 0,
                 published: 0,
                 unbound: BTreeSet::new(),
@@ -794,7 +807,8 @@ impl VoxelRenderProjector {
                 visit = &ChunkVisit::None;
                 let every_mesh = !matches!(plan.remapped, Remapped::None)
                     || !pieces.is_chosen()
-                    || shadow_mode_changed;
+                    || shadow_mode_changed
+                    || closed_mode_changed;
                 let first = chunks.operations.len();
                 let changes = pieces.update(scene, level);
                 let coarse = (changes.refined.iter())
@@ -821,7 +835,7 @@ impl VoxelRenderProjector {
                         (piece, Some(side)) => pieces.seam((piece, side)),
                     };
                     let view_shadow = if decouple && drawn.0 .0 == 0 {
-                        ShadowCasting::None
+                        ShadowCasting::ViewOnly
                     } else {
                         ShadowCasting::Cast
                     };
@@ -845,13 +859,17 @@ impl VoxelRenderProjector {
                         }
                     }
                     visit = &ChunkVisit::All;
-                } else if shadow_mode_changed {
+                } else if shadow_mode_changed || closed_mode_changed {
                     visit = &ChunkVisit::All;
                 }
             }
             let project_plain = |chunks: &mut ChunkProjection<'_>, coord: [i64; 3], mesh| {
                 if decouple {
-                    chunks.project_mesh_with_shadow(((0, coord), None), mesh, ShadowCasting::None);
+                    chunks.project_mesh_with_shadow(
+                        ((0, coord), None),
+                        mesh,
+                        ShadowCasting::ViewOnly,
+                    );
                     let plain = mesh.and_then(|_| scene.mesh_chunk(coord));
                     chunks.project_shadow_chunk(coord, plain);
                 } else {
@@ -1011,6 +1029,8 @@ struct ChunkProjection<'a> {
     /// Whether the instance is mapped: only a mapped instance's slots can
     /// be unbound.
     mapped: bool,
+    closed_solid: bool,
+    non_occluding: &'a BTreeSet<u16>,
     /// Chunks projected so far, and the meshes sent for them.
     visited: u64,
     published: u64,
@@ -1076,12 +1096,15 @@ impl ChunkProjection<'_> {
             }
             return;
         };
+        // Single-sided LOD skirt seams are open strips, not closed volumes.
+        let chunk_closed = self.closed_solid && drawn.1.is_none();
         let previous = self.retained.insert(
             drawn,
             ChunkSnapshot {
                 content_hash: chunk.content_hash,
                 field_hash: chunk.field_hash,
                 translation: chunk.translation,
+                closed_solid: chunk_closed,
             },
         );
         let handle = match previous {
@@ -1102,7 +1125,9 @@ impl ChunkProjection<'_> {
             }
         };
         if previous.is_none_or(|previous| {
-            previous.content_hash != chunk.content_hash || self.remapped.redraws(chunk)
+            previous.content_hash != chunk.content_hash
+                || previous.closed_solid != chunk_closed
+                || self.remapped.redraws(chunk)
         }) {
             self.published += 1;
             self.operations.push(RenderDiff::ReplaceMeshPayload {
@@ -1111,6 +1136,8 @@ impl ChunkProjection<'_> {
                     chunk,
                     self.slots,
                     self.periods,
+                    chunk_closed,
+                    self.non_occluding,
                     self.mapped.then_some(&mut self.unbound),
                 ),
             });
@@ -1152,12 +1179,14 @@ impl ChunkProjection<'_> {
             }
             return;
         };
+        let chunk_closed = self.closed_solid;
         let previous = self.shadow_retained.insert(
             coord,
             ChunkSnapshot {
                 content_hash: chunk.content_hash,
                 field_hash: chunk.field_hash,
                 translation: chunk.translation,
+                closed_solid: chunk_closed,
             },
         );
         let handle = match previous {
@@ -1178,7 +1207,9 @@ impl ChunkProjection<'_> {
             }
         };
         if previous.is_none_or(|previous| {
-            previous.content_hash != chunk.content_hash || self.remapped.redraws(chunk)
+            previous.content_hash != chunk.content_hash
+                || previous.closed_solid != chunk_closed
+                || self.remapped.redraws(chunk)
         }) {
             self.operations.push(RenderDiff::ReplaceMeshPayload {
                 handle,
@@ -1186,6 +1217,8 @@ impl ChunkProjection<'_> {
                     chunk,
                     self.slots,
                     self.periods,
+                    chunk_closed,
+                    self.non_occluding,
                     None,
                 ),
             });
@@ -1413,8 +1446,74 @@ pub fn voxel_mesh_payload(chunk: &VoxelMeshChunk) -> MeshPayloadDescriptor {
         chunk,
         &VoxelMaterialSlotMapping::default(),
         &BTreeMap::new(),
+        false,
+        &BTreeSet::new(),
         None,
     )
+}
+
+/// Whether `material` is a closed rigid opaque shadow caster whose voxels
+/// keep adjacent opaque faces sealed when meshed as occluding.
+fn is_closed_opaque_material(material: &RenderMaterialDescriptor) -> bool {
+    material.alpha_mode == MaterialAlphaModeDescriptor::Opaque
+        && !material.double_sided
+        && material.wind.is_none()
+        && material.shader.is_none()
+        && material.color[3] >= 1.0
+        && material
+            .voxel_surface
+            .as_ref()
+            .is_none_or(|surface| surface.alpha_mode == VoxelSurfaceAlphaModeDescriptor::Opaque)
+}
+
+/// Whether every occluding material slot in this voxel scene resolves to a
+/// closed rigid opaque caster, so adjacent chunks share no un-emitted seam
+/// against a masked, blended, double-sided, swaying or custom-shader cell.
+fn scene_closed_solid(
+    materials: &BTreeMap<u16, RenderMaterialDescriptor>,
+    slots: &VoxelMaterialSlotMapping,
+    mapped: bool,
+    non_occluding: &BTreeSet<u16>,
+) -> bool {
+    if !mapped {
+        return materials.iter().all(|(slot, material)| {
+            non_occluding.contains(slot) || is_closed_opaque_material(material)
+        });
+    }
+    let base_ok = slots.base.iter().all(|(source, renderer)| {
+        non_occluding.contains(source)
+            || materials
+                .get(renderer)
+                .is_none_or(is_closed_opaque_material)
+    });
+    let dir_ok = slots.directional.iter().all(|((source, _, _), renderer)| {
+        non_occluding.contains(source)
+            || materials
+                .get(renderer)
+                .is_none_or(is_closed_opaque_material)
+    });
+    base_ok && dir_ok
+}
+
+/// Drawn material slots whose every contributing group came from a
+/// `non_occluding` source slot.
+pub(crate) fn drawn_non_occluding_slots(
+    source_and_drawn: impl IntoIterator<Item = (u16, u16)>,
+    non_occluding: &BTreeSet<u16>,
+) -> Vec<u16> {
+    if non_occluding.is_empty() {
+        return Vec::new();
+    }
+    let mut occluding = BTreeSet::new();
+    let mut see_through = BTreeSet::new();
+    for (source, drawn) in source_and_drawn {
+        if non_occluding.contains(&source) {
+            see_through.insert(drawn);
+        } else {
+            occluding.insert(drawn);
+        }
+    }
+    see_through.difference(&occluding).copied().collect()
 }
 
 /// A chunk's payload, its groups drawn with their renderer slots. A group
@@ -1424,6 +1523,8 @@ fn voxel_mesh_payload_with_material_slots(
     chunk: &VoxelMeshChunk,
     material_slots: &VoxelMaterialSlotMapping,
     periods: &BTreeMap<u16, f64>,
+    closed_solid: bool,
+    non_occluding: &BTreeSet<u16>,
     mut unbound: Option<&mut BTreeSet<u16>>,
 ) -> MeshPayloadDescriptor {
     // Vertex occlusion is the chunk's vertex colours; the terrain layer
@@ -1436,6 +1537,19 @@ fn voxel_mesh_payload_with_material_slots(
         start: group.start,
         count: group.count,
     });
+    let non_occluding_slots = if closed_solid {
+        drawn_non_occluding_slots(
+            chunk.groups.iter().map(|group| {
+                (
+                    group.material_slot,
+                    material_slots.renderer_slot(group.material_slot, group.state, group.direction),
+                )
+            }),
+            non_occluding,
+        )
+    } else {
+        Vec::new()
+    };
     let origin = chunk.origin_voxel;
     let (source, occluded) = match &chunk.surface {
         VoxelSurface::Cubes { faces, shape } => (
@@ -1501,6 +1615,8 @@ fn voxel_mesh_payload_with_material_slots(
         morph: None,
         product_data: None,
         water_bed: None,
+        closed_solid: (closed_solid && matches!(chunk.surface, VoxelSurface::Cubes { .. }))
+            .then_some(non_occluding_slots),
     }
 }
 
@@ -1691,8 +1807,14 @@ mod tests {
             ]),
         };
         let chunk = &scene.mesh_chunks().cloned().collect::<Vec<_>>()[0];
-        let payload =
-            voxel_mesh_payload_with_material_slots(chunk, &mapping, &BTreeMap::new(), None);
+        let payload = voxel_mesh_payload_with_material_slots(
+            chunk,
+            &mapping,
+            &BTreeMap::new(),
+            false,
+            &BTreeSet::new(),
+            None,
+        );
         for source in chunk.groups.iter() {
             let expected = match source.direction.unwrap() {
                 Direction6::PosZ => 12,
@@ -1734,8 +1856,14 @@ mod tests {
             base: BTreeMap::from([(1, 10)]),
             directional: BTreeMap::new(),
         };
-        let payload =
-            voxel_mesh_payload_with_material_slots(chunk, &mapping, &BTreeMap::new(), None);
+        let payload = voxel_mesh_payload_with_material_slots(
+            chunk,
+            &mapping,
+            &BTreeMap::new(),
+            false,
+            &BTreeSet::new(),
+            None,
+        );
         assert_eq!(
             payload.groups,
             [MeshGroupDescriptor {
@@ -1792,7 +1920,14 @@ mod tests {
         let periods = BTreeMap::from([(1, 24.0)]);
         for chunk in scene.mesh_chunks() {
             let slots = VoxelMaterialSlotMapping::default();
-            let payload = voxel_mesh_payload_with_material_slots(chunk, &slots, &periods, None);
+            let payload = voxel_mesh_payload_with_material_slots(
+                chunk,
+                &slots,
+                &periods,
+                false,
+                &BTreeSet::new(),
+                None,
+            );
             let MeshPayloadSource::CubeFaces(cubes) = payload.source else {
                 panic!("a chunk of cubes is drawn from its faces");
             };
@@ -1895,6 +2030,8 @@ mod tests {
                                 &coarse,
                                 &mapping,
                                 &BTreeMap::new(),
+                                true,
+                                &BTreeSet::new(),
                                 None,
                             ) {
                             // The scene's own coarse mesh is drawn.
@@ -1907,6 +2044,8 @@ mod tests {
                                     fine,
                                     &mapping,
                                     &BTreeMap::new(),
+                                    true,
+                                    &BTreeSet::new(),
                                     None,
                                 )
                             );
@@ -3487,10 +3626,12 @@ mod vertex_occlusion_tests {
                         ShadowCasting::Only => {
                             shadow_only_handles.insert(*handle);
                         }
-                        ShadowCasting::None => {
+                        ShadowCasting::ViewOnly => {
                             view_none_handles.insert(*handle);
                         }
-                        ShadowCasting::Cast => panic!("level-0 relief chunk should decouple"),
+                        ShadowCasting::None | ShadowCasting::Cast => {
+                            panic!("level-0 relief chunk should decouple")
+                        }
                     }
                 }
             }

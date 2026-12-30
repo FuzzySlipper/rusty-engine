@@ -708,8 +708,14 @@ fn caster_entry(parts: &Parts, id: PartId, frustum: &Frustum, near: bool) -> Ent
     } else {
         by_buffer(state)
     };
-    let last = !writes_depth(features);
-    ((u8::from(last), pass), features, order, id, pass)
+    let bucket = if writes_depth(features) {
+        0
+    } else if !near && state.class.closed_caster {
+        1
+    } else {
+        2
+    };
+    ((bucket, pass), features, order, id, pass)
 }
 
 /// What a shadow layer draws of some casters: those its own view holds, and
@@ -1085,6 +1091,7 @@ mod tests {
                 lines: false,
                 shadow: true,
                 tinted_shadow: false,
+                closed_caster: false,
                 features,
             },
             key,
@@ -1100,6 +1107,7 @@ mod tests {
             layer: RenderLayer::Scene,
             casts_shadows: true,
             shadow_only: false,
+            view_only: false,
             copies,
             carried: false,
             scatter_level: None,

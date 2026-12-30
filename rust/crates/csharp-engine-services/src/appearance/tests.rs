@@ -314,6 +314,7 @@ fn triangle_mesh_document() -> StaticMeshAsset {
             morph: None,
             product_data: None,
             water_bed: None,
+            closed_solid: None,
         },
         material_slots: vec![MeshMaterialSlot {
             slot: 0,

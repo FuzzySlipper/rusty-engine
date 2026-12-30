@@ -438,6 +438,7 @@ pub fn water_asset(
             morph: None,
             product_data: None,
             water_bed: None,
+            closed_solid: None,
         },
         material_slots,
         collision: MeshCollisionPolicy::VisualOnly,

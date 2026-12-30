@@ -95,6 +95,7 @@ fn attributed_mesh() -> MeshPayloadDescriptor {
                 .collect(),
         ),
         water_bed: None,
+        closed_solid: None,
     }
 }
 

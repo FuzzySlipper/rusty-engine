@@ -439,6 +439,8 @@ impl TerrainPages {
             terrain: Some(page),
             cubes: None,
             corners: None,
+            closed_solid: false,
+            non_occluding_slots: Vec::new(),
         })
     }
 

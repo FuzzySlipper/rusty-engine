@@ -164,7 +164,14 @@ pub fn cube_mesh(
         .filter_map(|bound| Some((bound.slot, period(&bound.material)?)))
         .collect();
     let mesh = VoxelMesh::Cubes(Box::new(mesh));
-    let payload = voxel_payload(mesh, &drawn, (cells.cell_size, origin), &periods);
+    let payload = voxel_payload(
+        mesh,
+        &drawn,
+        (cells.cell_size, origin),
+        &periods,
+        true,
+        &look.see_through,
+    );
     Ok(Some(CubeMesh {
         payload,
         materials,

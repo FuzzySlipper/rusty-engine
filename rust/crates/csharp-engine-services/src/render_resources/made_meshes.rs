@@ -93,6 +93,7 @@ pub(super) fn stand_in(bounds: MeshBoundsDescriptor, slot: Option<u16>) -> MeshP
         morph: None,
         product_data: None,
         water_bed: None,
+        closed_solid: None,
         source: MeshPayloadSource::Inline {
             positions: middle.repeat(3).into(),
             normals: [0.0, 1.0, 0.0].repeat(3).into(),

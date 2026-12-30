@@ -142,6 +142,7 @@ impl Renderer {
                     lines: false,
                     shadow: false,
                     tinted_shadow: false,
+                    closed_caster: false,
                     features: own,
                 },
                 false,

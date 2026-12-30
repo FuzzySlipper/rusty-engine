@@ -85,6 +85,7 @@ fn plant(sides: u32, rings: u32, spots: &[[f32; 3]]) -> MeshPayloadDescriptor {
         morph: None,
         product_data: None,
         water_bed: None,
+        closed_solid: None,
         source: MeshPayloadSource::Inline {
             positions: positions.into(),
             normals: normals.into(),

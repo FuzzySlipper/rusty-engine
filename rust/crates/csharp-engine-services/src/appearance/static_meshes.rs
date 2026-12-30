@@ -386,6 +386,7 @@ impl RuntimeAppearanceBridge {
                 morph: None,
                 product_data: None,
                 water_bed: None,
+                closed_solid: None,
             },
             material_slots: material_slots.clone(),
             collision: MeshCollisionPolicy::VisualOnly,

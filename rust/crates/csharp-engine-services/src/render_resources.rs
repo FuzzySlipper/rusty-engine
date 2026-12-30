@@ -2340,6 +2340,7 @@ unsafe fn generated_mesh_payload(
                 .collect()
         }),
         water_bed: None,
+        closed_solid: None,
     };
     Ok((payload, slots, bindings))
 }
@@ -3403,6 +3404,7 @@ pub(crate) mod tests {
                 morph: None,
                 product_data: None,
                 water_bed: None,
+                closed_solid: None,
             },
             material_slots: vec![MeshMaterialSlot {
                 slot: 0,

@@ -32,7 +32,8 @@ use svc_mesh::{
 use svc_volume::VoxelChunk;
 
 use crate::voxel::{
-    cube_faces_source, draw_groups, placed_tile_coordinates, voxel_attributes, TiledGroup,
+    cube_faces_source, draw_groups, drawn_non_occluding_slots, placed_tile_coordinates,
+    voxel_attributes, TiledGroup,
 };
 use crate::{
     voxel_body_drawing::{transform, Place},
@@ -643,7 +644,14 @@ impl Meshes {
                     instance: bound.region_node(None),
                 });
             }
-            let payload = region_payload(mesh, body, bound, periods, &mut readout.unbound_slots);
+            let payload = region_payload(
+                mesh,
+                body,
+                bound,
+                periods,
+                !id.1,
+                &mut readout.unbound_slots,
+            );
             readout.published_meshes += 1;
             readout.triangles += u64::from(payload.layout.index_count / 3);
             operations.push(RenderDiff::ReplaceMeshPayload { handle, payload });
@@ -679,8 +687,14 @@ impl Meshes {
                 let Some(mesh) = mesh else {
                     continue;
                 };
-                let payload =
-                    region_payload(mesh, body, bound, periods, &mut readout.unbound_slots);
+                let payload = region_payload(
+                    mesh,
+                    body,
+                    bound,
+                    periods,
+                    !id.1,
+                    &mut readout.unbound_slots,
+                );
                 readout.published_meshes += 1;
                 readout.triangles += u64::from(payload.layout.index_count / 3);
                 operations.push(RenderDiff::DefineStaticMesh {
@@ -758,6 +772,7 @@ fn empty_mesh() -> StaticMeshAsset {
             morph: None,
             product_data: None,
             water_bed: None,
+            closed_solid: None,
         },
         material_slots: Vec::new(),
         collision: MeshCollisionPolicy::VisualOnly,
@@ -770,6 +785,7 @@ fn region_payload(
     body: &VoxelBody,
     look: &BoundLook,
     periods: &Periods,
+    closed_solid: bool,
     unbound: &mut BTreeSet<u16>,
 ) -> MeshPayloadDescriptor {
     let slots: Vec<u16> = mesh
@@ -783,7 +799,14 @@ fn region_payload(
         })
         .collect();
     let origin = body.texture_origin().to_array();
-    voxel_payload(mesh, &slots, (body.cell_size(), origin), periods)
+    voxel_payload(
+        mesh,
+        &slots,
+        (body.cell_size(), origin),
+        periods,
+        closed_solid,
+        &look.look.see_through,
+    )
 }
 
 /// A mesh of a grid's cells as it is drawn: each group with its slot of
@@ -794,8 +817,21 @@ pub(crate) fn voxel_payload(
     slots: &[u16],
     (cell_size, origin): (f64, [i64; 3]),
     periods: &Periods,
+    closed_solid: bool,
+    non_occluding: &BTreeSet<u16>,
 ) -> MeshPayloadDescriptor {
     let drawn = mesh.groups().iter().zip(slots);
+    let non_occluding_slots = if closed_solid {
+        drawn_non_occluding_slots(
+            mesh.groups()
+                .iter()
+                .zip(slots)
+                .map(|(group, slot)| (group.material_slot, *slot)),
+            non_occluding,
+        )
+    } else {
+        Vec::new()
+    };
     let groups = draw_groups(drawn.map(|(group, slot)| MeshGroupDescriptor {
         material_slot: *slot,
         start: group.start,
@@ -816,6 +852,7 @@ pub(crate) fn voxel_payload(
     let (mut layer_weights, mut layer_palette) = (None, Vec::new());
     // The corner shade is the vertex colour, as a scene chunk's is.
     let shaded;
+    let is_cubes = matches!(mesh, VoxelMesh::Cubes(_));
     let (source, bounds, stats) = match mesh {
         VoxelMesh::Cubes(cubes) => {
             shaded = cubes.shape.corner_light.is_some();
@@ -872,5 +909,6 @@ pub(crate) fn voxel_payload(
         morph: None,
         product_data: None,
         water_bed: None,
+        closed_solid: (closed_solid && is_cubes).then_some(non_occluding_slots),
     }
 }

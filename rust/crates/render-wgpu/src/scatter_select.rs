@@ -96,9 +96,9 @@ pub(crate) struct SelectedDraw {
     first_index: u32,
     index_count: u32,
     base_vertex: u32,
-    /// What draws of one command share: pass, features, material and the
-    /// arena's buffers.
-    merge: (Pass, Features, (u32, usize), Option<Buffers>),
+    /// What draws of one command share: pass, features, material, closed-caster
+    /// culling eligibility and the arena's buffers.
+    merge: (Pass, Features, (u32, usize), bool, Option<Buffers>),
     /// Its run: the draws after it in the same run, all in one buffer of the
     /// arena, draw in one multi-draw with it.
     pub run: u32,
@@ -740,7 +740,7 @@ impl ScatterSelect {
         let mut cast_parts: Vec<RowPart> = Vec::new();
         let mut shown_runs: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
         let mut cast_runs: Vec<CastRun> = Vec::new();
-        let mut shared: HashMap<(Features, Pass, u32, bool, bool), u32> = HashMap::new();
+        let mut shared: HashMap<(Features, Pass, u32, bool, bool, bool), u32> = HashMap::new();
         let mut draws: Vec<SelectedDraw> = Vec::new();
         let mut copies = 0u32;
         let mut used = 0u64;
@@ -788,7 +788,14 @@ impl ScatterSelect {
                     }
                     let pass = Pass::of(state.class, state.mirrored);
                     let draw = *shared
-                        .entry((state.class.features, pass, state.key, casts, shows))
+                        .entry((
+                            state.class.features,
+                            pass,
+                            state.key,
+                            state.class.closed_caster,
+                            casts,
+                            shows,
+                        ))
                         .or_insert_with(|| {
                             let meta = parts.meta[id as usize].as_ref().expect("a live part");
                             let place = mesh_of(id).and_then(GpuMesh::shared);
@@ -807,6 +814,7 @@ impl ScatterSelect {
                                     pass,
                                     state.class.features,
                                     meta.material.bound(),
+                                    state.class.closed_caster,
                                     place.map(Place::buffers),
                                 ),
                                 run: 0,

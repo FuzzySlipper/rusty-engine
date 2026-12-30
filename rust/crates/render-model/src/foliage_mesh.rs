@@ -159,6 +159,7 @@ pub fn lighter_foliage(
         morph: None,
         product_data: (mesh.product_data.as_ref()).map(|data| gather(data, 4).into()),
         water_bed: None,
+        closed_solid: None,
         source: MeshPayloadSource::Inline {
             normals: gather(normals, 3).into(),
             uvs: uvs.as_ref().map(|uvs| gather(uvs, 2).into()),

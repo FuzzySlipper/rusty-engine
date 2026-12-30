@@ -1671,7 +1671,9 @@ impl RenderLayer {
 /// Whether a part casts shadows. Receiving is unchanged; `None` keeps a
 /// water plane, glass or a fog card out of every shadow layer and saves the
 /// caster cost of small clutter; `Only` casts shadows and bounces indirect
-/// light without drawing in camera views.
+/// light without drawing in camera views; `ViewOnly` draws in camera views
+/// alone, leaving shadows, indirect-light probes and ray-traced scenes to a
+/// paired `Only` sibling.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ShadowCasting {
@@ -1679,6 +1681,7 @@ pub enum ShadowCasting {
     Cast,
     None,
     Only,
+    ViewOnly,
 }
 
 impl ShadowCasting {
@@ -1695,6 +1698,12 @@ impl ShadowCasting {
     /// Whether the node casts shadows without drawing in camera views.
     pub fn is_only(&self) -> bool {
         *self == Self::Only
+    }
+
+    /// Whether the node draws in camera views only, excluded from shadows,
+    /// indirect-light probes and ray-traced scenes.
+    pub fn is_view_only(&self) -> bool {
+        *self == Self::ViewOnly
     }
 }
 

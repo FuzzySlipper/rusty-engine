@@ -490,6 +490,16 @@ pub struct MeshPayloadDescriptor {
     /// its look reads its depth from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water_bed: Option<MeshStream<f32>>,
+    /// When `Some`, every solid-to-empty and solid-to-non-occluding boundary
+    /// of this mesh is emitted as outward-facing faces with no un-emitted seam
+    /// against a non-closed material outside the mesh. Combined with per-group
+    /// material checks in the renderer, single-sided opaque casters may safely
+    /// cull back faces (`CastFaces::Toward`), whether uploaded as packed cube
+    /// faces or triangle streams. The list holds drawn material slots whose
+    /// source voxels were all `non_occluding` when meshed (so masked, blended
+    /// or swaying materials on those slots do not open the opaque solid volume).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed_solid: Option<Vec<u16>>,
 }
 
 /// A geomorph (a heightfield tile's, render-wgpu `MORPH`): each vertex's
@@ -2394,6 +2404,7 @@ mod tests {
             morph: None,
             product_data: None,
             water_bed: None,
+            closed_solid: None,
         }
     }
 

@@ -2574,7 +2574,12 @@ impl Renderer {
                         &self.shadows.layer_bind_group,
                         &[ShadowMaps::layer_offset(slot)],
                     );
-                    self.draw_casters(pass, batches, |pass, features| {
+                    self.draw_casters(pass, batches, |pass, features, closed| {
+                        let faces = if faces == CastFaces::Both && closed {
+                            CastFaces::Toward
+                        } else {
+                            faces
+                        };
                         self.layouts.shadow.get(pass, features, faces)
                     })
                 };
@@ -2642,7 +2647,12 @@ impl Renderer {
                     &self.shadows.layer_bind_group,
                     &[ShadowMaps::layer_offset(layer_index)],
                 );
-                self.draw_selected(pass, map, ViewLayer::World, |pass, features| {
+                self.draw_selected(pass, map, ViewLayer::World, |pass, features, closed| {
+                    let faces = if faces == CastFaces::Both && closed {
+                        CastFaces::Toward
+                    } else {
+                        faces
+                    };
                     Some(self.layouts.shadow.get(pass, features, faces))
                 })
             };
@@ -2824,11 +2834,11 @@ impl Renderer {
         pass: &mut wgpu::RenderPass<'_>,
         shadow: Option<u32>,
         layer: ViewLayer,
-        pipeline: impl Fn(batch::Pass, Features) -> Option<&'a wgpu::RenderPipeline>,
+        pipeline: impl Fn(batch::Pass, Features, bool) -> Option<&'a wgpu::RenderPipeline>,
     ) -> Encoded {
         let selection = self.selection(layer);
         let draws = &selection.draws;
-        let mut current: Option<(batch::Pass, Features)> = None;
+        let mut current: Option<(batch::Pass, Features, bool)> = None;
         let mut buffers_bound: Option<crate::arena::Buffers> = None;
         let mut encoded = Encoded::default();
         let mut index = 0;
@@ -2855,13 +2865,14 @@ impl Renderer {
             let (part, material, features) = self.drawn_part(selected.part);
             let draw_pass = batch::Pass::of(state.class, state.mirrored);
             let features = features | Features::SCATTER_SELECTED;
-            if current != Some((draw_pass, features)) {
-                let Some(pipeline) = pipeline(draw_pass, features) else {
+            let closed = state.class.closed_caster;
+            if current != Some((draw_pass, features, closed)) {
+                let Some(pipeline) = pipeline(draw_pass, features, closed) else {
                     index = end;
                     continue;
                 };
                 pass.set_pipeline(pipeline);
-                current = Some((draw_pass, features));
+                current = Some((draw_pass, features, closed));
                 encoded.pipeline_binds += 1;
             }
             pass.set_bind_group(1, material, &[]);
@@ -2995,9 +3006,9 @@ impl Renderer {
         &'a self,
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[batch::Batch],
-        pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
+        pipeline: impl Fn(batch::Pass, Features, bool) -> &'a wgpu::RenderPipeline,
     ) -> Encoded {
-        self.draw_list(pass, batches, Drawing::Casters, pipeline, |_, _| {})
+        self.draw_list_casters(pass, batches, Drawing::Casters, pipeline, |_, _| {})
     }
 
     /// `draw_casters` for a cascade sun-tint pass, which always binds each
@@ -3022,7 +3033,14 @@ impl Renderer {
         bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
         bound: &mut Bound<'a>,
     ) -> Encoded {
-        self.draw_list_from(pass, batches, Drawing::Lit, pipeline, bind, bound)
+        self.draw_list_from(
+            pass,
+            batches,
+            Drawing::Lit,
+            |pass, features, _| pipeline(pass, features),
+            bind,
+            bound,
+        )
     }
 
     /// Draw batches, binding only what changes between them: a batch whose
@@ -3043,6 +3061,24 @@ impl Renderer {
             pass,
             batches,
             drawing,
+            |pass, features, _| pipeline(pass, features),
+            bind,
+            &mut Bound::default(),
+        )
+    }
+
+    fn draw_list_casters<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'_>,
+        batches: &[batch::Batch],
+        drawing: Drawing,
+        pipeline: impl Fn(batch::Pass, Features, bool) -> &'a wgpu::RenderPipeline,
+        bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
+    ) -> Encoded {
+        self.draw_list_from(
+            pass,
+            batches,
+            drawing,
             pipeline,
             bind,
             &mut Bound::default(),
@@ -3056,7 +3092,7 @@ impl Renderer {
         pass: &mut wgpu::RenderPass<'_>,
         batches: &[batch::Batch],
         drawing: Drawing,
-        pipeline: impl Fn(batch::Pass, Features) -> &'a wgpu::RenderPipeline,
+        pipeline: impl Fn(batch::Pass, Features, bool) -> &'a wgpu::RenderPipeline,
         bind: impl Fn(&mut wgpu::RenderPass<'_>, Features),
         bound: &mut Bound<'a>,
     ) -> Encoded {
@@ -3073,14 +3109,16 @@ impl Renderer {
         let mut runs = Runs::default();
         // The last batch's kind and its pipeline: most of a level's chunks are
         // of one kind, and a pipeline is looked up by hash.
-        let mut kind: Option<((batch::Pass, Features), &wgpu::RenderPipeline)> = None;
+        let mut kind: Option<((batch::Pass, Features, bool), &wgpu::RenderPipeline)> = None;
         for draw in batches {
             let (part, material, features) = self.drawn_part(draw.part);
+            let state = &self.tables.parts.state[draw.part as usize];
+            let closed = drawing == Drawing::Casters && state.class.closed_caster;
             let selected = match kind {
-                Some((last, selected)) if last == (draw.pass, features) => selected,
-                _ => pipeline(draw.pass, features),
+                Some((last, selected)) if last == (draw.pass, features, closed) => selected,
+                _ => pipeline(draw.pass, features, closed),
             };
-            kind = Some(((draw.pass, features), selected));
+            kind = Some(((draw.pass, features, closed), selected));
             if current.is_none_or(|current| current != selected) {
                 runs.end(self, pass, most, &mut encoded);
                 pass.set_pipeline(selected);
@@ -3103,7 +3141,6 @@ impl Renderer {
                 material_bound = Some(material);
             }
             encoded.draws += 1;
-            let state = &self.tables.parts.state[draw.part as usize];
             // What the patches of its marked ground leave of it
             // (`ground_marks/meshes.rs`).
             let cut =

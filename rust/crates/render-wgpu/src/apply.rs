@@ -846,6 +846,10 @@ impl Renderer {
                         drawn_groups(payload),
                     )?,
                 };
+                if let Some(non_occluding) = &payload.closed_solid {
+                    mesh.closed_solid = true;
+                    mesh.non_occluding_slots = non_occluding.clone();
+                }
                 mesh.texture_space = payload.texture_space;
                 attach_morph(
                     &self.gpu,
@@ -1912,11 +1916,56 @@ impl Renderer {
             scattered = None;
         }
         let (world, shown, layer) = (node.world, node.world_visible, node.world_layer);
-        let (casts, shadow_only, carried) = (
+        let (casts, shadow_only, view_only, carried) = (
             node.shadow_casting.casts(),
             node.shadow_casting.is_only(),
+            node.shadow_casting.is_view_only(),
             node.carried,
         );
+        // A cube mesh is only a closed shadow caster when every non-`non_occluding`
+        // material group on it is a closed rigid opaque caster: an un-emitted seam
+        // against a masked, blended, double-sided, swaying or custom-shader cell
+        // opens the opaque solid and must stay double-sided (`CastFaces::Both`).
+        let mut open_meshes: Vec<MeshRef> = Vec::new();
+        for (index, (part, row)) in parts.iter().enumerate() {
+            if part_impostors.get(index).copied().unwrap_or(false)
+                || part_cores.get(index).copied().unwrap_or(false)
+                || open_meshes.contains(&part.mesh)
+            {
+                continue;
+            }
+            let Some(mesh) = part.held.as_deref().or_else(|| self.mesh(&part.mesh)) else {
+                continue;
+            };
+            if !mesh.closed_solid {
+                continue;
+            }
+            let slot = mesh
+                .groups
+                .iter()
+                .find(|(_, first, count)| *first == part.first_index && *count == part.index_count)
+                .map(|(slot, ..)| *slot);
+            if slot.is_some_and(|slot| mesh.non_occluding_slots.contains(&slot)) {
+                continue;
+            }
+            let closed_part = !part.wireframe
+                && !mesh.billboard
+                && row.color[3] >= 1.0
+                && match &part.material {
+                    MaterialRef::Retained(_, mat) => {
+                        !blends(&mat.descriptor)
+                            && !mat.descriptor.double_sided
+                            && !mat.features.contains(Features::MASK)
+                            && !mat.features.contains(Features::WIND)
+                            && mat.features.product() == 0
+                    }
+                    MaterialRef::LitFallback | MaterialRef::Unlit => true,
+                    MaterialRef::Volume(_) | MaterialRef::Cells(_, _) => false,
+                };
+            if !closed_part {
+                open_meshes.push(part.mesh.clone());
+            }
+        }
         let mut made = Vec::with_capacity(parts.len());
         // A scattered node's copies' bounds under it, by mesh, and how far a
         // copy reaches from its origin.
@@ -2085,8 +2134,26 @@ impl Renderer {
                             && descriptor.water.is_none()
                             && descriptor.shadow_transmission.iter().any(|&v| v > 0.0)
                     }));
+            let blend = row.color[3] < 1.0 || blended_cells || descriptor.is_some_and(blends);
+            let double_sided = volume_bounds.is_some()
+                || descriptor.is_some_and(|descriptor| descriptor.double_sided);
+            let lines = part.wireframe || mesh.topology == Topology::Lines;
+            let closed_caster = mesh.closed_solid
+                && !open_meshes.contains(&part.mesh)
+                && !blend
+                && !double_sided
+                && !lines
+                && !impostor
+                && !billboard
+                && !core
+                && !blended_cells
+                && !material_cells
+                && !features.contains(Features::MASK)
+                && !features.contains(Features::WIND)
+                && !features.contains(Features::VOLUME)
+                && features.product() == 0;
             let class = PartClass {
-                blend: row.color[3] < 1.0 || blended_cells || descriptor.is_some_and(blends),
+                blend,
                 // A level's cards cast no shadow: its copies cast at the last
                 // mesh level (`scatter_select.wgsl`), or as their casters.
                 shadow: (!impostor
@@ -2103,10 +2170,10 @@ impl Renderer {
                         !blends(descriptor) || (descriptor.translucent_shadow && !tinted_shadow)
                     }),
                 tinted_shadow,
+                closed_caster,
                 // A volume's vertex stage picks the faces of its box.
-                double_sided: volume_bounds.is_some()
-                    || descriptor.is_some_and(|descriptor| descriptor.double_sided),
-                lines: part.wireframe || mesh.topology == Topology::Lines,
+                double_sided,
+                lines,
                 features,
             };
             // A part drawing a variant not yet made waits for it, and the
@@ -2178,6 +2245,7 @@ impl Renderer {
                     lines: false,
                     shadow: !blend,
                     tinted_shadow: !blend && sees.tinted_shadow,
+                    closed_caster: false,
                     features: (draw.features())
                         .with(Features::HELD, held_light(draw.features(), layer)),
                 };
@@ -2254,6 +2322,7 @@ impl Renderer {
             let level = part_levels.get(index).copied();
             self.tables.parts.state[id as usize].scatter_level = level;
             self.tables.parts.state[id as usize].shadow_only = shadow_only;
+            self.tables.parts.state[id as usize].view_only = view_only;
             if let (Some((_, rows, _)), Some(0)) = (&scattered, level) {
                 // A part the selection draws has no rows of its own.
                 let copies = if self.tables.parts.whole(class, layer) {
@@ -3358,6 +3427,8 @@ impl Renderer {
             vertex_occlusion: payload.vertex_occlusion,
             place: Some(ranges.place),
             cubes: Some(ranges.page),
+            closed_solid: payload.closed_solid.is_some(),
+            non_occluding_slots: payload.closed_solid.clone().unwrap_or_default(),
             ..GpuMesh::plain(ranges.vertices, ranges.indices, geometry, bounds)
         })
     }
@@ -3510,6 +3581,10 @@ pub(crate) fn upload_static_mesh(
     let mut mesh = upload_mesh(gpu, &asset.asset, data, drawn_groups(&asset.payload))?;
     mesh.billboard = asset.payload.billboard;
     mesh.vertex_occlusion = asset.payload.vertex_occlusion;
+    if let Some(non_occluding) = &asset.payload.closed_solid {
+        mesh.closed_solid = true;
+        mesh.non_occluding_slots = non_occluding.clone();
+    }
     attach_layer_weights(gpu, &mut mesh, &asset.payload, &asset.asset)?;
     mesh.texture_space = asset.payload.texture_space;
     attach_morph(gpu, &mut mesh, &asset.payload, &asset.asset)?;
@@ -3527,6 +3602,8 @@ pub(crate) fn as_streams(gpu: &crate::Gpu, mesh: &GpuMesh) -> Result<GpuMesh, St
     let mut streams = upload_mesh(gpu, "cubes as streams", data, mesh.groups.clone())?;
     streams.slots.clone_from(&mesh.slots);
     streams.vertex_occlusion = mesh.vertex_occlusion;
+    streams.closed_solid = mesh.closed_solid;
+    streams.non_occluding_slots = mesh.non_occluding_slots.clone();
     Ok(streams)
 }
 
@@ -5446,6 +5523,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             morph: None,
             product_data: None,
             water_bed: None,
+            closed_solid: None,
         }
     }
 
