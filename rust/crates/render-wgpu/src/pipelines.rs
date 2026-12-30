@@ -921,10 +921,11 @@ impl Layouts {
             if entry.binding == 15 {
                 entry.visibility |= wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE;
             }
-            // Lights, clusters, sky irradiance, and cloud regions are read only
-            // by fragment and compute stages, leaving vertex storage slots free
-            // within WebGPU's eight (`cube_pages` uses one).
-            if matches!(entry.binding, 2 | 7 | 10 | 13) {
+            // Sky irradiance and cloud regions are read only by fragment and
+            // compute stages, keeping vertex storage buffers at 8/8 WebGPU slots
+            // (`cube_pages` uses one; `lights` and `clusters` stay visible to
+            // vertex stages for `copy_open_sky`).
+            if matches!(entry.binding, 10 | 13) {
                 entry.visibility = wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE;
             }
             // The shadow atlas and its sampler: a scatter copy that sinks

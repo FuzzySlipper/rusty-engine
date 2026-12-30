@@ -203,8 +203,32 @@ impl Terrain {
     }
 
     /// Focus on `focus`, sample every tile asked for, and project as the
-    /// services settle a call.
+    /// services settle a call under heightfield id `1`.
     pub fn settle(&mut self, focus: [f64; 2]) -> Vec<RenderDiff> {
+        let mut projector = std::mem::take(&mut self.projector);
+        let ops = self.settle_on(1, focus, &mut projector);
+        self.projector = projector;
+        ops
+    }
+
+    /// Like [`Self::settle`], projecting through `other.projector` under `id`
+    /// so handle identities never collide between two terrains in one scene.
+    pub fn settle_with(&mut self, other: &mut Self, id: u64, focus: [f64; 2]) -> Vec<RenderDiff> {
+        self.settle_on(id, focus, &mut other.projector)
+    }
+
+    /// Remove every node and mesh projected under `id` through `self.projector`.
+    pub fn remove_id(&mut self, id: u64) -> Vec<RenderDiff> {
+        let removals = self.projector.remove(id);
+        removals.early.into_iter().chain(removals.late).collect()
+    }
+
+    fn settle_on(
+        &mut self,
+        id: u64,
+        focus: [f64; 2],
+        projector: &mut HeightfieldProjector,
+    ) -> Vec<RenderDiff> {
         self.tiles.set_focus(Some(focus));
         for request in self.tiles.requests(0) {
             let samples = samples(
@@ -219,8 +243,8 @@ impl Terrain {
         }
         self.tiles.page();
         let changes = self.tiles.take_changes();
-        let mut ops = self.projector.place(
-            1,
+        let mut ops = projector.place(
+            id,
             HeightfieldPlacement {
                 origin: self.origin,
                 scale: self.scale,
@@ -229,16 +253,16 @@ impl Terrain {
                 visible: true,
             },
         );
-        ops.extend(self.projector.focus(1, self.tiles.focus()));
+        ops.extend(projector.focus(id, self.tiles.focus()));
         for key in changes.evicted {
-            let removals = self.projector.remove_tile(1, key);
+            let removals = projector.remove_tile(id, key);
             ops.extend(removals.early.into_iter().chain(removals.late));
         }
         for key in changes.paged {
             let origin = self.tiles.layout().origin(key);
             match self.tiles.page_of(key) {
-                Some(page) => ops.extend(self.projector.page(
-                    1,
+                Some(page) => ops.extend(projector.page(
+                    id,
                     key,
                     origin,
                     page,
@@ -247,16 +271,16 @@ impl Terrain {
                     self.tiles.is_drawn(key),
                 )),
                 None => {
-                    let removals = self.projector.remove_tile(1, key);
+                    let removals = projector.remove_tile(id, key);
                     ops.extend(removals.early.into_iter().chain(removals.late));
                 }
             }
         }
         for key in changes.shown.into_iter().chain(changes.hidden) {
-            ops.extend(self.projector.show(1, key, self.tiles.is_drawn(key)));
+            ops.extend(projector.show(id, key, self.tiles.is_drawn(key)));
         }
         for (key, floors) in changes.levelled {
-            ops.extend(self.projector.level(1, key, floors));
+            ops.extend(projector.level(id, key, floors));
         }
         ops
     }

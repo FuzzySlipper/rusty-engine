@@ -77,7 +77,7 @@ use std::sync::{Arc, Weak};
 use svc_cube_faces::{FACE_INDICES, FACE_VERTICES};
 
 use crate::cube_corners::{CornerKernel, Faces, CORNER_BYTES};
-use crate::ray_shadows::{Masked, Pooled, CUBE_PAGES_BINDING, PAGES_BINDINGS};
+use crate::ray_shadows::{Masked, Pooled, PAGES_BINDINGS};
 use crate::readback::CounterReadback;
 use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
 use crate::texel_runs::group_entries;
@@ -489,14 +489,15 @@ pub(crate) fn request(adapter: &wgpu::Adapter, descriptor: &mut wgpu::DeviceDesc
         .required_limits
         .max_binding_array_elements_per_shader_stage =
         granted.max_binding_array_elements_per_shader_stage;
-    // The traced shadows bind a fifth group, of ten more storage buffers,
-    // the mask's texture, the terrain pages' eight, the voxel volumes' seven and a
-    // sampler, the direct light's two and the sea's two (`ray_shadows.rs`); global
-    // illumination's passes five more buffers and four textures (`ray_gi.rs`).
+    // The traced shadows bind a fifth group, of eleven more storage buffers
+    // (including the dedicated cube-face buffer), the mask's texture, the
+    // terrain pages' eight, the voxel volumes' seven and a sampler, the direct
+    // light's two and the sea's two (`ray_shadows.rs`); global illumination's
+    // passes five more buffers and four textures (`ray_gi.rs`).
     let limits = &mut descriptor.required_limits;
     limits.max_bind_groups = limits.max_bind_groups.max(5).min(granted.max_bind_groups);
     limits.max_storage_buffers_per_shader_stage = (limits.max_storage_buffers_per_shader_stage
-        + 15)
+        + 16)
         .min(granted.max_storage_buffers_per_shader_stage);
     limits.max_sampled_textures_per_shader_stage = (limits.max_sampled_textures_per_shader_stage
         + 24)
@@ -2180,10 +2181,7 @@ impl Renderer {
                 entry(2, &output),
             ],
         });
-        let mut pages = vec![
-            entry(9, &self.parts_buffer),
-            entry(CUBE_PAGES_BINDING, self.cube_pages.buffer()),
-        ];
+        let mut pages = vec![entry(9, &self.parts_buffer)];
         pages.extend(group_entries(
             &PAGES_BINDINGS,
             self.terrain_pages.runs.views(),

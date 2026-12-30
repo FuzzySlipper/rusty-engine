@@ -391,23 +391,30 @@ fn marks_that_move_to_the_front_stay() {
 #[test]
 fn what_is_pressed_as_the_ground_moves_shows_at_once() {
     let mut scene = Scene::new(&gpu(), "pressed", shadow_maps());
-    // Few enough tiles to move in one frame.
+    // Few enough tiles to move in one frame; lay a large far terrain patch
+    // ahead of them so evicting it opens space in `TerrainPages`.
     scene.ground = Terrain::rings(rolling, 16, &[(0.4, 10.0)]);
-    let large = sparse([128, 24, 128]);
-    let left = ("left".to_owned(), &large, [-64.0, 0.0, 300.0]);
-    scene.show(&[&left]);
+    let mut filler = Terrain::rings(rolling, 64, &[(0.4, 120.0)]);
+    let filled = filler.settle_with(&mut scene.ground, 2, [500.0, 500.0]);
+    scene.harness.apply(filled);
+    // Commit `filler` before `scene.ground` so `scene.ground` sits past it in `TerrainPages`.
+    scene.frame();
     scene.lay_ground();
     scene.soften();
     scene.press(-4.0);
     let before = scene.picture("before");
-    scene.show(&[]);
+    let gone = scene.ground.remove_id(2);
+    scene.harness.apply(gone);
+    // First frame releases `filler`'s pages; second frame sees the free room and arms `ROOMY`.
+    assert!(scene.frame() == before);
     assert!(scene.frame() == before);
     scene.wait();
     // The frame in which the tiles move, and one in which nothing does.
     scene.press(-6.0);
     let pressed = scene.frame();
-    let moved = scene.pages().moved_bytes;
-    assert!(moved > 0);
+    let pages = scene.pages();
+    let moved = pages.moved_bytes;
+    assert!(moved > 0, "{pages:?}");
     assert!(scene.frame() == pressed, "seen a frame late");
     assert_eq!(scene.pages().moved_bytes, moved);
     assert!(pressed != before, "the new marks show");
