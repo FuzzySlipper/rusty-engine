@@ -107,6 +107,7 @@ struct MapArray {
     texture: Option<wgpu::Texture>,
     view: wgpu::TextureView,
     held: Vec<Held>,
+    reported_overflow: bool,
 }
 
 /// A map in its array, and the texture it was drawn from: one defined again
@@ -147,6 +148,7 @@ impl VolumeMaterials {
                     Images::Data => defaults.normal.clone(),
                 },
                 held: Vec::new(),
+                reported_overflow: false,
             }),
             sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("render-wgpu volume maps"),
@@ -388,10 +390,16 @@ impl MapArray {
             let within = (texture.width(), texture.height());
             let slices = texture.depth_or_array_layers();
             missing.iter().all(|(id, source)| {
+                let mipped = source.mipped.is_some();
                 let size = packed_size(source);
-                let place = room(&self.held, size, source.repeat, within, slices);
+                let pad = pad_of(size, source.repeat, mipped, within);
+                if size.0 + 2 * pad.0 > within.0 || size.1 + 2 * pad.1 > within.1 {
+                    return false;
+                }
+                let place = room(&self.held, size, pad, mipped, within, slices);
                 place.is_some_and(|place| {
-                    if place.levels() > texture.mip_level_count() {
+                    let needed_levels = if mipped { place.levels() } else { 1 };
+                    if needed_levels > texture.mip_level_count() {
                         return false;
                     }
                     self.held.push(Held::new(id, source, place));
@@ -404,8 +412,29 @@ impl MapArray {
             let mut all: Vec<_> = wanted.iter().map(|(id, source)| (*id, *source)).collect();
             largest_first(&mut all);
             let limits = gpu.device.limits();
-            let (held, extent, slices) = packed(&all, limits.max_texture_array_layers);
-            let levels = held.iter().map(|held| held.place.levels()).max();
+            let (held, extent, slices, dropped) = packed(&all, limits.max_texture_array_layers);
+            if dropped > 0 {
+                if !self.reported_overflow {
+                    self.reported_overflow = true;
+                    crate::gpu::report(&format!(
+                        "render-wgpu: volume materials texture array exceeded max_texture_array_layers ({}); {} map(s) omitted at {}x{}",
+                        limits.max_texture_array_layers, dropped, extent.0, extent.1,
+                    ));
+                }
+            } else {
+                self.reported_overflow = false;
+            }
+            let levels = held
+                .iter()
+                .map(|held| {
+                    let source = wanted[held.id.as_str()];
+                    if source.mipped.is_some() {
+                        held.place.levels()
+                    } else {
+                        1
+                    }
+                })
+                .max();
             let texture = builder.slices(
                 gpu,
                 "render-wgpu volume maps",
@@ -491,16 +520,33 @@ fn packed_size(source: &GpuTexture) -> (u32, u32) {
     )
 }
 
-/// Border reserved on each side of a map so hardware bilinear sampling across
-/// mip levels up to `levels_of(size) - 1` never bleeds into a neighbour.
-/// A repeating map that fills an entire slice wraps through the sampler with
-/// zero gutter.
-fn pad_of(size: (u32, u32), repeats: bool, within: (u32, u32)) -> u32 {
-    if repeats && size == within {
-        0
+/// Alignment / gutter step for a map of `size` inside a shared slice.
+fn map_step(size: (u32, u32), mipped: bool) -> u32 {
+    if !mipped {
+        CORNER_STEP
     } else {
         (1u32 << levels_of(size).saturating_sub(1)).max(CORNER_STEP)
     }
+}
+
+/// Per-axis border `(pad_x, pad_y)` reserved on each side of a map of packed
+/// dimensions `size` inside slices of extent `within`.
+///
+/// - Clamped maps (`!repeats`) need zero gutter (`read_map` clamps UVs by half
+///   a mip texel on each side), so they never inflate `within` across slices.
+/// - Repeating maps wrap natively through the hardware repeat sampler along
+///   any axis that spans the full slice (`size.axis == within.axis`), so that
+///   axis takes zero gutter; sub-slice repeating axes reserve a mip-safe wrap
+///   gutter.
+fn pad_of(size: (u32, u32), repeats: bool, mipped: bool, within: (u32, u32)) -> (u32, u32) {
+    if !repeats {
+        return (0, 0);
+    }
+    let step = map_step(size, mipped);
+    (
+        if size.0 == within.0 { 0 } else { step },
+        if size.1 == within.1 { 0 } else { step },
+    )
 }
 
 /// So that small maps fill what large ones leave.
@@ -512,86 +558,156 @@ fn largest_first(maps: &mut [(&str, &GpuTexture)]) {
 }
 
 /// Places for `maps` in an array of as few slices as they go into, `most` at
-/// the most, with the slices' extent and how many there are. The extent is a
-/// multiple of `1 << (max_levels - 1)` so every packed map's corner, size, and
-/// pad divide evenly down to its coarsest mip level.
-fn packed(maps: &[(&str, &GpuTexture)], most: u32) -> (Vec<Held>, (u32, u32), u32) {
+/// the most, with the slices' extent, slice count, and omitted count. The
+/// extent is a multiple of `1 << (max_levels - 1)` so every packed map's
+/// corner, size, and pad divide evenly down to its coarsest mip level without
+/// inflating slices for clamped or full-axis repeating maps.
+struct PackedSpecs {
+    placed: Vec<(usize, Place)>,
+    within: (u32, u32),
+    slices: u32,
+    dropped: usize,
+}
+
+fn packed(maps: &[(&str, &GpuTexture)], most: u32) -> (Vec<Held>, (u32, u32), u32, usize) {
+    let entries: Vec<_> = maps
+        .iter()
+        .map(|(id, source)| {
+            (
+                *id,
+                packed_size(source),
+                source.repeat,
+                source.mipped.is_some(),
+            )
+        })
+        .collect();
+    let result = pack_specs(&entries, most);
+    let held = result
+        .placed
+        .into_iter()
+        .map(|(index, place)| Held::new(maps[index].0, maps[index].1, place))
+        .collect();
+    (held, result.within, result.slices, result.dropped)
+}
+
+/// Pure packing core for `packed`, testable without GPU textures: takes
+/// `(id, packed_size, repeats, mipped)` sorted largest-first and returns the
+/// placed rectangles, slice extent, slice count, and omitted count.
+fn pack_specs(maps: &[(&str, (u32, u32), bool, bool)], most: u32) -> PackedSpecs {
     let max_levels = maps
         .iter()
-        .map(|(_, source)| levels_of(packed_size(source)))
+        .map(|&(_, size, _, mipped)| if mipped { levels_of(size) } else { 1 })
         .max()
         .unwrap_or(1);
     let align = 1u32 << max_levels.saturating_sub(1);
-    let raw = maps.iter().fold((1, 1), |(width, height), (_, source)| {
-        let size = packed_size(source);
-        (width.max(size.0), height.max(size.1))
-    });
-    let raw_aligned = (raw.0.next_multiple_of(align), raw.1.next_multiple_of(align));
-    let needs_outer = maps.iter().any(|(_, source)| {
-        let size = packed_size(source);
-        let pad = pad_of(size, source.repeat, raw_aligned);
-        size.0 + 2 * pad > raw_aligned.0 || size.1 + 2 * pad > raw_aligned.1
-    });
-    let within = if needs_outer {
-        maps.iter().fold((1, 1), |(width, height), (_, source)| {
-            let size = packed_size(source);
-            let pad = (1u32 << levels_of(size).saturating_sub(1)).max(CORNER_STEP);
-            (width.max(size.0 + 2 * pad), height.max(size.1 + 2 * pad))
-        })
-    } else {
-        raw_aligned
-    };
-    let within = (
-        within.0.next_multiple_of(align),
-        within.1.next_multiple_of(align),
-    );
-    let (mut held, mut slices) = (Vec::new(), 1);
-    for (id, source) in maps {
-        let size = packed_size(source);
-        let pad = pad_of(size, source.repeat, within);
-        let place = room(&held, size, source.repeat, within, slices).or_else(|| {
+    let raw = maps
+        .iter()
+        .fold((1, 1), |(width, height), &(_, size, _, _)| {
+            (width.max(size.0), height.max(size.1))
+        });
+    let mut within = (raw.0.next_multiple_of(align), raw.1.next_multiple_of(align));
+    // Only grow an axis if a sub-slice repeating map's native padded width or
+    // height cannot fit inside `within` (e.g. a repeating 768x768 beside a
+    // 1024x1024). Repeating full-slice/full-axis maps and all clamped maps
+    // never trigger growth.
+    loop {
+        let mut needed = within;
+        for &(_, size, repeats, mipped) in maps {
+            let pad = pad_of(size, repeats, mipped, within);
+            needed.0 = needed.0.max(size.0 + 2 * pad.0);
+            needed.1 = needed.1.max(size.1 + 2 * pad.1);
+        }
+        let next = (
+            needed.0.next_multiple_of(align),
+            needed.1.next_multiple_of(align),
+        );
+        if next == within {
+            break;
+        }
+        within = next;
+    }
+    let mut placed: Vec<(usize, Place)> = Vec::new();
+    let mut slices = 1;
+    let mut dropped = 0;
+    for (index, &(_, size, repeats, mipped)) in maps.iter().enumerate() {
+        let pad = pad_of(size, repeats, mipped, within);
+        let place = room_places(
+            placed.iter().map(|(_, p)| *p),
+            size,
+            pad,
+            mipped,
+            within,
+            slices,
+        )
+        .or_else(|| {
             let slice = slices;
             slices = (slices + 1).min(most);
             (slice < most).then_some(Place {
                 slice,
-                corner: (pad, pad),
+                corner: pad,
                 size,
                 pad,
             })
         });
-        let Some(place) = place else { continue };
-        held.push(Held::new(id, source, place));
+        let Some(place) = place else {
+            dropped += 1;
+            continue;
+        };
+        placed.push((index, place));
     }
-    (held, within, slices)
+    PackedSpecs {
+        placed,
+        within,
+        slices,
+        dropped,
+    }
 }
 
-/// Where a map of `size` goes beside the `held` ones: its outer padded box
-/// starts at a multiple of its pad (at least [`CORNER_STEP`]) so every mip
-/// level starts on a whole texel with a 1-texel gutter around it.
+/// Where a map of `size` and per-axis border `pad` goes beside the `held`
+/// ones: its outer box starts at a multiple of its mip step (at least
+/// [`CORNER_STEP`]) so every mip level starts on a whole texel.
 fn room(
     held: &[Held],
     size: (u32, u32),
-    repeats: bool,
+    pad: (u32, u32),
+    mipped: bool,
     within: (u32, u32),
     slices: u32,
 ) -> Option<Place> {
-    let pad = pad_of(size, repeats, within);
-    if pad == 0 {
+    room_places(
+        held.iter().map(|h| h.place),
+        size,
+        pad,
+        mipped,
+        within,
+        slices,
+    )
+}
+
+fn room_places(
+    held: impl Iterator<Item = Place> + Clone,
+    size: (u32, u32),
+    pad: (u32, u32),
+    mipped: bool,
+    within: (u32, u32),
+    slices: u32,
+) -> Option<Place> {
+    if pad == (0, 0) && size == within {
         return (0..slices)
-            .find(|&slice| held.iter().all(|other| other.place.slice != slice))
+            .find(|&slice| held.clone().all(|other| other.slice != slice))
             .map(|slice| Place {
                 slice,
                 corner: (0, 0),
                 size,
-                pad: 0,
+                pad: (0, 0),
             });
     }
-    let (outer_w, outer_h) = (size.0 + 2 * pad, size.1 + 2 * pad);
-    let step = pad.max(CORNER_STEP);
+    let (outer_w, outer_h) = (size.0 + 2 * pad.0, size.1 + 2 * pad.1);
+    let step = map_step(size, mipped).max(pad.0).max(pad.1);
     for slice in 0..slices {
         if held
-            .iter()
-            .any(|other| other.place.slice == slice && other.place.pad == 0)
+            .clone()
+            .any(|other| other.slice == slice && other.size == within)
         {
             continue;
         }
@@ -599,21 +715,21 @@ fn room(
         while y + outer_h <= within.1 {
             let mut x = 0;
             while x + outer_w <= within.0 {
-                let in_the_way = held.iter().map(|held| held.place).find(|other| {
+                let in_the_way = held.clone().find(|other| {
                     other.slice == slice
-                        && x < other.corner.0 + other.size.0 + other.pad
-                        && other.corner.0 - other.pad < x + outer_w
-                        && y < other.corner.1 + other.size.1 + other.pad
-                        && other.corner.1 - other.pad < y + outer_h
+                        && x < other.corner.0 + other.size.0 + other.pad.0
+                        && other.corner.0 - other.pad.0 < x + outer_w
+                        && y < other.corner.1 + other.size.1 + other.pad.1
+                        && other.corner.1 - other.pad.1 < y + outer_h
                 });
                 match in_the_way {
                     Some(other) => {
-                        x = (other.corner.0 + other.size.0 + other.pad).next_multiple_of(step);
+                        x = (other.corner.0 + other.size.0 + other.pad.0).next_multiple_of(step);
                     }
                     None => {
                         return Some(Place {
                             slice,
-                            corner: (x + pad, y + pad),
+                            corner: (x + pad.0, y + pad.1),
                             size,
                             pad,
                         })
@@ -817,5 +933,87 @@ impl Look {
             self.more.map(f32::to_bits),
             self.glass.map(f32::to_bits),
         ]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamped_map_does_not_bloat_repeating_slices() {
+        let mut specs: Vec<(&str, (u32, u32), bool, bool)> = (0..20)
+            .map(|_| ("repeat", (1024, 1024), true, true))
+            .collect();
+        specs.push(("clamped", (1024, 1024), false, true));
+        let PackedSpecs {
+            placed,
+            within,
+            slices,
+            dropped,
+        } = pack_specs(&specs, 256);
+        assert_eq!(dropped, 0);
+        assert_eq!(
+            within,
+            (1024, 1024),
+            "clamped map must not inflate slices from 1024^2 to 1536^2"
+        );
+        assert_eq!(slices, 21);
+        assert_eq!(placed.len(), 21);
+        assert!(
+            placed.iter().all(|(_, p)| p.pad == (0, 0)),
+            "all full-slice repeating and clamped maps keep zero gutter"
+        );
+    }
+
+    #[test]
+    fn clamped_subrect_maps_pack_tightly_and_odd_repeating_does_not_bloat() {
+        let specs = [
+            ("repeat_full", (1024, 1024), true, true),
+            ("repeat_wide", (1024, 512), true, true),
+            ("clamp_a", (512, 512), false, true),
+            ("clamp_b", (512, 512), false, true),
+            ("clamp_c", (512, 512), false, true),
+            ("clamp_d", (512, 512), false, true),
+        ];
+        let PackedSpecs {
+            placed,
+            within,
+            slices,
+            dropped,
+        } = pack_specs(&specs, 256);
+        assert_eq!(dropped, 0);
+        assert_eq!(within, (1024, 1024));
+        // 1 slice for repeat_full, 1 slice for native 1024x512 repeat_wide
+        // (pad = (0, 128), zero stretching), and 1 shared slice holding all
+        // four 512x512 clamped maps.
+        assert_eq!(slices, 3);
+        assert_eq!(placed.len(), 6);
+        assert_eq!(placed[0].1.pad, (0, 0));
+        assert_eq!(placed[1].1.size, (1024, 512));
+        assert_eq!(placed[1].1.pad, (0, 128));
+        let clamp_slice = placed[2].1.slice;
+        for &(_, place) in &placed[2..] {
+            assert_eq!(place.slice, clamp_slice);
+            assert_eq!(place.pad, (0, 0));
+            assert_eq!(place.size, (512, 512));
+        }
+    }
+
+    #[test]
+    fn layer_overflow_reports_exact_dropped_count() {
+        let specs: Vec<_> = (0..6)
+            .map(|_| ("repeat", (1024, 1024), true, true))
+            .collect();
+        let PackedSpecs {
+            placed,
+            within,
+            slices,
+            dropped,
+        } = pack_specs(&specs, 4);
+        assert_eq!(within, (1024, 1024));
+        assert_eq!(slices, 4);
+        assert_eq!(placed.len(), 4);
+        assert_eq!(dropped, 2);
     }
 }

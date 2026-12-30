@@ -216,7 +216,12 @@ fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, p
             max(log2(min(texels.x, texels.y)) - 2.0, 0.0));
     }
     if (bits & MAP_NEAREST) != 0u && level <= 0.0 {
-        at = (floor(at * size) + 0.5) / size;
+        at = (min(floor(at * size), size - vec2<f32>(1.0)) + 0.5) / size;
+    } else if !held.repeats {
+        // Keep the bilinear footprint inside the map's texels across both
+        // trilinear mip levels so clamped maps pack with zero gutter.
+        let half = min(exp2(ceil(level)) * (0.5 + 1e-4) / size, vec2<f32>(0.5));
+        at = clamp(at, half, vec2<f32>(1.0) - half);
     }
     return textureSampleLevel(images, volume_linear, (corner + at * size) * inv_atlas, held.slice, level);
 }

@@ -67,14 +67,14 @@ pub(crate) fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
 }
 
 /// Where a texture is in an array, in the texels of its first level.
-/// `pad` is the border reserved around it on each side (0 when it fills its
-/// slice directly as a repeating map).
+/// `pad` is the border reserved around it on each side along `(x, y)` (0 along
+/// any axis that fills the slice as a repeating map, or for clamped maps).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Place {
     pub slice: u32,
     pub corner: (u32, u32),
     pub size: (u32, u32),
-    pub pad: u32,
+    pub pad: (u32, u32),
 }
 
 /// One layer to draw into a slice: its texture and normal map.
@@ -348,7 +348,8 @@ impl LayerBuilder {
                 );
             };
             blit((0, 0), (x, y), width, height);
-            if place.pad == 0 {
+            let (pad_x, pad_y) = (place.pad.0 > 0, place.pad.1 > 0);
+            if !pad_x && !pad_y {
                 return;
             }
             let (lx, rx, ty, by) = if source.repeat {
@@ -356,30 +357,39 @@ impl LayerBuilder {
             } else {
                 (0, width - 1, 0, height - 1)
             };
-            // Four edges and four corners: a 1-texel gutter for hardware bilinear filtering.
-            blit((lx, 0), (x - 1, y), 1, height);
-            blit((rx, 0), (x + width, y), 1, height);
-            blit((0, ty), (x, y - 1), width, 1);
-            blit((0, by), (x, y + height), width, 1);
-            blit((lx, ty), (x - 1, y - 1), 1, 1);
-            blit((rx, ty), (x + width, y - 1), 1, 1);
-            blit((lx, by), (x - 1, y + height), 1, 1);
-            blit((rx, by), (x + width, y + height), 1, 1);
+            // Four edges and four corners: a 1-texel gutter along each padded
+            // axis for hardware bilinear filtering.
+            if pad_x {
+                blit((lx, 0), (x - 1, y), 1, height);
+                blit((rx, 0), (x + width, y), 1, height);
+            }
+            if pad_y {
+                blit((0, ty), (x, y - 1), width, 1);
+                blit((0, by), (x, y + height), width, 1);
+            }
+            if pad_x && pad_y {
+                blit((lx, ty), (x - 1, y - 1), 1, 1);
+                blit((rx, ty), (x + width, y - 1), 1, 1);
+                blit((lx, by), (x - 1, y + height), 1, 1);
+                blit((rx, by), (x + width, y + height), 1, 1);
+            }
         };
-        let scratch = (!copied && place.pad > 0).then(|| {
-            device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("render-wgpu layer gutter scratch"),
-                size: crate::target::extent(place.size.0, place.size.1),
-                mip_level_count: levels,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: array.format(),
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::COPY_SRC
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-        });
+        let scratch = (!copied
+            && (place.pad != (0, 0) || place.size != (array.width(), array.height())))
+            .then(|| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("render-wgpu layer gutter scratch"),
+                    size: crate::target::extent(place.size.0, place.size.1),
+                    mip_level_count: levels,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: array.format(),
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::COPY_SRC
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            });
         let sampler = if source.repeat {
             &self.repeat
         } else {
