@@ -32,11 +32,13 @@ use crate::Gpu;
 const DETAIL: u32 = 0x10000;
 const WEIGHTS: u32 = 0x20000;
 const DATA: u32 = 0x40000;
-/// `rusty::terrain` `TERRAIN_DOWN`: the lines of each texture, 64 MiB.
-const TEXTURE_LINES: u32 = 1024;
-/// Where a shader binds the textures (`rusty::terrain` `terrain_pages_0` and
-/// on), as many as there may be.
-pub(crate) const BINDINGS: [u32; 8] = [17, 19, 20, 21, 22, 23, 24, 25];
+/// `rusty::terrain` `TERRAIN_DOWN`: the lines of the single texture, up to
+/// 512 MiB (matching `ground_marks::TEXTURE_LINES`).
+const TEXTURE_LINES: u32 = 8192;
+/// Where a shader binds the terrain pages texture (`rusty::terrain`
+/// `terrain_pages_0`). Cube faces moved to their own storage buffer
+/// (`cube_pages.rs`), freeing the other seven sampled texture slots.
+pub(crate) const BINDINGS: [u32; 1] = [17];
 /// The materials a page tells apart (`rusty::terrain`: 12 bits).
 const MOST_MATERIALS: usize = 4096;
 /// Bytes of jobs staged in one buffer.
@@ -303,7 +305,6 @@ impl TerrainPages {
                         count: None,
                     },
                     written(1),
-                    written(2),
                 ],
             });
             let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -374,7 +375,7 @@ impl TerrainPages {
         let stride = 1 + u32::from(source.water) + flags.count_ones();
         let side = source.cells + 1;
         let count = 1 + side * side * stride + 1;
-        // The kernel writes to two of them at most.
+        // The single texture holds at most `TEXTURE_LINES` lines.
         let fits = count <= TEXTURE_LINES * TEXELS_ACROSS;
         let Some(texels) = fits.then(|| self.runs.take(gpu, count)).flatten() else {
             self.overflowed += 1;
@@ -476,8 +477,8 @@ impl TerrainPages {
         let step = device.limits().min_storage_buffer_offset_alignment as usize / 4;
         let mut groups = Vec::with_capacity(pages.len());
         let mut words: Vec<u32> = Vec::new();
-        // Where each job in `words` is, in words, its cells and its page.
-        type Staged = (std::ops::Range<usize>, u32, u32);
+        // Where each job in `words` is, in words, and its cells.
+        type Staged = (std::ops::Range<usize>, u32);
         let mut jobs: Vec<Staged> = Vec::new();
         let mut stage = |words: &mut Vec<u32>, jobs: &mut Vec<Staged>| {
             if jobs.is_empty() {
@@ -488,8 +489,8 @@ impl TerrainPages {
                 contents: bytemuck::cast_slice(words),
                 usage: wgpu::BufferUsages::STORAGE,
             });
-            for (range, cells, base) in jobs.drain(..) {
-                let [first, next] = self.runs.views_from(base);
+            let view = &self.runs.views()[0];
+            for (range, cells) in jobs.drain(..) {
                 let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("render-wgpu terrain derive"),
                     layout: &kernel.layout,
@@ -504,11 +505,7 @@ impl TerrainPages {
                         },
                         wgpu::BindGroupEntry {
                             binding: 1,
-                            resource: wgpu::BindingResource::TextureView(first),
-                        },
-                        wgpu::BindGroupEntry {
-                            binding: 2,
-                            resource: wgpu::BindingResource::TextureView(next),
+                            resource: wgpu::BindingResource::TextureView(view),
                         },
                     ],
                 });
@@ -522,7 +519,7 @@ impl TerrainPages {
             let start = words.len().next_multiple_of(step);
             words.resize(start, 0);
             words.extend_from_slice(&job);
-            jobs.push((start..words.len(), page.shape & 0xffff, page.base()));
+            jobs.push((start..words.len(), page.shape & 0xffff));
             if words.len() * 4 >= JOB_BUFFER_BYTES {
                 stage(&mut words, &mut jobs);
             }

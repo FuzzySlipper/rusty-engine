@@ -9,19 +9,12 @@
 #import rusty::types::Part
 #import rusty::terrain::{
     cell_beside, cell_falls, cell_far_side, cell_plane, cell_side, morph_share, row_word, unpack_tint, unpack_upward,
-    TerrainCell, TerrainCorner, TERRAIN_ACROSS, TERRAIN_DETAIL, TERRAIN_DOWN, TERRAIN_DRAWN,
+    TerrainCell, TerrainCorner, TERRAIN_ACROSS, TERRAIN_DETAIL, TERRAIN_DRAWN,
 }
 
 // The parts' rows and the pages, as the world pass binds them in group 0.
 @group(4) @binding(9) var<storage, read> ray_rows: array<Part>;
 @group(4) @binding(10) var ray_pages_0: texture_2d<u32>;
-@group(4) @binding(27) var ray_pages_1: texture_2d<u32>;
-@group(4) @binding(28) var ray_pages_2: texture_2d<u32>;
-@group(4) @binding(29) var ray_pages_3: texture_2d<u32>;
-@group(4) @binding(30) var ray_pages_4: texture_2d<u32>;
-@group(4) @binding(31) var ray_pages_5: texture_2d<u32>;
-@group(4) @binding(32) var ray_pages_6: texture_2d<u32>;
-@group(4) @binding(33) var ray_pages_7: texture_2d<u32>;
 
 // Cells along a block's side (`terrain_boxes.wgsl`, `ray_scene.rs`).
 const TERRAIN_BLOCK: u32 = 4u;
@@ -31,32 +24,8 @@ const TERRAIN_BLOCK: u32 = 4u;
 const TERRAIN_OVERLAP: f32 = 4e-7;
 
 fn page_texel(at: u32) -> vec4<u32> {
-    let place = vec2<u32>(at % TERRAIN_ACROSS, at / TERRAIN_ACROSS % TERRAIN_DOWN);
-    // A `switch` would ask for every other one before the first, where most
-    // of them are.
-    let texture = at / (TERRAIN_ACROSS * TERRAIN_DOWN);
-    if texture == 0u {
-        return textureLoad(ray_pages_0, place, 0);
-    }
-    if texture == 1u {
-        return textureLoad(ray_pages_1, place, 0);
-    }
-    if texture == 2u {
-        return textureLoad(ray_pages_2, place, 0);
-    }
-    if texture == 3u {
-        return textureLoad(ray_pages_3, place, 0);
-    }
-    if texture == 4u {
-        return textureLoad(ray_pages_4, place, 0);
-    }
-    if texture == 5u {
-        return textureLoad(ray_pages_5, place, 0);
-    }
-    if texture == 6u {
-        return textureLoad(ray_pages_6, place, 0);
-    }
-    return textureLoad(ray_pages_7, place, 0);
+    let place = vec2<u32>(at % TERRAIN_ACROSS, at / TERRAIN_ACROSS);
+    return textureLoad(ray_pages_0, place, 0);
 }
 
 // A part's page, and what moves its vertices.

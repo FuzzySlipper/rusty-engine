@@ -22,20 +22,12 @@
 
 #import rusty::types::Part
 
-// The pages' lines, TERRAIN_DOWN in each: a texture of them all would hold up
-// a frame whenever it grew.
+// The pages' lines, up to TERRAIN_DOWN in one texture (matching `ground_marks`).
 @group(0) @binding(17) var terrain_pages_0: texture_2d<u32>;
-@group(0) @binding(19) var terrain_pages_1: texture_2d<u32>;
-@group(0) @binding(20) var terrain_pages_2: texture_2d<u32>;
-@group(0) @binding(21) var terrain_pages_3: texture_2d<u32>;
-@group(0) @binding(22) var terrain_pages_4: texture_2d<u32>;
-@group(0) @binding(23) var terrain_pages_5: texture_2d<u32>;
-@group(0) @binding(24) var terrain_pages_6: texture_2d<u32>;
-@group(0) @binding(25) var terrain_pages_7: texture_2d<u32>;
 
 // render-wgpu `terrain_pages::TEXELS_ACROSS` and `TEXTURE_LINES`.
 const TERRAIN_ACROSS: u32 = 4096u;
-const TERRAIN_DOWN: u32 = 1024u;
+const TERRAIN_DOWN: u32 = 8192u;
 const TERRAIN_DETAIL: u32 = 0x10000u;
 const TERRAIN_WEIGHTS: u32 = 0x20000u;
 const TERRAIN_DATA: u32 = 0x40000u;
@@ -45,32 +37,8 @@ const TERRAIN_DRAWN: u32 = 0x80000000u;
 const TERRAIN_HOLE: f32 = -3.4e38;
 
 fn terrain_texel(at: u32) -> vec4<u32> {
-    let place = vec2<u32>(at % TERRAIN_ACROSS, at / TERRAIN_ACROSS % TERRAIN_DOWN);
-    // A `switch` would ask for every other one before the first, where most
-    // of them are.
-    let texture = at / (TERRAIN_ACROSS * TERRAIN_DOWN);
-    if texture == 0u {
-        return textureLoad(terrain_pages_0, place, 0);
-    }
-    if texture == 1u {
-        return textureLoad(terrain_pages_1, place, 0);
-    }
-    if texture == 2u {
-        return textureLoad(terrain_pages_2, place, 0);
-    }
-    if texture == 3u {
-        return textureLoad(terrain_pages_3, place, 0);
-    }
-    if texture == 4u {
-        return textureLoad(terrain_pages_4, place, 0);
-    }
-    if texture == 5u {
-        return textureLoad(terrain_pages_5, place, 0);
-    }
-    if texture == 6u {
-        return textureLoad(terrain_pages_6, place, 0);
-    }
-    return textureLoad(terrain_pages_7, place, 0);
+    let place = vec2<u32>(at % TERRAIN_ACROSS, at / TERRAIN_ACROSS);
+    return textureLoad(terrain_pages_0, place, 0);
 }
 
 struct TwoTexels {
@@ -78,37 +46,9 @@ struct TwoTexels {
     b: vec4<u32>,
 };
 
-// The texels at `a` and `b`, which are mostly in one texture: it is asked for
-// once.
+// The texels at `a` and `b`.
 fn terrain_two(a: u32, b: u32) -> TwoTexels {
-    let texture = a / (TERRAIN_ACROSS * TERRAIN_DOWN);
-    if b / (TERRAIN_ACROSS * TERRAIN_DOWN) != texture {
-        return TwoTexels(terrain_texel(a), terrain_texel(b));
-    }
-    let at = vec2<u32>(a % TERRAIN_ACROSS, a / TERRAIN_ACROSS % TERRAIN_DOWN);
-    let bt = vec2<u32>(b % TERRAIN_ACROSS, b / TERRAIN_ACROSS % TERRAIN_DOWN);
-    if texture == 0u {
-        return TwoTexels(textureLoad(terrain_pages_0, at, 0), textureLoad(terrain_pages_0, bt, 0));
-    }
-    if texture == 1u {
-        return TwoTexels(textureLoad(terrain_pages_1, at, 0), textureLoad(terrain_pages_1, bt, 0));
-    }
-    if texture == 2u {
-        return TwoTexels(textureLoad(terrain_pages_2, at, 0), textureLoad(terrain_pages_2, bt, 0));
-    }
-    if texture == 3u {
-        return TwoTexels(textureLoad(terrain_pages_3, at, 0), textureLoad(terrain_pages_3, bt, 0));
-    }
-    if texture == 4u {
-        return TwoTexels(textureLoad(terrain_pages_4, at, 0), textureLoad(terrain_pages_4, bt, 0));
-    }
-    if texture == 5u {
-        return TwoTexels(textureLoad(terrain_pages_5, at, 0), textureLoad(terrain_pages_5, bt, 0));
-    }
-    if texture == 6u {
-        return TwoTexels(textureLoad(terrain_pages_6, at, 0), textureLoad(terrain_pages_6, bt, 0));
-    }
-    return TwoTexels(textureLoad(terrain_pages_7, at, 0), textureLoad(terrain_pages_7, bt, 0));
+    return TwoTexels(terrain_texel(a), terrain_texel(b));
 }
 
 // A word a part's row carries as a float (render-wgpu `tables::row_word`):

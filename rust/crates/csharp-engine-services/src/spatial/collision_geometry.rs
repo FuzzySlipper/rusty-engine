@@ -354,5 +354,53 @@ mod tests {
             },
         );
         assert!(none.triangles.is_empty() && none.boxes.is_empty() && !none.truncated);
+
+        // Dense checkerboard chunk exceeding the Compound->Voxels cutoff still
+        // reports solid boxes and honors max_parts truncation.
+        let mut dense_voxels = Vec::new();
+        for z in 0..16 {
+            for y in 0..16 {
+                for x in 0..16 {
+                    if (x + y + z) % 2 == 0 {
+                        dense_voxels.push(engine_spatial::MaterialVoxel {
+                            address: [x, y, z],
+                            material_slot: 1,
+                            state: 0,
+                        });
+                    }
+                }
+            }
+        }
+        let dense_scene =
+            engine_spatial::VoxelCollisionScene::from_material_voxels(0.03125, 16, dense_voxels)
+                .unwrap();
+        let (mut dense_bridge, dense_session) = floor(false);
+        dense_bridge
+            .sessions
+            .get_mut(&dense_session.value)
+            .unwrap()
+            .scene = Arc::new(dense_scene);
+        let dense_all = read(
+            &mut dense_bridge,
+            NativeSpatialCollisionGeometryRequest {
+                session: dense_session,
+                min: v(-0.1, -0.1, -0.1),
+                max: v(0.6, 0.6, 0.6),
+                max_parts: 0,
+            },
+        );
+        assert_eq!(dense_all.boxes.len(), 2048);
+        assert!(!dense_all.truncated);
+        let dense_capped = read(
+            &mut dense_bridge,
+            NativeSpatialCollisionGeometryRequest {
+                session: dense_session,
+                min: v(-0.1, -0.1, -0.1),
+                max: v(0.6, 0.6, 0.6),
+                max_parts: 32,
+            },
+        );
+        assert_eq!(dense_capped.boxes.len(), 32);
+        assert!(dense_capped.truncated);
     }
 }

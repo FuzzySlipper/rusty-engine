@@ -721,8 +721,8 @@ fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-/// The heightfield tiles' pages and the faces of cubes (`terrain_pages.rs`),
-/// and the marks in the ground (`ground_marks.rs`).
+/// The heightfield tiles' single page texture (`terrain_pages.rs`), and the
+/// marks in the ground (`ground_marks.rs`).
 fn texel_runs() -> impl Iterator<Item = wgpu::BindGroupLayoutEntry> {
     let pages = crate::terrain_pages::BINDINGS.as_slice();
     let vertex = wgpu::ShaderStages::VERTEX;
@@ -2476,5 +2476,18 @@ mod tests {
             cull: None,
             back_faces_only: false,
         }));
+    }
+
+    #[test]
+    fn terrain_pages_and_ray_layouts_bind_single_page_texture() {
+        assert_eq!(crate::terrain_pages::BINDINGS.len(), 1);
+        assert_eq!(crate::ray_shadows::PAGES_BINDINGS.len(), 1);
+        let run_entries: Vec<_> = texel_runs().collect();
+        // 1 terrain page texture + 1 ground marks texture (7 fewer than before
+        // cube faces moved to their dedicated storage buffer).
+        assert_eq!(run_entries.len(), 2);
+        assert!(run_entries
+            .iter()
+            .all(|entry| matches!(entry.ty, wgpu::BindingType::Texture { .. })));
     }
 }

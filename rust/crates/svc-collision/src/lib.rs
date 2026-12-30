@@ -181,11 +181,52 @@ impl ChunkCubes {
         }
     }
 
+    #[cfg(test)]
     fn as_compound(&self) -> Option<&Arc<Compound>> {
         match self {
             Self::Compound(cubes) => Some(cubes),
             Self::Voxels { .. } => None,
         }
+    }
+
+    /// Visits every solid collision box intersecting `query` (in the shape
+    /// frame), yielding `(center, half_extents)` shifted into the runtime frame.
+    pub(crate) fn visit_boxes(
+        &self,
+        query: &Aabb,
+        shift: Vector,
+        mut visit: impl FnMut(Vector, Vector) -> std::ops::ControlFlow<()>,
+    ) -> std::ops::ControlFlow<()> {
+        match self {
+            Self::Compound(cubes) => {
+                for index in cubes.bvh().intersect_aabb(query) {
+                    let (pose, shape) = &cubes.shapes()[index as usize];
+                    if let Some(cuboid) = shape.as_cuboid() {
+                        visit(pose.translation + shift, cuboid.half_extents)?;
+                    }
+                }
+            }
+            Self::Voxels { shape, pose, .. } => {
+                let shape_bounds = shape.compute_aabb(pose);
+                let clamped_min = query.mins.max(shape_bounds.mins);
+                let clamped_max = query.maxs.min(shape_bounds.maxs);
+                if clamped_min.x <= clamped_max.x
+                    && clamped_min.y <= clamped_max.y
+                    && clamped_min.z <= clamped_max.z
+                {
+                    let local_query = Aabb::new(
+                        clamped_min - pose.translation,
+                        clamped_max - pose.translation,
+                    );
+                    let half = shape.voxel_size() * 0.5;
+                    let runtime_offset = pose.translation + shift;
+                    for vox in shape.voxels_intersecting_local_aabb(&local_query) {
+                        visit(vox.center + runtime_offset, half)?;
+                    }
+                }
+            }
+        }
+        std::ops::ControlFlow::Continue(())
     }
 
     fn local_aabb_shifted(&self, shift: Vector) -> Aabb {
@@ -3661,6 +3702,39 @@ mod tests {
         assert_eq!(hit.face, Face::PosY);
         assert!(projection.aabb_overlaps_solid(low, high));
 
+        // Near queries, capsule meets, inspection, and collision_parts all see
+        // the dense Voxels chunk before rebase.
+        let half_box = WorldVec::new(0.05, 0.05, 0.05);
+        let capsule_at = |at: WorldPos| CharacterCapsule {
+            center: at,
+            half_height: 0.0,
+            radius: 0.01,
+        };
+        assert_eq!(
+            projection
+                .character_capsule_meets(capsule_at(center), WorldVec::ZERO)
+                .unwrap(),
+            Some(true)
+        );
+        let near = projection.near_collision(center - half_box, center + half_box);
+        assert_eq!(near.meets(capsule_at(center), WorldVec::ZERO), Some(true));
+        let inspected = projection.inspect_region(center - half_box, center + half_box, 1024);
+        assert_eq!(inspected.len(), 1);
+        assert!(!inspected[0].boxes.is_empty());
+        assert_eq!(inspected[0].omitted, 0);
+        let tightly_budgeted = projection.inspect_region(
+            center - half_box,
+            center + half_box,
+            crate::inspection::CUBOID_LINES,
+        );
+        assert_eq!(tightly_budgeted[0].boxes.len(), 1);
+        assert!(tightly_budgeted[0].omitted > 0);
+        let parts = projection.collision_parts(center - half_box, center + half_box, usize::MAX);
+        assert!(!parts.boxes.is_empty() && !parts.truncated);
+        let capped_parts = projection.collision_parts(center - half_box, center + half_box, 1);
+        assert_eq!(capped_parts.boxes.len(), 1);
+        assert!(capped_parts.truncated);
+
         // Reconcile unchanged keeps the exact same Arc<Voxels>.
         let before = cubes.clone();
         projection.reconcile(&world, &[coord]);
@@ -3692,6 +3766,36 @@ mod tests {
             )
             .expect("ray hits rebased dense Voxels chunk");
         assert_eq!(rebased_hit.voxel, hit.voxel);
+
+        // Rebased dense Voxels chunk stays visible to near_collision,
+        // character_capsule_meets, inspect_region, and collision_parts.
+        let shifted = center + delta;
+        assert_eq!(
+            projection
+                .character_capsule_meets(capsule_at(shifted), WorldVec::ZERO)
+                .unwrap(),
+            Some(true)
+        );
+        let rebased_near = projection.near_collision(shifted - half_box, shifted + half_box);
+        assert_eq!(
+            rebased_near.meets(capsule_at(shifted), WorldVec::ZERO),
+            Some(true)
+        );
+        let rebased_inspected =
+            projection.inspect_region(shifted - half_box, shifted + half_box, 1024);
+        assert_eq!(rebased_inspected.len(), 1);
+        assert_eq!(rebased_inspected[0].boxes.len(), inspected[0].boxes.len());
+        let rebased_parts =
+            projection.collision_parts(shifted - half_box, shifted + half_box, usize::MAX);
+        assert_eq!(rebased_parts.boxes.len(), parts.boxes.len());
+        assert!(rebased_parts.boxes.iter().any(|b| {
+            shifted.x >= b.min[0]
+                && shifted.x <= b.max[0]
+                && shifted.y >= b.min[1]
+                && shifted.y <= b.max[1]
+                && shifted.z >= b.min[2]
+                && shifted.z <= b.max[2]
+        }));
 
         // Filling the chunk solid merges back to 1 cuboid (`Compound`).
         let mut solid = VoxelChunk::from_spec(&grid);

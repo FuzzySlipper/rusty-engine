@@ -61,9 +61,9 @@ use crate::Renderer;
 /// Where group 4 binds the voxel volumes' store (`volume.wgsl`,
 /// `volume_material.wgsl`).
 const VOLUMES_BINDING: u32 = 11;
-/// The heightfield tiles' pages (`rusty::terrain_ray`), as `terrain_pages.rs`
-/// binds them for the frame.
-pub(crate) const PAGES_BINDINGS: [u32; 8] = [10, 27, 28, 29, 30, 31, 32, 33];
+/// The heightfield tiles' single page texture (`rusty::terrain_ray`), as
+/// `terrain_pages.rs` binds it for the frame.
+pub(crate) const PAGES_BINDINGS: [u32; 1] = [10];
 /// Where it binds the traced direct light, after the store's eight
 /// (`ray_direct.rs`, `ray.wgsl` `ray_direct`).
 const DIRECT_BINDING: u32 = VOLUMES_BINDING + 8;

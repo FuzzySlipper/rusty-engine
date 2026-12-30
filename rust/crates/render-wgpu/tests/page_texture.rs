@@ -333,7 +333,7 @@ fn what_lies_in_two_textures_draws_as_in_one(
         let picture = scene.picture(&format!("border-{before:?}"));
         let pages = scene.pages();
         assert_eq!(
-            pages.texture_bytes > 128 << 20,
+            pages.texture_bytes > 64 << 20 && pages.taken_bytes > 64 << 20,
             before.is_some(),
             "{pages:?}"
         );

@@ -4,7 +4,7 @@
 use core_space::{ChunkCoord, WorldPos};
 use parry3d_f64::bounding_volume::Aabb;
 use parry3d_f64::math::Vector;
-use parry3d_f64::shape::{Compound, TriMesh};
+use parry3d_f64::shape::TriMesh;
 
 use crate::static_mesh::{StaticMeshAssetId, StaticMeshInstanceId};
 use crate::{world_to_point, CollisionProjection, WorldAabb};
@@ -89,7 +89,7 @@ impl CollisionProjection {
                     triangles: Vec::new(),
                     omitted: 0,
                 };
-                if let Some(cubes) = self.collider_cuboids(source) {
+                if let Some(cubes) = self.collider_cubes(source) {
                     read_cuboids(cubes, &query, shift, &mut budget, &mut inspected);
                 }
                 for mesh in self.collider_triangles(source) {
@@ -127,25 +127,26 @@ impl CollisionProjection {
                 }
             }
             let (Some(cubes), InspectedColliderSource::VoxelChunk(chunk)) =
-                (self.collider_cuboids(source), source)
+                (self.collider_cubes(source), source)
             else {
                 continue;
             };
-            for index in cubes.bvh().intersect_aabb(&query) {
-                let (pose, shape) = &cubes.shapes()[index as usize];
-                let Some(cuboid) = shape.as_cuboid() else {
-                    continue;
-                };
-                if full(&parts) {
-                    parts.truncated = true;
-                    return parts;
-                }
-                let (middle, half) = (pose.translation + shift, cuboid.half_extents);
-                parts.boxes.push(CollisionBox {
-                    chunk,
-                    min: (middle - half).to_array(),
-                    max: (middle + half).to_array(),
-                });
+            let truncated = cubes
+                .visit_boxes(&query, shift, |middle, half| {
+                    if full(&parts) {
+                        parts.truncated = true;
+                        return std::ops::ControlFlow::Break(());
+                    }
+                    parts.boxes.push(CollisionBox {
+                        chunk,
+                        min: (middle - half).to_array(),
+                        max: (middle + half).to_array(),
+                    });
+                    std::ops::ControlFlow::Continue(())
+                })
+                .is_break();
+            if truncated {
+                return parts;
             }
         }
         parts
@@ -218,13 +219,9 @@ impl CollisionProjection {
         }
     }
 
-    fn collider_cuboids(&self, source: InspectedColliderSource) -> Option<&Compound> {
+    fn collider_cubes(&self, source: InspectedColliderSource) -> Option<&crate::ChunkCubes> {
         match source {
-            InspectedColliderSource::VoxelChunk(coord) => self.chunks[&coord]
-                .cubes
-                .as_ref()
-                .and_then(crate::ChunkCubes::as_compound)
-                .map(std::sync::Arc::as_ref),
+            InspectedColliderSource::VoxelChunk(coord) => self.chunks[&coord].cubes.as_ref(),
             InspectedColliderSource::StaticMesh { .. } => None,
         }
     }
@@ -247,27 +244,23 @@ impl CollisionProjection {
 }
 
 fn read_cuboids(
-    cubes: &Compound,
+    cubes: &crate::ChunkCubes,
     query: &Aabb,
     shift: Vector,
     budget: &mut usize,
     inspected: &mut InspectedCollider,
 ) {
-    for index in cubes.bvh().intersect_aabb(query) {
-        let (pose, shape) = &cubes.shapes()[index as usize];
-        let Some(cuboid) = shape.as_cuboid() else {
-            continue;
-        };
+    let _ = cubes.visit_boxes(query, shift, |middle, half| {
         if *budget < CUBOID_LINES {
             inspected.omitted += 1;
-            continue;
+            return std::ops::ControlFlow::Continue(());
         }
         *budget -= CUBOID_LINES;
-        let (middle, half) = (pose.translation + shift, cuboid.half_extents);
         inspected
             .boxes
             .push([(middle - half).to_array(), (middle + half).to_array()]);
-    }
+        std::ops::ControlFlow::Continue(())
+    });
 }
 
 fn read_triangles(

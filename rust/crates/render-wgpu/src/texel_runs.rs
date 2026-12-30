@@ -280,12 +280,6 @@ impl TexelRuns {
         &self.views
     }
 
-    /// The texture that `first` is in, and the next, which a run may go on in.
-    pub fn views_from(&self, first: u32) -> [&wgpu::TextureView; 2] {
-        let at = (first / TEXELS_ACROSS / self.down) as usize;
-        [at, at + 1].map(|at| self.views.get(at).unwrap_or(&self.nothing))
-    }
-
     /// `count` texels one after another, for which there is made more room
     /// where there is none; none past the most there may be.
     pub fn take(&mut self, gpu: &Gpu, count: u32) -> Option<Texels> {

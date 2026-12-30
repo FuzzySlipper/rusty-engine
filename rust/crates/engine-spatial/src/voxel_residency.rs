@@ -332,6 +332,7 @@ impl VoxelChunkResidencyService {
             accepted: scene.source_revision,
             global_sync_state: scene.global_sync_state,
             sync_seq: scene.sync_seq,
+            coarse_only: false,
             changed: written.changed.clone(),
             dirty: written.dirty.clone(),
             field_dirty: written.field_dirty.clone(),
@@ -368,6 +369,9 @@ pub struct DeferredChunkRebuild {
     global_sync_state: u64,
     /// The scene's synchronous local-edit sequence when the change was made.
     sync_seq: u64,
+    /// True for a standalone [`Self::coarse`] follow-up (not registered in
+    /// `scene.deferring`).
+    coarse_only: bool,
     changed: BTreeSet<ChunkCoord>,
     dirty: BTreeSet<ChunkCoord>,
     field_dirty: BTreeSet<ChunkCoord>,
@@ -407,6 +411,7 @@ impl DeferredChunkRebuild {
             accepted: scene.source_revision,
             global_sync_state: scene.global_sync_state,
             sync_seq: scene.sync_seq,
+            coarse_only: true,
             changed: BTreeSet::new(),
             dirty: BTreeSet::new(),
             field_dirty: BTreeSet::new(),
@@ -447,6 +452,13 @@ impl DeferredChunkRebuild {
     fn is_stale(&self, scene: &VoxelCollisionScene) -> bool {
         if scene.global_sync_state != self.global_sync_state {
             return true;
+        }
+        // Standalone coarse rebuilds do not register in `scene.deferring`, so
+        // `publish_local_change` may not populate `sync_touched` when no
+        // residency rebuild is in flight. Invalidate whenever any synchronous
+        // edit or residency revision landed after this coarse snapshot.
+        if self.coarse_only {
+            return scene.sync_seq != self.sync_seq || scene.source_revision != self.accepted;
         }
         if scene.sync_seq == self.sync_seq {
             return false;
@@ -490,14 +502,23 @@ impl DeferredChunkRebuild {
             Built::Building(worker) => worker.join().expect("chunk meshing does not panic"),
             Built::Ready(built) => built,
         };
-        scene
-            .deferring
-            .retain(|(revision, _)| *revision != self.accepted);
-        // Changes after this one are still building.
-        scene.projected_revision =
-            (scene.source_revision != self.accepted).then_some(self.accepted);
-        if scene.deferring.is_empty() {
-            scene.sync_touched.clear();
+        if !self.coarse_only {
+            scene
+                .deferring
+                .retain(|(revision, _)| *revision != self.accepted);
+            // Changes after this one are still building.
+            scene.projected_revision =
+                (scene.source_revision != self.accepted).then_some(self.accepted);
+            if scene.deferring.is_empty() {
+                scene.sync_touched.clear();
+            }
+        } else if stale {
+            // Discard obsolete coarse meshes and keep their stale markers so
+            // the next coarse follow-up rebuilds from the newer voxels.
+            if let Some(coarse) = self.coarse {
+                scene.restore_stale_coarse(coarse);
+            }
+            return Ok(());
         }
         let built = if !stale {
             built
@@ -944,5 +965,100 @@ mod tests {
         .unwrap();
         assert!(rebuild.is_stale(&scene));
         rebuild.install(&mut scene).unwrap();
+    }
+
+    #[test]
+    fn standalone_coarse_rebuild_does_not_overwrite_newer_sync_edit() {
+        let edge = 8u32;
+        let voxels = (0..edge as i64).flat_map(|z| {
+            (0..4i64).flat_map(move |y| {
+                (0..edge as i64).map(move |x| crate::MaterialVoxel {
+                    address: [x, y, z],
+                    material_slot: 1,
+                    state: 0,
+                })
+            })
+        });
+        let options = SurfaceMeshOptions::with_mode(SurfaceMode::DualContouring);
+        let mut scene = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+            1.0,
+            edge,
+            voxels,
+            options.clone(),
+        )
+        .unwrap();
+        scene.set_coarse_meshes(true);
+        assert!(scene.coarse_mesh_chunk([0, 0, 0]).is_some());
+
+        // First synchronous edit marks (0, 0, 0) coarse stale with no pending
+        // residency work (`scene.deferring` is empty).
+        crate::VoxelEditService::apply(
+            &mut scene,
+            &[crate::VoxelEdit::Clear { address: [2, 3, 2] }],
+        )
+        .unwrap();
+        assert!(scene.has_stale_coarse_meshes());
+
+        // Start standalone coarse follow-up from the post-edit-1 voxels.
+        let obsolete = DeferredChunkRebuild::coarse(&mut scene).expect("coarse rebuild");
+        while !obsolete.is_built() {
+            std::thread::yield_now();
+        }
+
+        // Second synchronous edit on the same still-meshed chunk while the
+        // coarse follow-up is in flight.
+        crate::VoxelEditService::apply(
+            &mut scene,
+            &[
+                crate::VoxelEdit::Clear { address: [4, 3, 4] },
+                crate::VoxelEdit::Clear { address: [5, 3, 4] },
+                crate::VoxelEdit::Clear { address: [4, 3, 5] },
+                crate::VoxelEdit::Clear { address: [5, 3, 5] },
+            ],
+        )
+        .unwrap();
+        assert!(obsolete.is_stale(&scene));
+
+        // Installing the obsolete follow-up must NOT install its stale mesh or
+        // clear the stale marker.
+        obsolete.install(&mut scene).unwrap();
+        assert!(scene.has_stale_coarse_meshes());
+        assert!(scene.coarse_mesh([0, 0, 0]).is_none());
+
+        // The next standalone coarse follow-up builds and installs a coarse
+        // mesh matching a fresh build of the current voxels.
+        let current = DeferredChunkRebuild::coarse(&mut scene).expect("re-queued coarse rebuild");
+        current.install(&mut scene).unwrap();
+        assert!(!scene.has_stale_coarse_meshes());
+        let installed = scene
+            .coarse_mesh([0, 0, 0])
+            .expect("updated kept coarse mesh");
+
+        let mut fresh = VoxelCollisionScene::from_material_voxels_with_mesh_options(
+            1.0,
+            edge,
+            (0..edge as i64).flat_map(|z| {
+                (0..4i64).flat_map(move |y| {
+                    (0..edge as i64).filter_map(move |x| {
+                        let cleared = matches!(
+                            [x, y, z],
+                            [2, 3, 2] | [4, 3, 4] | [5, 3, 4] | [4, 3, 5] | [5, 3, 5]
+                        );
+                        (!cleared).then_some(crate::MaterialVoxel {
+                            address: [x, y, z],
+                            material_slot: 1,
+                            state: 0,
+                        })
+                    })
+                })
+            }),
+            options,
+        )
+        .unwrap();
+        fresh.set_coarse_meshes(true);
+        let expected = fresh
+            .coarse_mesh([0, 0, 0])
+            .expect("fresh kept coarse mesh");
+        assert_eq!(installed.content_hash, expected.content_hash);
     }
 }
