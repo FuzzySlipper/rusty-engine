@@ -309,8 +309,8 @@ fn borders_changed(was: Option<&VoxelChunk>, is: Option<&VoxelChunk>) -> [[bool;
     let (Some(was), Some(is)) = (was, is) else {
         return [[true; 2]; 3];
     };
-    let [_, height, depth] = is.dims().to_array();
-    let [last_y, last_z] = [height - 1, depth - 1];
+    let [width, height, depth] = is.dims().to_array();
+    let (last_x, last_y, last_z) = ((width - 1) as usize, height - 1, depth - 1);
     let mut borders = [[false; 2]; 3];
     let rows_differ = |y: u32, z: u32| !is.row(y, z).runs().eq(was.row(y, z).runs());
     for z in 0..depth {
@@ -337,16 +337,11 @@ fn borders_changed(was: Option<&VoxelChunk>, is: Option<&VoxelChunk>) -> [[bool;
     }
     'x_faces: for z in 0..depth {
         for y in 0..height {
-            if !borders[0][0]
-                && is.row(y, z).runs().next().map(|(v, _)| v)
-                    != was.row(y, z).runs().next().map(|(v, _)| v)
-            {
+            let (is_row, was_row) = (is.row(y, z), was.row(y, z));
+            if !borders[0][0] && is_row.at(0) != was_row.at(0) {
                 borders[0][0] = true;
             }
-            if !borders[0][1]
-                && is.row(y, z).runs().last().map(|(v, _)| v)
-                    != was.row(y, z).runs().last().map(|(v, _)| v)
-            {
+            if !borders[0][1] && is_row.at(last_x) != was_row.at(last_x) {
                 borders[0][1] = true;
             }
             if borders[0][0] && borders[0][1] {

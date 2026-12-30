@@ -862,7 +862,9 @@ mod tests {
         assert_eq!(near.meets(above, WorldVec::new(0.0, 0.5, 0.0)), Some(false));
 
         // Capsule strictly buried inside solid interior cells (no surface voxel
-        // within its AABB) must still report overlap, cast penetration, and meets.
+        // within its start AABB) must report overlap, immediate TOI 0 penetration
+        // whether the sweep stays inside (0.1) or reaches the outer shell (0.5),
+        // and meets.
         let buried = CharacterCapsule {
             center: WorldPos::new(0.5, 0.25, 0.5),
             half_height: 0.02,
@@ -870,14 +872,16 @@ mod tests {
         };
         let overlap = projection.character_capsule_overlap(buried).unwrap();
         assert!(overlap.is_some(), "buried capsule must report overlap");
-        let (buried_hit, _) = projection
-            .cast_character_capsule_with_stats(buried, WorldVec::new(0.1, 0.0, 0.0), 0.005)
-            .unwrap();
-        assert_eq!(
-            buried_hit.map(|h| h.time_of_impact),
-            Some(0.0),
-            "buried capsule cast must report immediate penetration"
-        );
+        for travel in [0.1, 0.5] {
+            let (buried_hit, _) = projection
+                .cast_character_capsule_with_stats(buried, WorldVec::new(travel, 0.0, 0.0), 0.005)
+                .unwrap();
+            assert_eq!(
+                buried_hit.map(|h| h.time_of_impact),
+                Some(0.0),
+                "buried capsule cast (travel={travel}) must report immediate penetration"
+            );
+        }
         assert_eq!(near.meets(buried, WorldVec::ZERO), Some(true));
         assert_eq!(
             projection

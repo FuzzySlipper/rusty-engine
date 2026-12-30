@@ -238,9 +238,12 @@ pub(crate) struct ScatterSnapshot {
     /// they are not placed again until they remesh.
     pub over_budget: BTreeMap<([i64; 3], usize), (u64, u32)>,
     /// The `(viewer_bits, scene.mesh_state())` at which this snapshot was last
-    /// projected for `Some(field)`. Lets `scatter_changed` return `false` in
-    /// O(1) while idle instead of scanning every chunk in the scene.
+    /// projected for `Some(field)`.
     pub projected_at: Option<([u64; 3], u64)>,
+    /// The `(viewer_bits, scene.mesh_state())` most recently verified unchanged
+    /// by `scatter_changed`, so staying still after a move inside hysteresis
+    /// also skips selection in O(1).
+    pub unchanged_at: Option<([u64; 3], u64)>,
 }
 
 impl ScatterSnapshot {
@@ -387,11 +390,17 @@ fn chunks_within(
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times `scatter_changed` ran selection on this thread.
+    static SELECTION_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether projecting now would place or remove a patch: the viewer moved a
 /// chunk into or out of reach or changed which chunks the budget grows, a
 /// chunk in reach has not been counted on its mesh, or the scatters changed.
 pub(crate) fn scatter_changed(
-    snapshot: &ScatterSnapshot,
+    snapshot: &mut ScatterSnapshot,
     scene: &VoxelCollisionScene,
     field: Option<&VoxelScatterField>,
     coarse: &impl Fn([i64; 3]) -> bool,
@@ -404,10 +413,13 @@ pub(crate) fn scatter_changed(
     {
         return true;
     }
-    if snapshot.projected_at == Some((field.viewer.map(f64::to_bits), scene.mesh_state())) {
+    let at = (field.viewer.map(f64::to_bits), scene.mesh_state());
+    if snapshot.projected_at == Some(at) || snapshot.unchanged_at == Some(at) {
         return false;
     }
-    (0..field.scatters.len()).any(|scatter| {
+    #[cfg(test)]
+    SELECTION_CHECKS.with(|count| count.set(count.get() + 1));
+    let changed = (0..field.scatters.len()).any(|scatter| {
         let held = |coord: &[i64; 3]| snapshot.holds(*coord, scatter);
         let Some(selection) = select(scene, field, scatter, coarse, &held, |chunk| {
             snapshot.known_count(chunk, scatter)
@@ -439,7 +451,11 @@ pub(crate) fn scatter_changed(
             .filter(|(_, index)| *index == scatter)
             .count();
         selection.grown.len() != had_grown || selection.bare.len() != had_bare
-    })
+    });
+    if !changed {
+        snapshot.unchanged_at = Some(at);
+    }
+    changed
 }
 
 /// Renderer work for an instance's scatters.
@@ -587,6 +603,7 @@ impl ScatterProjection<'_> {
         }
         self.snapshot.projected_at =
             field.map(|field| (field.viewer.map(f64::to_bits), scene.mesh_state()));
+        self.snapshot.unchanged_at = None;
     }
 
     fn key(&self, chunk: [i64; 3], scatter: usize) -> VoxelRenderKey {
@@ -1075,9 +1092,36 @@ mod tests {
         let mut land = Land::new();
         land.project(&scene, [4.0, 4.0, 4.0], grass());
         // Standing still changes nothing; a step within the hysteresis
-        // neither.
+        // neither — and consecutive idle checks on the same projector at the
+        // moved position skip selection on the second check.
         assert!(!land.changed(&scene, [4.0, 4.0, 4.0], grass()));
         assert!(!land.changed(&scene, [3.0, 4.0, 4.0], grass()));
+        {
+            let mut probe = land.projector.clone();
+            probe.set_scatter(
+                "land",
+                Some(VoxelScatterField {
+                    viewer: [3.0, 4.0, 4.0],
+                    scatters: vec![grass()],
+                    exclusions: land.exclusions.clone(),
+                }),
+            );
+            let instances = [VoxelProjectionInstance {
+                instance_id: "land".into(),
+                asset_id: "land".into(),
+                transform: Transform::IDENTITY,
+                scene: &scene,
+            }];
+            SELECTION_CHECKS.with(|count| count.set(0));
+            assert!(!probe.scatter_changed(&instances));
+            assert_eq!(SELECTION_CHECKS.with(|count| count.get()), 1);
+            assert!(!probe.scatter_changed(&instances));
+            assert_eq!(
+                SELECTION_CHECKS.with(|count| count.get()),
+                1,
+                "second idle check at the moved viewer must hit unchanged_at cache"
+            );
+        }
         // Walking along places ahead and removes behind.
         assert!(land.changed(&scene, [28.0, 4.0, 4.0], grass()));
         let frame = land.project(&scene, [28.0, 4.0, 4.0], grass());

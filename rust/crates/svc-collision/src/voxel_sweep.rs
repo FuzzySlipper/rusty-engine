@@ -160,6 +160,20 @@ pub(crate) fn cast_capsule_at_voxels(
     let place = voxels_at.inv_mul(place);
     let motion = voxels_at.rotation.inverse() * motion;
     let axis = Axis::new(capsule, &place, voxels);
+    // Initial containment takes priority over any future surface hit when the
+    // sweep reaches the outer shell.
+    if let Some(way) = axis.way_out(voxels) {
+        return Some(ShapeCastHit {
+            time_of_impact: 0.0,
+            witness1: Vector::ZERO,
+            witness2: way.to,
+            normal1: -way.normal,
+            normal2: way.normal,
+            status: ShapeCastStatus::PenetratingOrWithinTargetDist,
+            subshape1: 0,
+            subshape2: 0,
+        });
+    }
     let reach = capsule.radius + skin;
     let speed = motion.length();
     let around = axis.half_cell.length() + reach;
@@ -204,23 +218,11 @@ pub(crate) fn cast_capsule_at_voxels(
             (None, first) => first,
         };
     }
-    let Some((time, width, point, gap)) = first else {
-        let way = axis.way_out(voxels)?;
-        return Some(ShapeCastHit {
-            time_of_impact: 0.0,
-            witness1: Vector::ZERO,
-            witness2: way.to,
-            normal1: -way.normal,
-            normal2: way.normal,
-            status: ShapeCastStatus::PenetratingOrWithinTargetDist,
-            subshape1: 0,
-            subshape2: 0,
-        });
-    };
-    let normal = match axis.way_out(voxels) {
-        Some(way) if time == 0.0 => way.normal,
-        _ if width > NEARLY => gap * (-1.0 / width),
-        _ => -motion.normalize_or(Vector::NEG_Y),
+    let (time, width, point, gap) = first?;
+    let normal = if width > NEARLY {
+        gap * (-1.0 / width)
+    } else {
+        -motion.normalize_or(Vector::NEG_Y)
     };
     Some(ShapeCastHit {
         time_of_impact: time,
@@ -247,26 +249,22 @@ pub(crate) fn capsule_in_voxels(
 ) -> Option<Contact> {
     let place = voxels_at.inv_mul(place);
     let axis = Axis::new(capsule, &place, voxels);
-    let near = capsule.radius + axis.half_cell.length();
-    let closest = surface(voxels, &capsule.compute_aabb(&place))
-        .filter(|&center| axis.distance_squared(center) < near * near)
-        .map(|center| axis.gap(Vector::ZERO, center))
-        .min_by(|a, b| Real::total_cmp(&a.1.length_squared(), &b.1.length_squared()));
-    let (normal, depth, point) = match closest {
-        Some((point, gap)) => {
-            let width = gap.length();
-            if width >= capsule.radius {
-                return None;
-            }
-            match axis.way_out(voxels) {
-                Some(way) => (way.normal, way.length + capsule.radius, way.to),
-                None if width > NEARLY => (gap * (-1.0 / width), capsule.radius - width, point),
-                None => (Vector::Y, capsule.radius, point),
-            }
+    let (normal, depth, point) = if let Some(way) = axis.way_out(voxels) {
+        (way.normal, way.length + capsule.radius, way.to)
+    } else {
+        let near = capsule.radius + axis.half_cell.length();
+        let (point, gap) = surface(voxels, &capsule.compute_aabb(&place))
+            .filter(|&center| axis.distance_squared(center) < near * near)
+            .map(|center| axis.gap(Vector::ZERO, center))
+            .min_by(|a, b| Real::total_cmp(&a.1.length_squared(), &b.1.length_squared()))?;
+        let width = gap.length();
+        if width >= capsule.radius {
+            return None;
         }
-        None => {
-            let way = axis.way_out(voxels)?;
-            (way.normal, way.length + capsule.radius, way.to)
+        if width > NEARLY {
+            (gap * (-1.0 / width), capsule.radius - width, point)
+        } else {
+            (Vector::Y, capsule.radius, point)
         }
     };
     let point = voxels_at.transform_point(point);

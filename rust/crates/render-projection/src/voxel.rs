@@ -396,17 +396,31 @@ impl VoxelRenderProjector {
 
     /// Whether projecting `instances` now would place or remove a scatter
     /// patch.
-    pub fn scatter_changed(&self, instances: &[VoxelProjectionInstance<'_>]) -> bool {
-        instances.iter().any(|instance| {
-            self.continued(instance).is_some_and(|previous| {
-                scatter_changed(
-                    &previous.scatter,
-                    instance.scene,
-                    self.scatter_fields.get(&instance.instance_id),
-                    &previous.drawn_coarse(),
-                )
-            })
-        })
+    pub fn scatter_changed(&mut self, instances: &[VoxelProjectionInstance<'_>]) -> bool {
+        let mut changed = false;
+        for instance in instances {
+            let layer = self.layer_of(&instance.instance_id);
+            let Some(previous) =
+                self.last_instances
+                    .get_mut(&instance.instance_id)
+                    .filter(|previous| {
+                        previous.asset_id == instance.asset_id && previous.layer == layer
+                    })
+            else {
+                continue;
+            };
+            let coarse = drawn_coarse(&previous.coarse, &previous.pieces);
+            if scatter_changed(
+                &mut previous.scatter,
+                instance.scene,
+                self.scatter_fields.get(&instance.instance_id),
+                &coarse,
+            ) {
+                changed = true;
+                break;
+            }
+        }
+        changed
     }
 
     /// The patches and copies an instance's scatters hold.
@@ -998,12 +1012,6 @@ fn drawn_coarse<'a>(
     pieces: &'a DrawnPieces,
 ) -> impl Fn([i64; 3]) -> bool + 'a {
     |chunk| coarse.contains_key(&chunk) || pieces.is_chosen() && pieces.mesh((0, chunk)).is_none()
-}
-
-impl InstanceSnapshot {
-    fn drawn_coarse(&self) -> impl Fn([i64; 3]) -> bool + '_ {
-        drawn_coarse(&self.coarse, &self.pieces)
-    }
 }
 
 /// What a projection did for one instance: a refresh after a local edit
