@@ -50,8 +50,8 @@ internal static class CallTimings
         }
     }
 
-    /// <summary>A listener that, at its first call, lets another game in this process make one on its own thread.</summary>
-    private sealed class Beside(IEngineContext engine) : IEngineCallListener
+    /// <summary>A listener that, at its first call, lets another game in this process make one on its own thread, which may then take the listener away.</summary>
+    private sealed class Beside(IEngineContext engine, bool taken) : IEngineCallListener
     {
         internal int Calls;
         internal Exception? Other;
@@ -65,6 +65,7 @@ internal static class CallTimings
                 {
                     using EngineTestHost host = EngineTestHost.Create();
                     host.Call(static engine => engine.Graphics.PublishChanges(new(default, default, default)));
+                    if (taken) EngineCalls.Listener = null;
                 }
                 catch (Exception error) { Other = error; }
             });
@@ -78,12 +79,15 @@ internal static class CallTimings
     /// <summary>While one game's listener is told, only that game's own thread is refused the Engine.</summary>
     internal static void TwoGames(IEngineContext engine)
     {
-        Beside listener = new(engine);
-        EngineCalls.Listener = listener;
-        engine.Graphics.PublishChanges(new(default, default, default));
-        EngineCalls.Listener = null;
-        if (listener.Other is not null || listener.Calls < 2 || !listener.Refused)
-            throw new InvalidOperationException($"Another game called beside a listener; {listener.Calls} calls told, its own call refused: {listener.Refused}.", listener.Other);
+        foreach (bool taken in new[] { false, true })
+        {
+            Beside listener = new(engine, taken);
+            EngineCalls.Listener = listener;
+            engine.Graphics.PublishChanges(new(default, default, default));
+            EngineCalls.Listener = null;
+            if (listener.Other is not null || listener.Calls < 2 || !listener.Refused)
+                throw new InvalidOperationException($"Another game called beside a listener, taken away: {taken}; {listener.Calls} calls told, its own call refused: {listener.Refused}.", listener.Other);
+        }
     }
 
     /// <summary>The answer a listener is told of reaches the caller whole, though the listener left and asked for another.</summary>

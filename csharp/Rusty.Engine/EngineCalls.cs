@@ -28,16 +28,19 @@ public static class EngineCalls
 {
     private const long NotTimed = 0;
 
-    private static IEngineCallListener? s_listener;
-    /// <summary>The listener as calls see it. It stays while it is being told, so that no call gets past <see cref="Start"/> then.</summary>
-    private static IEngineCallListener? s_told;
+    private static volatile IEngineCallListener? s_listener;
+    /// <summary>
+    /// Whether anybody ever listened. It stays true when a listener leaves, since one may be in the
+    /// middle of being told on another thread, whose calls <see cref="Start"/> still has to refuse.
+    /// </summary>
+    private static bool s_listened;
     /// <summary>Whether this thread is telling the listener. Another thread's calls are another game's, and go on.</summary>
     [ThreadStatic]
     private static bool s_telling;
 
     /// <summary>
-    /// Who is told of each call in this process; null, as at the start, for nobody. One that throws is reported to the
-    /// error stream and told no more; the call it was told of goes on. Set from inside
+    /// Who is told of each call in this process; null, as at the start, for nobody. One that throws is
+    /// reported to the error stream and told no more; the call it was told of goes on. Set from inside
     /// <see cref="IEngineCallListener.Called"/>, it counts from the next call on.
     /// </summary>
     public static IEngineCallListener? Listener
@@ -45,16 +48,13 @@ public static class EngineCalls
         get => s_listener;
         set
         {
-            lock (Changing.Lock)
-            {
-                s_listener = value;
-                if (!s_telling) s_told = value;
-            }
+            if (value is not null) s_listened = true;
+            s_listener = value;
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    internal static long Begin() => s_told is null ? NotTimed : Start();
+    internal static long Begin() => s_listened ? Start() : NotTimed;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static void End(string service, string operation, long began)
@@ -66,7 +66,7 @@ public static class EngineCalls
     private static long Start()
     {
         if (s_telling) throw new InvalidOperationException("An Engine service was called from IEngineCallListener.Called, while the call it was told of still had its answer in the Engine's memory.");
-        return Stopwatch.GetTimestamp();
+        return s_listener is null ? NotTimed : Stopwatch.GetTimestamp();
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
@@ -81,28 +81,12 @@ public static class EngineCalls
         }
         catch (Exception error)
         {
-            lock (Changing.Lock)
-            {
-                if (s_listener == listener) s_listener = null;
-            }
+            Interlocked.CompareExchange(ref s_listener, null, listener);
             Console.Error.WriteLine($"The Engine call listener failed at {service}.{operation} and is told no more: {error}");
         }
         finally
         {
             s_telling = false;
-            if (s_told != s_listener)
-            {
-                lock (Changing.Lock) s_told = s_listener;
-            }
         }
-    }
-
-    /// <summary>
-    /// Held to change who listens, never while the listener is told. In a class of its own, so that a
-    /// call with nobody listening does not have to see whether it was made.
-    /// </summary>
-    private static class Changing
-    {
-        internal static readonly Lock Lock = new();
     }
 }

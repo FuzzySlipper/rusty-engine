@@ -80,8 +80,9 @@ EngineCalls.Listener = callTimes;   // null again when the tool is closed
 - One listener serves the process. Where several games run in it, as tests do in
   parallel, it is told of every game's calls, each on that game's thread and at
   times on several at once.
-- With nobody listening a call pays for one test of a static field, less than a
-  nanosecond. A listener costs some 60 ns a call (Core i7-12700K).
+- Until somebody listens a call pays for one test of a static field, less than a
+  nanosecond. After a listener has left it pays for two tests more. A listener
+  costs some 60 ns a call (Core i7-12700K).
 
 What the Engine did after an update is not part of any call. Read it as
 `postCallbackDurationUs` of `slowestUpdates`, and join the two by
