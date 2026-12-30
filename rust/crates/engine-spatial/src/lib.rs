@@ -1575,6 +1575,7 @@ impl VoxelCollisionScene {
     /// What rebuilding `dirty` chunks reads, for a worker thread: the voxels
     /// in `dirty` plus their neighbour halo, and the colliders `dirty` may
     /// keep. Chunks are shared via `Arc`, not copied.
+    #[cfg(test)]
     pub(crate) fn rebuild_snapshot(&self, dirty: &BTreeSet<ChunkCoord>) -> RebuildSnapshot {
         self.rebuild_snapshot_for(dirty, &BTreeSet::new(), None)
     }

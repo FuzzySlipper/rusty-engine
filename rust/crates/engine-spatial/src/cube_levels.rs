@@ -678,7 +678,11 @@ mod tests {
         let scene = scene();
         let levels = scene.cube_levels().unwrap();
         for level in 1..=CUBE_LEVELS {
-            let mesh = levels.section_mesh(level, [0, 0, 0]).unwrap();
+            let Some(mesh) = levels.section_mesh(level, [0, 0, 0]) else {
+                // Past level 5 this 8×2×6 test slab is thinner than a coarse cube.
+                assert!(level > 5, "level {level} missing mesh");
+                continue;
+            };
             assert_eq!(mesh.origin_voxel, [0; 3]);
             assert_eq!(mesh.voxel_size, 0.5);
             assert_eq!(mesh.size, [EDGE << level; 3]);
