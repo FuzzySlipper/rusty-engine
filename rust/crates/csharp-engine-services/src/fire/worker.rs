@@ -9,14 +9,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use csharp_engine_abi::NativeFireMatter;
+use csharp_engine_abi::{NativeFireCapturedPart, NativeFireMatter, NativeVoxelBodyReference};
 use flow_fire::{
-    cell_of, chunk_of, index_of, Cell, Fire, Look, Origin, Stance, Torch, What, SIDE, STEP,
+    cell_of, chunk_of, index_of, Cell, Fire, Look, Origin, Skin, Stance, Torch, What, SIDE, STEP,
 };
 use svc_volume::VoxelChunk;
 
 use super::{
     ground::{self, Kinds, Land, Tile, PLAIN},
+    kept::{Keepsake, Kept},
     refused,
     skies::Skies,
 };
@@ -32,6 +33,8 @@ const MAX_BACKLOG_SECONDS: f64 = 1.0;
 /// it, and how long one of them goes on with steps that are short.
 const SHARE_OF_CALLS: f64 = 0.25;
 const CALL: Duration = Duration::from_millis(4);
+/// How long a call waits for a worker: longer than one may owe.
+const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Millimetres that stay on what stood in water: as much as anything holds.
 const SOAKS: f32 = 1_000.0;
@@ -184,6 +187,31 @@ impl Harm {
     }
 }
 
+/// What of the fire is to be captured, by the number of the change that says
+/// so: bodies, and boxes of voxels from the lowest to past the last.
+#[derive(Debug, Clone, Default)]
+pub(super) struct Ask {
+    pub(super) revision: u64,
+    pub(super) bodies: Vec<u64>,
+    pub(super) boxes: Vec<[Cell; 2]>,
+}
+
+/// What was captured, as the worker left the fire with it.
+#[derive(Debug, Default)]
+pub(super) struct Captured {
+    pub(super) revision: u64,
+    pub(super) time: f64,
+    pub(super) parts: Vec<NativeFireCapturedPart>,
+    pub(super) bytes: Vec<u8>,
+}
+
+/// What is put back: into a body, or into voxels from a corner on.
+#[derive(Debug)]
+pub(super) enum Back {
+    Body(u64, Vec<Kept>),
+    Voxels(Cell, Vec<Kept>),
+}
+
 /// Changes made between two admitted intervals, in effect from the next.
 #[derive(Debug, Default)]
 pub(super) struct Changes {
@@ -211,6 +239,8 @@ pub(super) struct Changes {
     pub(super) left: BTreeSet<u64>,
     /// The air of the places it burns in, each with its number.
     pub(super) airs: Option<Vec<(u64, PlaceAir)>>,
+    pub(super) back: Vec<Back>,
+    pub(super) ask: Option<Ask>,
     /// The number of the latest change among them.
     pub(super) revision: Option<u64>,
 }
@@ -238,6 +268,8 @@ impl Absorb for Changes {
         self.stances.extend(later.stances);
         self.left.extend(later.left);
         self.airs = later.airs.or(self.airs.take());
+        self.back.extend(later.back);
+        self.ask = later.ask.or(self.ask.take());
         self.revision = later.revision.or(self.revision);
     }
 
@@ -267,6 +299,7 @@ pub(super) struct Done {
     pub(super) gifts: BTreeMap<u64, Vec<Gift>>,
     /// Chunks it let go of, and asks for again when it needs them.
     pub(super) forgot: BTreeSet<Cell>,
+    pub(super) captured: Option<Captured>,
 }
 
 /// A cell on fire.
@@ -433,6 +466,17 @@ impl Worker {
         }
     }
 
+    /// What the worker published, once it has done the changes up to one, or
+    /// after some seconds in which it did not.
+    pub(super) fn wait_for(&mut self, revision: u64) -> Vec<(Arc<Snapshot>, Done)> {
+        if let Some(here) = &mut self.here {
+            while here.held.turn(&self.lane) {}
+            return self.lane.read();
+        }
+        let has = |(snapshot, _): &(Arc<Snapshot>, Done)| snapshot.revision >= revision;
+        self.lane.read_until(PATIENCE, has)
+    }
+
     /// As a call finishes: runs what waits, where no thread does.
     pub(super) fn go_on(&mut self) {
         let Some(here) = &mut self.here else {
@@ -472,6 +516,7 @@ struct Held {
     /// None once it is no longer what the fire looks like.
     picture: Option<Arc<Picture>>,
     done: Done,
+    ask: Option<Ask>,
     revision: u64,
     ran: f64,
     caught: u64,
@@ -497,6 +542,7 @@ impl Held {
             skies: Skies::default(),
             picture: None,
             done: Done::default(),
+            ask: None,
             revision: 0,
             ran: 0.0,
             caught: 0,
@@ -519,6 +565,8 @@ impl Held {
             return false;
         };
         self.run(segments);
+        // As it is with everything that the batch did to it.
+        self.done.captured = self.ask.take().map(|ask| self.capture(&ask));
         let done = std::mem::take(&mut self.done);
         lane.publish((Arc::new(self.snapshot()), done));
         true
@@ -616,6 +664,13 @@ impl Held {
         }
         // Of what the fire did before.
         self.tell();
+        self.ask = changes.ask.or(self.ask.take());
+        if !changes.back.is_empty() {
+            self.picture = None;
+        }
+        for back in changes.back {
+            self.put_back(back);
+        }
 
         for (id, torch) in changes.torches {
             self.fire.set_torch(id, torch);
@@ -666,6 +721,114 @@ impl Held {
         let (kinds, filled) = blocked(&kinds, [wide, high, deep], blocks, size);
         self.fire.set_body(id, size, kinds, origin);
         self.fire.fill_body(id, filled);
+    }
+
+    /// A cell with the slots of its kinds; none for what never burns.
+    fn kept(&self, own: [u32; 3], skin: &Skin) -> Option<Kept> {
+        Some(Kept {
+            own,
+            slot: self.kinds.slot(skin.kind)?,
+            cover: self.kinds.slot(skin.cover),
+            skin: *skin,
+        })
+    }
+
+    fn capture(&self, ask: &Ask) -> Captured {
+        let mut captured = Captured {
+            revision: ask.revision,
+            time: self.ran,
+            ..Captured::default()
+        };
+        let whole = Blocks {
+            side: 1,
+            phase: [0; 3],
+        };
+        let sums = |skins: &mut dyn Iterator<Item = &Skin>| {
+            let mut part = NativeFireCapturedPart::default();
+            for skin in skins.filter(|skin| skin.kind != 0) {
+                part.cells += 1;
+                part.burning += u32::from(skin.fire > 0.0);
+                part.charred += u32::from(self.fire.is_char(skin.kind));
+            }
+            part
+        };
+        let mut write = |blocks, size, cells, mut part: NativeFireCapturedPart| {
+            let first = captured.bytes.len();
+            let keepsake = Keepsake {
+                blocks,
+                size,
+                cells,
+            };
+            keepsake.write(&mut captured.bytes);
+            part.first = first as u32;
+            part.length = (captured.bytes.len() - first) as u32;
+            captured.parts.push(part);
+        };
+        for id in &ask.bodies {
+            let Some((size, skins)) = self.fire.body_cells(*id) else {
+                continue;
+            };
+            let blocks = match self.bodies.get(id) {
+                Some(Cells::Voxels(_, blocks)) => *blocks,
+                _ => whole,
+            };
+            let [wide, high, _] = size;
+            let cells = (skins.iter().enumerate())
+                .filter(|(_, skin)| skin.kind != 0 && !skin.is_new())
+                .filter_map(|(at, skin)| {
+                    let at = at as u32;
+                    self.kept([at % wide, at / wide % high, at / wide / high], skin)
+                })
+                .collect();
+            let part = NativeFireCapturedPart {
+                body: NativeVoxelBodyReference { value: *id },
+                fuel: self.fire.fuel_of(*id, &skins),
+                ..sums(&mut skins.iter())
+            };
+            write(blocks, size, cells, part);
+        }
+        for [min, max] in &ask.boxes {
+            let mut voxels = self.land.voxels();
+            let mut found = self.fire.ground_cells(*min, *max);
+            found.retain(|(cell, _)| voxels(*cell).is_some());
+            let own = |cell: &Cell| [0, 1, 2].map(|axis| (cell[axis] - min[axis]) as u32);
+            let size = own(max);
+            let mut cells: Vec<Kept> = (found.iter())
+                .filter_map(|(cell, skin)| self.kept(own(cell), skin))
+                .collect();
+            cells.sort_by_key(|cell| [cell.own[2], cell.own[1], cell.own[0]]);
+            let fuel = |(_, skin): &(Cell, Skin)| f64::from(self.fire.fuel(skin, 1.0));
+            let part = NativeFireCapturedPart {
+                fuel: found.iter().map(fuel).sum(),
+                ..sums(&mut found.iter().map(|(_, skin)| skin))
+            };
+            write(whole, size, cells, part);
+        }
+        captured
+    }
+
+    fn put_back(&mut self, back: Back) {
+        let kinds = &mut self.kinds;
+        let mut skins = |cells: Vec<Kept>| -> Vec<([u32; 3], Skin)> {
+            let skin = |cell: Kept| {
+                let skin = Skin {
+                    kind: kinds.known(cell.slot),
+                    cover: cell.cover.map_or(0, |cover| kinds.of(cover)),
+                    ..cell.skin
+                };
+                (cell.own, skin)
+            };
+            cells.into_iter().map(skin).collect()
+        };
+        match back {
+            Back::Body(id, cells) => self.fire.put_body(id, skins(cells)),
+            Back::Voxels(corner, cells) => {
+                let place = |own: [u32; 3]| [0, 1, 2].map(|axis| corner[axis] + own[axis] as i32);
+                let cells = skins(cells).into_iter();
+                self.fire
+                    .put_ground(cells.map(|(own, skin)| (place(own), skin)));
+            }
+        }
     }
 
     /// Passes on what happened. Returns how much of it caught and burnt out.

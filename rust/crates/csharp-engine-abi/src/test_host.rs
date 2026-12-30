@@ -14,6 +14,10 @@ pub struct NativeEngineTestHostRequest {
 }
 
 pub type NativeBeginEngineTestHostCall = unsafe extern "C" fn(*mut c_void) -> i32;
+/// Begins a call as the update of a running product that admits so many fixed
+/// steps, and says what that update's facts are.
+pub type NativeBeginEngineTestHostUpdate =
+    unsafe extern "C" fn(*mut c_void, u32, *mut NativeProductUpdateFacts) -> i32;
 pub type NativeFinishEngineTestHostCall =
     unsafe extern "C" fn(*mut c_void, *mut NativeOperationErrorReceipt) -> i32;
 pub type NativeDestroyEngineTestHost = unsafe extern "C" fn(*mut c_void);
@@ -27,6 +31,7 @@ pub struct NativeEngineTestHostApi {
     pub context: *mut c_void,
     pub engine: NativeEngineApi,
     pub begin_call: NativeBeginEngineTestHostCall,
+    pub begin_update: NativeBeginEngineTestHostUpdate,
     pub finish_call: NativeFinishEngineTestHostCall,
     pub destroy: NativeDestroyEngineTestHost,
 }

@@ -60,19 +60,23 @@ pub enum Origin {
 
 /// A cell with all the fire did to it, as it goes along with its body.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Skin {
-    kind: u8,
-    cover: u8,
-    left: f32,
-    coat: f32,
-    wet: f32,
-    warm: f32,
-    fire: f32,
-    creep: f32,
+pub struct Skin {
+    pub kind: u8,
+    pub cover: u8,
+    /// Shares of the cell and of what covers it that are left.
+    pub left: f32,
+    pub coat: f32,
+    /// Kilograms of water a square metre.
+    pub wet: f32,
+    /// Kelvin over the outside, and how far it is in fire, up to 1.
+    pub warm: f32,
+    pub fire: f32,
+    /// Kelvin a step that a front eating its way through adds.
+    pub creep: f32,
 }
 
 impl Skin {
-    fn new(kind: u8) -> Self {
+    pub(crate) fn new(kind: u8) -> Self {
         Self {
             kind,
             cover: 0,
@@ -85,7 +89,7 @@ impl Skin {
         }
     }
 
-    fn is_hot(&self) -> bool {
+    pub(crate) fn is_hot(&self) -> bool {
         self.warm > WARM || self.fire > 0.0
     }
 }
@@ -118,6 +122,26 @@ impl Body {
 
     fn own(&self, index: u32) -> [u32; 3] {
         own_of(self.size, index)
+    }
+
+    pub(crate) fn size(&self) -> [u32; 3] {
+        self.size
+    }
+
+    pub(crate) fn skins(&self) -> &[Skin] {
+        &self.skins
+    }
+
+    pub(crate) fn skin(&mut self, own: [u32; 3]) -> Option<&mut Skin> {
+        self.index(own).map(|index| &mut self.skins[index])
+    }
+
+    pub(crate) fn stands(&self) -> &[(u32, Spot)] {
+        &self.stand
+    }
+
+    pub(crate) fn filled(&self) -> &[f32] {
+        &self.filled
     }
 
     /// Whether any of the chunks might have cells of it.
@@ -168,7 +192,7 @@ impl Plot {
     }
 
     /// Stands a cell somewhere. The chunk is awake if that is hot.
-    fn stand(&mut self, index: usize, skin: &Skin) {
+    pub(crate) fn stand(&mut self, index: usize, skin: &Skin) {
         self.renew(index, skin.kind, skin.cover);
         self.left[index] = skin.left;
         self.coat[index] = skin.coat;

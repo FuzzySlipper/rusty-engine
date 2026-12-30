@@ -174,6 +174,9 @@ impl Hot {
                 self.stays[index] = std::mem::take(&mut self.flame[index]);
                 self.holds[index] = std::mem::take(&mut self.reach[index]);
                 mark(&mut self.held, index);
+            } else {
+                // Less than none, by rounding.
+                self.flame[index] = 0.0;
             }
         }
         self.flaming = [0; SIDE * SIDE];
@@ -269,6 +272,15 @@ impl Fire {
 
     /// Wets, or dries, what is open to the sky in a chunk.
     fn rain_on(&mut self, slot: u32, water: f32) {
+        let rained = self.rained(slot, water);
+        let plot = self.chunks.get_mut(slot);
+        for (index, wet) in rained {
+            plot.wet[index] = wet;
+        }
+    }
+
+    /// How wet that makes which cells.
+    pub(crate) fn rained(&self, slot: u32, water: f32) -> Vec<(usize, f32)> {
         let side = crate::SIDE;
         let above = self.chunks.slot(beside(self.chunks.at(slot), UP));
         let roofed: Vec<bool> = (0..side * side)
@@ -280,7 +292,8 @@ impl Fire {
                 })
             })
             .collect();
-        let plot = self.chunks.get_mut(slot);
+        let plot = self.chunks.get(slot);
+        let mut rained = Vec::new();
         let further_up = plot.roofed.unwrap_or_default();
         for (column, roofed) in roofed.into_iter().enumerate() {
             if roofed || further_up[column / side] >> (column % side) & 1 != 0 {
@@ -292,9 +305,10 @@ impl Fire {
             };
             let burns = plot.burns(top);
             if let Some(matter) = &self.matter[usize::from(burns)] {
-                plot.wet[top] = (plot.wet[top] + water).clamp(0.0, matter.holds);
+                rained.push((top, (plot.wet[top] + water).clamp(0.0, matter.holds)));
             }
         }
+        rained
     }
 
     fn settle_puts(&mut self, sky: &mut Sky) {
@@ -346,6 +360,7 @@ impl Fire {
                         plot.wet[index] = (plot.wet[index] + water).clamp(0.0, matter.holds);
                     }
                 }
+                Put::Skin(kept) => self.settle_skin(spot, &kept),
                 Put::Cover(kind, amount) => {
                     let bare = (self.chunks.beside(spot, UP)).is_none_or(|over| !self.solid(over));
                     if solid && bare {

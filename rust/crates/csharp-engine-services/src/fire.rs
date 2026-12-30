@@ -28,11 +28,14 @@ use crate::{
 };
 
 mod ground;
+mod kept;
 mod skies;
 mod worker;
 use ground::{Tile, Under};
+use kept::Keepsake;
 use worker::{
-    Blocks, Cells, Changes, Event, Picture, Put, Snapshot, Spot, Weather, Worker, COLUMNS, SOLID,
+    Ask, Back, Blocks, Captured, Cells, Changes, Done, Event, Picture, Put, Snapshot, Spot,
+    Weather, Worker, COLUMNS, SOLID,
 };
 
 /// The share of a fire's watts that leaves it as light.
@@ -262,6 +265,10 @@ struct Burns {
     session: NativeSpatialSessionHandle,
     worker: Worker,
     latest: Arc<Snapshot>,
+    /// The number of the change that asked for a capture, until it is read, and
+    /// what the worker captured since.
+    asked: Option<u64>,
+    captured: Option<Captured>,
     /// What happened and the product has not read.
     events: Vec<Event>,
     /// The number of the latest change handed over.
@@ -307,10 +314,11 @@ impl Burns {
     }
 
     /// Takes in what the worker did, and says what it gave places.
-    fn take(&mut self) -> BTreeMap<u64, Vec<Gift>> {
+    fn take(&mut self, did: Vec<(Arc<Snapshot>, Done)>) -> BTreeMap<u64, Vec<Gift>> {
         let mut given: BTreeMap<u64, Vec<Gift>> = BTreeMap::new();
-        for (snapshot, done) in self.worker.lane.read() {
+        for (snapshot, done) in did {
             self.latest = snapshot;
+            self.captured = done.captured.or(self.captured.take());
             self.events.extend(done.events);
             for chunk in done.forgot {
                 self.given.remove(&chunk);
@@ -320,6 +328,11 @@ impl Burns {
             }
         }
         given
+    }
+
+    fn has_captured(&self) -> bool {
+        let captured = self.captured.as_ref().map(|captured| captured.revision);
+        captured.is_some() && captured == self.asked
     }
 
     /// The tiles of open ground it waits for.
@@ -632,6 +645,12 @@ impl Burns {
     }
 }
 
+fn give(all: &mut BTreeMap<u64, Vec<Gift>>, more: BTreeMap<u64, Vec<Gift>>) {
+    for (place, gifts) in more {
+        all.entry(place).or_default().extend(gifts);
+    }
+}
+
 pub(crate) struct RuntimeFireBridge {
     spatial: SpatialCollisionSource,
     /// The sibling voxel bodies (`bind_bodies`).
@@ -678,9 +697,8 @@ impl RuntimeFireBridge {
             facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
         });
         for fire in self.fires.values_mut() {
-            for (place, gifts) in fire.take() {
-                self.gifts.entry(place).or_default().extend(gifts);
-            }
+            let did = fire.worker.lane.read();
+            give(&mut self.gifts, fire.take(did));
         }
     }
 
@@ -798,6 +816,8 @@ impl RuntimeFireBridge {
             session: request.session,
             worker: Worker::new(crate::job::WORKERS, scene.voxel_size(), chunk, request.seed)?,
             latest: Arc::default(),
+            asked: None,
+            captured: None,
             events: Vec::new(),
             revision: 0,
             open: request.open_ground,
@@ -1209,6 +1229,121 @@ impl RuntimeFireBridge {
     }
 }
 
+impl RuntimeFireBridge {
+    fn begin_capture(
+        &mut self,
+        request: &NativeFireCaptureRequest,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let bodies = unsafe { borrowed_slice(request.bodies, request.bodies_len, "fire bodies")? };
+        let boxes = unsafe { borrowed_slice(request.boxes, request.boxes_len, "voxel boxes")? };
+        let bodies = bodies.iter().map(|body| body.value).collect();
+        let boxes = (boxes.iter())
+            .map(|of| {
+                let (min, size) = (cell(&of.corner), [of.size.x, of.size.y, of.size.z]);
+                [min, [0, 1, 2].map(|axis| min[axis] + size[axis] as i32)]
+            })
+            .collect();
+        self.fire(request.fire)?;
+        let fire = (self.fires.get_mut(&request.fire.value)).expect("found above");
+        let revision = fire.revision + 1;
+        let ask = Ask {
+            revision,
+            bodies,
+            boxes,
+        };
+        fire.change(|changes| changes.ask = Some(ask));
+        (fire.asked, fire.captured) = (Some(revision), None);
+        Ok(())
+    }
+
+    fn read_capture(
+        &mut self,
+        request: &NativeFireCaptureReadRequest,
+    ) -> Result<NativeFireCaptureResult, CsharpEngineServicesError> {
+        self.fire(request.fire)?;
+        let fire = (self.fires.get_mut(&request.fire.value)).expect("found above");
+        if let (Some(asked), true) = (fire.asked, request.wait && !fire.has_captured()) {
+            let did = fire.worker.wait_for(asked);
+            give(&mut self.gifts, fire.take(did));
+        }
+        let ready = fire.has_captured();
+        let captured = if ready {
+            fire.asked = None;
+            fire.captured.take().unwrap_or_default()
+        } else {
+            Captured::default()
+        };
+        let result = NativeFireCaptureResult {
+            ready,
+            time: captured.time,
+            parts: captured.parts.as_ptr(),
+            parts_len: captured.parts.len(),
+            bytes: captured.bytes.as_ptr(),
+            bytes_len: captured.bytes.len(),
+        };
+        self.borrowed.hold(captured);
+        Ok(result)
+    }
+
+    fn restore(
+        &mut self,
+        request: &NativeFireRestoreRequest,
+    ) -> Result<NativeFireRestoreResult, CsharpEngineServicesError> {
+        let NativeByteSlice { bytes, len } = request.captured;
+        let bytes = unsafe { borrowed_slice(bytes, len, "a captured fire")? };
+        let fire = self.fire(request.fire)?;
+        let Some(kept) = Keepsake::read(bytes) else {
+            return Ok(NativeFireRestoreResult::default());
+        };
+        let cells = kept.cells.len() as u32;
+        let burns = |slot: Option<u16>| slot.is_some_and(|slot| fire.acts.contains_key(&slot));
+        let (back, fits) = if request.body.value == 0 {
+            let whole = Blocks {
+                side: 1,
+                phase: [0; 3],
+            };
+            let scene = self.spatial.scene(fire.session)?;
+            let (world, corner) = (scene.voxel_world(), cell(&request.corner));
+            let mut cells = kept.by(whole);
+            cells.retain(|cell| {
+                let at = [0, 1, 2].map(|axis| i64::from(corner[axis]) + i64::from(cell.own[axis]));
+                let at = VoxelCoord::new(at[0], at[1], at[2]);
+                let (chunk, local) = world.grid().voxel_to_chunk_local(at);
+                let value = world.get(chunk).and_then(|chunk| chunk.get(local));
+                burns(
+                    value
+                        .and_then(|value| value.material())
+                        .map(|slot| slot.raw()),
+                )
+            });
+            let fits = cells.len();
+            (Back::Voxels(corner, cells), fits)
+        } else {
+            let id = VoxelBodyId(request.body.value);
+            let has =
+                (fire.bodies.get(&id.0)).ok_or_else(|| refused("no such body in the fire"))?;
+            let body = (self.bodies()?.body_now(id)).ok_or_else(|| refused("the body is gone"))?;
+            let mut cells = kept.by(has.blocks);
+            cells.retain(|cell| {
+                !burning_cells(body, &has.blocks, cell.own, |slot| burns(Some(slot))).is_empty()
+            });
+            let fits = cells.len();
+            (Back::Body(id.0, cells), fits)
+        };
+        let fire = (self.fires.get_mut(&request.fire.value)).expect("found above");
+        fire.change(|changes| changes.back.push(back));
+        Ok(NativeFireRestoreResult {
+            understood: true,
+            cells,
+            left_out: cells - fits as u32,
+        })
+    }
+}
+
+fn cell(at: &NativeVoxelAddress) -> Cell {
+    [at.x, at.y, at.z].map(|along| along as i32)
+}
+
 pub(crate) fn api(bridge: &mut RuntimeFireBridge) -> NativeFireApi {
     NativeFireApi {
         context: (bridge as *mut RuntimeFireBridge).cast(),
@@ -1229,6 +1364,9 @@ pub(crate) fn api(bridge: &mut RuntimeFireBridge) -> NativeFireApi {
         read_steaming,
         sample,
         read,
+        begin_capture,
+        read_capture,
+        restore,
     }
 }
 
@@ -1264,6 +1402,9 @@ calls! {
     cover(NativeFireCoversRequest);
     set_ground(NativeFireGroundRequest);
     sample(NativeFireSampleRequest) -> NativeFireSamplesResult;
+    begin_capture(NativeFireCaptureRequest);
+    read_capture(NativeFireCaptureReadRequest) -> NativeFireCaptureResult;
+    restore(NativeFireRestoreRequest) -> NativeFireRestoreResult;
 }
 
 unsafe extern "C" fn destroy(

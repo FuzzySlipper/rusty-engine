@@ -110,6 +110,42 @@ public static class FireConvenience
     public static void Cover(this IFireService fires, Fire fire, Vector3 center, Vector3 halfExtents, uint materialSlot, float amount = 1) =>
         fires.Cover(new FireCoversRequest(fire, new[] { new FireCover(center, halfExtents, materialSlot, amount) }));
 
+    /// <summary>
+    /// What of a fire is in these bodies now, as bytes for a save, waiting until its worker has written it. A product that
+    /// would not wait calls <see cref="IFireService.BeginCapture"/> and reads it with <c>Wait</c> false in a later update.
+    /// Changes that <see cref="IFireService.ReadChanges(Fire)"/> gives in the same update, after this, belong to it: make them
+    /// so in what is saved beside it.
+    /// </summary>
+    public static FireCaptureResult CaptureBodies(this IFireService fires, Fire fire, params VoxelBodyReference[] bodies) =>
+        fires.Capture(new FireCaptureRequest(fire, bodies, default));
+
+    /// <summary>The same of the session's voxels: those of a box from <paramref name="corner"/>, <paramref name="size"/> voxels large.</summary>
+    public static FireCaptureResult CaptureVoxels(this IFireService fires, Fire fire, VoxelAddress corner, VoxelBodyCell size) =>
+        fires.Capture(new FireCaptureRequest(fire, default, new[] { new FireVoxelBox(corner, size) }));
+
+    /// <summary>The same of bodies and boxes together.</summary>
+    public static FireCaptureResult Capture(this IFireService fires, FireCaptureRequest request)
+    {
+        fires.BeginCapture(request);
+        FireCaptureResult captured = fires.ReadCapture(new FireCaptureReadRequest(request.Fire, true));
+        return captured.Ready ? captured : throw new TimeoutException("The fire's worker did not answer.");
+    }
+
+    /// <summary>What was captured of one body or box, to keep.</summary>
+    public static ReadOnlyMemory<byte> BytesOf(this FireCaptureResult captured, FireCapturedPart part) =>
+        captured.Bytes.Slice((int)part.First, (int)part.Length);
+
+    /// <summary>
+    /// Has a body in the fire (<see cref="SetBodies"/>) burn on as what was captured of it, or of another of as many cells.
+    /// Cells where nothing that burns is any more are left out, and counted.
+    /// </summary>
+    public static FireRestoreResult RestoreBody(this IFireService fires, Fire fire, VoxelBodyReference body, ReadOnlyMemory<byte> captured) =>
+        fires.Restore(new FireRestoreRequest(fire, body, default, captured));
+
+    /// <summary>The same for voxels, the lowest of the box now at <paramref name="corner"/>.</summary>
+    public static FireRestoreResult RestoreVoxels(this IFireService fires, Fire fire, VoxelAddress corner, ReadOnlyMemory<byte> captured) =>
+        fires.Restore(new FireRestoreRequest(fire, default, corner, captured));
+
     /// <summary>Fire at one point of the session's frame.</summary>
     public static FireSample Sample(this IFireService fires, Fire fire, Vector3 point)
     {

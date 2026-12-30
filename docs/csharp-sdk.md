@@ -250,6 +250,20 @@ host.Call(engine =>
 ```
 
 Each `Call` stands for one product callback; make Engine calls inside one.
+No time passes in it. `Update(steps, (engine, facts) => …)` is an update of a
+running product, with that many fixed steps of a sixtieth of a second: fires,
+smoke, water, physics clocks and tweens move on by them. What a worker of its own
+runs is done when its readout says so, so a test waits for it with updates of no
+steps:
+
+```csharp
+for (int tenth = 0; tenth < 1200; tenth++)
+{
+    host.Update(6, (engine, _) => engine.Fire.ReadChanges(fire).AddEdits(edits));
+    while (host.Update(0, (engine, _) => engine.Fire.Read(fire).PendingSeconds > 0)) Thread.Sleep(0);
+}
+```
+
 The renderer work a call produces is dropped. The library ships in the pinned
 pair's runtime pack (`lib/librusty_engine_test_host.so`, or
 `lib/rusty_engine_test_host.dll` on Windows); a project with

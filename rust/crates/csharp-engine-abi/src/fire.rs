@@ -374,6 +374,91 @@ pub struct NativeFireSamplesResult {
     pub samples_len: usize,
 }
 
+/// Voxels of the session: from the lowest, so many along each side.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireVoxelBox {
+    pub corner: NativeVoxelAddress,
+    pub size: NativeVoxelBodyCell,
+}
+
+/// What of a fire to capture: bodies that burn in it, and boxes of voxels.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireCaptureRequest {
+    pub fire: NativeFireHandle,
+    pub bodies: *const NativeVoxelBodyReference,
+    pub bodies_len: usize,
+    pub boxes: *const NativeFireVoxelBox,
+    pub boxes_len: usize,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireCaptureReadRequest {
+    pub fire: NativeFireHandle,
+    /// Waits until the worker has captured it: some milliseconds as a rule, and
+    /// as long as it owes work where it is behind.
+    pub wait: bool,
+}
+
+/// What was captured of one body, or of one box.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFireCapturedPart {
+    /// The body, or none for a box: those come after the bodies, as they were
+    /// asked for. A body that was not in the fire is left out.
+    pub body: NativeVoxelBodyReference,
+    /// Which of the captured bytes are its own.
+    pub first: u32,
+    pub length: u32,
+    /// Of a body all its cells that are there, on fire and charred, in cells as
+    /// large as the voxels. Of a box only those that the fire did something to.
+    pub cells: u32,
+    pub burning: u32,
+    pub charred: u32,
+    /// Joules those still give until they are burnt out.
+    pub fuel: f64,
+}
+
+/// What the last asked for is, once it is ready; borrowed until the next Fire
+/// call. The changes up to then are among those the fire tells of now.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireCaptureResult {
+    pub ready: bool,
+    /// The fire's time then.
+    pub time: f64,
+    pub parts: *const NativeFireCapturedPart,
+    pub parts_len: usize,
+    pub bytes: *const u8,
+    pub bytes_len: usize,
+}
+
+/// Puts back what was captured of a body, into one of the same cells, or of a
+/// box of voxels. What stands there now counts: its materials are its own.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireRestoreRequest {
+    pub fire: NativeFireHandle,
+    /// A body in the fire, or none for voxels.
+    pub body: NativeVoxelBodyReference,
+    /// Where the lowest voxel of the box is now.
+    pub corner: NativeVoxelAddress,
+    pub captured: NativeByteSlice,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeFireRestoreResult {
+    /// False for bytes this Engine does not read, of which nothing was put back.
+    pub understood: bool,
+    /// Cells it had something of, as large as the voxels it was captured in,
+    /// and those left out as nothing that burns is there any more.
+    pub cells: u32,
+    pub left_out: u32,
+}
+
 /// A fire as its worker last left it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -524,6 +609,26 @@ pub type NativeReadFire = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeBeginFireCapture = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireCaptureRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeReadFireCapture = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireCaptureReadRequest,
+    result: *mut NativeFireCaptureResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
+pub type NativeRestoreFire = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireRestoreRequest,
+    result: *mut NativeFireRestoreResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 /// Fire that spreads: flames rise, lean with the wind and lick along what they
 /// meet, light crosses gaps, and what gets hot enough catches, burns down,
 /// chars and goes out. The product says what burns and lights it, and makes
@@ -552,4 +657,11 @@ pub struct NativeFireApi {
     /// Fire at points: how hot it is to stand there.
     pub sample: NativeSampleFire,
     pub read: NativeReadFire,
+    /// Has the worker write down what each cell is at, for a save or for later:
+    /// warmth, fire, water and what is left to burn, not flames in the air,
+    /// torches and weather. It changes nothing in the fire. The next one asked
+    /// for takes the place of one that is not read yet.
+    pub begin_capture: NativeBeginFireCapture,
+    pub read_capture: NativeReadFireCapture,
+    pub restore: NativeRestoreFire,
 }

@@ -42,6 +42,8 @@ static GRIDS: LazyLock<Arc<SharedNavigationGrids>> = LazyLock::new(Arc::default)
 
 struct TestHost {
     services: Box<EngineServiceSet>,
+    /// The fixed steps its updates admitted.
+    steps: u64,
     refusal: Refusal,
 }
 
@@ -203,12 +205,14 @@ unsafe fn create(
     let engine = services.api();
     let host = Box::new(TestHost {
         services,
+        steps: 0,
         refusal: Refusal::default(),
     });
     Ok(NativeEngineTestHostApi {
         context: Box::into_raw(host).cast(),
         engine,
         begin_call,
+        begin_update,
         finish_call,
         destroy,
     })
@@ -241,6 +245,41 @@ unsafe extern "C" fn begin_call(context: *mut c_void) -> i32 {
     }
     let host = unsafe { &mut *context.cast::<TestHost>() };
     host.services.begin_call(BINDING);
+    ABI_OK
+}
+
+unsafe extern "C" fn begin_update(
+    context: *mut c_void,
+    steps: u32,
+    facts: *mut NativeProductUpdateFacts,
+) -> i32 {
+    if context.is_null() || facts.is_null() {
+        return 0;
+    }
+    let host = unsafe { &mut *context.cast::<TestHost>() };
+    let step_seconds = 1.0 / f64::from(STANDARD_REALTIME_HZ);
+    // The steps' own time passes on the test's clock as on a player's.
+    let elapsed = step_seconds * f64::from(steps);
+    let first = host.steps;
+    host.steps += u64::from(steps);
+    let update = NativeProductUpdateFacts {
+        lifecycle_state: NativeProductLifecycleState::Running,
+        generation: BINDING.generation().value(),
+        control_revision: BINDING.control_revision().value(),
+        observed_host_time_nanoseconds: (host.steps as f64 * step_seconds * 1e9) as u64,
+        simulation_step: first,
+        fixed_step_hz: STANDARD_REALTIME_HZ,
+        admitted_step_count: steps,
+        dropped_step_count: 0,
+        fixed_delta_seconds: step_seconds,
+        gameplay_time_selected: false,
+        gameplay_rate: 1.0,
+        gameplay_advance_remaining_steps: 0,
+        host_elapsed_seconds: elapsed,
+    };
+    host.services.begin_update_call(BINDING, update);
+    // SAFETY: the caller owns the place it asks the facts in.
+    unsafe { facts.write(update) };
     ABI_OK
 }
 

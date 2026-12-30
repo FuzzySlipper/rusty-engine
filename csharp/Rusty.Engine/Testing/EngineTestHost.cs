@@ -31,7 +31,8 @@ public sealed class EngineTestHostOptions
 /// apply the same ownership, admission and handle rules as a running product and refuse
 /// with the same <see cref="EngineCallException"/> codes. Nothing is rendered, shown or
 /// played. Make Engine calls inside <see cref="Call"/>, which stands for one product
-/// callback; renderer work a call produces is dropped. Not thread-safe.
+/// callback, or inside <see cref="Update"/>, one in which time passes; renderer work a call
+/// produces is dropped. Not thread-safe.
 /// </summary>
 public sealed unsafe class EngineTestHost : IDisposable
 {
@@ -117,9 +118,43 @@ public sealed unsafe class EngineTestHost : IDisposable
     public T Call<T>(Func<IEngineContext, T> call)
     {
         ArgumentNullException.ThrowIfNull(call);
+        RequireIdle();
+        NativeCall.Require("TestHost", "BeginCall", _native.begin_call.Pointer(_native.context));
+        return Run(call);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="call"/> as an update of a running product in which <paramref name="steps"/> fixed steps
+    /// of a sixtieth of a second pass. All that runs in admitted time moves on by them: fires, smoke, water,
+    /// bodies, tweens. What has a worker of its own does so beside the test, which waits for it by its readout:
+    /// call this with 0 steps until its <c>PendingSeconds</c> is 0. A fire that is given more than a second at
+    /// once, or before it is through with the last, drops some of it as in a game.
+    /// </summary>
+    public void Update(uint steps, Action<IEngineContext, ProductUpdateFacts> call)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        Update(steps, (engine, facts) => { call(engine, facts); return true; });
+    }
+
+    /// <summary>The same, and returns what <paramref name="call"/> does.</summary>
+    public T Update<T>(uint steps, Func<IEngineContext, ProductUpdateFacts, T> call)
+    {
+        ArgumentNullException.ThrowIfNull(call);
+        RequireIdle();
+        NativeProductUpdateFacts facts = default;
+        NativeCall.Require("TestHost", "BeginUpdate", _native.begin_update.Pointer(_native.context, steps, &facts));
+        ProductUpdateFacts told = NativeConversions.FromNative(facts);
+        return Run(engine => call(engine, told));
+    }
+
+    private void RequireIdle()
+    {
         ObjectDisposedException.ThrowIf(_disposed, this);
         if (_inCall) throw new InvalidOperationException("An Engine test host call is already running.");
-        NativeCall.Require("TestHost", "BeginCall", _native.begin_call.Pointer(_native.context));
+    }
+
+    private T Run<T>(Func<IEngineContext, T> call)
+    {
         _inCall = true;
         T result;
         try

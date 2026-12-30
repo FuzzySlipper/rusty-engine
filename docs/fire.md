@@ -130,6 +130,42 @@ go together, each with a change of its own; what catches or goes out is told onc
 block. `Size` says how wide what a change tells of is. Cells larger than the voxels are
 refused.
 
+## Saving a fire
+
+`CaptureBodies` and `CaptureVoxels` give what a fire is at as bytes, for a save or for a
+house that the game takes away and builds again later: of each cell its warmth, how far
+it is in fire, its water and what is left of it and its cover. `RestoreBody` and
+`RestoreVoxels` put them back into a fire, which then goes on much as it would have. Its
+chances are new ones, so not the same cells catch.
+
+```csharp
+FireCaptureResult captured = engine.Fire.CaptureBodies(fire, house);
+engine.Fire.ReadChanges(fire).BurnBodies(engine.VoxelBodies, …);   // belong to it
+save.Fire = captured.BytesOf(captured.Parts.Span[0]).ToArray();
+save.Cells = engine.VoxelBodies.ReadCells(house);
+...
+engine.Fire.SetBodies(fire, again);
+FireRestoreResult back = engine.Fire.RestoreBody(fire, again, save.Fire);
+```
+
+- Capturing changes nothing in the fire. It takes effect with what was called before it,
+  and the changes that `ReadChanges` gives after it are those up to then: a product makes
+  them so in the cells it saves. The call waits for the worker, some milliseconds as a
+  rule; `BeginCapture`, and `ReadCapture` in a later update, do not.
+- A part says of a body how many cells there are, burn and are charred, and the joules
+  they still give: enough to tell how a house that nobody looks at would end.
+- A body is told of by its own cells, wherever it stands then. It needs as many along
+  each side as it had; cells that are gone or no longer burn are left out and counted
+  (`LeftOut`). What is there now counts: timber that has charred meanwhile goes on as
+  char, half burnt.
+- A box of voxels may go to another corner. Ground the fire has not read yet gets its
+  own back once it has.
+- Flames in the air, torches, weather and open ground's grass are not in it. The product
+  gives a torch and weather again; flames are there again within a second. Of a ball of
+  fire that has lit nothing yet only the warmth is left.
+- Bytes from an Engine that writes them otherwise are not understood (`Understood`), and
+  nothing is put back. Later Engines read those of this one.
+
 ## Doors and other solids of a place
 
 The solids set in a fire's places (`VoxelPlace.SetSolid`: a door, a shutter, a crate that

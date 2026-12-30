@@ -293,8 +293,18 @@ impl World {
 
     /// A body of timber.
     fn beam(&mut self, size: [u32; 3], edge: f64, transform: NativeTransform) -> u64 {
+        let slots = vec![TIMBER; size.iter().product::<u32>() as usize];
+        self.body(size, edge, transform, &slots)
+    }
+
+    fn body(
+        &mut self,
+        size: [u32; 3],
+        edge: f64,
+        transform: NativeTransform,
+        slots: &[u32],
+    ) -> u64 {
         self.call(|_, api| {
-            let slots = vec![TIMBER; size.iter().product::<u32>() as usize];
             // SAFETY: as above.
             let mut request: NativeVoxelBodyCreateRequest = unsafe { std::mem::zeroed() };
             let [x, y, z] = size;
@@ -2041,4 +2051,222 @@ fn danger_surcharge_on_dear_cells_and_water_under_closed_areas_work_end_to_end()
     );
     assert_eq!(all[1].state, NativeCrowdState::NoWay, "{:?}", all[1]);
     assert!(all[1].position.x < 2.2, "{:?}", all[1]);
+}
+
+impl World {
+    /// Captures bodies and a box of voxels in one call, and does what the fire
+    /// says happened up to then.
+    fn capture(
+        &mut self,
+        bodies: &[u64],
+        boxes: &[NativeFireVoxelBox],
+    ) -> Vec<(NativeFireCapturedPart, Vec<u8>)> {
+        let bodies: Vec<_> = (bodies.iter())
+            .map(|body| NativeVoxelBodyReference { value: *body })
+            .collect();
+        self.call(|world, api| {
+            let request = NativeFireCaptureRequest {
+                fire: world.fire,
+                bodies: bodies.as_ptr(),
+                bodies_len: bodies.len(),
+                boxes: boxes.as_ptr(),
+                boxes_len: boxes.len(),
+            };
+            ask!(api.fire, begin_capture, &request);
+            let request = NativeFireCaptureReadRequest {
+                fire: world.fire,
+                wait: true,
+            };
+            // SAFETY: a zeroed result is one of null arrays.
+            let mut result: NativeFireCaptureResult = unsafe { std::mem::zeroed() };
+            ask!(api.fire, read_capture, &request, &mut result);
+            assert!(result.ready);
+            let parts = unsafe { borrowed_slice(result.parts, result.parts_len, "parts") };
+            let bytes = unsafe { borrowed_slice(result.bytes, result.bytes_len, "bytes") }.unwrap();
+            let own = |part: &NativeFireCapturedPart| {
+                let first = part.first as usize;
+                (*part, bytes[first..first + part.length as usize].to_vec())
+            };
+            let parts = parts.unwrap().iter().map(own).collect();
+            // It is read once.
+            ask!(api.fire, read_capture, &request, &mut result);
+            assert!(!result.ready);
+            world.follow(api);
+            parts
+        })
+    }
+
+    fn restore(
+        &mut self,
+        body: u64,
+        corner: NativeVoxelAddress,
+        bytes: &[u8],
+    ) -> NativeFireRestoreResult {
+        self.call(|world, api| {
+            let request = NativeFireRestoreRequest {
+                fire: world.fire,
+                body: NativeVoxelBodyReference { value: body },
+                corner,
+                captured: NativeByteSlice {
+                    bytes: bytes.as_ptr(),
+                    len: bytes.len(),
+                },
+            };
+            let mut result = NativeFireRestoreResult::default();
+            ask!(api.fire, restore, &request, &mut result);
+            result
+        })
+    }
+
+    /// What a body's cells are of now.
+    fn slots(&mut self, body: u64) -> Vec<u32> {
+        self.call(|_, api| {
+            // SAFETY: the bridge outlives the call.
+            let bodies = unsafe { &*api.voxel_bodies.context.cast::<RuntimeVoxelBodiesBridge>() };
+            let body = bodies.body(VoxelBodyId(body)).expect("the body");
+            let [wide, high, deep] = body.dims().to_array();
+            let rows = (0..deep).flat_map(|z| (0..high).map(move |y| [y, z]));
+            rows.flat_map(|[y, z]| (0..wide).map(move |x| LocalVoxelCoord::new(x, y, z)))
+                .map(|at| {
+                    let slot = body.value(at).material();
+                    slot.map_or(0, |slot| u32::from(slot.raw()))
+                })
+                .collect()
+        })
+    }
+
+    /// On a worker's thread or in the calls.
+    fn runs_on(&mut self, threads: bool, voxel: f64, matters: &[NativeFireMatter]) {
+        for fire in self.services.fire.fires.values_mut() {
+            fire.worker = Worker::new(threads, voxel, 32, 7).unwrap();
+        }
+        self.set_matters(matters);
+    }
+}
+
+/// A beam that burns is captured, and its cells made a body again elsewhere,
+/// turned another way, in a fire of its own: it burns there as here. Of one that
+/// has lost a third of its cells what they had is left out.
+#[test]
+fn a_captured_body_burns_on_in_another_place() {
+    for (threads, finer) in [(true, 3), (false, 1)] {
+        let size = [24, 2, 2].map(|along| along * finer);
+        let edge = 0.125 / f64::from(finer);
+        let make = |slots: Option<&[u32]>, stands| {
+            let mut world = World::new(0.125, false, &quick_timber());
+            world.runs_on(threads, 0.125, &quick_timber());
+            let beam = match slots {
+                Some(slots) => world.body(size, edge, stands, slots),
+                None => world.beam(size, edge, stands),
+            };
+            assert_eq!(world.set_bodies(beam), ABI_OK);
+            (world, beam)
+        };
+        let (mut world, beam) = make(None, turned(at(5.0, 3.0, 5.0), 40.0));
+        world.torch(
+            at(5.0 + 0.766 * 1.5, 3.0 + 0.643 * 1.5, 5.12),
+            Some(60_000.0),
+        );
+        while world.count(NativeFireEvent::Charred) == 0 {
+            world.run(0.1);
+        }
+        world.torch(at(0.0, 0.0, 0.0), None);
+        world.run(0.1);
+        let captured = world.capture(&[beam, 99], &[]);
+        let [(part, bytes)] = &captured[..] else {
+            panic!("{} parts", captured.len());
+        };
+        assert_eq!(part.body.value, beam);
+        assert!(part.burning > 8 && part.charred > 0 && part.cells > 90 && part.fuel > 0.0);
+        assert_eq!(part.burning, world.read().burning);
+
+        let slots = world.slots(beam);
+        let there = turned(at(-40.0, 9.0, 2.0), 75.0);
+        let (mut other, again) = make(Some(&slots), there);
+        let put = other.restore(again, NativeVoxelAddress::default(), bytes);
+        assert!(
+            put.understood && put.cells > 10 && put.left_out == 0,
+            "{put:?}"
+        );
+        other.run(0.1);
+        // The same cells burn as here.
+        let twin = &other.capture(&[again], &[])[0].0;
+        println!("{part:?}\n{twin:?}\n{} bytes", bytes.len());
+        assert!(twin.burning.abs_diff(part.burning) * 10 <= part.burning);
+        assert_eq!(twin.charred, part.charred);
+        assert!((twin.fuel / part.fuel - 1.0).abs() < 0.02);
+        let mut go_on = [&mut world, &mut other].map(|world| {
+            world.changes.clear();
+            world.run(20.0);
+            world.count(NativeFireEvent::Charred) as f64
+        });
+        go_on.sort_by(f64::total_cmp);
+        println!("{go_on:?} cells charred in twenty seconds");
+        assert!(go_on[0] > 0.0);
+
+        // Its middle third is gone, and that is where it burnt.
+        let mut fewer = slots;
+        for (index, slot) in fewer.iter_mut().enumerate() {
+            let x = index as u32 % size[0];
+            if (size[0] / 3..2 * size[0] / 3).contains(&x) {
+                *slot = 0;
+            }
+        }
+        let (mut other, again) = make(Some(&fewer), there);
+        let put = other.restore(again, NativeVoxelAddress::default(), bytes);
+        println!("{put:?}");
+        assert!(put.understood && put.left_out > 0 && put.left_out <= put.cells);
+        // Of a version that is to come.
+        let mut later = bytes.clone();
+        later[0] += 1;
+        let put = other.restore(again, NativeVoxelAddress::default(), &later);
+        assert_eq!(put, NativeFireRestoreResult::default());
+    }
+}
+
+/// A house of voxels burns on, captured as a box, in a session where nobody has
+/// asked for its ground yet.
+#[test]
+fn captured_voxels_burn_on_in_another_session() {
+    let (mut world, _) = house(true);
+    world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+    while world.count(NativeFireEvent::Charred) < 10 {
+        world.run(0.1);
+    }
+    world.torch(at(0.0, 0.0, 0.0), None);
+    world.run(0.1);
+    let all = NativeFireVoxelBox {
+        corner: NativeVoxelAddress { x: 0, y: 0, z: 0 },
+        size: NativeVoxelBodyCell {
+            x: 22,
+            y: 14,
+            z: 18,
+        },
+    };
+    let (part, bytes) = world.capture(&[], &[all]).remove(0);
+    assert!(part.body.value == 0 && part.burning > 10 && part.charred >= 10);
+
+    let (mut other, _) = house(true);
+    let burnt: Vec<_> = (world.changes.iter())
+        .filter(|change| [NativeFireEvent::Charred, NativeFireEvent::Burnt].contains(&change.event))
+        .map(|change| (change.address, change.solid.then_some(change.material_slot)))
+        .collect();
+    other.call(|world, api| world.edit(api, &burnt));
+    let put = other.restore(0, all.corner, &bytes);
+    assert!(put.understood && put.left_out == 0, "{put:?}");
+    // It asks for the ground first.
+    while other.read().burning == 0 {
+        assert!(other.step < 60, "it never burns");
+        other.run(0.1);
+    }
+    let twin = other.capture(&[], &[all]).remove(0).0;
+    println!("{part:?}\n{twin:?}\n{put:?} {} bytes", bytes.len());
+    assert!(twin.burning.abs_diff(part.burning) * 5 <= part.burning);
+    assert_eq!(twin.charred, part.charred);
+
+    // Where no house is nothing burns.
+    let mut bare = World::new(0.25, false, &[timber()]);
+    let put = bare.restore(0, all.corner, &bytes);
+    assert_eq!(put.left_out, put.cells);
+    assert!(bare.run(1.0).at_rest);
 }

@@ -28,6 +28,7 @@ host.Call(Keeping.FliesOff);
 host.Call(Saving.Run);
 host.Call(Splintering.Run);
 host.Call(Firelight.Run);
+Burning.Run(host);
 Struck.Run();
 Furnishing.Run();
 Naming.Run();

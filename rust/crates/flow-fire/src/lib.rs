@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 mod airs;
 mod bodies;
 mod cells;
+mod kept;
 mod matter;
 mod step;
 #[cfg(test)]
@@ -24,7 +25,7 @@ mod tests;
 
 use airs::Sky;
 pub use airs::{Airs, Gift, Given};
-pub use bodies::{Origin, Stance};
+pub use bodies::{Origin, Skin, Stance};
 use cells::{across, beside, numbers, rows, Chunks, Rows, Spot, FACES, UP};
 pub use cells::{cell_of, chunk_of, index_of, Cell, CELLS, SIDE};
 pub use matter::{Air, Matter, Remains, AMBIENT};
@@ -317,6 +318,8 @@ enum Put {
     Cover(u8, f32),
     /// Metres a second.
     Gust(f32),
+    /// What was kept of it.
+    Skin(Skin),
 }
 
 impl Fire {
