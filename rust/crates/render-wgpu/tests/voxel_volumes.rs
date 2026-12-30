@@ -1196,7 +1196,7 @@ fn palette_entries_mod_128_stay_distinct_under_msaa() {
             material: material("voxel-material/129", [0.1, 0.9, 0.1, 1.0], None),
         },
     ]);
-    let meshes = cubes_on(mesh_harness, &wall, &[view.clone()]);
+    let meshes = cubes_on(mesh_harness, &wall, std::slice::from_ref(&view));
     let mut shown = Shown::on(harness, wall);
     let (_, volume) = shown.harness.render(&view);
     let stepped = stepped_fraction(&volume, &meshes[0]);

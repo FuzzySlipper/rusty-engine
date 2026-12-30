@@ -155,6 +155,14 @@ impl VolumeMaterials {
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
                 mipmap_filter: wgpu::MipmapFilterMode::Linear,
+                // Match `apply::texture_sampler` so explicit-LOD sampling behaves identically on
+                // Vulkan and DX12 drivers (NVIDIA Vulkan rounds `SampleLevel` differently when
+                // `anisotropy_clamp > 1`).
+                anisotropy_clamp: if gpu.is_software() {
+                    1
+                } else {
+                    crate::apply::MATERIAL_ANISOTROPY
+                },
                 ..Default::default()
             }),
             draws_products: gpu.material_cells_refusal().is_none(),

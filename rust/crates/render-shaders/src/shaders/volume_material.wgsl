@@ -195,10 +195,11 @@ fn held_map(material: VolumeMaterial, map: u32, bits: u32) -> HeldMap {
     );
 }
 
-// Map `map` (0 to 3, `VolumeMaterial.maps`) of `material`, sampled through
-// the hardware sampler with explicit gradients (`layers.rs` reserves a 1-texel
-// wrap or clamp gutter at every mip level of packed sub-rect maps; full-slice
-// repeating maps wrap through the sampler directly).
+// Map `map` (0 to 3, `VolumeMaterial.maps`) of `material`, at the mip level
+// `rusty::surface::voxel_lod` picks a mesh, using one hardware trilinear
+// `textureSampleLevel` (`layers.rs` reserves a 1-texel wrap or clamp gutter at
+// every mip level of packed sub-rect maps; full-slice repeating maps wrap
+// through the sampler directly).
 fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, place: MapPlace) -> vec4<f32> {
     let bits = material.flags >> (MATERIAL_MAP_BITS + map * 3u);
     let held = held_map(material, map, bits);
@@ -207,30 +208,17 @@ fn read_map(images: texture_2d_array<f32>, map: u32, material: VolumeMaterial, p
     let inv_atlas = 1.0 / vec2<f32>(textureDimensions(images, 0));
     var at = select(clamp(place.at, vec2<f32>(0.0), vec2<f32>(1.0)), fract(place.at), held.repeats);
     let texels = (material.rect.zw - material.rect.xy) * size;
-    let dx_tex = place.dx * texels;
-    let dy_tex = place.dy * texels;
-    if (bits & MAP_ONE_LEVEL) != 0u {
-        if (bits & MAP_NEAREST) != 0u {
-            at = (floor(at * size) + 0.5) / size;
-        }
-        return textureSampleLevel(images, volume_linear, (corner + at * size) * inv_atlas, held.slice, 0.0);
+    let dx = place.dx * texels;
+    let dy = place.dy * texels;
+    var level = 0.0;
+    if (bits & MAP_ONE_LEVEL) == 0u {
+        level = clamp(0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12)), 0.0,
+            max(log2(min(texels.x, texels.y)) - 2.0, 0.0));
     }
-    // Clamp derivatives so hardware stays within the map's levels (down to four texels).
-    let max_grad = exp2(max(log2(min(texels.x, texels.y)) - 2.0, 0.0));
-    let grad_sq = max(dot(dx_tex, dx_tex), dot(dy_tex, dy_tex));
-    var dx = dx_tex;
-    var dy = dy_tex;
-    if grad_sq > max_grad * max_grad {
-        let scale = max_grad * inverseSqrt(grad_sq);
-        dx *= scale;
-        dy *= scale;
-    }
-    if (bits & MAP_NEAREST) != 0u && grad_sq <= 1.0 {
+    if (bits & MAP_NEAREST) != 0u && level <= 0.0 {
         at = (floor(at * size) + 0.5) / size;
-        return textureSampleLevel(images, volume_linear, (corner + at * size) * inv_atlas, held.slice, 0.0);
     }
-    return textureSampleGrad(images, volume_linear, (corner + at * size) * inv_atlas, held.slice,
-        dx * inv_atlas, dy * inv_atlas);
+    return textureSampleLevel(images, volume_linear, (corner + at * size) * inv_atlas, held.slice, level);
 }
 
 // How the maps lie on a face, and a point's tile coordinate there: the uv a

@@ -1345,7 +1345,12 @@ impl Volumes {
                 patches: std::slice::from_ref(patch).to_vec(),
             });
         }
-        Arc::make_mut(&mut stored.volume).occupied = edit.occupied;
+        {
+            let volume = Arc::make_mut(&mut stored.volume);
+            volume.palette.extend_from_slice(&edit.palette);
+            volume.materials.extend(edit.materials.iter().cloned());
+            volume.occupied = edit.occupied;
+        }
         if !(edit.palette.is_empty() && edit.materials.is_empty()) {
             stored.look(&self.materials, tables);
         }
@@ -2805,8 +2810,17 @@ mod tests {
                 cells: vec![1; 64],
             };
             cells.apply(&patch);
-            let mut vol = volume(&format!("sparse/{index}"), cells);
-            vol.occupied = Some(patch.region);
+            let vol = VoxelVolume {
+                id: format!("sparse/{index}"),
+                cell_size: 0.25,
+                texture_origin: [0; 3],
+                half_cells: false,
+                corner_occlusion: 0.0,
+                materials: vec!["voxel-material/1".to_owned()],
+                palette: vec![VolumePaletteEntry::default(); 2],
+                occupied: Some(patch.region),
+                cells,
+            };
             fixture.volumes.define(&gpu, &fixture.tables, &vol);
             let hit = fixture.walk(
                 &vol.id,
