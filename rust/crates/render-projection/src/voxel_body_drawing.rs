@@ -723,6 +723,9 @@ impl VoxelBodyDrawings {
         let (mut moving, mut resting) = (Vec::new(), Vec::new());
         // The volumes that come within reach of their relief, or leave it.
         let mut nearing = Vec::new();
+        // Carved volumes whose pending async region re-carve has no active job
+        // (for example after an interrupted transition to resting meshes).
+        let mut pending_carves = Vec::new();
         for (&id, shown) in &mut self.shown {
             let only_ever_meshes = shown.choice == VoxelBodyDrawing::Meshes;
             if only_ever_meshes && !shown.may_have_relief {
@@ -796,7 +799,11 @@ impl VoxelBodyDrawings {
                 resting.extend((!shown.ready).then_some((gain, wanted, id)));
             } else if shown.relief != (wanted && may_be_carved(body)) {
                 nearing.push((id, !shown.relief));
-            } else if self.volumes.pending_carve(id).is_none() {
+            } else if let Some((gen, regions)) = self.volumes.pending_carve(id) {
+                if shown.asked.is_none() {
+                    pending_carves.push((id, gen, regions));
+                }
+            } else {
                 shown.asked = None;
             }
         }
@@ -812,6 +819,15 @@ impl VoxelBodyDrawings {
                 (shown.relief, shown.asked) = (false, None);
             } else if shown.asked.is_none() {
                 shown.asked = Some(self.ask_carved(id, body, &shown, false));
+            }
+            self.shown.insert(id, shown);
+        }
+        for (id, gen, regions) in pending_carves {
+            let (Some(body), Some(mut shown)) = (bodies.get(id), self.shown.remove(&id)) else {
+                continue;
+            };
+            if shown.asked.is_none() {
+                shown.asked = Some(self.ask_carved_regions(id, body, &shown, gen, regions));
             }
             self.shown.insert(id, shown);
         }

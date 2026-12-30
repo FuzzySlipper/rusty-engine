@@ -987,14 +987,19 @@ fn a_body_near_the_viewer_has_its_relief_and_so_have_its_pieces() {
     assert!(has(&scene, piece));
     scene.settle();
     assert_eq!(scene.retained.picture(), scene.afresh());
-    // A larger one is carved again by threads, and has no relief until it is.
+    // A larger one keeps its untouched relief and re-carves its dirty regions
+    // on threads.
     let large = scene.show(pillar([40, 40, 12], 5.0, false));
     scene.awake.insert(large);
     scene.settle_until(|scene| has(scene, large));
     scene.commit(large, holes(&scene, large));
-    assert!(!has(&scene, large));
-    scene.settle_until(|scene| has(scene, large));
-    assert_eq!(scene.retained.picture(), scene.afresh());
+    assert!(has(&scene, large));
+    let expected = scene.afresh();
+    assert_ne!(scene.retained.picture(), expected);
+    scene.settle_until(|scene| {
+        assert!(has(scene, large));
+        scene.retained.picture() == expected
+    });
     let ops = scene.drawings.release(large);
     scene.retained.apply(&ops);
     scene.bodies.remove(large);
