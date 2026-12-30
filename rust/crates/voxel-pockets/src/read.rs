@@ -8,7 +8,7 @@ use std::thread;
 use crate::facts::{
     Cell, Change, Contact, Face, Label, Moved, Node, Opening, Part, Pocket, Totals,
 };
-use crate::rooms::{rooms, Open};
+use crate::rooms::{rooms, Open, DEFAULT_WIDEST};
 use crate::{shared::Shared, Parting, Pockets, Voxels, AIR, MAX_SIDE};
 
 /// A cell that was read again and waits to be taken over.
@@ -33,11 +33,21 @@ impl Pockets {
     /// # Panics
     /// If `side` is 0 or over [`MAX_SIDE`], or does not divide the box.
     pub fn read(voxels: &Voxels, side: usize) -> Self {
-        Self::read_by(voxels, side, Parting::Rooms)
+        Self::read_with_widest(voxels, side, DEFAULT_WIDEST)
+    }
+
+    /// As [`Self::read`], parting throats up to `2 * widest` fine voxels wide
+    /// (clamped to `1..=side`).
+    pub fn read_with_widest(voxels: &Voxels, side: usize, widest: usize) -> Self {
+        Self::read_by_with_widest(voxels, side, Parting::Rooms, widest)
     }
 
     /// The same with the air of a cell parted by less. For comparison.
     pub fn read_by(voxels: &Voxels, side: usize, parting: Parting) -> Self {
+        Self::read_by_with_widest(voxels, side, parting, DEFAULT_WIDEST)
+    }
+
+    fn read_by_with_widest(voxels: &Voxels, side: usize, parting: Parting, widest: usize) -> Self {
         assert!((1..=MAX_SIDE).contains(&side), "a side of {side} voxels");
         let size = voxels.size();
         assert!(
@@ -49,6 +59,7 @@ impl Pockets {
             side,
             dims,
             parting,
+            widest: widest.clamp(1, side),
             cells: Shared::default(),
             faces: Default::default(),
             totals: Totals::default(),
@@ -285,7 +296,8 @@ impl Pockets {
             count: 0,
         };
         let all: Vec<u16> = (0..count as u16).collect();
-        let rooms = around.map(rooms);
+        let widest = self.widest;
+        let rooms = around.map(|whole| rooms(whole, widest));
         let one_room = |a: usize, b: usize| rooms.as_ref().is_none_or(|rooms| rooms[a] == rooms[b]);
         let mut found = bodies.connect(&all, |a, b| materials[a] == materials[b] && one_room(a, b));
         while let Some(body) = found.pop() {

@@ -402,3 +402,37 @@ fn a_wall_built_beside_open_air_is_read_there_too() {
     }
     assert_eq!(pockets.pockets(middle).len(), 2);
 }
+
+#[test]
+fn a_wider_throat_parts_a_metre_doorway_in_six_centimetre_voxels() {
+    // 1.0 m doorway in 6 cm fine voxels is 17 voxels wide: `DEFAULT_WIDEST` (4)
+    // leaves some placements merged, while `widest = 9` (`ceil(0.5 / 0.06)`)
+    // parts every placement.
+    let mut default_merged = 0;
+    for wall in [20, 24, 28] {
+        for across in [8, 16, 20, 24] {
+            let mut voxels = Voxels::filled([48, 48, 64], AIR);
+            voxels.fill([wall, 0, 0], [wall + 1, 48, 64], STONE);
+            voxels.fill([wall, 0, across], [wall + 1, 34, across + 17], AIR);
+            let default_pockets = Pockets::read(&voxels, 16);
+            if (across..across + 17).any(|z| {
+                default_pockets.pocket_at([wall - 2, 10, z])
+                    == default_pockets.pocket_at([wall + 2, 10, z])
+            }) {
+                default_merged += 1;
+            }
+            let wider = Pockets::read_with_widest(&voxels, 16, 9);
+            for z in across..across + 17 {
+                assert_ne!(
+                    wider.pocket_at([wall - 2, 10, z]),
+                    wider.pocket_at([wall + 2, 10, z]),
+                    "wall={wall} across={across} z={z} merged"
+                );
+            }
+        }
+    }
+    assert!(
+        default_merged > 0,
+        "expected DEFAULT_WIDEST to miss some 1 m doorways"
+    );
+}

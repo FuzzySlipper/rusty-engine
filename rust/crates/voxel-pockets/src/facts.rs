@@ -141,6 +141,7 @@ pub struct Pockets {
     pub(crate) side: usize,
     pub(crate) dims: [usize; 3],
     pub(crate) parting: Parting,
+    pub(crate) widest: usize,
     pub(crate) cells: Shared<Cell>,
     /// By axis, the faces low to high: one more along the axis than cells.
     pub(crate) faces: [Shared<Face>; 3],

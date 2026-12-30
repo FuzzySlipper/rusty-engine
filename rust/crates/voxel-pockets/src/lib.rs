@@ -39,6 +39,7 @@ pub use facts::{
     Change, Contact, Label, Moved, Node, Opening, Part, Parting, Pocket, Pockets, Totals,
 };
 pub use read::{spread, Again, FaceAgain};
+pub use rooms::DEFAULT_WIDEST;
 pub use sky::Sky;
 pub use uneven::uneven;
 pub use voxels::Voxels;

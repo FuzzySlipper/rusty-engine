@@ -4,11 +4,10 @@
 
 use crate::MAX_SIDE;
 
-/// A throat is narrower than this many voxels to each side of its middle one,
-/// so up to twice as many wide: a doorway a metre wide in 12.5 cm voxels. One
-/// voxel less and the air before and behind that doorway is one room wherever
-/// its cell reaches both, which lets twice too much air pass each way.
-const WIDEST: usize = 4;
+/// Default throat half-width in fine voxels: a doorway a metre wide in
+/// 12.5 cm voxels. Callers with finer voxels pass a meter-scaled value to
+/// [`crate::Pockets::read_with_widest`].
+pub const DEFAULT_WIDEST: usize = 4;
 
 /// A cell of `side` voxels an edge and one more to each side of it: bit `x` of
 /// the row of `y` and `z`. There is a row more on every side, with nothing in
@@ -31,7 +30,7 @@ type Ring = Vec<(usize, u64)>;
 /// five, of seven and of nine in wider ones. Where a wider box fits on both
 /// sides of a place and not in it, the place is a throat and the sides are
 /// rooms; every other voxel goes to the room that reaches it first.
-pub(crate) fn rooms(whole: Open) -> Vec<Option<u16>> {
+pub(crate) fn rooms(whole: Open, widest: usize) -> Vec<Option<u16>> {
     let side = whole.wide / 3;
     let none = Open::none(whole.wide);
     let mut own = none.clone();
@@ -39,7 +38,7 @@ pub(crate) fn rooms(whole: Open) -> Vec<Option<u16>> {
         own.rows[row] = whole.rows[row] & own.middle_bits();
     }
     let mut widths = vec![whole];
-    for _ in 0..WIDEST.min(side) {
+    for _ in 0..widest.min(side) {
         widths.push(widths.last().expect("one").shrunk());
     }
     let mut rooms: Vec<Open> = Vec::new();
