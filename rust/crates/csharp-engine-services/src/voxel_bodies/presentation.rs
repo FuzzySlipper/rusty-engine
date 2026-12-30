@@ -1507,4 +1507,370 @@ mod settle_drawing_tests {
         assert!(late_next.is_empty());
         assert_eq!(after_next - rebase_after, 0);
     }
+
+    #[test]
+    fn kinematic_moves_and_fixed_resets_update_rendering_without_scanning_sleepers() {
+        const IDLE_SLEEPERS: usize = 32;
+        const SLOT: u32 = 1;
+        let mut services = make_services();
+        let (world, sleeping_dyn, awake_dyn, fixed_dyn) = call(&mut services, |api| {
+            let appearance =
+                unsafe { &mut *api.graphics.context.cast::<RuntimeAppearanceBridge>() };
+            let material = crate::appearance::tests::plain_material(appearance);
+            let binding = NativeVoxelSceneMaterialBinding {
+                material_slot: SLOT,
+                material,
+            };
+            let pres_req = NativeVoxelBodyPresentationCreateRequest {
+                layer: NativeRenderLayer::Scene,
+                shadow_casting: NativeShadowCasting::Cast,
+                corner_occlusion: 0.0,
+                drawing: NativeVoxelBodyDrawing::Meshes,
+                materials: &binding,
+                materials_len: 1,
+                face_materials: null(),
+                face_materials_len: 0,
+                see_through_slots: null(),
+                see_through_slots_len: 0,
+            };
+            let mut pres = NativeVoxelBodyPresentationHandle::default();
+            assert_eq!(
+                unsafe {
+                    (api.voxel_bodies.create_presentation)(
+                        api.voxel_bodies.context,
+                        &pres_req,
+                        &mut pres,
+                        null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+
+            let mut world = NativeDynamicsWorldHandle::default();
+            let world_cfg = NativeDynamicsWorldConfig {
+                gravity: NativeVec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            };
+            assert_eq!(
+                unsafe {
+                    (api.dynamics.create_world)(
+                        api.dynamics.context,
+                        world_cfg,
+                        &mut world,
+                        null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+
+            let slots = [SLOT; 8];
+            let weight = NativeVoxelBodyWeight {
+                material_slot: SLOT,
+                density: 1000.0,
+            };
+            let support = [NativeVoxelBodyRegion {
+                min: NativeVoxelBodyCell { x: 0, y: 0, z: 0 },
+                max: NativeVoxelBodyCell { x: 1, y: 1, z: 1 },
+            }];
+            let make_body = |api: &NativeEngineApi,
+                             x: f32,
+                             sleeping: bool,
+                             velocity: [f32; 3],
+                             supported: bool,
+                             show: bool|
+             -> NativeDynamicsBodyHandle {
+                let create_req = NativeVoxelBodyCreateRequest {
+                    size: NativeVoxelBodyCell { x: 2, y: 2, z: 2 },
+                    cell_size: 0.25,
+                    transform: NativeTransform {
+                        translation: NativeVec3 { x, y: 0.0, z: 0.0 },
+                        rotation: NativeQuat {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                            w: 1.0,
+                        },
+                        scale: NativeVec3 {
+                            x: 1.0,
+                            y: 1.0,
+                            z: 1.0,
+                        },
+                    },
+                    texture_origin: NativeVoxelAddress::default(),
+                    surface_session: NativeOptionalSpatialSession::default(),
+                    densities: null(),
+                    densities_len: 0,
+                    crossings: null(),
+                    crossings_len: 0,
+                    material_slots: slots.as_ptr(),
+                    material_slots_len: slots.len(),
+                    states: null(),
+                    states_len: 0,
+                    support_cells: if supported { support.as_ptr() } else { null() },
+                    support_cells_len: usize::from(supported),
+                    protected_cells: null(),
+                    protected_cells_len: 0,
+                };
+                let mut body = NativeVoxelBodyHandle::default();
+                assert_eq!(
+                    unsafe {
+                        (api.voxel_bodies.create)(
+                            api.voxel_bodies.context,
+                            &create_req,
+                            &mut body,
+                            null_mut(),
+                        )
+                    },
+                    ABI_OK
+                );
+                let bind_req = NativeVoxelBodyBindRequest {
+                    world,
+                    body: NativeVoxelBodyReference { value: body.value },
+                    properties: body_props(sleeping, velocity),
+                    weights: &weight,
+                    weights_len: 1,
+                };
+                let mut dyn_body = NativeDynamicsBodyHandle::default();
+                assert_eq!(
+                    unsafe {
+                        (api.voxel_bodies.bind)(
+                            api.voxel_bodies.context,
+                            &bind_req,
+                            &mut dyn_body,
+                            null_mut(),
+                        )
+                    },
+                    ABI_OK
+                );
+                if show {
+                    let show_req = NativeVoxelBodyShowRequest {
+                        presentation: pres,
+                        body: NativeVoxelBodyReference { value: body.value },
+                        visible: true,
+                    };
+                    assert_eq!(
+                        unsafe {
+                            (api.voxel_bodies.show)(api.voxel_bodies.context, &show_req, null_mut())
+                        },
+                        ABI_OK
+                    );
+                }
+                dyn_body
+            };
+
+            for i in 0..IDLE_SLEEPERS {
+                make_body(
+                    api,
+                    100.0 + i as f32 * 2.0,
+                    true,
+                    [0.0; 3],
+                    false,
+                    i % 2 == 0,
+                );
+            }
+            let sleeping_dyn = make_body(api, 1.0, true, [0.0; 3], false, true);
+            let awake_dyn = make_body(api, 10.0, false, [1.0, 0.0, 0.0], false, true);
+            let fixed_dyn = make_body(api, 20.0, false, [0.0; 3], true, true);
+            (world, sleeping_dyn, awake_dyn, fixed_dyn)
+        })
+        .0;
+
+        let step_world = |api: &NativeEngineApi| {
+            let step_req = NativeDynamicsStepRequest {
+                world,
+                step_seconds: 1.0 / 60.0,
+                steps: 1,
+                actions: null(),
+                actions_len: 0,
+            };
+            let mut receipt = NativeDynamicsStepReceipt::default();
+            assert_eq!(
+                unsafe {
+                    (api.dynamics.step)(api.dynamics.context, &step_req, &mut receipt, null_mut())
+                },
+                ABI_OK
+            );
+        };
+        let move_kinematic = |api: &NativeEngineApi, body: NativeDynamicsBodyHandle, x: f32| {
+            let req = NativeDynamicsBodyKinematicRequest {
+                body,
+                transform: NativeTransform {
+                    translation: NativeVec3 { x, y: 0.0, z: 0.0 },
+                    rotation: NativeQuat {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 1.0,
+                    },
+                    scale: NativeVec3 {
+                        x: 1.0,
+                        y: 1.0,
+                        z: 1.0,
+                    },
+                },
+            };
+            assert_eq!(
+                unsafe {
+                    (api.dynamics.move_body_kinematic)(api.dynamics.context, req, null_mut())
+                },
+                ABI_OK
+            );
+        };
+        let reset_body = |api: &NativeEngineApi, body: NativeDynamicsBodyHandle, x: f32| {
+            let req = NativeDynamicsResetRequest {
+                body,
+                transform: NativeTransform {
+                    translation: NativeVec3 { x, y: 0.0, z: 0.0 },
+                    rotation: NativeQuat {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 1.0,
+                    },
+                    scale: NativeVec3 {
+                        x: 1.0,
+                        y: 1.0,
+                        z: 1.0,
+                    },
+                },
+                linear_velocity: NativeVec3::default(),
+                angular_velocity: NativeVec3::default(),
+                sleeping: false,
+            };
+            assert_eq!(
+                unsafe { (api.dynamics.reset)(api.dynamics.context, req, null_mut()) },
+                ABI_OK
+            );
+        };
+        let has_translation_x = |late: &[RenderDiff], expected_x: f32| {
+            late.iter().any(|op| {
+                matches!(
+                    op,
+                    RenderDiff::Update {
+                        transform: Some(transform),
+                        ..
+                    } if (transform.translation[0] - expected_x).abs() < 1e-3
+                )
+            })
+        };
+
+        // Step once so Rapier registers `awake_dyn` in `islands.active_bodies()`,
+        // then verify only the 1 awake dynamic body is followed while all 32
+        // sleepers + sleeping/fixed bodies are skipped.
+        let (_, _, v0) = call(&mut services, |api| {
+            step_world(api);
+        });
+        let (_, _, v1) = call(&mut services, |api| {
+            step_world(api);
+        });
+        assert_eq!(
+            v1 - v0,
+            1,
+            "only the 1 awake dynamic body should be followed"
+        );
+
+        // 1. Sleeping voxel body moved twice consecutively via
+        // `move_body_kinematic` + `step` (first in the same call, second across
+        // separate move and step calls): both moves must emit render updates.
+        let (_, late, v2) = call(&mut services, |api| {
+            move_kinematic(api, sleeping_dyn, 2.5);
+            step_world(api);
+        });
+        assert!(
+            has_translation_x(&late, 2.5),
+            "first kinematic move of sleeping body must render at 2.5: {late:?}"
+        );
+        assert!(
+            v2 - v1 <= 2,
+            "first kinematic move must not scan sleepers, visits={}",
+            v2 - v1
+        );
+
+        let (_, _, v2b) = call(&mut services, |api| {
+            move_kinematic(api, sleeping_dyn, 4.0);
+        });
+        let (_, late, v3) = call(&mut services, |api| {
+            step_world(api);
+        });
+        assert!(
+            has_translation_x(&late, 4.0),
+            "second kinematic move (separate step call) must render at 4.0: {late:?}"
+        );
+        assert!(
+            v3 - v2b <= 2,
+            "second kinematic move must not scan sleepers, visits={}",
+            v3 - v2b
+        );
+
+        // 2. Initially awake dynamic body switched to kinematic and moved twice
+        // consecutively: move 1 transitions it out of `awake()`, move 2 must
+        // still render at its new target, then stepping idle visits 0 bodies.
+        let (_, late, v4) = call(&mut services, |api| {
+            move_kinematic(api, awake_dyn, 12.5);
+            step_world(api);
+        });
+        assert!(
+            has_translation_x(&late, 12.5),
+            "first kinematic move of initially awake body must render at 12.5: {late:?}"
+        );
+        assert!(
+            v4 - v3 <= 2,
+            "move 1 of awake->kinematic body must not scan sleepers"
+        );
+
+        let (_, late, v5) = call(&mut services, |api| {
+            move_kinematic(api, awake_dyn, 15.0);
+            step_world(api);
+        });
+        assert!(
+            has_translation_x(&late, 15.0),
+            "second consecutive kinematic move after transitioning to rest must render at 15.0: {late:?}"
+        );
+        assert_eq!(
+            v5 - v4,
+            1,
+            "only the moved kinematic body should be followed (all others idle)"
+        );
+
+        // All dynamic/kinematic bodies are now idle: stepping must visit 0.
+        let (_, late_idle, v6) = call(&mut services, |api| {
+            step_world(api);
+        });
+        assert!(late_idle.is_empty(), "idle step must emit no render diffs");
+        assert_eq!(v6 - v5, 0, "idle step must visit 0 bodies");
+
+        // 3. Fixed (supported) voxel body reset twice consecutively with
+        // `sleeping = false`: both resets must emit render updates and then
+        // return to 0 idle visits.
+        let (_, late, v7) = call(&mut services, |api| {
+            reset_body(api, fixed_dyn, 23.0);
+        });
+        assert!(
+            has_translation_x(&late, 23.0),
+            "first reset (sleeping=false) of fixed body must render at 23.0: {late:?}"
+        );
+        assert_eq!(v7 - v6, 1, "only the reset fixed body should be followed");
+
+        let (_, late, v8) = call(&mut services, |api| {
+            reset_body(api, fixed_dyn, 27.5);
+        });
+        assert!(
+            has_translation_x(&late, 27.5),
+            "second reset (sleeping=false) of fixed body must render at 27.5: {late:?}"
+        );
+        assert_eq!(v8 - v7, 1, "only the reset fixed body should be followed");
+
+        let (_, late_final, v9) = call(&mut services, |api| {
+            step_world(api);
+        });
+        assert!(late_final.is_empty());
+        assert_eq!(
+            v9 - v8,
+            0,
+            "final idle step must visit 0 bodies across all {IDLE_SLEEPERS} sleepers"
+        );
+    }
 }

@@ -174,6 +174,9 @@ struct DynamicsWorld {
     /// Which voxel bodies the product last knew awake, once it asks.
     stirring: voxel_body::Stirring,
     place_stirring: voxel_body::Stirring,
+    /// Bound voxel body handles with a pending kinematic target queued for the
+    /// next `step_on`, moved into `place_stirring.moved` once `step_on` runs.
+    pending_kinematic_voxel_bodies: BTreeSet<u64>,
     /// The bodies with a sound of their own, by the product's number for it.
     sounds: BTreeMap<u64, u32>,
 }
@@ -442,6 +445,7 @@ impl RuntimeDynamicsBridge {
                 session: 0,
                 stirring: Default::default(),
                 place_stirring: Default::default(),
+                pending_kinematic_voxel_bodies: BTreeSet::new(),
                 heard: None,
                 knocks: None,
                 ear: None,
@@ -625,6 +629,8 @@ impl RuntimeDynamicsBridge {
         world.invalidated_tethers.extend(ropes);
         world.bodies.remove(&handle);
         world.voxel_bodies.remove(&handle);
+        world.pending_kinematic_voxel_bodies.remove(&handle);
+        world.place_stirring.moved.remove(&handle);
         world.contacts.remove(&handle);
         world.sounds.remove(&handle);
         released.push(handle);
@@ -769,6 +775,13 @@ impl RuntimeDynamicsBridge {
                 waves.as_mut().map(|waves| waves as &mut dyn DynamicsWaves),
             )
             .map_err(solver_error("CSHARP_DYNAMICS_STEP"))?;
+        // Kinematic targets are consumed by `step_on`; mark those voxel bodies
+        // explicitly moved so `settle_drawing` and `sync_place_bodies` follow
+        // them even though `solver.awake()` excludes non-dynamic bodies.
+        world
+            .place_stirring
+            .moved
+            .extend(std::mem::take(&mut world.pending_kinematic_voxel_bodies));
         let water_ahead = waves.map_or(0.0, |waves| world.water_clock.stepped(&waves, seconds));
         contacts_by_body(world.solver.contacts(), &mut world.contacts);
         world.listen(seconds, newest);
@@ -814,11 +827,12 @@ impl RuntimeDynamicsBridge {
                 request.sleeping,
             )
             .map_err(solver_error("CSHARP_DYNAMICS_RESET"))?;
-        // A sleeping reset still moves the body's pose; mark it in
-        // `place_stirring.awake` so the next `voxel_bodies_place_delta` emits a
-        // one-shot rest transition and refreshes its cached pose.
-        if request.sleeping && world.voxel_bodies.contains_key(&request.body.value) {
-            world.place_stirring.awake.insert(request.body.value);
+        // Explicit pose resets on sleeping, kinematic, or fixed (supported)
+        // voxel bodies are not reported by `solver.awake()`, even when
+        // `request.sleeping` is false; record a one-shot move independently of
+        // dynamic sleep transitions so rendering and place caches follow.
+        if world.voxel_bodies.contains_key(&request.body.value) {
+            world.place_stirring.moved.insert(request.body.value);
         }
         self.warn_scale(&transform);
         Ok(())
@@ -832,7 +846,8 @@ impl RuntimeDynamicsBridge {
     ) -> Result<(), CsharpEngineServicesError> {
         let world = self.active_body(request.body.value)?;
         let transform = checked_transform(request.transform);
-        self.active_world_mut(world)?
+        let world = self.active_world_mut(world)?;
+        world
             .solver
             .set_body_kinematic(
                 DynamicsBodyId(request.body.value),
@@ -842,6 +857,11 @@ impl RuntimeDynamicsBridge {
                 )),
             )
             .map_err(solver_error("CSHARP_DYNAMICS_KINEMATIC"))?;
+        if world.voxel_bodies.contains_key(&request.body.value) {
+            world
+                .pending_kinematic_voxel_bodies
+                .insert(request.body.value);
+        }
         self.warn_scale(&transform);
         Ok(())
     }
@@ -852,10 +872,16 @@ impl RuntimeDynamicsBridge {
         body: NativeDynamicsBodyHandle,
     ) -> Result<(), CsharpEngineServicesError> {
         let world = self.active_body(body.value)?;
-        self.active_world_mut(world)?
+        let world = self.active_world_mut(world)?;
+        world
             .solver
             .set_body_kinematic(DynamicsBodyId(body.value), None)
-            .map_err(solver_error("CSHARP_DYNAMICS_KINEMATIC"))
+            .map_err(solver_error("CSHARP_DYNAMICS_KINEMATIC"))?;
+        if world.voxel_bodies.contains_key(&body.value) {
+            world.pending_kinematic_voxel_bodies.remove(&body.value);
+            world.place_stirring.moved.insert(body.value);
+        }
+        Ok(())
     }
 
     fn replace_body(

@@ -49,7 +49,11 @@ fn not_meshed(error: SurfaceMeshError) -> CsharpEngineServicesError {
 #[derive(Default)]
 pub(super) struct Stirring {
     newest: u64,
-    pub(super) awake: BTreeSet<u64>,
+    awake: BTreeSet<u64>,
+    /// Voxel body handles whose pose changed explicitly outside dynamic sleep
+    /// transitions (kinematic steps, `reset`, `move_voxel_body`, kinematic
+    /// release), drained once on the next `stirring_delta`.
+    pub(super) moved: BTreeSet<u64>,
 }
 
 fn stirring_delta(
@@ -64,6 +68,7 @@ fn stirring_delta(
         .filter(|body| bodies.contains_key(body))
         .collect();
     let new = bodies.range(was.newest + 1..).map(|(body, _)| body);
+    let moved = std::mem::take(&mut was.moved);
     let rest = was
         .awake
         .iter()
@@ -74,14 +79,22 @@ fn stirring_delta(
         .difference(&was.awake)
         .filter(|body| include_new_awake || **body <= was.newest)
         .map(|body| (body, false));
-    let told = rest
+    let mut told: Vec<(VoxelBodyId, bool)> = rest
         .chain(stirred)
         .filter_map(|(body, rests)| Some((bodies.get(body)?.id(), rests)))
         .collect();
+    for body in moved {
+        if !awake.contains(&body) && !was.awake.contains(&body) && body <= was.newest {
+            if let Some(bound) = bodies.get(&body) {
+                told.push((bound.id(), true));
+            }
+        }
+    }
     let newest = bodies.last_key_value().map_or(0, |(body, _)| *body);
     *was = Stirring {
         newest: was.newest.max(newest),
         awake,
+        moved: BTreeSet::new(),
     };
     told
 }
@@ -198,7 +211,11 @@ impl RuntimeDynamicsBridge {
                 moving.angular_velocity,
                 false,
             )
-            .map_err(solver_error(CODE))
+            .map_err(solver_error(CODE))?;
+        if world.voxel_bodies.contains_key(&handle) {
+            world.place_stirring.moved.insert(handle);
+        }
+        Ok(())
     }
 
     pub(crate) fn set_voxel_body_properties(
