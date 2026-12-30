@@ -10,15 +10,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use core_space::{ChunkCoord, VoxelGridSpec};
-use svc_mesh::{mesh_relief_chunk, Reliefs, SurfaceMeshOptions, VoxelMesh, RELIEF_REACH};
+use svc_mesh::{ReliefMesh, Reliefs, SurfaceMeshOptions, VoxelMesh, RELIEF_REACH};
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
 use crate::relief_work::{Asked, ReliefWork};
 use crate::{next_mesh_state, place_mesh, placed_in, VoxelCollisionScene, VoxelMeshChunk};
+
+/// Maximum non-urgent streaming relief jobs kept in flight per scene so fast
+/// movement never builds an unbounded backlog of chunk snapshots.
+const MAX_IN_FLIGHT: usize = 64;
 
 /// A chunk's mesh with relief, and its seams toward chunks drawn without
 /// (`svc_mesh::ReliefMesh`).
@@ -28,6 +32,10 @@ pub struct ReliefPiece {
     pub seams: [Option<Arc<VoxelMeshChunk>>; 6],
 }
 
+/// Result of a single-lock batch relief query: currently usable relief pieces
+/// plus chunks whose relief is still building or queued.
+pub type ReliefBatch = (BTreeMap<[i64; 3], Arc<ReliefPiece>>, BTreeSet<[i64; 3]>);
+
 /// A chunk and the 26 about it.
 type Read = Vec<Option<Arc<VoxelChunk>>>;
 
@@ -35,12 +43,26 @@ type Read = Vec<Option<Arc<VoxelChunk>>>;
 struct Entry {
     /// What it was made of; for a chunk without relief, no piece.
     made: Option<(Read, Option<Arc<ReliefPiece>>)>,
-    /// What it is being made of now.
-    making: Option<(Read, Asked)>,
+    /// What it is being made of now, together with its queue priority
+    /// (`0` for urgent edits, `>= 1` for distance-ranked streaming).
+    making: Option<(Read, Asked, u64)>,
+    /// Deferred streaming job waiting for an in-flight slot, with its priority.
+    pending: Option<(Read, u64)>,
     /// Neither changed since the scene had the mesh state last looked at.
     looked: bool,
     /// Its piece has the faces that show now, though perhaps not their relief.
     fits: bool,
+}
+
+impl Entry {
+    fn held(&self) -> Option<Arc<ReliefPiece>> {
+        let (_, piece) = self.made.as_ref().filter(|_| self.fits)?;
+        piece.clone()
+    }
+
+    fn is_awaited(&self) -> bool {
+        self.making.is_some() || self.pending.is_some()
+    }
 }
 
 #[derive(Default)]
@@ -49,10 +71,18 @@ struct Entries {
     /// The scene's mesh state when they were last looked at.
     mesh_state: u64,
     work: ReliefWork<([i64; 3], Option<ReliefPiece>)>,
+    /// Count of entries with `making.is_some()`.
+    in_flight: usize,
+    /// Deferred streaming chunks sorted by descending priority so `pop()`
+    /// yields the closest chunk next.
+    pending_order: Vec<(u64, [i64; 3])>,
 }
 
 struct Kept {
     reliefs: Arc<Reliefs>,
+    /// Immutable identity of this `KeptRelief` instance (changes on
+    /// `set_reliefs` / `renewed` / `rebased`, never on chunk completions).
+    epoch: u64,
     entries: Mutex<Entries>,
     /// Takes a new value with each piece that is ready.
     state: AtomicU64,
@@ -119,7 +149,7 @@ fn make(
     reliefs: &Reliefs,
     options: &SurfaceMeshOptions,
 ) -> Option<ReliefPiece> {
-    let made = mesh_relief_chunk(world, coord, reliefs, options)?.ok()?;
+    let made = ReliefMesh::for_chunk_if_cut(world, coord, reliefs, options)?.ok()??;
     let place = |mesh| {
         Arc::new(place_mesh(
             world.grid(),
@@ -133,12 +163,37 @@ fn make(
     })
 }
 
+/// Quantized squared distance priority (`>= 1`, reserving `0` for urgent edits)
+/// from `focus` to `chunk`'s center in world space.
+fn stream_priority(grid: VoxelGridSpec, chunk: [i64; 3], focus: [f64; 3]) -> u64 {
+    let origin = grid.origin_world().to_array();
+    let dims = grid.chunk_dims().to_array();
+    let voxel = grid.voxel_size();
+    let dist_sq: f64 = (0..3)
+        .map(|axis| {
+            let extent = f64::from(dims[axis]) * voxel;
+            let center = origin[axis] + (chunk[axis] as f64 + 0.5) * extent;
+            let delta = center - focus[axis];
+            delta * delta
+        })
+        .sum();
+    if !dist_sq.is_finite() {
+        return u64::MAX / 2;
+    }
+    let quantized = (dist_sq * 16.0)
+        .round()
+        .clamp(0.0, (u64::MAX / 2 - 2) as f64) as u64;
+    1 + quantized
+}
+
 impl KeptRelief {
     pub fn new(reliefs: Arc<Reliefs>) -> Self {
+        let state = next_mesh_state();
         Self(Arc::new(Kept {
             reliefs,
+            epoch: state,
             entries: Mutex::default(),
-            state: AtomicU64::new(next_mesh_state()),
+            state: AtomicU64::new(state),
         }))
     }
 
@@ -194,6 +249,12 @@ impl VoxelCollisionScene {
         (self.relief.as_ref()).map_or(0, |kept| kept.0.state.load(Relaxed))
     }
 
+    /// Identity of the active relief set; changes only when [`Self::set_reliefs`]
+    /// installs a new set or clears relief, never when individual chunks finish.
+    pub fn relief_epoch(&self) -> u64 {
+        (self.relief.as_ref()).map_or(0, |kept| kept.0.epoch)
+    }
+
     /// Take in the relief that is made since the last call.
     pub fn take_in_relief(&self) {
         self.await_relief(&[], Duration::ZERO);
@@ -218,43 +279,15 @@ impl VoxelCollisionScene {
         entries.mesh_state = self.mesh_state;
     }
 
-    /// A chunk with its relief; `None` for one without any. The first time, and
-    /// after a change, it is made on a worker. Until it is taken in this is what
-    /// it was before if that has the faces that show now, and `None` if not.
-    pub fn relief(&self, chunk: [i64; 3]) -> Option<Arc<ReliefPiece>> {
-        let kept = &self.relief.as_ref()?.0;
-        let mut entries = lock(&kept.entries);
-        self.look_at_relief(&mut entries);
-        let entry = entries.of.entry(chunk).or_default();
-        let held = |entry: &Entry| {
-            let (_, piece) = entry.made.as_ref().filter(|_| entry.fits)?;
-            piece.clone()
-        };
-        if std::mem::replace(&mut entry.looked, true) {
-            return held(entry);
-        }
+    fn submit_relief_job(
+        &self,
+        kept: &Kept,
+        entries: &mut Entries,
+        chunk: [i64; 3],
+        read: Read,
+        priority: u64,
+    ) {
         let coord = ChunkCoord::new(chunk[0], chunk[1], chunk[2]);
-        let read: Read = around(coord)
-            .map(|at| self.voxel_world.get_shared(at).cloned())
-            .collect();
-        let shows = (read[MIDDLE].as_ref()).is_some_and(|cells| kept.reliefs.may_show_on(cells));
-        if !shows {
-            entry.made = Some((read, None));
-            entry.making = None;
-            return None;
-        }
-        if let (Some((of, Some(_))), None) = (&mut entry.made, &entry.making) {
-            if same(of, &read) || alike(of, &read, RELIEF_REACH) {
-                *of = read;
-                entry.fits = true;
-                return held(entry);
-            }
-        }
-        entry.fits = (entry.made.as_ref()).is_some_and(|(of, _)| alike(of, &read, 1));
-        if (entry.making.as_ref()).is_some_and(|(of, _)| same(of, &read)) {
-            return held(entry);
-        }
-        let piece = held(entry);
         let mut world = VoxelWorld::new(self.voxel_world.grid());
         for (at, held) in around(coord).zip(&read) {
             if let Some(held) = held {
@@ -263,22 +296,240 @@ impl VoxelCollisionScene {
         }
         let options = self.mesh_options.clone();
         let reliefs = Arc::clone(&kept.reliefs);
-        // It was seen with its relief, and is whole cubes until this is made.
-        let urgent = !entry.fits && matches!(entry.made, Some((_, Some(_))));
-        let asked = (entries.work).ask(urgent, move || {
+        let asked = entries.work.ask_prioritized(priority, move || {
             (chunk, make(&world, coord, &reliefs, &options))
         });
-        entries.of.entry(chunk).or_default().making = Some((read, asked));
+        let entry = entries.of.entry(chunk).or_default();
+        if entry.making.is_none() {
+            entries.in_flight += 1;
+        }
+        entry.pending = None;
+        entry.making = Some((read, asked, priority));
+    }
+
+    fn pump_pending_relief(&self, kept: &Kept, entries: &mut Entries) {
+        while entries.in_flight < MAX_IN_FLIGHT {
+            let Some((_, chunk)) = entries.pending_order.pop() else {
+                break;
+            };
+            let Some((read, priority)) = entries
+                .of
+                .get_mut(&chunk)
+                .filter(|entry| entry.making.is_none())
+                .and_then(|entry| entry.pending.take())
+            else {
+                continue;
+            };
+            self.submit_relief_job(kept, entries, chunk, read, priority);
+        }
+    }
+
+    /// Inspect `chunk` under an already-held `entries` lock. Returns its
+    /// currently usable relief piece (if any) plus an optional `(read, urgent)`
+    /// if a new relief build is needed.
+    fn inspect_entry(
+        &self,
+        kept: &Kept,
+        entries: &mut Entries,
+        chunk: [i64; 3],
+    ) -> (Option<Arc<ReliefPiece>>, Option<(Read, bool)>) {
+        let entry = entries.of.entry(chunk).or_default();
+        if std::mem::replace(&mut entry.looked, true) {
+            return (entry.held(), None);
+        }
+        let coord = ChunkCoord::new(chunk[0], chunk[1], chunk[2]);
+        let read: Read = around(coord)
+            .map(|at| self.voxel_world.get_shared(at).cloned())
+            .collect();
+        let shows = (read[MIDDLE].as_ref()).is_some_and(|cells| kept.reliefs.may_show_on(cells));
+        if !shows {
+            if entry.making.take().is_some() {
+                entries.in_flight = entries.in_flight.saturating_sub(1);
+            }
+            entry.pending = None;
+            entry.made = Some((read, None));
+            return (None, None);
+        }
+        if let (Some((of, _)), None, None) = (&mut entry.made, &entry.making, &entry.pending) {
+            if same(of, &read) || alike(of, &read, RELIEF_REACH) {
+                *of = read;
+                entry.fits = true;
+                return (entry.held(), None);
+            }
+        }
+        entry.fits = (entry.made.as_ref()).is_some_and(|(of, _)| alike(of, &read, 1));
+        if (entry.making.as_ref()).is_some_and(|(of, _, _)| same(of, &read))
+            || (entry.pending.as_ref()).is_some_and(|(of, _)| same(of, &read))
+        {
+            return (entry.held(), None);
+        }
+        let piece = entry.held();
+        // It was seen with its relief, and is whole cubes until this is made.
+        let urgent = !entry.fits && matches!(entry.made, Some((_, Some(_))));
+        (piece, Some((read, urgent)))
+    }
+
+    /// A chunk with its relief; `None` for one without any. The first time, and
+    /// after a change, it is made on a worker. Until it is taken in this is what
+    /// it was before if that has the faces that show now, and `None` if not.
+    pub fn relief(&self, chunk: [i64; 3]) -> Option<Arc<ReliefPiece>> {
+        let kept = &self.relief.as_ref()?.0;
+        let mut entries = lock(&kept.entries);
+        self.look_at_relief(&mut entries);
+        let (piece, need) = self.inspect_entry(kept, &mut entries, chunk);
+        if let Some((read, urgent)) = need {
+            let priority = if urgent { 0 } else { u64::MAX / 2 };
+            self.submit_relief_job(kept, &mut entries, chunk, read, priority);
+        }
         piece
     }
 
-    /// Whether a chunk's relief is being made.
+    /// Single-lock batch relief lookup, eviction of chunks outside `near`, and
+    /// distance-prioritized bounded job scheduling around `focus`.
+    /// Returns `(ready_pieces, awaited_chunks)` where `awaited_chunks` names
+    /// every chunk in `near` whose relief is currently making or queued.
+    pub fn relief_batch(&self, near: &BTreeSet<[i64; 3]>, focus: [f64; 3]) -> ReliefBatch {
+        let Some(kept) = self.relief.as_ref().map(|kept| &kept.0) else {
+            return (BTreeMap::new(), BTreeSet::new());
+        };
+        let grid = self.voxel_world.grid();
+        let mut entries = lock(&kept.entries);
+        self.look_at_relief(&mut entries);
+
+        // Drop entries outside `near`, keeping `in_flight` accurate and
+        // cancelling any abandoned `Asked` handles immediately.
+        let mut removed_in_flight = 0_usize;
+        entries.of.retain(|chunk, entry| {
+            let keep = near.contains(chunk);
+            if !keep && entry.making.is_some() {
+                removed_in_flight += 1;
+            }
+            keep
+        });
+        entries.in_flight = entries.in_flight.saturating_sub(removed_in_flight);
+
+        let mut ready = BTreeMap::new();
+        let mut awaited = BTreeSet::new();
+        let mut urgent_jobs: Vec<([i64; 3], Read)> = Vec::new();
+        let mut stream_jobs: Vec<(u64, [i64; 3], Read)> = Vec::new();
+
+        for &chunk in near {
+            let (piece, need) = self.inspect_entry(kept, &mut entries, chunk);
+            if let Some(piece) = piece {
+                ready.insert(chunk, piece);
+            }
+            if let Some((read, urgent)) = need {
+                awaited.insert(chunk);
+                if urgent {
+                    urgent_jobs.push((chunk, read));
+                } else {
+                    let priority = stream_priority(grid, chunk, focus);
+                    stream_jobs.push((priority, chunk, read));
+                }
+            } else if entries.of.get(&chunk).is_some_and(Entry::is_awaited) {
+                awaited.insert(chunk);
+            }
+        }
+
+        // Urgent edit jobs always run immediately at priority 0.
+        for (chunk, read) in urgent_jobs {
+            self.submit_relief_job(kept, &mut entries, chunk, read, 0);
+        }
+
+        // Re-rank existing pending jobs for the current `focus` alongside new
+        // streaming jobs so the closest chunks always enter workers first.
+        for (&chunk, entry) in &mut entries.of {
+            if let Some((read, _)) = entry.pending.take() {
+                let priority = stream_priority(grid, chunk, focus);
+                stream_jobs.push((priority, chunk, read));
+            }
+        }
+        stream_jobs.sort_unstable_by_key(|(priority, chunk, _)| (*priority, *chunk));
+
+        // If moving fast left distant streaming jobs in flight while much closer
+        // chunks just entered `near`, evict the farthest in-flight non-urgent
+        // jobs back to `pending` so closer work runs immediately.
+        if !stream_jobs.is_empty() && entries.in_flight >= MAX_IN_FLIGHT {
+            let mut active_stream: Vec<(u64, [i64; 3])> = entries
+                .of
+                .iter()
+                .filter_map(|(&chunk, entry)| {
+                    let (_, _, prio) = entry.making.as_ref()?;
+                    (*prio > 0).then(|| (stream_priority(grid, chunk, focus), chunk))
+                })
+                .collect();
+            // Farthest first.
+            active_stream.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+            let mut demoted = Vec::new();
+            let mut active_iter = active_stream.into_iter();
+            for (new_prio, _, _) in &stream_jobs {
+                let Some((far_prio, far_chunk)) = active_iter.next() else {
+                    break;
+                };
+                if *new_prio >= far_prio {
+                    break;
+                }
+                if let Some(entry) = entries.of.get_mut(&far_chunk) {
+                    if let Some((read, _, _)) = entry.making.take() {
+                        entries.in_flight = entries.in_flight.saturating_sub(1);
+                        demoted.push((far_prio, far_chunk, read));
+                    }
+                }
+            }
+            if !demoted.is_empty() {
+                stream_jobs.extend(demoted);
+                stream_jobs.sort_unstable_by_key(|(priority, chunk, _)| (*priority, *chunk));
+            }
+        }
+
+        entries.pending_order.clear();
+        for (priority, chunk, read) in stream_jobs {
+            if entries.in_flight < MAX_IN_FLIGHT {
+                self.submit_relief_job(kept, &mut entries, chunk, read, priority);
+            } else {
+                entries.of.entry(chunk).or_default().pending = Some((read, priority));
+                entries.pending_order.push((priority, chunk));
+            }
+        }
+        // Reverse so `pop()` returns the lowest priority (closest chunk) first.
+        entries.pending_order.reverse();
+
+        (ready, awaited)
+    }
+
+    /// Single-lock poll of `chunks` that were previously awaited, returning
+    /// every chunk in `chunks` that is no longer making/pending together with
+    /// its resulting relief piece (`None` if no relief was produced).
+    pub fn poll_ready_relief(
+        &self,
+        chunks: &BTreeSet<[i64; 3]>,
+    ) -> Vec<([i64; 3], Option<Arc<ReliefPiece>>)> {
+        if chunks.is_empty() {
+            return Vec::new();
+        }
+        let Some(kept) = self.relief.as_ref().map(|kept| &kept.0) else {
+            return chunks.iter().map(|&chunk| (chunk, None)).collect();
+        };
+        let entries = lock(&kept.entries);
+        let mut finished = Vec::new();
+        for &chunk in chunks {
+            match entries.of.get(&chunk) {
+                Some(entry) if !entry.is_awaited() => {
+                    finished.push((chunk, entry.held()));
+                }
+                None => {
+                    finished.push((chunk, None));
+                }
+                _ => {}
+            }
+        }
+        finished
+    }
+
+    /// Whether a chunk's relief is being made or queued.
     pub fn is_relief_awaited(&self, chunk: [i64; 3]) -> bool {
         let entries = self.relief.as_ref().map(|kept| lock(&kept.0.entries));
-        entries.is_some_and(|entries| {
-            let entry = entries.of.get(&chunk);
-            entry.is_some_and(|entry| entry.making.is_some())
-        })
+        entries.is_some_and(|entries| entries.of.get(&chunk).is_some_and(Entry::is_awaited))
     }
 
     /// As [`Self::take_in_relief`], once every one of `chunks` that is being
@@ -288,30 +539,74 @@ impl VoxelCollisionScene {
             return;
         };
         let mut entries = lock(&kept.entries);
-        let Entries { of, work, .. } = &mut *entries;
-        let first = (chunks.iter().filter_map(|chunk| of.get(chunk)))
-            .filter_map(|entry| Some(&entry.making.as_ref()?.1));
-        for (job, (chunk, piece)) in work.take_in(first, at_most) {
-            let entry = of.get_mut(&chunk);
-            // Asked for again of something newer, or no longer near.
-            let Some(entry) = entry
-                .filter(|entry| (entry.making.as_ref()).is_some_and(|(_, asked)| asked.is(job)))
-            else {
-                continue;
+        // Promote any explicitly awaited pending chunks straight to workers at
+        // urgent priority so `await_relief` never blocks waiting for slots.
+        for &chunk in chunks {
+            let pending = entries
+                .of
+                .get_mut(&chunk)
+                .filter(|entry| entry.making.is_none())
+                .and_then(|entry| entry.pending.take());
+            if let Some((read, _)) = pending {
+                self.submit_relief_job(kept, &mut entries, chunk, read, 0);
+            }
+        }
+
+        let until = Instant::now() + at_most;
+        loop {
+            let taken = {
+                let Entries { of, work, .. } = &mut *entries;
+                let first = (chunks.iter().filter_map(|chunk| of.get(chunk)))
+                    .filter_map(|entry| Some(&entry.making.as_ref()?.1));
+                let left = until.saturating_duration_since(Instant::now());
+                work.take_in(first, left)
             };
-            let (read, _) = entry.making.take().expect("it was asked for");
-            entry.made = Some((read, piece.map(Arc::new)));
-            entry.fits = true;
-            kept.state.store(next_mesh_state(), Relaxed);
+            let mut completed_any = false;
+            for (job, (chunk, piece)) in taken {
+                let entry = entries.of.get_mut(&chunk);
+                // Asked for again of something newer, or no longer near.
+                let Some(entry) = entry.filter(|entry| {
+                    (entry.making.as_ref()).is_some_and(|(_, asked, _)| asked.is(job))
+                }) else {
+                    continue;
+                };
+                let (read, _, _) = entry.making.take().expect("it was asked for");
+                entry.made = Some((read, piece.map(Arc::new)));
+                entry.fits = true;
+                entries.in_flight = entries.in_flight.saturating_sub(1);
+                completed_any = true;
+            }
+            if completed_any {
+                kept.state.store(next_mesh_state(), Relaxed);
+            }
+            self.pump_pending_relief(kept, &mut entries);
+            let still_waiting = !at_most.is_zero()
+                && Instant::now() < until
+                && chunks
+                    .iter()
+                    .any(|chunk| entries.of.get(chunk).is_some_and(|e| e.making.is_some()));
+            if !still_waiting {
+                break;
+            }
         }
     }
 
     /// Forget the relief of all chunks but these.
     pub fn keep_relief(&self, near: &BTreeSet<[i64; 3]>) {
         if let Some(kept) = &self.relief {
-            lock(&kept.0.entries)
-                .of
-                .retain(|chunk, _| near.contains(chunk));
+            let mut entries = lock(&kept.0.entries);
+            let mut removed_in_flight = 0_usize;
+            entries.of.retain(|chunk, entry| {
+                let keep = near.contains(chunk);
+                if !keep && entry.making.is_some() {
+                    removed_in_flight += 1;
+                }
+                keep
+            });
+            entries.in_flight = entries.in_flight.saturating_sub(removed_in_flight);
+            entries
+                .pending_order
+                .retain(|(_, chunk)| near.contains(chunk));
         }
     }
 }
@@ -426,5 +721,30 @@ mod tests {
         assert!(scene.relief([1, 0, 0]).is_some());
         scene.set_reliefs(Arc::default());
         assert!(scene.relief([1, 0, 0]).is_none() && scene.reliefs().is_none());
+    }
+
+    #[test]
+    fn relief_batch_keeps_epoch_stable_bounds_in_flight_and_polls_ready() {
+        let mut scene = scene();
+        let epoch0 = scene.relief_epoch();
+        assert_ne!(epoch0, 0);
+
+        let near = BTreeSet::from([[0, 0, 0], [1, 0, 0], [2, 0, 0], [1, 0, 1]]);
+        let (ready_now, awaited) = scene.relief_batch(&near, [12.0, 4.0, 0.5]);
+        assert!(ready_now.is_empty());
+        // [1, 0, 1] is plain floor material 2 -> not awaited; the 3 wall chunks are.
+        assert_eq!(awaited, BTreeSet::from([[0, 0, 0], [1, 0, 0], [2, 0, 0]]));
+        let awaited_vec: Vec<_> = awaited.iter().copied().collect();
+        scene.await_relief(&awaited_vec, LONG);
+        // Completing chunks updates `relief_state`, NOT `relief_epoch`.
+        assert_eq!(scene.relief_epoch(), epoch0);
+        let finished = scene.poll_ready_relief(&awaited);
+        assert_eq!(finished.len(), 3);
+        assert!(finished.iter().all(|(_, piece)| piece.is_some()));
+
+        // Replacing reliefs bumps `relief_epoch`.
+        let other = Arc::new(CubeRelief::new(2, vec![true, true, false, false], 0, 0.0).unwrap());
+        scene.set_reliefs(Arc::new(Reliefs::of([(1, other)])));
+        assert_ne!(scene.relief_epoch(), epoch0);
     }
 }

@@ -376,22 +376,20 @@ impl<'a> Around<'a> {
         })
     }
 
-    /// The box in half cubes, with one about it.
-    fn halves<'b>(&self, cells: &'b mut Vec<VoxelValue>) -> Halves<'b> {
+    /// Expand the whole cubes into `cells` (with a 1-half-cube halo), without
+    /// cutting any relief.
+    fn fill_halves<'b>(&self, cells: &'b mut Vec<VoxelValue>) -> Halves<'b> {
         let edges = self.size.map(|edge| 2 * edge + 2);
         let halves = Halves {
             edges,
             cells: prepare(cells, edges.iter().product(), VoxelValue::EMPTY),
         };
         let last = self.size.map(|edge| edge as i64);
-        let sides = Direction6::ALL.map(|side| self.step_to(side));
         for z in -1..=last[2] {
             for y in -1..=last[1] {
                 let row = self.index([-1, y, z]);
                 let cells = row..row + self.size[0] + 2;
-                for (value, xs) in
-                    runs(&self.cells[cells.clone()]).filter(|(value, _)| value.is_solid())
-                {
+                for (value, xs) in runs(&self.cells[cells]).filter(|(value, _)| value.is_solid()) {
                     let from = (2 * xs.start).saturating_sub(1);
                     let to = (2 * xs.end - 1).min(edges[0]);
                     for part in 0..4 {
@@ -401,7 +399,24 @@ impl<'a> Around<'a> {
                         }
                     }
                 }
-                for (x, at) in (-1..).zip(cells) {
+            }
+        }
+        halves
+    }
+
+    /// The box in half cubes, with one about it, or `None` when 0 half cubes
+    /// were cut anywhere inside the box or its 1-half-cube halo.
+    fn halves_if_cut<'b>(&self, cells: &'b mut Vec<VoxelValue>) -> Option<Halves<'b>> {
+        let edges = self.size.map(|edge| 2 * edge + 2);
+        let last = self.size.map(|edge| edge as i64);
+        let sides = Direction6::ALL.map(|side| self.step_to(side));
+        let mut halves: Option<Halves<'b>> = None;
+        let mut cells = Some(cells);
+        for z in -1..=last[2] {
+            for y in -1..=last[1] {
+                let row = self.index([-1, y, z]);
+                let range = row..row + self.size[0] + 2;
+                for (x, at) in (-1..).zip(range) {
                     if self.picture[at] == 0 {
                         continue;
                     }
@@ -417,6 +432,15 @@ impl<'a> Around<'a> {
                             2 * y + (part >> 1 & 1),
                             2 * z + (part >> 2),
                         ];
+                        let in_bounds = (0..3).all(|axis| {
+                            usize::try_from(half[axis] + 1).is_ok_and(|c| c < edges[axis])
+                        });
+                        if !in_bounds {
+                            continue;
+                        }
+                        let halves = halves.get_or_insert_with(|| {
+                            self.fill_halves(cells.take().expect("initialized once"))
+                        });
                         if let Some(at) = halves.index(half) {
                             halves.cells[at] = VoxelValue::EMPTY;
                         }
@@ -425,6 +449,69 @@ impl<'a> Around<'a> {
             }
         }
         halves
+    }
+
+    /// Mesh the uncut whole-cube box directly on whole-cell bitboards (`u64`
+    /// for 32³ chunks instead of `u128` 66³ half-cube bitboards).
+    fn mesh_whole(
+        &self,
+        base: [i32; 3],
+        cell_size: f64,
+        options: &SurfaceMeshOptions,
+    ) -> Result<Option<CubeFaces>, MeshError> {
+        let shaded = options.vertex_occlusion > 0.0;
+        let parts = self.size.map(|edge| edge.div_ceil(binary::MAX_EDGE));
+        let spans = |axis: usize| {
+            let wide = self.size[axis].div_ceil(parts[axis]);
+            (0..parts[axis]).map(move |part| part * wide..((part + 1) * wide).min(self.size[axis]))
+        };
+        let shape = CubeShape {
+            base: [0; 3],
+            cell_size,
+            tile_scale: 1.0,
+            corner_light: shaded.then(|| occlusion::corner_light(options.vertex_occlusion)),
+            brighter_diagonal: false,
+        };
+        let mut meshes = Vec::new();
+        for zs in spans(2) {
+            for ys in spans(1) {
+                for xs in spans(0) {
+                    let spans = [&xs, &ys, &zs];
+                    let faces = binary::with_boards(spans.map(|span| span.len()), |boards| {
+                        for z in 0..zs.len() + 2 {
+                            for y in 0..ys.len() + 2 {
+                                let row = self.index([
+                                    xs.start as i64 - 1,
+                                    (ys.start + y) as i64 - 1,
+                                    (zs.start + z) as i64 - 1,
+                                ]);
+                                let cells = &self.cells[row..row + xs.len() + 2];
+                                boards.put_row(
+                                    [0, y, z],
+                                    CellRow::of(cells),
+                                    &options.non_occluding,
+                                );
+                            }
+                        }
+                        boards.faces(shaded)
+                    });
+                    if faces.quads.is_empty() {
+                        continue;
+                    }
+                    meshes.push(CubeFaces::of(
+                        &faces.quads,
+                        CubeShape {
+                            base: spans.map(|span| span.start as i32),
+                            ..shape
+                        },
+                        [0; 3],
+                        [faces.source_faces, faces.faces_culled],
+                        options.limits,
+                    )?);
+                }
+            }
+        }
+        CubeFaces::joined(meshes, base.map(|edge| -edge), options.limits)
     }
 }
 
@@ -525,6 +612,87 @@ fn half_shape(cell_size: f64, options: &SurfaceMeshOptions) -> CubeShape {
     }
 }
 
+fn populate_chunk_around<'a>(
+    world: &VoxelWorld,
+    coord: ChunkCoord,
+    reliefs: &'a Reliefs,
+    options: &'a SurfaceMeshOptions,
+    around_cells: &'a mut Vec<VoxelValue>,
+    around_picture: &'a mut Vec<u8>,
+    around_open: &'a mut Vec<bool>,
+) -> (Around<'a>, [i64; 3], f64) {
+    let grid = world.grid();
+    let size = grid.chunk_dims().to_array().map(|edge| edge as usize);
+    let first = grid.chunk_origin_voxel(coord).to_array();
+    let mut around = Around::new(
+        reliefs,
+        options,
+        size,
+        first,
+        around_cells,
+        around_picture,
+        around_open,
+    );
+    let steps = size.map(|edge| {
+        let chunks = RELIEF_REACH.div_ceil(edge) as i64;
+        -chunks..=chunks
+    });
+    for z in steps[2].clone() {
+        for y in steps[1].clone() {
+            for x in steps[0].clone() {
+                let there = ChunkCoord::new(coord.x + x, coord.y + y, coord.z + z);
+                if let Some(chunk) = world.get(there).filter(|chunk| !chunk.is_empty()) {
+                    let by = [x, y, z];
+                    around.put(
+                        chunk,
+                        std::array::from_fn(|axis| by[axis] * size[axis] as i64),
+                    );
+                }
+            }
+        }
+    }
+    (around, first, grid.voxel_size())
+}
+
+impl ReliefMesh {
+    /// Mesh a chunk with its relief only if at least one half cube was cut
+    /// inside it or its 1-half-cube border; returns `Ok(None)` without running
+    /// any greedy meshing or seam scan when the chunk is completely uncut so
+    /// callers that already hold the plain whole-cube chunk mesh can keep it.
+    pub fn for_chunk_if_cut(
+        world: &VoxelWorld,
+        coord: ChunkCoord,
+        reliefs: &Reliefs,
+        options: &SurfaceMeshOptions,
+    ) -> Option<Result<Option<Self>, MeshError>> {
+        world.get(coord)?;
+        with_scratch(|scratch| {
+            let (around, first, voxel_size) = populate_chunk_around(
+                world,
+                coord,
+                reliefs,
+                options,
+                &mut scratch.around_cells,
+                &mut scratch.around_picture,
+                &mut scratch.around_open,
+            );
+            let Some(halves) = around.halves_if_cut(&mut scratch.halves_cells) else {
+                return Some(Ok(None));
+            };
+            let mesh = halves.mesh([0; 3], voxel_size, options);
+            Some(mesh.map(|mesh| {
+                Some(ReliefMesh {
+                    mesh: mesh.map(|mut mesh| {
+                        mesh.origin = first;
+                        mesh
+                    }),
+                    seams: seams(&around, &halves, voxel_size, options),
+                })
+            }))
+        })
+    }
+}
+
 /// Mesh a chunk whose materials are all cubes with its relief, placed as its
 /// own mesh is. `None` for one that is not there.
 pub fn mesh_relief_chunk(
@@ -534,46 +702,38 @@ pub fn mesh_relief_chunk(
     options: &SurfaceMeshOptions,
 ) -> Option<Result<ReliefMesh, MeshError>> {
     world.get(coord)?;
-    let grid = world.grid();
-    let size = grid.chunk_dims().to_array().map(|edge| edge as usize);
-    let first = grid.chunk_origin_voxel(coord).to_array();
     with_scratch(|scratch| {
-        let mut around = Around::new(
+        let (around, first, voxel_size) = populate_chunk_around(
+            world,
+            coord,
             reliefs,
             options,
-            size,
-            first,
             &mut scratch.around_cells,
             &mut scratch.around_picture,
             &mut scratch.around_open,
         );
-        let steps = size.map(|edge| {
-            let chunks = RELIEF_REACH.div_ceil(edge) as i64;
-            -chunks..=chunks
-        });
-        for z in steps[2].clone() {
-            for y in steps[1].clone() {
-                for x in steps[0].clone() {
-                    let there = ChunkCoord::new(coord.x + x, coord.y + y, coord.z + z);
-                    if let Some(chunk) = world.get(there).filter(|chunk| !chunk.is_empty()) {
-                        let by = [x, y, z];
-                        around.put(
-                            chunk,
-                            std::array::from_fn(|axis| by[axis] * size[axis] as i64),
-                        );
-                    }
-                }
+        match around.halves_if_cut(&mut scratch.halves_cells) {
+            Some(halves) => {
+                let mesh = halves.mesh([0; 3], voxel_size, options);
+                Some(mesh.map(|mesh| ReliefMesh {
+                    mesh: mesh.map(|mut mesh| {
+                        mesh.origin = first;
+                        mesh
+                    }),
+                    seams: seams(&around, &halves, voxel_size, options),
+                }))
+            }
+            None => {
+                let mesh = around.mesh_whole([0; 3], voxel_size, options);
+                Some(mesh.map(|mesh| ReliefMesh {
+                    mesh: mesh.map(|mut mesh| {
+                        mesh.origin = first;
+                        mesh
+                    }),
+                    seams: std::array::from_fn(|_| None),
+                }))
             }
         }
-        let halves = around.halves(&mut scratch.halves_cells);
-        let mesh = halves.mesh([0; 3], grid.voxel_size(), options);
-        Some(mesh.map(|mesh| ReliefMesh {
-            mesh: mesh.map(|mut mesh| {
-                mesh.origin = first;
-                mesh
-            }),
-            seams: seams(&around, &halves, grid.voxel_size(), options),
-        }))
     })
 }
 
@@ -607,9 +767,10 @@ pub fn mesh_relief_region(
             &mut scratch.around_open,
         );
         around.put(cells, low.map(|edge| -edge));
-        around
-            .halves(&mut scratch.halves_cells)
-            .mesh(base, cell_size, options)
+        match around.halves_if_cut(&mut scratch.halves_cells) {
+            Some(halves) => halves.mesh(base, cell_size, options),
+            None => around.mesh_whole(low.map(|edge| edge as i32), cell_size, options),
+        }
     })?;
     Ok(mesh.map(|mut mesh| {
         mesh.shape.brighter_diagonal = options.vertex_occlusion > 0.0;
@@ -651,9 +812,10 @@ pub fn mesh_relief_grid(
             &mut scratch.around_open,
         );
         around.put(cells, [0; 3]);
-        around
-            .halves(&mut scratch.halves_cells)
-            .mesh(base, cell_size, options)
+        match around.halves_if_cut(&mut scratch.halves_cells) {
+            Some(halves) => halves.mesh(base, cell_size, options),
+            None => around.mesh_whole(foot.map(|cell| -cell), cell_size, options),
+        }
     })?;
     Ok(mesh.map(|mut mesh| {
         mesh.shape.brighter_diagonal = options.vertex_occlusion > 0.0;
@@ -689,12 +851,28 @@ pub fn relief_cells(
             &mut scratch.around_open,
         );
         around.put(cells, low.map(|edge| -edge));
-        let halves = around.halves(&mut scratch.halves_cells);
         let [x, y, z] = size.map(|edge| 2 * edge);
         let mut values = Vec::with_capacity(x * y * z);
-        for row in (0..z as i64).flat_map(|z| (0..y as i64).map(move |y| (y, z))) {
-            let row = halves.row(row.0, row.1).expect("a row of the box") + 1;
-            values.extend_from_slice(&halves.cells[row..row + x]);
+        if let Some(halves) = around.halves_if_cut(&mut scratch.halves_cells) {
+            for row in (0..z as i64).flat_map(|z| (0..y as i64).map(move |y| (y, z))) {
+                let row = halves.row(row.0, row.1).expect("a row of the box") + 1;
+                values.extend_from_slice(&halves.cells[row..row + x]);
+            }
+        } else {
+            for cz in 0..size[2] as i64 {
+                for _half_z in 0..2 {
+                    for cy in 0..size[1] as i64 {
+                        let start = around.index([0, cy, cz]);
+                        let row = &around.cells[start..start + size[0]];
+                        for _half_y in 0..2 {
+                            for &value in row {
+                                values.push(value);
+                                values.push(value);
+                            }
+                        }
+                    }
+                }
+            }
         }
         values
     })
@@ -1155,5 +1333,94 @@ mod tests {
             max_x >= 256,
             "expected packed half-cube x >= 256, got {max_x}"
         );
+    }
+
+    #[test]
+    fn uncut_chunk_fast_path_matches_full_halves_meshing() {
+        let dims = ChunkDims::cubic(32).unwrap();
+        let reliefs = Reliefs::of([(1, plate(0.0))]);
+        let options = SurfaceMeshOptions::default();
+
+        // Case 1: thin 1-voxel wall of relief material 1 (both sides exposed, so
+        // 0 half-cubes are cut) + plain material 2 floor.
+        let mut world = VoxelWorld::new(VoxelGridSpec::new(GridId::new(1), 0.03125, dims).unwrap());
+        let thin_chunk = grid([32, 32, 32], |[x, y, z]| {
+            if y == 0 {
+                Some(2)
+            } else if z == 16 && (4..28).contains(&x) && (1..24).contains(&y) {
+                Some(1)
+            } else {
+                None
+            }
+        });
+        world.insert(ChunkCoord::ORIGIN, thin_chunk.clone());
+
+        // `for_chunk_if_cut` skips meshing completely when 0 half-cubes were cut.
+        assert!(
+            ReliefMesh::for_chunk_if_cut(&world, ChunkCoord::ORIGIN, &reliefs, &options)
+                .unwrap()
+                .unwrap()
+                .is_none(),
+            "uncut chunk should return None from for_chunk_if_cut"
+        );
+
+        // `mesh_relief_chunk` takes the whole-cube fast path (`tile_scale == 1.0`,
+        // zero seams) and emits the exact same geometric half-faces as full meshing.
+        let fast = mesh_relief_chunk(&world, ChunkCoord::ORIGIN, &reliefs, &options)
+            .unwrap()
+            .unwrap();
+        assert!(fast.seams.iter().all(Option::is_none));
+        let fast_mesh = fast.mesh.expect("uncut chunk still has visible faces");
+        assert_eq!(fast_mesh.shape.tile_scale, 1.0);
+
+        let full_mesh = with_scratch(|scratch| {
+            let (around, first, voxel_size) = populate_chunk_around(
+                &world,
+                ChunkCoord::ORIGIN,
+                &reliefs,
+                &options,
+                &mut scratch.around_cells,
+                &mut scratch.around_picture,
+                &mut scratch.around_open,
+            );
+            let halves = around.fill_halves(&mut scratch.halves_cells);
+            let mut mesh = halves.mesh([0; 3], voxel_size, &options).unwrap().unwrap();
+            mesh.origin = first;
+            assert!(seams(&around, &halves, voxel_size, &options)
+                .iter()
+                .all(Option::is_none));
+            mesh
+        });
+        let (mut fast_faces, mut full_faces) = (Vec::new(), Vec::new());
+        half_faces(&fast_mesh, [0; 3], &mut fast_faces);
+        half_faces(&full_mesh, [0; 3], &mut full_faces);
+        fast_faces.sort();
+        full_faces.sort();
+        assert_eq!(fast_faces, full_faces);
+
+        // Region, grid, and `relief_cells` uncut fast paths also match full halves.
+        let whole = LocalVoxelRegion::new(
+            LocalVoxelCoord::new(0, 0, 0),
+            LocalVoxelCoord::new(32, 32, 32),
+        );
+        let region_mesh =
+            mesh_relief_region(&thin_chunk, whole, 0.03125, [0; 3], &reliefs, &options)
+                .unwrap()
+                .unwrap();
+        assert_eq!(region_mesh.shape.tile_scale, 1.0);
+        let mut region_faces = Vec::new();
+        half_faces(&region_mesh, [0; 3], &mut region_faces);
+        region_faces.sort();
+        assert_eq!(region_faces, full_faces);
+
+        let grid_mesh =
+            mesh_relief_grid(&thin_chunk, [2, 1, 3], 0.03125, [0; 3], &reliefs, &options)
+                .unwrap()
+                .unwrap();
+        assert_eq!(grid_mesh.shape.tile_scale, 1.0);
+        let mut grid_faces = Vec::new();
+        half_faces(&grid_mesh, [4, 2, 6], &mut grid_faces);
+        grid_faces.sort();
+        assert_eq!(grid_faces, full_faces);
     }
 }
