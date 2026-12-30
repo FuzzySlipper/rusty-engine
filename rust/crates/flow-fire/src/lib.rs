@@ -47,6 +47,9 @@ pub struct Ground {
     pub kinds: Kinds,
     /// What lies on each cell, if anything does.
     pub covers: Option<Kinds>,
+    /// Fill fraction of each cell (0..=255 -> 0..=1) when pooled from finer
+    /// voxels; `None` means every cell is full (`1.0`).
+    pub filled: Option<Kinds>,
 }
 
 impl Ground {
@@ -54,6 +57,7 @@ impl Ground {
         Self {
             kinds: Box::new([0; CELLS]),
             covers: None,
+            filled: None,
         }
     }
 }
@@ -572,6 +576,21 @@ impl Fire {
             } else {
                 plot.left[index]
             }
+        })
+    }
+
+    /// Fill fraction of a ground cell (`1.0` unless pooled from a partially
+    /// filled block of finer voxels).
+    pub fn ground_filled(&self, cell: Cell) -> f32 {
+        self.chunks.spot(cell).map_or(1.0, |spot| {
+            self.chunks
+                .get(spot.slot)
+                .given
+                .filled
+                .as_ref()
+                .map_or(1.0, |filled| {
+                    (f32::from(filled[usize::from(spot.index)]) / 255.0).max(f32::MIN_POSITIVE)
+                })
         })
     }
 

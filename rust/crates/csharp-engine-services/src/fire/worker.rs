@@ -38,6 +38,25 @@ const PATIENCE: Duration = Duration::from_secs(10);
 
 /// Millimetres that stay on what stood in water: as much as anything holds.
 const SOAKS: f32 = 1_000.0;
+/// Target fire cell edge in metres below which session voxels are pooled by
+/// powers of two into fire cells. Sessions at >= 0.125 m stay 1:1.
+const TARGET_CELL_METRES: f64 = 0.12;
+const MAX_COARSEN: u32 = 8;
+
+/// Session voxels pooled along each side of one fire cell (power of two).
+pub(super) fn fire_coarsen(voxel_size: f64, chunk_size: u32) -> u32 {
+    let mut coarsen = 1_u32;
+    while voxel_size * f64::from(coarsen) < TARGET_CELL_METRES * (1.0 - 1e-6)
+        && coarsen < MAX_COARSEN
+    {
+        let next = coarsen * 2;
+        if !chunk_size.is_multiple_of(next) {
+            break;
+        }
+        coarsen = next;
+    }
+    coarsen
+}
 
 /// Something put in a box of cells at once, from its first up to but not with
 /// its last.
@@ -188,12 +207,13 @@ impl Harm {
 }
 
 /// What of the fire is to be captured, by the number of the change that says
-/// so: bodies, and boxes of voxels from the lowest to past the last.
+/// so: bodies, and boxes of fire cells from the lowest to past the last with
+/// their session-voxel block alignment.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Ask {
     pub(super) revision: u64,
     pub(super) bodies: Vec<u64>,
-    pub(super) boxes: Vec<[Cell; 2]>,
+    pub(super) boxes: Vec<([Cell; 2], Blocks)>,
 }
 
 /// What was captured, as the worker left the fire with it.
@@ -419,21 +439,23 @@ struct Here {
 }
 
 impl Worker {
-    /// `edge` is a cell's, in metres, and `chunk` the session's voxels along a
-    /// chunk's side.
+    /// `voxel` is a session voxel's side in metres, and `chunk` the session's
+    /// voxels along a chunk's side.
     pub(super) fn new(
         threads: bool,
-        edge: f64,
+        voxel: f64,
         chunk: i64,
         seed: u64,
     ) -> Result<Self, CsharpEngineServicesError> {
+        let coarsen = fire_coarsen(voxel, chunk as u32);
+        let edge = voxel * f64::from(coarsen);
         let bell = Arc::new(Bell::default());
         if !threads {
             return Ok(Self {
                 lane: Arc::new(Lane::in_pieces(bell.clone(), STEP)),
                 bell,
                 here: Some(Here {
-                    held: Box::new(Held::new(edge, chunk, seed)),
+                    held: Box::new(Held::new(edge, chunk, coarsen, seed)),
                     rests_until: None,
                 }),
             });
@@ -444,7 +466,7 @@ impl Worker {
             .name("rusty-fire".to_owned())
             .spawn(move || {
                 crate::worker_priority::below_normal();
-                Held::new(edge, chunk, seed).work(&own.0, &own.1);
+                Held::new(edge, chunk, coarsen, seed).work(&own.0, &own.1);
             })
             .map_err(|error| refused(format!("the fire worker did not start: {error}")))?;
         Ok(Self {
@@ -501,9 +523,13 @@ impl Drop for Worker {
 /// A fire as its worker holds it.
 struct Held {
     fire: Fire,
+    coarsen: u32,
     land: Land,
     kinds: Kinds,
     known: BTreeSet<Cell>,
+    /// Same chunks as `known`, keyed `[x, z, y]` for O(log N) column range
+    /// lookups in `change` (tiles and roof invalidation).
+    known_by_xz: BTreeSet<[i32; 3]>,
     /// The cells of the bodies in it, as last told.
     bodies: BTreeMap<u64, Cells>,
     /// Those that are solids of places and that the fire did something to.
@@ -528,18 +554,20 @@ struct Held {
 }
 
 impl Held {
-    fn new(edge: f64, chunk: i64, seed: u64) -> Self {
+    fn new(edge: f64, chunk: i64, coarsen: u32, seed: u64) -> Self {
         Self {
             fire: Fire::new(edge, seed),
-            land: Land::new(chunk),
+            coarsen,
+            land: Land::new(chunk, coarsen),
             kinds: Kinds::default(),
             known: BTreeSet::new(),
+            known_by_xz: BTreeSet::new(),
             bodies: BTreeMap::new(),
             harms: BTreeMap::new(),
             torches: BTreeMap::new(),
             drowned: BTreeSet::new(),
             weather: Weather::default(),
-            skies: Skies::default(),
+            skies: Skies::new(coarsen),
             picture: None,
             done: Done::default(),
             ask: None,
@@ -623,12 +651,10 @@ impl Held {
         }
 
         // What has to be read again: what lies on changed ground, or all of it
-        // once more slots are told apart.
+        // once more slots are told apart. Direct span/column lookup avoids an
+        // O(known * changed) scan.
         let side = self.land.chunk;
-        let touched = |chunk: &Cell| {
-            changes.tiles.contains_key(&[chunk[0], chunk[2]])
-                || (changes.chunks.keys()).any(|lowest| ground::meets(*lowest, side, *chunk))
-        };
+        let coarsen = self.coarsen;
         let all = self.kinds.len() != told_apart;
         if all {
             for (id, cells) in std::mem::take(&mut self.bodies) {
@@ -637,7 +663,31 @@ impl Held {
             }
         }
         let mut read = changes.answers;
-        read.extend(self.known.iter().filter(|chunk| all || touched(chunk)));
+        if all {
+            read.extend(self.known.iter().copied());
+        } else {
+            for lowest in changes.chunks.keys() {
+                let [xs, ys, zs] = ground::spans(*lowest, side, coarsen);
+                for z in zs {
+                    for y in ys.clone() {
+                        for x in xs.clone() {
+                            let chunk = [x, y, z];
+                            if self.known.contains(&chunk) {
+                                read.insert(chunk);
+                            }
+                        }
+                    }
+                }
+            }
+            for &[tx, tz] in changes.tiles.keys() {
+                for &[x, z, y] in self
+                    .known_by_xz
+                    .range([tx, tz, i32::MIN]..=[tx, tz, i32::MAX])
+                {
+                    read.insert([x, y, z]);
+                }
+            }
+        }
         self.land.tiles.extend(changes.tiles);
         let other_tops = self.land.take(changes.chunks);
         if !read.is_empty() {
@@ -646,12 +696,25 @@ impl Held {
         for chunk in &read {
             (self.fire).ground(*chunk, self.land.ground(*chunk, &self.kinds));
         }
-        self.known.extend(&read);
-        for chunk in &self.known {
-            let over = |lowest: &[i64; 3]| ground::over(*lowest, side, *chunk);
-            if read.contains(chunk) || other_tops.iter().any(over) {
-                self.fire.roof(*chunk, self.land.roof(*chunk));
+        for &chunk in &read {
+            if self.known.insert(chunk) {
+                self.known_by_xz.insert([chunk[0], chunk[2], chunk[1]]);
             }
+        }
+        let mut roof_update = read;
+        for lowest in &other_tops {
+            let [xs, ys, zs] = ground::spans(*lowest, side, coarsen);
+            let top_y = *ys.end();
+            for z in zs {
+                for x in xs.clone() {
+                    for &[cx, cz, cy] in self.known_by_xz.range([x, z, i32::MIN]..[x, z, top_y]) {
+                        roof_update.insert([cx, cy, cz]);
+                    }
+                }
+            }
+        }
+        for chunk in roof_update {
+            self.fire.roof(chunk, self.land.roof(chunk));
         }
 
         for id in changes.left {
@@ -789,22 +852,24 @@ impl Held {
             };
             write(blocks, size, cells, part);
         }
-        for [min, max] in &ask.boxes {
-            let mut voxels = self.land.voxels();
+        for ([min, max], blocks) in &ask.boxes {
+            let mut has_voxel = self.land.has_voxels();
             let mut found = self.fire.ground_cells(*min, *max);
-            found.retain(|(cell, _)| voxels(*cell).is_some());
+            found.retain(|(cell, _)| has_voxel(*cell));
             let own = |cell: &Cell| [0, 1, 2].map(|axis| (cell[axis] - min[axis]) as u32);
             let size = own(max);
             let mut cells: Vec<Kept> = (found.iter())
                 .filter_map(|(cell, skin)| self.kept(own(cell), skin))
                 .collect();
             cells.sort_by_key(|cell| [cell.own[2], cell.own[1], cell.own[0]]);
-            let fuel = |(_, skin): &(Cell, Skin)| f64::from(self.fire.fuel(skin, 1.0));
+            let fuel = |(cell, skin): &(Cell, Skin)| {
+                f64::from(self.fire.fuel(skin, self.fire.ground_filled(*cell)))
+            };
             let part = NativeFireCapturedPart {
                 fuel: found.iter().map(fuel).sum(),
                 ..sums(&mut found.iter().map(|(_, skin)| skin))
             };
-            write(whole, size, cells, part);
+            write(*blocks, size, cells, part);
         }
         captured
     }
@@ -859,7 +924,7 @@ impl Held {
                     What::Broke => false,
                     _ => true,
                 },
-                ground: change.body.is_none() && self.land.voxel(change.cell).is_none(),
+                ground: change.body.is_none() && !self.land.has_voxel(change.cell),
             });
         }
         [caught, burnt]
@@ -874,8 +939,11 @@ impl Held {
         if floods.is_empty() && self.drowned.is_empty() {
             return;
         }
+        let k = i64::from(self.coarsen);
+        let kf = self.coarsen as f32;
         for (id, torch) in &self.torches {
-            let under = floods.iter().any(|(air, _)| air.drowns(torch.at));
+            let at = torch.at.map(|along| along * kf);
+            let under = floods.iter().any(|(air, _)| air.drowns(at));
             if under && self.drowned.insert(*id) {
                 self.fire.set_torch(*id, None);
             } else if !under && self.drowned.remove(id) {
@@ -884,14 +952,16 @@ impl Held {
         }
         let mut soaked = Vec::new();
         for look in self.fire.looks() {
-            let min = look.chunk.map(|along| i64::from(along) * SIDE as i64);
-            let [low, high] = [-1, SIDE as i64].map(|by| min.map(|along| along + by));
+            let min = look.chunk.map(|along| i64::from(along) * SIDE as i64 * k);
+            let [low, high] = [-k, SIDE as i64 * k].map(|by| min.map(|along| along + by));
             for (air, wet) in &floods {
                 if !air.is_wet(wet, low, high) {
                     continue;
                 }
                 let cells = look.on_fire().map(|index| cell_of(look.chunk, index));
-                soaked.extend(cells.filter(|cell| air.soaks(wet, cell.map(i64::from))));
+                soaked.extend(cells.filter(|cell| {
+                    air.soaks_block(wet, cell.map(|along| i64::from(along) * k), self.coarsen)
+                }));
             }
         }
         for cell in soaked {
@@ -918,10 +988,12 @@ impl Held {
             let fire = &self.fire;
             let forgot = &mut self.done.forgot;
             let before = self.known.len();
+            let known_by_xz = &mut self.known_by_xz;
             self.known.retain(|chunk| {
                 let keeps = fire.knows(*chunk);
                 if !keeps {
                     forgot.insert(*chunk);
+                    known_by_xz.remove(&[chunk[0], chunk[2], chunk[1]]);
                 }
                 keeps
             });
@@ -936,11 +1008,11 @@ impl Held {
         let mut spots: Vec<Spot> = Vec::new();
         let mut clusters: Vec<Cluster> = Vec::new();
         let mut last = None;
-        let mut voxels = self.land.voxels();
+        let mut has_voxel = self.land.has_voxels();
         for burning in self.fire.all_burning() {
             let [x, y, z] = burning.cell;
             let height = || self.land.height(x, z);
-            let mut is_voxel = || voxels(burning.cell).is_some();
+            let mut is_voxel = || has_voxel(burning.cell);
             let top = if burning.body.is_some() || is_voxel() {
                 y as f32 + 0.5
             } else {

@@ -145,17 +145,27 @@ impl PlaceAir {
     }
 
     /// Whether water stands on a voxel of the session's or against it.
+    #[cfg(test)]
     pub(crate) fn soaks(&self, wet: &Wet, voxel: [i64; 3]) -> bool {
-        // Voxels past its faces, which a film of water does not come to.
+        self.soaks_block(wet, voxel, 1)
+    }
+
+    /// Whether water stands on or against a `coarsen³` block of session voxels
+    /// starting at `low`.
+    pub(crate) fn soaks_block(&self, wet: &Wet, low: [i64; 3], coarsen: u32) -> bool {
+        // Fraction of a block past its faces, which a film of water does not come to.
         const PAST: f32 = 0.08;
-        let [min, max] = [-1, 1].map(|by| voxel.map(|along| along + by));
+        let k = i64::from(coarsen.max(1));
+        let min = low.map(|along| along - 1);
+        let max = low.map(|along| along + k);
         if !self.is_wet(wet, min, max) {
             return false;
         }
-        let middle = voxel.map(|along| along as f32 + 0.5);
+        let kf = k as f32;
+        let middle = low.map(|along| along as f32 + 0.5 * kf);
         (0..6).any(|face| {
             let mut point = middle;
-            point[face / 2] += (0.5 + PAST) * if face % 2 == 0 { 1.0 } else { -1.0 };
+            point[face / 2] += (0.5 + PAST) * kf * if face % 2 == 0 { 1.0 } else { -1.0 };
             self.drowns(point)
         })
     }
@@ -166,23 +176,27 @@ impl PlaceAir {
         smoke.map_or(self.pockets(), |moment| Some(&moment.reading.pockets))
     }
 
-    /// Numbers the voxels of a cube of the session's by what of the place they
-    /// are of, x first, then y, then z. `number` gives the number of each body
-    /// of air and part of a wall that is there; what is out of the place, or
-    /// has a number, is left as it is.
+    /// Numbers the cells of a `side³` cube starting at `corner` (in session
+    /// voxels) with `step` session voxels per cell along each axis, x first,
+    /// then y, then z. `number` gives the number of each body of air and part
+    /// of a wall that is there; what is out of the place, or has a number, is
+    /// left as it is.
     pub(crate) fn number(
         &self,
         corner: [i64; 3],
         side: usize,
+        step: usize,
         numbers: &mut [Option<u16>],
         mut number: impl FnMut(Part) -> u16,
     ) {
         let Some(pockets) = self.airy() else { return };
+        let step = step.max(1);
+        let half = (step / 2) as i64;
         let mut last = None;
         let mut known: Vec<((u32, Label), u16)> = Vec::new();
         for (index, has) in numbers.iter_mut().enumerate() {
             let within = [index % side, index / side % side, index / (side * side)];
-            let at = [0, 1, 2].map(|axis| corner[axis] + within[axis] as i64);
+            let at = [0, 1, 2].map(|axis| corner[axis] + (within[axis] * step) as i64 + half);
             let Some(voxel) = self.voxel(at).filter(|_| has.is_none()) else {
                 continue;
             };

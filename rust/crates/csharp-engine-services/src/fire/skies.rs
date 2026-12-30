@@ -3,7 +3,7 @@
 
 use std::{cell::RefCell, collections::BTreeMap, sync::Arc};
 
-use flow_fire::{chunk_of, Air, Airs, Cell, Given, CELLS, SIDE};
+use flow_fire::{Air, Airs, Cell, Given, CELLS, SIDE};
 use flow_smoke::BREATH;
 
 use crate::voxel_place::{Gift, Part, PlaceAir};
@@ -23,13 +23,28 @@ struct Known {
 }
 
 /// The places a fire burns in, as it last heard of them, each with its number.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Skies {
     pub(super) places: Vec<(u64, PlaceAir)>,
+    coarsen: u32,
     chunks: RefCell<BTreeMap<Cell, Known>>,
 }
 
+impl Default for Skies {
+    fn default() -> Self {
+        Self::new(1)
+    }
+}
+
 impl Skies {
+    pub(super) fn new(coarsen: u32) -> Self {
+        Self {
+            places: Vec::new(),
+            coarsen: coarsen.max(1),
+            chunks: RefCell::new(BTreeMap::new()),
+        }
+    }
+
     /// Forgets what is no longer so by the places as they are now.
     pub(super) fn change(&mut self, places: Vec<(u64, PlaceAir)>) {
         let chunks = self.chunks.get_mut();
@@ -45,8 +60,9 @@ impl Skies {
             chunks.clear();
             return;
         };
+        let span = SIDE as i64 * i64::from(self.coarsen);
         for corners in parted.into_iter().flatten() {
-            let [low, high] = corners.map(|at| chunk_of(at.map(|along| along as i32)));
+            let [low, high] = corners.map(|at| at.map(|along| along.div_euclid(span) as i32));
             for z in low[2]..=high[2] {
                 for y in low[1]..=high[1] {
                     for x in low[0]..=high[0] {
@@ -90,11 +106,12 @@ impl Skies {
     }
 
     fn known(&self, chunk: Cell) -> Known {
-        let corner = chunk.map(|along| i64::from(along) * SIDE as i64);
+        let span = SIDE as i64 * i64::from(self.coarsen);
+        let corner = chunk.map(|along| i64::from(along) * span);
         let mut numbers = [None; CELLS];
         let mut parts = Vec::new();
         for (place, (_, air)) in self.places.iter().enumerate() {
-            air.number(corner, SIDE, &mut numbers, |part| {
+            air.number(corner, SIDE, self.coarsen as usize, &mut numbers, |part| {
                 parts.push(Some((place, part)));
                 parts.len() as u16 - 1
             });

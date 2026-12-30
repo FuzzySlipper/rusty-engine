@@ -270,9 +270,17 @@ impl Fire {
 
     /// How much there is of what stands at a spot.
     pub(crate) fn filled_at(&self, spot: Spot) -> f32 {
-        let body = self.chunks.get(spot.slot).bodies.get(&spot.index);
-        body.and_then(|(id, own)| self.bodies.get(id)?.filled.get(*own as usize))
-            .map_or(1.0, |filled| filled.max(f32::MIN_POSITIVE))
+        let plot = self.chunks.get(spot.slot);
+        if let Some((id, own)) = plot.bodies.get(&spot.index) {
+            return self
+                .bodies
+                .get(id)
+                .and_then(|body| body.filled.get(*own as usize))
+                .map_or(1.0, |filled| filled.max(f32::MIN_POSITIVE));
+        }
+        plot.given.filled.as_ref().map_or(1.0, |filled| {
+            (f32::from(filled[usize::from(spot.index)]) / 255.0).max(f32::MIN_POSITIVE)
+        })
     }
 
     /// Says where a body stands now.

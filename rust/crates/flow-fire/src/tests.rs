@@ -1289,3 +1289,102 @@ fn ground_put_back_burns_on_where_it_did() {
     println!("{runs:?} ten seconds later");
     assert!(runs[1] < 1.3 * runs[0]);
 }
+
+/// Fine cells (3-4 cm) still rise at physical flame speed (~2 m/s) instead of
+/// clamping to 1 cell/step (0.31 m/s).
+#[test]
+fn fine_cells_rise_at_physical_speed() {
+    let reach = |edge: f64| {
+        let mut world = World::new(edge, 7, |[_x, y, _z]| if y < 0 { STONE } else { 0 });
+        // Steady 120 kW torch sitting on stone floor at x=0, z=0.
+        world.fire.set_torch(
+            1,
+            Some(Torch {
+                at: [0.5, 0.5, 0.5],
+                watts: 120_000.0,
+            }),
+        );
+        world.run(1.0);
+        let mut highest = 0.0_f64;
+        for y in 0..((3.0 / edge) as i32) {
+            if world.fire.flame([0, y, 0]) > 0.0 {
+                highest = (y + 1) as f64 * edge;
+            }
+        }
+        highest
+    };
+    let coarse = reach(0.25);
+    let fine_3cm = reach(0.03125);
+    let fine_4cm = reach(0.04);
+    assert!(
+        fine_3cm > 1.0 && fine_4cm > 1.0,
+        "fine flames stalled: coarse={coarse} m, 3.125cm={fine_3cm} m, 4cm={fine_4cm} m"
+    );
+    assert!(
+        (fine_3cm - coarse).abs() < 0.8 && (fine_4cm - coarse).abs() < 0.8,
+        "fine flame height drifted far from coarse: coarse={coarse} m, 3.125cm={fine_3cm} m, 4cm={fine_4cm} m"
+    );
+}
+
+/// A partially filled pooled ground cell (e.g. a 3.125 cm board inside a
+/// 0.125 m fire cell) burns through proportionally faster than a solid block.
+#[test]
+fn ground_filled_scales_burn_through_time() {
+    let burn_time = |filled_byte: Option<u8>| {
+        let mut fire = Fire::new(0.125, 7);
+        fire.set_matter(TIMBER, Some(timber()));
+        fire.set_matter(
+            CHAR,
+            Some(Matter {
+                chars: None,
+                ..timber()
+            }),
+        );
+        let mut ground = Ground::air();
+        let mut fills = [255_u8; CELLS];
+        for z in 0..SIDE as i32 {
+            for x in 0..SIDE as i32 {
+                let idx = cells::index_of([x, 0, z]);
+                ground.kinds[idx] = STONE;
+            }
+        }
+        for x in 2..=6 {
+            let idx = cells::index_of([x, 1, 4]);
+            ground.kinds[idx] = TIMBER;
+            if let Some(byte) = filled_byte {
+                fills[idx] = byte;
+            }
+        }
+        if filled_byte.is_some() {
+            ground.filled = Some(Box::new(fills));
+        }
+        fire.ground([0, 0, 0], ground);
+        // Keep a strong torch on the middle block until it burns through.
+        fire.set_torch(
+            1,
+            Some(Torch {
+                at: [4.5, 2.5, 4.5],
+                watts: 60_000.0,
+            }),
+        );
+        let mut burnt_at = None;
+        for step in 0..2000 {
+            fire.run(STEP, &mut |chunk| airs(&|_| Air::OUTSIDE, chunk));
+            if fire
+                .take_changes()
+                .into_iter()
+                .any(|c| c.cell == [4, 1, 4] && c.what == What::Burnt)
+            {
+                burnt_at = Some(step as f64 * STEP);
+                break;
+            }
+        }
+        burnt_at.expect("timber cell should burn out")
+    };
+    let solid = burn_time(None);
+    let quarter = burn_time(Some(64));
+    assert!(
+        quarter < solid * 0.5,
+        "thin pooled board ({quarter:.1} s) did not burn out much faster than full block ({solid:.1} s)"
+    );
+}
