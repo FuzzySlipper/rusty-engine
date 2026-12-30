@@ -792,7 +792,12 @@ impl GpuCulling {
             pass.set_pipeline(&pipelines.compact);
             let batches = candidates.list.batches.len() as u32;
             if batches > 0 {
-                pass.dispatch_workgroups(batches, 1, 1);
+                const COMPACT_ACROSS: u32 = 65535;
+                pass.dispatch_workgroups(
+                    batches.min(COMPACT_ACROSS),
+                    batches.div_ceil(COMPACT_ACROSS),
+                    1,
+                );
             }
             drop(pass);
             if let Some(timer) = &mut self.timer {

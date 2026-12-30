@@ -155,7 +155,7 @@ var<workgroup> compact_running: u32;
 
 @compute @workgroup_size(64)
 fn cs_compact(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
-    let batch = group.x;
+    let batch = group.x + group.y * 65535u;
     let batches = params.counts.y;
     if batch >= batches {
         return;
@@ -182,7 +182,10 @@ fn cs_compact(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
         compact_prefix[lane] = keep;
         workgroupBarrier();
         for (var offset = 1u; offset < WORKGROUP; offset <<= 1u) {
-            let add = select(0u, compact_prefix[lane - offset], lane >= offset);
+            var add = 0u;
+            if lane >= offset {
+                add = compact_prefix[lane - offset];
+            }
             workgroupBarrier();
             compact_prefix[lane] += add;
             workgroupBarrier();

@@ -180,7 +180,7 @@ impl<'a> Apart<'a> {
         for stamp in stamps {
             stamp.cells(solid, reach + 2.0 * width, |cell| {
                 let index = self.index(cell);
-                if self.shards[index] != 0 || !breaks(cell) {
+                if self.shards[index] >= first || !breaks(cell) {
                     return;
                 }
                 if let Some(&number) = numbers.get(&seeds.nearest(self.address(cell))) {
