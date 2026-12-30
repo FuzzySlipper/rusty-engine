@@ -692,6 +692,15 @@ fn a_field_is_asked_for_as_it_burns_and_a_path_stops_it() {
     assert!(world.tiles < 40, "{}", world.tiles);
 }
 
+/// The same, but nothing burns beyond one tile of it.
+fn small_meadow(tile: NativeFireTile) -> [Vec<u32>; 2] {
+    if tile.x == 0 && tile.z == 0 {
+        meadow(tile)
+    } else {
+        [vec![STONE], vec![BARE; COLUMNS]]
+    }
+}
+
 /// A field on fire, on a worker's thread or in the calls.
 fn lit_field(threads: bool) -> World {
     let mut world = World::new(1.0, true, &[grass()]);
@@ -709,12 +718,20 @@ fn lit_field(threads: bool) -> World {
 fn a_fire_does_the_same_where_there_is_no_thread_to_run_it() {
     let burn = |threads: bool| {
         let mut world = lit_field(threads);
+        world.tile = small_meadow;
         world.run(4.0);
         world.torch(at(0.0, 0.0, 0.0), None);
-        let after = world.run(100.0);
+        let after = world.run(600.0);
         assert_eq!(after.dropped_seconds, 0.0);
         let bared = world.count(NativeFireEvent::Bared);
         assert!(bared > 60, "{bared} bared, {after:?}");
+        // With its grass burnt it went out before the time was over, and stays
+        // out.
+        let out = |now: &NativeFireReadout| now.at_rest && now.burning == 0 && now.watts == 0.0;
+        assert!(out(&after) && after.time < 600.0, "{after:?}");
+        world.wait(20);
+        assert!(out(&world.read()), "{:?}", world.read());
+        println!("{after:?}");
         let ran = (after.time * 10.0).round();
         format!("{ran} {} {} {:?}", after.caught, after.burnt, world.changes)
     };
