@@ -617,28 +617,29 @@ fn volume_next(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, sight: 
 // Faces kept ----------------------------------------------------------------
 //
 // The opaque face each pixel's own ray meets, which a view finds once and
-// keeps (render-wgpu `volume_faces.rs`), in two words: one more than the
-// part's index in the low 22 bits, 7 of the cell's palette entry, whether the
-// face draws apart from the volume's others (`rusty::volume_view`), whether the
-// ray went through a blended face before, and whether it met this one from
-// inside; then the
-// cell, 10 bits an axis, and the face's axis, NO_AXIS where only blended faces
-// were met. Both are 0 where nothing was.
+// keeps (render-wgpu `volume_faces.rs`), in four words (the fourth unused, for
+// an `rgba32uint` target): one more than the part's index in the low 29 bits,
+// whether the face draws apart from the volume's others (`rusty::volume_view`),
+// whether the ray went through a blended face before, and whether it met this
+// one from inside; then the cell, 10 bits an axis, and the face's axis,
+// NO_AXIS where only blended faces were met; then the cell's full palette
+// entry. All are 0 where nothing was.
 
-const KEPT_PART: u32 = 0x3fffffu;
+const KEPT_PART: u32 = 0x1fffffffu;
 const KEPT_APART: u32 = 0x20000000u;
 const KEPT_THROUGH: u32 = 0x40000000u;
 const KEPT_BACK: u32 = 0x80000000u;
 
-fn kept_face(part: u32, hit: VolumeHit, apart: bool) -> vec2<u32> {
+fn kept_face(part: u32, hit: VolumeHit, apart: bool) -> vec3<u32> {
     let cell = vec3<u32>(hit.cell);
     let first = (part + 1u) | select(0u, KEPT_THROUGH, hit.through);
     if !hit.found {
-        return vec2<u32>(first, NO_AXIS << 30u);
+        return vec3<u32>(first, NO_AXIS << 30u, 0u);
     }
-    return vec2<u32>(
-        first | ((hit.entry & 0x7fu) << 22u) | select(0u, KEPT_APART, apart) | select(0u, KEPT_BACK, hit.back),
+    return vec3<u32>(
+        first | select(0u, KEPT_APART, apart) | select(0u, KEPT_BACK, hit.back),
         cell.x | (cell.y << 10u) | (cell.z << 20u) | (hit.axis << 30u),
+        hit.entry,
     );
 }
 
@@ -680,8 +681,10 @@ fn plane_bits(cell: u32) -> u32 {
 
 // Whether two kept faces are of one surface: in one plane, and of cells that
 // look alike, which one draw draws.
-fn is_one_surface(a: vec2<u32>, b: vec2<u32>) -> bool {
-    return ((a.x ^ b.x) & ~(KEPT_THROUGH | KEPT_APART)) == 0u && ((a.y ^ b.y) & plane_bits(a.y)) == 0u;
+fn is_one_surface(a: vec3<u32>, b: vec3<u32>) -> bool {
+    return ((a.x ^ b.x) & ~(KEPT_THROUGH | KEPT_APART)) == 0u
+        && ((a.y ^ b.y) & plane_bits(a.y)) == 0u
+        && a.z == b.z;
 }
 
 // When the ray through `point` along `direction` meets the plane of a kept

@@ -205,15 +205,15 @@ fn fs_shadow_tint(in: VsOut) -> TintOut {
 #endif
 #endif
 
-fn kept_at(pixel: vec2<i32>) -> vec2<u32> {
-    return textureLoad(volume_faces, pixel, 0).xy;
+fn kept_at(pixel: vec2<i32>) -> vec3<u32> {
+    return textureLoad(volume_faces, pixel, 0).xyz;
 }
 
 // The face kept where the fragment is, and whether it is what its ray meets:
 // that of the view's own pixel, or where the ray passes between its pixels'
 // rays, one that the four around it see alike.
 struct KeptThere {
-    face: vec2<u32>,
+    face: vec3<u32>,
     is_met: bool,
 };
 
@@ -237,10 +237,10 @@ fn kept_there(in: VsOut) -> KeptThere {
 fn fs_depth(in: VsOut) -> @builtin(frag_depth) f32 {
     let kept = kept_there(in);
     if kept.is_met {
-        if !is_kept_of(kept.face, in.part) {
+        if !is_kept_of(kept.face.xy, in.part) {
             discard;
         }
-        let hit = kept_hit(volume_grid(in.grid), kept.face, in.point, volume_direction(in.point, in.eye));
+        let hit = kept_hit(volume_grid(in.grid), kept.face.xy, in.point, volume_direction(in.point, in.eye));
         return clamp(depth_of(in, hit.point), DEPTH_FAR, DEPTH_NEAR);
     }
 #ifdef SEEN_THROUGH
@@ -270,11 +270,11 @@ fn covered(in: VsOut, samples: u32) -> Covered {
     out.depth = DEPTH_NEAR;
     let pixel = vec2<i32>(in.clip.xy);
     let face = kept_at(pixel);
-    if !is_kept_of(face, in.part) {
+    if !is_kept_of(face.xy, in.part) {
         return out;
     }
     let grid = volume_grid(in.grid);
-    let own = kept_hit(grid, face, in.point, volume_direction(in.point, in.eye));
+    let own = kept_hit(grid, face.xy, in.point, volume_direction(in.point, in.eye));
 #ifdef SEEN_THROUGH
     // As a mesh with holes hides nothing.
     if !is_whole(grid, own.entry, volume_normal(own)) {

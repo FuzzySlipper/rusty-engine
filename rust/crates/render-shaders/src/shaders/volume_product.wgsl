@@ -65,26 +65,35 @@ fn meshed(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit) -> VsOut {
 
 // The face a quad's pixels shade next: the first of the pixels' own, each its
 // `next` or 0 where it has no more, and 0 once none has.
-fn quad_face(pixel: vec2<f32>, next: vec2<u32>) -> vec2<u32> {
+fn quad_face(pixel: vec2<f32>, next: vec3<u32>) -> vec3<u32> {
     let place = vec2<u32>(pixel) & vec2<u32>(1u);
     let toward = 1.0 - 2.0 * vec2<f32>(place);
     // In halves, which a float holds and subtracts exactly.
     let own = vec4<f32>(vec4<u32>(next.x & 0xffffu, next.x >> 16u, next.y & 0xffffu, next.y >> 16u));
+    let own_z = vec2<f32>(vec2<u32>(next.z & 0xffffu, next.z >> 16u));
     let across = own + dpdxFine(own) * toward.x;
     let along = own + dpdyFine(own) * toward.y;
     let opposite = along + dpdxFine(along) * toward.x;
+    let across_z = own_z + dpdxFine(own_z) * toward.x;
+    let along_z = own_z + dpdyFine(own_z) * toward.y;
+    let opposite_z = along_z + dpdxFine(along_z) * toward.x;
     let index = place.x + place.y * 2u;
     var all = array<vec4<f32>, 4>(own, own, own, own);
     all[index ^ 1u] = across;
     all[index ^ 2u] = along;
     all[index ^ 3u] = opposite;
+    var all_z = array<vec2<f32>, 4>(own_z, own_z, own_z, own_z);
+    all_z[index ^ 1u] = across_z;
+    all_z[index ^ 2u] = along_z;
+    all_z[index ^ 3u] = opposite_z;
     for (var at = 0u; at < 4u; at++) {
         let halves = vec4<u32>(all[at] + 0.5);
         if any(halves.xy != vec2<u32>(0u)) {
-            return vec2<u32>(halves.x | (halves.y << 16u), halves.z | (halves.w << 16u));
+            let z = vec2<u32>(all_z[at] + 0.5);
+            return vec3<u32>(halves.x | (halves.y << 16u), halves.z | (halves.w << 16u), z.x | (z.y << 16u));
         }
     }
-    return vec2<u32>(0u);
+    return vec3<u32>(0u);
 }
 
 // What `world.wgsl` makes of a face at the pixel's middle, where its own ray
@@ -181,8 +190,8 @@ fn covered(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>, covers: u32, a
 fn fs_world_opaque(in: VolumeFragment) -> CellsOut {
     let grid = volume_grid(parts[in.part].palette);
     let own = kept_at(vec2<i32>(in.clip.xy));
-    let covers = samples_kept(in, grid, own, own_drawer(in.part));
-    var next = select(vec2<u32>(0u), own, covers != 0u);
+    let covers = samples_kept(in, grid, own.xy, own_drawer(in.part));
+    var next = select(vec3<u32>(0u), own, covers != 0u);
     var color = vec3<f32>(0.0);
 #ifdef GUIDES
     var described: Surface;
@@ -194,9 +203,9 @@ fn fs_world_opaque(in: VolumeFragment) -> CellsOut {
         }
         let is_own = next.x != 0u && is_one_surface(face, next);
         // In the cell its own ray meets.
-        let shaded = face_color(in, grid, select(face, own, is_own));
+        let shaded = face_color(in, grid, select(face.xy, own.xy, is_own));
         if is_own {
-            next = vec2<u32>(0u);
+            next = vec3<u32>(0u);
             color = shaded.rgb;
 #ifdef GUIDES
             described = guided;
@@ -210,7 +219,7 @@ fn fs_world_opaque(in: VolumeFragment) -> CellsOut {
 #ifdef GUIDES
     guided = described;
 #endif
-    return covered(in, grid, own, covers, vec2<f32>(0.0), color);
+    return covered(in, grid, own.xy, covers, vec2<f32>(0.0), color);
 }
 
 // The surfaces that samples see beside their pixel's own (`edge_vertex`).
@@ -250,7 +259,7 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
     let of_each = MOST_FACES / max(samples, 1u);
 
     // The faces each ray meets, nearest first, and which there are.
-    var faces: array<vec2<u32>, MOST_FACES>;
+    var faces: array<vec3<u32>, MOST_FACES>;
     var held = 0u;
     var nearest = vec4<f32>(0.0);
     for (var index = 0u; index < samples; index++) {
@@ -303,7 +312,7 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
 #endif
     var remain = held;
     for (var turn = 0u; turn < 4u * MOST_FACES; turn++) {
-        var next = vec2<u32>(0u);
+        var next = vec3<u32>(0u);
         if remain != 0u {
             next = faces[countTrailingZeros(remain)];
         }
@@ -321,7 +330,7 @@ fn fs_world(in: VolumeFragment) -> BlendedOut {
             }
         }
         remain &= ~these;
-        let shaded = face_color(in, grid, own);
+        let shaded = face_color(in, grid, own.xy);
         for (var left = these; left != 0u; left &= left - 1u) {
             let slot = countTrailingZeros(left);
             colors[slot] = shaded;

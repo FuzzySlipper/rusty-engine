@@ -222,7 +222,7 @@ fn guided(drawn: VolumeOut, shown: Shown) -> VolumeOut {
 
 #ifndef REFERENCE
 struct FaceOut {
-    @location(0) face: vec2<u32>,
+    @location(0) face: vec4<u32>,
     @builtin(frag_depth) depth: f32,
 };
 
@@ -268,7 +268,7 @@ fn fs_faces(in: VolumeFragment) -> FaceOut {
         discard;
     }
     let apart = hit.found && hit_drawer(grid, hit) != DRAWER_OWN;
-    return FaceOut(kept_face(in.part, hit, apart), min(depth, DEPTH_NEAR));
+    return FaceOut(vec4<u32>(kept_face(in.part, hit, apart), 0u), min(depth, DEPTH_NEAR));
 }
 
 // Which of the volume's faces this draws.
@@ -310,7 +310,7 @@ fn lit(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, co
 #endif
 fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
     let grid = volume_grid(parts[in.part].palette);
-    let face = kept_at(vec2<i32>(in.clip.xy));
+    let face = kept_at(vec2<i32>(in.clip.xy)).xy;
     let covers = samples_kept(in, grid, face, DRAWER);
     if covers == 0u {
         discard;

@@ -207,8 +207,8 @@ fn samples_shift(pixel: vec2<u32>) -> u32 {
     return ((pixel.x & 1u) + (pixel.y & 1u) * 2u) * 4u;
 }
 
-fn kept_at(pixel: vec2<i32>) -> vec2<u32> {
-    return textureLoad(volume_faces, pixel, 0).xy;
+fn kept_at(pixel: vec2<i32>) -> vec3<u32> {
+    return textureLoad(volume_faces, pixel, 0).xyz;
 }
 
 // The part that kept what the volume's rays met: the one of its opaque faces.
@@ -290,14 +290,14 @@ fn samples_midst(covers: u32) -> vec2<f32> {
 // through its middle for one, and by none for none.
 fn blended_rays(in: VolumeFragment) -> u32 {
     let pixel = vec2<i32>(in.clip.xy);
-    let own = kept_at(pixel);
+    let own = kept_at(pixel).xy;
     let kept_by = keeper(in.part);
 #ifndef ONE_SAMPLE
     // The edge of what is blended: every sample has a ray.
-    let right = kept_at(pixel + vec2<i32>(1, 0));
-    let left = kept_at(pixel - vec2<i32>(1, 0));
-    let below = kept_at(pixel + vec2<i32>(0, 1));
-    let above = kept_at(pixel - vec2<i32>(0, 1));
+    let right = kept_at(pixel + vec2<i32>(1, 0)).xy;
+    let left = kept_at(pixel - vec2<i32>(1, 0)).xy;
+    let below = kept_at(pixel + vec2<i32>(0, 1)).xy;
+    let above = kept_at(pixel - vec2<i32>(0, 1)).xy;
     let starts = kept_through(right, kept_by) || kept_through(left, kept_by)
         || kept_through(below, kept_by) || kept_through(above, kept_by);
     let ends = kept_clear(right, kept_by) || kept_clear(left, kept_by)

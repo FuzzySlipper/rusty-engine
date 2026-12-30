@@ -1145,6 +1145,61 @@ fn edges_are_smooth_in_views_beside_one_another() {
     }
 }
 
+/// Palette entries that differ by a multiple of 128 do not alias in kept
+/// faces under multisampling, so seams between them are smoothed as cleanly
+/// as on a cube mesh.
+#[test]
+fn palette_entries_mod_128_stay_distinct_under_msaa() {
+    const SMOOTH: f64 = 0.0015;
+    let mut harness = staged(false);
+    harness.target = OffscreenTarget::new(&harness.gpu, WIDTH, HEIGHT, 4);
+    let red = material("voxel-material/1", [0.9, 0.1, 0.1, 1.0], None);
+    let green = material("voxel-material/129", [0.1, 0.9, 0.1, 1.0], None);
+    let mut filler = Vec::new();
+    for slot in 2u16..129 {
+        filler.push(RenderDiff::DefineMaterial {
+            material: material(&format!("voxel-material/{slot}"), [0.5, 0.5, 0.5, 1.0], None),
+        });
+    }
+    harness.apply(vec![
+        RenderDiff::DefineMaterial { material: red },
+        RenderDiff::DefineMaterial { material: green },
+    ]);
+    harness.apply(filler);
+    // Flat wall with a diagonal boundary between entry 1 and entry 129 (slots
+    // 2..=128 appear in a hidden row so the body's palette reaches entry 129).
+    let wall = Cells::new([16, 16, 10], |[x, y, z]| {
+        if z == 0 {
+            let slot = (x + y * 16) as u16;
+            if (2..129).contains(&slot) {
+                return Some((slot, 0));
+            }
+        }
+        if z == 9 {
+            return Some((if x > y { 1 } else { 129 }, 0));
+        }
+        None
+    })
+    .body();
+    let view = camera([1.0, 1.0, 3.6], 0.0, 0.0);
+    let mut mesh_harness = staged(false);
+    mesh_harness.target = OffscreenTarget::new(&mesh_harness.gpu, WIDTH, HEIGHT, 4);
+    mesh_harness.apply(vec![
+        RenderDiff::DefineMaterial {
+            material: material("voxel-material/1", [0.9, 0.1, 0.1, 1.0], None),
+        },
+        RenderDiff::DefineMaterial {
+            material: material("voxel-material/129", [0.1, 0.9, 0.1, 1.0], None),
+        },
+    ]);
+    let meshes = cubes_on(mesh_harness, &wall, &[view.clone()]);
+    let mut shown = Shown::on(harness, wall);
+    let (_, volume) = shown.harness.render(&view);
+    let stepped = stepped_fraction(&volume, &meshes[0]);
+    println!("entry 1 vs 129 stepped: {stepped}");
+    assert!(stepped < SMOOTH, "entry 1 vs 129 differs in {stepped}");
+}
+
 /// They are where one of its materials has a product's shader, whose edges draw
 /// apart from the volume's own, whichever it is.
 #[test]

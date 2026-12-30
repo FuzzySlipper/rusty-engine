@@ -87,7 +87,7 @@ struct EdgeSurface {
 
 @group(3) @binding(0) var<storage, read_write> gathered: Gathered;
 // Of each block, which of its samples see what their pixel's own ray does.
-@group(3) @binding(1) var own_samples: texture_storage_2d<rg32uint, write>;
+@group(3) @binding(1) var own_samples: texture_storage_2d<rgba32uint, write>;
 @group(3) @binding(2) var<storage, read> edges: Blocks;
 @group(3) @binding(3) var<storage, read_write> drawn: Drawn;
 // Unsorted edge surfaces written by `cs_rays`; read directly when `!compact`,
@@ -122,7 +122,7 @@ const BLOCKS: u32 = 4u;
 const ACROSS: u32 = 64u;
 
 // The face kept at a pixel, or beyond the view's border the one at it.
-fn kept_within(pixel: vec2<i32>) -> vec2<u32> {
+fn kept_within(pixel: vec2<i32>) -> vec3<u32> {
     let first = vec2<i32>(frame.viewport.xy);
     return kept_at(clamp(pixel, first, first + vec2<i32>(frame.viewport.zw) - 1));
 }
@@ -159,7 +159,7 @@ fn sees_leaf(pixel: vec2<i32>, face: vec2<u32>) -> bool {
     if part != NO_PART {
         let looks = looking(part, pixel);
         let point = point_across(looks.box, vec2<f32>(0.0));
-        return is_leaf(looks.grid, kept_hit(looks.grid, face, point, volume_direction(point, looks.in.eye)));
+        return is_leaf(looks.grid, kept_hit(looks.grid, face.xy, point, volume_direction(point, looks.in.eye)));
     }
 #endif
 #endif
@@ -192,10 +192,10 @@ fn cs_gather(@builtin(global_invocation_id) id: vec3<u32>) {
         && is_one_surface(a, above_a) && is_one_surface(b, above_b) && is_one_surface(a, left_a)
         && is_one_surface(c, left_c) && is_one_surface(b, right_b) && is_one_surface(d, right_d)
         && is_one_surface(c, below_c) && is_one_surface(d, below_d);
-    let is_seen = any(vec4<u32>(kept_part(a), kept_part(b), kept_part(c), kept_part(d)) != vec4<u32>(NO_PART))
-        || any(vec4<u32>(kept_part(above_a), kept_part(above_b), kept_part(left_a), kept_part(left_c)) != vec4<u32>(NO_PART))
-        || any(vec4<u32>(kept_part(right_b), kept_part(right_d), kept_part(below_c), kept_part(below_d)) != vec4<u32>(NO_PART));
-    if !is_seen || (is_whole && !sees_leaf(at, a)) {
+    let is_seen = any(vec4<u32>(kept_part(a.xy), kept_part(b.xy), kept_part(c.xy), kept_part(d.xy)) != vec4<u32>(NO_PART))
+        || any(vec4<u32>(kept_part(above_a.xy), kept_part(above_b.xy), kept_part(left_a.xy), kept_part(left_c.xy)) != vec4<u32>(NO_PART))
+        || any(vec4<u32>(kept_part(right_b.xy), kept_part(right_d.xy), kept_part(below_c.xy), kept_part(below_d.xy)) != vec4<u32>(NO_PART));
+    if !is_seen || (is_whole && !sees_leaf(at, a.xy)) {
         textureStore(own_samples, block, vec4<u32>(ALL_SAMPLES));
         return;
     }
@@ -205,7 +205,7 @@ fn cs_gather(@builtin(global_invocation_id) id: vec3<u32>) {
 }
 
 // What the samples of the workgroup's blocks see.
-var<workgroup> seen: array<array<vec2<u32>, BLOCK_SAMPLES>, BLOCKS>;
+var<workgroup> seen: array<array<vec3<u32>, BLOCK_SAMPLES>, BLOCKS>;
 // Which of them see what their pixel's own ray does, and which are the first to
 // see a surface that it does not.
 var<workgroup> own: array<atomic<u32>, BLOCKS>;
@@ -242,17 +242,17 @@ var<private> drawer: u32;
 
 // The face that sample `index` of a pixel sees, whose own ray met the first of
 // `faces` and its neighbours' the others, right, left, below and above it.
-fn sample_sees(pixel: vec2<i32>, index: u32, faces: array<vec2<u32>, 5>) -> vec2<u32> {
+fn sample_sees(pixel: vec2<i32>, index: u32, faces: array<vec3<u32>, 5>) -> vec3<u32> {
     var kept = faces;
     var toward = array<vec2<f32>, 5>(vec2<f32>(0.0), vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0));
     let samples = frame.counts.z;
-    var found = vec2<u32>(0u);
+    var found = vec3<u32>(0u);
     var nearest = DEPTH_FAR;
     // The nearest that the ray meets of each volume seen there.
     for (var left = 31u; left != 0u;) {
-        let part = kept_part(kept[countTrailingZeros(left)]);
+        let part = kept_part(kept[countTrailingZeros(left)].xy);
         for (var at = 0u; at < 5u; at++) {
-            left &= ~(u32(kept_part(kept[at]) == part) << at);
+            left &= ~(u32(kept_part(kept[at].xy) == part) << at);
         }
         if part == NO_PART {
             continue;
@@ -262,9 +262,9 @@ fn sample_sees(pixel: vec2<i32>, index: u32, faces: array<vec2<u32>, 5>) -> vec2
         // its ray starts there.
         var start = NEVER;
         for (var at = 0u; at < 5u; at++) {
-            if is_kept_of(kept[at], part) {
+            if is_kept_of(kept[at].xy, part) {
                 let there = point_across(looks.box, toward[at]);
-                start = min(start, kept_time(kept[at], there, volume_direction(there, looks.in.eye)));
+                start = min(start, kept_time(kept[at].xy, there, volume_direction(there, looks.in.eye)));
             }
         }
         let rays = rays_across(looks.box, sample_place(index, samples), looks.in.eye);
@@ -288,14 +288,14 @@ fn cs_rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
     let at = lane % BLOCK_SAMPLES;
     let is_edge = index < edges.count;
     var block = vec2<u32>(0u);
-    var face = vec2<u32>(0u);
+    var face = vec3<u32>(0u);
     if is_edge {
         block = vec2<u32>(edges.blocks[index] & 0xffffu, edges.blocks[index] >> 16u);
         let pixel = vec2<i32>(block * 2u + (vec2<u32>(at >> 2u, at >> 3u) & vec2<u32>(1u)));
-        let faces = array<vec2<u32>, 5>(kept_within(pixel), kept_within(pixel + vec2<i32>(1, 0)),
+        let faces = array<vec3<u32>, 5>(kept_within(pixel), kept_within(pixel + vec2<i32>(1, 0)),
             kept_within(pixel - vec2<i32>(1, 0)), kept_within(pixel + vec2<i32>(0, 1)), kept_within(pixel - vec2<i32>(0, 1)));
         let is_whole = is_one_surface(faces[0], faces[1]) && is_one_surface(faces[0], faces[2])
-            && is_one_surface(faces[0], faces[3]) && is_one_surface(faces[0], faces[4]) && !sees_leaf(pixel, faces[0]);
+            && is_one_surface(faces[0], faces[3]) && is_one_surface(faces[0], faces[4]) && !sees_leaf(pixel, faces[0].xy);
         face = faces[0];
         if !is_whole && (at & 3u) < frame.counts.z {
             face = sample_sees(pixel, at & 3u, faces);
@@ -317,7 +317,7 @@ fn cs_rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
     var draw_index = NO_DRAW;
     if is_first {
         let tag = select(
-            u32(parts[kept_part(face)].instance.y),
+            u32(parts[kept_part(face.xy)].instance.y),
             (drawer - 2u) | MATERIAL_TAG,
             drawer >= 2u,
         );
@@ -351,7 +351,7 @@ fn cs_rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
         let local = places[slot] + countOneBits(atomicLoad(&firsts[slot]) & ((1u << at) - 1u));
         if start != NO_ROOM {
             let slot_in_draw = atomicAdd(&drawn.draws[draw_index].surfaces, 1u);
-            unsorted[start + local] = EdgeSurface(block.x | (block.y << 16u), covers | (drawer << 16u), face);
+            unsorted[start + local] = EdgeSurface(block.x | (block.y << 16u), covers | (drawer << 16u), face.xy);
             surface_order[start + local] = vec2<u32>(draw_index, slot_in_draw);
         } else if raw_start + local < arrayLength(&surface_order) {
             unsorted[raw_start + local] = EdgeSurface(0u, 0u, vec2<u32>(0u, NO_AXIS << 30u));

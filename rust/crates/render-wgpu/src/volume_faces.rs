@@ -36,8 +36,8 @@ use crate::timing::{untimed, GpuPassTiming, PassTimer};
 use crate::volumes::Volumes;
 use crate::Gpu;
 
-/// `volume_world.wgsl` `FaceOut`: two words.
-pub(crate) const FACES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+/// `volume_world.wgsl` `FaceOut`: four words (`kept_face`).
+pub(crate) const FACES_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 /// The kept faces beside the occlusion's entries, past those of a reflecting
 /// material's scene (`water::reflect_layout_descriptor`).
 pub(crate) const FACES_BINDING: u32 = 6;
