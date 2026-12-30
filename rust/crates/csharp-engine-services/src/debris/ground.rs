@@ -22,6 +22,26 @@ use crate::{
 };
 
 const EDGE: i64 = DEBRIS_BRICK_EDGE as i64;
+/// Target debris ground cell size in metres below which fine voxels are pooled
+/// by powers of two (`AnySolid`) so 16^3 bricks still cover metre-scale rooms
+/// without exhausting `MOST_SENT` / `MOST_BRICKS`.
+const TARGET_CELL_METRES: f64 = 0.06;
+/// Maximum pooling factor per axis for debris ground cells (4^3 = 64).
+const MAX_COARSEN: u32 = 4;
+
+pub(super) fn debris_coarsen(cell_size: f64, chunk_size: Option<u32>) -> i64 {
+    let mut coarsen = 1_u32;
+    while cell_size * f64::from(coarsen) < TARGET_CELL_METRES * (1.0 - 1e-6)
+        && coarsen < MAX_COARSEN
+    {
+        let next = coarsen * 2;
+        if chunk_size.is_some_and(|chunk| !chunk.is_multiple_of(next)) {
+            break;
+        }
+        coarsen = next;
+    }
+    i64::from(coarsen)
+}
 /// How long a call goes on reading bricks: one that threw debris, which meets
 /// what is near it at once, and one after it.
 const AT_ONCE: Duration = Duration::from_micros(800);
@@ -85,7 +105,9 @@ struct Walk {
 /// A grid the renderer was told of.
 struct Told {
     id: u64,
-    /// The cell its bricks count from: near what flies, so that places keep
+    /// Raw voxels pooled along each side of one ground cell (1, 2, or 4).
+    stride: i64,
+    /// The raw cell its bricks count from: near what flies, so that places keep
     /// their precision.
     base: [i64; 3],
     pose: DebrisPose,
@@ -99,6 +121,14 @@ struct Told {
     left: Vec<[i32; 3]>,
 }
 
+/// Cached bounding sphere of a voxel body for `bodies_near` without re-polling
+/// sleeping bodies from Dynamics every frame.
+#[derive(Clone, Copy)]
+struct BodyExtent {
+    middle: WorldPos,
+    round: f64,
+}
+
 #[derive(Default)]
 pub(super) struct Grounds {
     clock: f64,
@@ -107,6 +137,14 @@ pub(super) struct Grounds {
     last: u64,
     /// Debris was thrown in this call.
     fresh: bool,
+    /// Incrementally maintained extents of non-swatch voxel bodies.
+    body_cache: BTreeMap<VoxelBodyId, BodyExtent>,
+    bodies_synced: bool,
+    bodies_seq: u64,
+    #[cfg(test)]
+    pub(super) body_cache_rebuilds: usize,
+    #[cfg(test)]
+    pub(super) body_cache_updates: usize,
 }
 
 fn apart(a: WorldPos, b: WorldPos) -> f64 {
@@ -153,14 +191,25 @@ impl Cells<'_> {
         }
     }
 
-    fn cell_size(&self) -> f64 {
+    fn raw_cell_size(&self) -> f64 {
         match self {
             Self::Scene(scene) => scene.voxel_size(),
             Self::Body(body) => body.cell_size(),
         }
     }
 
-    /// Where the low corner of `cell` stands, and how the grid is turned.
+    fn stride(&self) -> i64 {
+        match self {
+            Self::Scene(scene) => debris_coarsen(scene.voxel_size(), Some(scene.chunk_size())),
+            Self::Body(body) => debris_coarsen(body.cell_size(), None),
+        }
+    }
+
+    fn cell_size(&self) -> f64 {
+        self.raw_cell_size() * self.stride() as f64
+    }
+
+    /// Where the low corner of raw `cell` stands, and how the grid is turned.
     fn pose(&self, cell: [i64; 3]) -> VoxelBodyPose {
         match self {
             Self::Scene(scene) => {
@@ -183,36 +232,16 @@ impl Cells<'_> {
             return None;
         };
         let dims = body.dims();
-        Some([dims.x(), dims.y(), dims.z()].map(|cells| cells.div_ceil(DEBRIS_BRICK_EDGE) as i32))
+        let span = DEBRIS_BRICK_EDGE * self.stride() as u32;
+        Some([dims.x(), dims.y(), dims.z()].map(|cells| cells.div_ceil(span) as i32))
     }
 
-    /// What the brick from cell `low` on is, and its cells if it is neither
+    /// What the brick from raw cell `low` on is, and its cells if it is neither
     /// open nor solid all through.
-    fn brick(&self, low: [i64; 3], words: &mut [u32; DEBRIS_BRICK_WORDS]) -> u32 {
+    fn brick(&self, low: [i64; 3], stride: i64, words: &mut [u32; DEBRIS_BRICK_WORDS]) -> u32 {
         match self {
-            Self::Scene(scene) => scene_brick(scene, low, words),
-            Self::Body(body) => {
-                *words = [0; DEBRIS_BRICK_WORDS];
-                let dims = body.dims();
-                for z in 0..DEBRIS_BRICK_EDGE {
-                    for y in 0..DEBRIS_BRICK_EDGE {
-                        let (at_y, at_z) = (low[1] as u32 + y, low[2] as u32 + z);
-                        if at_y >= dims.y() || at_z >= dims.z() {
-                            continue;
-                        }
-                        // A row starts on a word, whose bits a brick's are a
-                        // fourth of.
-                        let row = body.solid().row(at_y, at_z);
-                        let word = row.get(low[0] as usize / 64).copied().unwrap_or(0);
-                        set_row(
-                            words,
-                            y,
-                            z,
-                            (word >> (low[0] as usize % 64)) as u32 & 0xffff,
-                        );
-                    }
-                }
-            }
+            Self::Scene(scene) => scene_brick(scene, low, stride, words),
+            Self::Body(body) => body_brick(body, low, stride, words),
         }
         if words.iter().all(|word| *word == 0) {
             DebrisGround::OPEN
@@ -224,18 +253,95 @@ impl Cells<'_> {
     }
 }
 
+fn body_brick(body: &VoxelBody, low: [i64; 3], stride: i64, words: &mut [u32; DEBRIS_BRICK_WORDS]) {
+    *words = [0; DEBRIS_BRICK_WORDS];
+    let dims = body.dims();
+    if stride == 1 {
+        for z in 0..DEBRIS_BRICK_EDGE {
+            for y in 0..DEBRIS_BRICK_EDGE {
+                let (at_y, at_z) = (low[1] as u32 + y, low[2] as u32 + z);
+                if at_y >= dims.y() || at_z >= dims.z() {
+                    continue;
+                }
+                // A row starts on a word, whose bits a brick's are a
+                // fourth of.
+                let row = body.solid().row(at_y, at_z);
+                let word = row.get(low[0] as usize / 64).copied().unwrap_or(0);
+                set_row(
+                    words,
+                    y,
+                    z,
+                    (word >> (low[0] as usize % 64)) as u32 & 0xffff,
+                );
+            }
+        }
+        return;
+    }
+    let k = stride as u32;
+    let mask_k = (1_u64 << k) - 1;
+    let base_x = low[0] as u32;
+    let base_y = low[1] as u32;
+    let base_z = low[2] as u32;
+    for bz in 0..DEBRIS_BRICK_EDGE {
+        let z0 = base_z + bz * k;
+        if z0 >= dims.z() {
+            break;
+        }
+        let z1 = (z0 + k).min(dims.z());
+        for by in 0..DEBRIS_BRICK_EDGE {
+            let y0 = base_y + by * k;
+            if y0 >= dims.y() {
+                break;
+            }
+            let y1 = (y0 + k).min(dims.y());
+            let mut bits = 0_u32;
+            for bx in 0..DEBRIS_BRICK_EDGE {
+                let x0 = (base_x + bx * k) as usize;
+                if x0 >= dims.x() as usize {
+                    break;
+                }
+                let word_idx = x0 / 64;
+                let shift = x0 % 64;
+                let mut any = false;
+                'cell: for rz in z0..z1 {
+                    for ry in y0..y1 {
+                        let row = body.solid().row(ry, rz);
+                        let word = row.get(word_idx).copied().unwrap_or(0);
+                        if ((word >> shift) & mask_k) != 0 {
+                            any = true;
+                            break 'cell;
+                        }
+                    }
+                }
+                if any {
+                    bits |= 1_u32 << bx;
+                }
+            }
+            if bits != 0 {
+                set_row(words, by, bz, bits);
+            }
+        }
+    }
+}
+
 fn set_row(words: &mut [u32; DEBRIS_BRICK_WORDS], y: u32, z: u32, bits: u32) {
     let row = y + DEBRIS_BRICK_EDGE * z;
     words[row as usize / 2] |= bits << (16 * (row % 2));
 }
 
-fn scene_brick(scene: &VoxelCollisionScene, low: [i64; 3], words: &mut [u32; DEBRIS_BRICK_WORDS]) {
+fn scene_brick(
+    scene: &VoxelCollisionScene,
+    low: [i64; 3],
+    stride: i64,
+    words: &mut [u32; DEBRIS_BRICK_WORDS],
+) {
     *words = [0; DEBRIS_BRICK_WORDS];
     let size = i64::from(scene.chunk_size());
+    let span = EDGE * stride;
     let passes = scene.noncollidable_materials();
     // The chunks the brick has a part in: one, where a chunk is of whole
     // bricks.
-    let [first, last] = [0, EDGE - 1].map(|on| low.map(|along| (along + on).div_euclid(size)));
+    let [first, last] = [0, span - 1].map(|on| low.map(|along| (along + on).div_euclid(size)));
     for cz in first[2]..=last[2] {
         for cy in first[1]..=last[1] {
             for cx in first[0]..=last[0] {
@@ -254,29 +360,85 @@ fn scene_brick(scene: &VoxelCollisionScene, low: [i64; 3], words: &mut [u32; DEB
                 let sieves = !passes.is_empty() && holds(false);
                 let rows = chunk.solid_rows();
                 let corner = [cx * size, cy * size, cz * size];
-                // The brick's cells that are the chunk's.
+                // The brick's raw voxels that are the chunk's.
                 let from = [0, 1, 2].map(|axis| (corner[axis] - low[axis]).max(0));
-                let to = [0, 1, 2].map(|axis| (corner[axis] + size - low[axis]).min(EDGE));
-                let mask = ((1u64 << (to[0] - from[0])) - 1) as u32;
-                for z in from[2]..to[2] {
-                    for y in from[1]..to[1] {
-                        let [lx, ly, lz] = [
-                            low[0] + from[0] - corner[0],
-                            low[1] + y - corner[1],
-                            low[2] + z - corner[2],
-                        ];
-                        let mut bits = (rows.row(ly as usize, lz as usize) >> lx) as u32 & mask;
-                        if sieves && bits != 0 {
-                            for x in 0..to[0] - from[0] {
-                                let cell =
-                                    LocalVoxelCoord::new((lx + x) as u32, ly as u32, lz as u32);
-                                let slot = chunk.get(cell).and_then(|value| value.material());
-                                if slot.is_some_and(|slot| passes.contains(&slot.raw())) {
-                                    bits &= !(1 << x);
+                let to = [0, 1, 2].map(|axis| (corner[axis] + size - low[axis]).min(span));
+                if stride == 1 {
+                    let mask = ((1u64 << (to[0] - from[0])) - 1) as u32;
+                    for z in from[2]..to[2] {
+                        for y in from[1]..to[1] {
+                            let [lx, ly, lz] = [
+                                low[0] + from[0] - corner[0],
+                                low[1] + y - corner[1],
+                                low[2] + z - corner[2],
+                            ];
+                            let mut bits = (rows.row(ly as usize, lz as usize) >> lx) as u32 & mask;
+                            if sieves && bits != 0 {
+                                for x in 0..to[0] - from[0] {
+                                    let cell =
+                                        LocalVoxelCoord::new((lx + x) as u32, ly as u32, lz as u32);
+                                    let slot = chunk.get(cell).and_then(|value| value.material());
+                                    if slot.is_some_and(|slot| passes.contains(&slot.raw())) {
+                                        bits &= !(1 << x);
+                                    }
                                 }
                             }
+                            set_row(words, y as u32, z as u32, bits << from[0]);
                         }
-                        set_row(words, y as u32, z as u32, bits << from[0]);
+                    }
+                    continue;
+                }
+                let k = stride;
+                let mask_k = (1_u64 << k) - 1;
+                let bx0 = from[0] / k;
+                let bx1 = to[0] / k;
+                let by0 = from[1] / k;
+                let by1 = to[1] / k;
+                let bz0 = from[2] / k;
+                let bz1 = to[2] / k;
+                for bz in bz0..bz1 {
+                    let lz0 = (low[2] + bz * k - corner[2]) as usize;
+                    for by in by0..by1 {
+                        let ly0 = (low[1] + by * k - corner[1]) as usize;
+                        let mut bits = 0_u32;
+                        for bx in bx0..bx1 {
+                            let lx0 = (low[0] + bx * k - corner[0]) as usize;
+                            let mut any = false;
+                            'block: for dz in 0..k as usize {
+                                for dy in 0..k as usize {
+                                    let raw_bits = (rows.row(ly0 + dy, lz0 + dz) >> lx0) & mask_k;
+                                    if raw_bits == 0 {
+                                        continue;
+                                    }
+                                    if !sieves {
+                                        any = true;
+                                        break 'block;
+                                    }
+                                    for dx in 0..k as usize {
+                                        if (raw_bits >> dx) & 1 == 0 {
+                                            continue;
+                                        }
+                                        let cell = LocalVoxelCoord::new(
+                                            (lx0 + dx) as u32,
+                                            (ly0 + dy) as u32,
+                                            (lz0 + dz) as u32,
+                                        );
+                                        let slot =
+                                            chunk.get(cell).and_then(|value| value.material());
+                                        if slot.is_some_and(|slot| !passes.contains(&slot.raw())) {
+                                            any = true;
+                                            break 'block;
+                                        }
+                                    }
+                                }
+                            }
+                            if any {
+                                bits |= 1_u32 << bx;
+                            }
+                        }
+                        if bits != 0 {
+                            set_row(words, by as u32, bz as u32, bits);
+                        }
                     }
                 }
             }
@@ -294,13 +456,14 @@ fn sent(pose: VoxelBodyPose) -> DebrisPose {
 
 impl Told {
     fn low(&self, brick: [i32; 3]) -> [i64; 3] {
-        [0, 1, 2].map(|axis| self.base[axis] + i64::from(brick[axis]) * EDGE)
+        let span = EDGE * self.stride;
+        [0, 1, 2].map(|axis| self.base[axis] + i64::from(brick[axis]) * span)
     }
 
     /// Read `brick` for the renderer; what it is.
     fn tell(&mut self, cells: Cells<'_>, brick: [i32; 3], told: &mut DebrisGround) -> u32 {
         let mut words = [0; DEBRIS_BRICK_WORDS];
-        let kind = cells.brick(self.low(brick), &mut words);
+        let kind = cells.brick(self.low(brick), self.stride, &mut words);
         let had = self.bricks.insert(brick, kind);
         let sent = |kind: u32| usize::from(kind != DebrisGround::OPEN);
         self.sent = self.sent + sent(kind) - had.map_or(0, sent);
@@ -375,6 +538,11 @@ impl Grounds {
             flies
         });
         let shifted = WorldVec::new(x, y, z);
+        if [x, y, z] != [0.0; 3] {
+            for extent in self.body_cache.values_mut() {
+                extent.middle = extent.middle + shifted;
+            }
+        }
         for flying in &mut self.flying {
             flying.place = flying.place + shifted;
             for start in &mut flying.starts {
@@ -473,26 +641,70 @@ impl Grounds {
     }
 
     /// The bodies debris can have come to, the nearest first.
-    fn bodies_near<'a>(&self, bodies: &'a mut RuntimeVoxelBodiesBridge) -> Vec<(Key, Cells<'a>)> {
-        let mut near: Vec<(f64, VoxelBodyId, &VoxelBody)> = Vec::new();
-        for (id, body) in bodies.where_they_are() {
+    /// Maintains an incremental cache of body bounds updated from
+    /// `RuntimeVoxelBodiesBridge::sync_place_bodies` / `place_events_since`
+    /// so sleeping bodies are not polled from Dynamics or walked every frame.
+    fn bodies_near<'a>(
+        &mut self,
+        bodies: &'a mut RuntimeVoxelBodiesBridge,
+    ) -> Vec<(Key, Cells<'a>)> {
+        let extent_of = |body: &VoxelBody| {
             let size = body.cell_size();
             let dims = body.dims();
             let half = [dims.x(), dims.y(), dims.z()].map(|cells| f64::from(cells) * size * 0.5);
             let middle = body.pose().to_world(half);
             let round = half.iter().map(|half| half * half).sum::<f64>().sqrt();
+            BodyExtent { middle, round }
+        };
+        bodies.sync_place_bodies();
+        let current_seq = bodies.place_seq();
+        let events = bodies.place_events_since(self.bodies_seq);
+        let full = !self.bodies_synced || events.len() != (current_seq - self.bodies_seq) as usize;
+        if full {
+            self.body_cache.clear();
+            for (id, body) in bodies.where_they_are() {
+                self.body_cache.insert(id, extent_of(body));
+            }
+            self.bodies_synced = true;
+            self.bodies_seq = bodies.place_seq();
+            #[cfg(test)]
+            {
+                self.body_cache_rebuilds += 1;
+            }
+        } else if !events.is_empty() {
+            for &(_, id) in events {
+                #[cfg(test)]
+                {
+                    self.body_cache_updates += 1;
+                }
+                match bodies.body(id) {
+                    Some(body) => {
+                        self.body_cache.insert(id, extent_of(body));
+                    }
+                    None => {
+                        self.body_cache.remove(&id);
+                    }
+                }
+            }
+            self.bodies_seq = current_seq;
+        }
+        if self.body_cache.is_empty() {
+            return Vec::new();
+        }
+        let mut near: Vec<(f64, VoxelBodyId)> = Vec::new();
+        for (&id, extent) in &self.body_cache {
             let nearest = (self.flying.iter())
-                .filter(|flying| flying.reaches(middle, round, self.clock))
-                .map(|flying| apart(middle, flying.place) - round)
+                .filter(|flying| flying.reaches(extent.middle, extent.round, self.clock))
+                .map(|flying| apart(extent.middle, flying.place) - extent.round)
                 .min_by(f64::total_cmp);
             if let Some(nearest) = nearest {
-                near.push((nearest, id, body));
+                near.push((nearest, id));
             }
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         near.truncate(MOST_BODIES);
         near.into_iter()
-            .map(|(_, id, body)| (Key::Body(id.0), Cells::Body(body)))
+            .filter_map(|(_, id)| Some((Key::Body(id.0), Cells::Body(bodies.body(id)?))))
             .collect()
     }
 
@@ -504,6 +716,7 @@ impl Grounds {
         more: impl Fn() -> bool,
         clock: f64,
     ) -> Option<DebrisGround> {
+        let stride = cells.stride();
         let size = cells.cell_size();
         let bounds = cells.bricks();
         let last = &mut self.last;
@@ -515,12 +728,14 @@ impl Grounds {
                 // The brick the first debris broke out in.
                 Cells::Scene(scene) => {
                     let grid = scene.voxel_world().grid();
+                    let span = EDGE * stride;
                     let at = grid.world_to_voxel(self.flying[0].place).to_array();
-                    at.map(|along| along.div_euclid(EDGE) * EDGE)
+                    at.map(|along| along.div_euclid(span) * span)
                 }
             };
             Told {
                 id: *last,
+                stride,
                 base,
                 pose: sent(cells.pose(base)),
                 state: cells.state(),
@@ -545,16 +760,17 @@ impl Grounds {
                 Cells::Scene(scene) => scene.dirty_chunks_since(told.state),
                 Cells::Body(_) => None,
             };
+            let span = EDGE * told.stride;
             let chunk = match cells {
                 Cells::Scene(scene) => i64::from(scene.chunk_size()),
-                Cells::Body(_) => EDGE,
+                Cells::Body(_) => span,
             };
             let dirty: Option<Vec<[i64; 3]>> = dirty.map(|chunks| chunks.into_iter().collect());
             let again: Vec<_> = (told.bricks.iter())
                 .filter(|(brick, _)| {
                     let low = told.low(**brick);
                     let [first, last] =
-                        [0, EDGE - 1].map(|on| low.map(|along| (along + on).div_euclid(chunk)));
+                        [0, span - 1].map(|on| low.map(|along| (along + on).div_euclid(chunk)));
                     let touches = |changed: &[i64; 3]| {
                         (0..3).all(|axis| (first[axis]..=last[axis]).contains(&changed[axis]))
                     };

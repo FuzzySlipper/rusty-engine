@@ -65,8 +65,15 @@ pub(crate) const CRUMBLES: f32 = 0.35;
 const SLOW: f32 = 0.5;
 /// About how many places a hole's voxels are asked for their way out at.
 const WAYS: f32 = 32.0;
-/// How far the way out of a hole is looked for, in cells.
-const LOOKS: i64 = 8;
+/// How far the way out of a hole is looked for: at least 8 cells, or ~1 m in
+/// fine voxels (capped so a lookup stays bounded).
+const LOOKS_MIN: i64 = 8;
+const LOOKS_MAX: i64 = 32;
+const LOOKS_METRES: f64 = 1.0;
+
+fn looks_for(cell_size: f64) -> i64 {
+    ((LOOKS_METRES / cell_size).round() as i64).clamp(LOOKS_MIN, LOOKS_MAX)
+}
 
 /// A voxel that went.
 #[derive(Debug, Clone, Copy)]
@@ -142,7 +149,7 @@ fn length([x, y, z]: [f32; 3]) -> f32 {
 
 /// Which way is open from `cell`, the longer it is the more: none where it is
 /// as open the other way.
-fn way_out(cell: [i64; 3], open: &impl Fn([i64; 3]) -> bool) -> [f32; 3] {
+fn way_out(cell: [i64; 3], looks: i64, open: &impl Fn([i64; 3]) -> bool) -> [f32; 3] {
     let mut out = [0.0f32; 3];
     let faces = (0..3).flat_map(|axis| {
         [-1, 1].map(|side| {
@@ -153,7 +160,7 @@ fn way_out(cell: [i64; 3], open: &impl Fn([i64; 3]) -> bool) -> [f32; 3] {
     });
     let corners = (0..8).map(|corner| [0, 1, 2].map(|axis| (corner >> axis & 1) * 2 - 1));
     for way in faces.chain(corners) {
-        let clear = (1..=LOOKS)
+        let clear = (1..=looks)
             .take_while(|&far| open([0, 1, 2].map(|axis| cell[axis] + way[axis] * far)))
             .count() as f32;
         let along = length(way.map(|along| along as f32));
@@ -162,8 +169,9 @@ fn way_out(cell: [i64; 3], open: &impl Fn([i64; 3]) -> bool) -> [f32; 3] {
         }
     }
     let long = length(out);
+    let scale = looks as f32 / LOOKS_MIN as f32;
     // As good as closed in, or open all around.
-    if long < 4.0 {
+    if long < 4.0 * scale * scale {
         return [0.0; 3];
     }
     out.map(|along| along / long)
@@ -216,6 +224,7 @@ impl Flight {
             .map(|axis| gone.iter().map(|gone| gone.cell[axis] as f32).sum::<f32>() / count);
         // Those side by side leave by one way: some dozens of ways in all.
         let block = (count / WAYS).cbrt().log2().ceil().clamp(1.0, 4.0) as u32;
+        let looks = looks_for(grid.cell_size);
         let mut ways = BTreeMap::new();
         // How many cubes for a voxel of each material there is.
         let mut shares = BTreeMap::new();
@@ -235,7 +244,7 @@ impl Flight {
             let matter = self.matter(slot);
             let random = |nth| share(seed, index, nth);
             let out = *(ways.entry(gone.cell.map(|along| along >> block)))
-                .or_insert_with(|| way_out(gone.cell, &open));
+                .or_insert_with(|| way_out(gone.cell, looks, &open));
             // Where nothing says which way, they part from their middle.
             let from = [0, 1, 2].map(|axis| gone.cell[axis] as f32 - middle[axis]);
             let far = length(from).max(1.0);
@@ -513,3 +522,6 @@ impl RuntimeDebris {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

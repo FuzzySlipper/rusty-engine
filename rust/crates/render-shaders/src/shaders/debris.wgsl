@@ -178,7 +178,8 @@ fn solid_at(place: vec3<f32>) -> bool {
 // Whether a voxel is under the cube that lies on a side: under its middle, or
 // a corner.
 fn held_up(piece: Piece) -> bool {
-    let under = piece.place - piece.up * (piece.half + 0.01);
+    let probe = clamp(piece.half * 0.25, 0.002, 0.01);
+    let under = piece.place - piece.up * (piece.half + probe);
     if solid_at(under) {
         return true;
     }
@@ -312,12 +313,28 @@ fn meet_grid(grid: u32, piece: ptr<function, Piece>, to: vec3<f32>, half: f32, g
             continue;
         }
         let ahead = sign(by);
-        let side = at[axis] + by + ahead * reach[axis];
-        let layer = i32(floor(side));
-        let wall = f32(select(layer + 1, layer, by > 0.0));
-        let deep = (side - wall) * ahead;
-        if deep <= size[axis] + 0.75 * reach[axis] && against(grid, at, reach, axis, layer) {
-            at[axis] = wall - ahead * (reach[axis] + 0.002);
+        let from_side = at[axis] + ahead * reach[axis];
+        let to_side = from_side + by;
+        let start_layer = i32(floor(from_side));
+        let end_layer = i32(floor(to_side));
+        let dir = select(-1, 1, by > 0.0);
+        let span = min(abs(end_layer - start_layer), 16);
+        let max_start_into = select(min(0.75 * reach[axis], 0.25), 0.75 * reach[axis], span == 0);
+        var hit_wall = 0.0;
+        var hit_found = false;
+        for (var step_i = 0; step_i <= span; step_i += 1) {
+            let layer = start_layer + dir * step_i;
+            let wall = f32(select(layer + 1, layer, by > 0.0));
+            let into_at_start = (from_side - wall) * ahead;
+            let limit = select(0.75 * reach[axis], max_start_into, step_i == 0);
+            if into_at_start <= limit && against(grid, at, reach, axis, layer) {
+                hit_wall = wall;
+                hit_found = true;
+                break;
+            }
+        }
+        if hit_found {
+            at[axis] = hit_wall - ahead * (reach[axis] + 0.002);
             met = true;
             var normal = vec3<f32>(0.0);
             normal[axis] = -ahead / grids[grid].high.w;
@@ -355,7 +372,9 @@ fn meet_seen(piece: ptr<function, Piece>, to: vec3<f32>, half: f32) -> vec3<f32>
     }
     let at = mix((*piece).place, to, hit.time);
     // The voxels themselves are known better than by a depth.
-    if solid_at(at - hit.normal * (half + 0.01)) || solid_at(at - hit.normal * (half + 0.04)) {
+    let near_probe = clamp(half * 0.25, 0.002, 0.01);
+    let far_probe = clamp(half * 0.8, 0.008, 0.04);
+    if solid_at(at - hit.normal * (half + near_probe)) || solid_at(at - hit.normal * (half + far_probe)) {
         return to;
     }
     touch(piece, hit.normal, half);
@@ -416,7 +435,7 @@ const MEETS_SEEN: f32 = 0.08;
 // Steps of a frame's time, and how far one goes in each, in cells.
 const LONGEST: f32 = 1.0 / 90.0;
 const FARTHEST: f32 = 0.6;
-const MOST_STEPS: f32 = 10.0;
+const MOST_STEPS: f32 = 32.0;
 
 fn moved(start: Piece, seconds: f32) -> Piece {
     var piece = start;

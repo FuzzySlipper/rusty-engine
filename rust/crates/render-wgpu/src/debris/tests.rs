@@ -159,3 +159,156 @@ fn a_brick_is_found_where_the_shader_looks() {
     ground.drop_grid(9);
     assert!(ground.grids.is_empty());
 }
+
+/// Fast 3.125 cm debris (~35 m/s) fired directly at a single-voxel-thick
+/// 3.125 cm wall and downward at a single-voxel-thick 3.125 cm floor does not
+/// tunnel past either barrier.
+#[test]
+fn fast_fine_debris_does_not_tunnel_through_thin_wall_or_floor() {
+    use render_host_contracts::{
+        RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
+    };
+    use render_model::{RenderDiff, RenderFrameDiff, RenderMaterialDescriptor};
+    use render_presentation::{
+        PresentationFrameDiff, PresentationOp, PresentationOpMeta, PresentationWorld,
+    };
+
+    let gpu = crate::Gpu::headless().expect("headless wgpu adapter");
+    let mut renderer = crate::Renderer::new(&gpu, crate::RendererOptions::default());
+    let resources = crate::NoResources;
+    let mut world = PresentationWorld::default();
+    let delta = world
+        .apply(RenderFrameDiff {
+            ops: vec![RenderDiff::DefineMaterial {
+                material: RenderMaterialDescriptor::plain("stone"),
+            }],
+        })
+        .expect("define stone");
+    let mat_issues = renderer.apply(&delta, &resources);
+    assert!(mat_issues.is_empty(), "{mat_issues:?}");
+    let target = crate::OffscreenTarget::new(&gpu, 64, 64, 1);
+    let cell = 0.03125_f32;
+    // 1-cell-thick floor at y = 0 (y in [0, 0.03125)) spanning x in [-4.0, 0.5) m
+    // so pieces that bounce off the wall stay over the thin floor the whole time;
+    // plus a 1-cell-thick wall at x = 12 in brick (0, 0, 0) (x in [0.375, 0.40625)).
+    let mut floor_only = vec![0_u32; DEBRIS_BRICK_WORDS];
+    for z in 0..16 {
+        for x in 0..16 {
+            let bit = x + 16 * 16 * z;
+            floor_only[bit / 32] |= 1 << (bit % 32);
+        }
+    }
+    let mut floor_and_wall = floor_only.clone();
+    for z in 0..16 {
+        for y in 0..16 {
+            let bit = 12 + 16 * (y + 16 * z);
+            floor_and_wall[bit / 32] |= 1 << (bit % 32);
+        }
+    }
+    let mut bricks = Vec::new();
+    let mut cells = Vec::new();
+    for bx in -8..0_i32 {
+        bricks.push([bx as u32, 0, 0, DebrisGround::CELLS]);
+        cells.extend_from_slice(&floor_only);
+    }
+    bricks.push([0, 0, 0, DebrisGround::CELLS]);
+    cells.extend_from_slice(&floor_and_wall);
+    let ground_op = DebrisProjectionOp::Ground(DebrisGround {
+        grid: 1,
+        pose: HERE,
+        cell_size: cell,
+        bricks,
+        cells,
+    });
+    // Throw 16 pieces at x = 0.125 m, y = 0.25 m moving +35 m/s into the wall
+    // (x = 0.375 m) and 16 pieces moving -35 m/s straight into the floor (y = 0.03125 m).
+    let mut pieces = Vec::new();
+    for i in 0..16_i16 {
+        let z = (i % 4) + 2;
+        pieces.push(
+            DebrisPiece {
+                cell: [0, i / 4, z],
+                look: 0,
+                velocity: [35.0, 0.0, 0.0],
+                half: None,
+            }
+            .pack(),
+        );
+        pieces.push(
+            DebrisPiece {
+                cell: [2 + (i % 4), 4, z + 4],
+                look: 0,
+                velocity: [0.0, -35.0, 0.0],
+                half: None,
+            }
+            .pack(),
+        );
+    }
+    let throw_op = DebrisProjectionOp::Throw(DebrisThrow {
+        throw: 1,
+        pose: DebrisPose {
+            position: [0.10, 0.16, 0.10],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        },
+        cell_size: cell,
+        seed: 42,
+        spin: [0.0; 3],
+        tumble: 0.0,
+        gravity: [0.0, -9.8, 0.0],
+        seconds: [5.0; 2],
+        looks: vec![DebrisLook {
+            materials: ["stone"; 6].map(Into::into),
+            turns: 0,
+            tile_origin: [0.0; 3],
+            restitution: 0.2,
+            friction: 0.5,
+        }],
+        pieces,
+    });
+    let meta = PresentationOpMeta::new(0);
+    let frame = PresentationFrameDiff::from_ops(vec![
+        PresentationOp::Debris {
+            meta,
+            op: ground_op,
+        },
+        PresentationOp::Debris { meta, op: throw_op },
+    ]);
+    let issues = renderer.apply_presentation(&frame, &resources, &|_| None);
+    assert!(issues.is_empty(), "{issues:?}");
+    renderer.settle_prepared();
+
+    let camera = RendererCompositionCamera {
+        id: "eye".to_owned(),
+        pose: RendererCameraPose {
+            position: [0.0, 0.5, -5.0],
+            pitch_degrees: 0.0,
+            yaw_degrees: 0.0,
+        },
+        basis: None,
+        projection: RendererCameraProjection::Perspective {
+            fov_y_degrees: 60.0,
+            near: 0.05,
+            far: 100.0,
+        },
+        motion: None,
+        viewmodel_fov_y_degrees: 0.0,
+    };
+    for _ in 0..30 {
+        renderer.advance_effects(1.0 / 60.0, &|_| None);
+        renderer.render_offscreen(&camera, &target);
+    }
+    let positions = renderer.read_debris();
+    assert_eq!(positions.len(), 32);
+    let wall_x = 12.0 * cell;
+    let floor_y = cell;
+    for (place, half) in &positions {
+        assert!(
+            place.x < wall_x + 0.005,
+            "piece tunneled past 3.125 cm wall (x={wall_x}): pos={place}, half={half}"
+        );
+        assert!(
+            place.y > floor_y - 0.005,
+            "piece tunneled below 3.125 cm floor (y={floor_y}): pos={place}, half={half}"
+        );
+    }
+}
