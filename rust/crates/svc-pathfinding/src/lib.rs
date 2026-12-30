@@ -171,8 +171,21 @@ pub struct NavPathQuery {
 pub struct PlanarNavNeighborPolicy {
     /// Maximum upward or downward cell difference across one X/Z edge.
     pub max_step_cells: u8,
-    /// Also step to the four diagonal X/Z neighbours.
+    /// Also step to the four diagonal X/Z neighbours. Where no
+    /// [`NavEdgeAdmission`] says which steps lead there, one does only between
+    /// two open cells: never over the corner of a cell that is closed or
+    /// missing.
     pub diagonal: bool,
+    /// The weighted search charges a diagonal step for its length, 1.41 times
+    /// the cost of the cell it enters, rounded down. Otherwise it costs what a
+    /// straight step does.
+    pub long_diagonals: bool,
+}
+
+/// What a diagonal step of `cost` costs beyond a straight one.
+const fn diagonal_extra(cost: u64) -> u64 {
+    const PERCENT: u64 = 41;
+    cost / 100 * PERCENT + cost % 100 * PERCENT / 100
 }
 
 /// Canonical directed surface edges admitted by the collision owner.
@@ -287,6 +300,11 @@ fn planar_direction(from: VoxelCoord, to: VoxelCoord) -> Option<usize> {
         _ => None,
     };
     DIRECTIONS[step(from.x, to.x)? * 3 + step(from.z, to.z)?]
+}
+
+/// Whether a step leads to a diagonal neighbour.
+fn is_diagonal(from: VoxelCoord, to: VoxelCoord) -> bool {
+    from.x.abs_diff(to.x) == 1 && from.z.abs_diff(to.z) == 1
 }
 
 /// Whether an edge reaches past its origin's planar neighbours.
@@ -570,7 +588,7 @@ fn remove_reach(reaches: &mut BTreeMap<FarReach, usize>, reach: FarReach) {
 }
 
 /// The connected components of a projection's cells over an edge admission,
-/// labelled once by the owner after it installs both, so that a query whose
+/// or over the steps to its neighbours without one, labelled once by the owner after it installs both, so that a query whose
 /// goal no path can reach is answered without a search.
 ///
 /// Cells are joined when an admitted edge the search would take leads from
@@ -756,17 +774,43 @@ impl NavComponents {
         policy: PlanarNavNeighborPolicy,
     ) -> Self {
         let taken = TakenEdges::new(projection, edges, policy);
-        let table = taken.table;
+        Self::labelled(projection, edges.admission_hash(), |cell, lead| {
+            taken.from(cell, lead);
+        })
+    }
+
+    /// [`Self::label`] for a projection without an edge admission: over the
+    /// steps to a cell's neighbours.
+    pub fn label_neighbours(projection: &NavProjection, policy: PlanarNavNeighborPolicy) -> Self {
+        let table = &projection.walkable;
+        let offsets = planar_nav_offsets(policy.diagonal);
+        let max_step = u64::from(policy.max_step_cells);
+        let mut steps = Vec::new();
+        Self::labelled(projection, 0, |cell, lead| {
+            steps.clear();
+            column_steps(table, None, cell, offsets, max_step, &mut steps);
+            steps
+                .iter()
+                .filter_map(|&to| table.position(to))
+                .for_each(lead);
+        })
+    }
+
+    /// The cells labelled over the steps `lead` gives from each.
+    fn labelled(
+        projection: &NavProjection,
+        admission_hash: u64,
+        mut lead: impl FnMut(VoxelCoord, &mut dyn FnMut(usize)),
+    ) -> Self {
+        let table = &projection.walkable;
         let positions = table.positions();
         let mut joined: Vec<u32> = (0..as_u32(positions)).collect();
         for (position, cell) in table.held() {
-            taken.from(cell, |to| {
-                join(&mut joined, position, to);
-            });
+            lead(cell, &mut |to| join(&mut joined, position, to));
         }
         let mut components = Self {
             projection_hash: projection.projection_hash(),
-            admission_hash: edges.admission_hash(),
+            admission_hash,
             labels: vec![NO_COMPONENT; positions],
             places: vec![0; positions],
             members: Vec::new(),
@@ -874,22 +918,13 @@ impl NavComponents {
     fn separation(
         &self,
         projection: &NavProjection,
-        edges: &NavEdgeAdmission,
+        edges: Option<&NavEdgeAdmission>,
         overlay: Option<&NavTraversalOverlay>,
-        NavPathQuery { start, goal, .. }: NavPathQuery,
+        query: NavPathQuery,
     ) -> Option<VoxelCoord> {
-        debug_assert_eq!(
-            (self.projection_hash, self.admission_hash),
-            (projection.projection_hash(), edges.admission_hash()),
-            "the components describe another projection or admission"
-        );
         let table = &projection.walkable;
-        let start = table.position(start)?;
-        let goal_position = table.position(goal)?;
-        let label = self.labels[start] as usize;
-        if label == self.labels[goal_position] as usize {
-            return None;
-        }
+        let goal = query.goal;
+        let label = self.apart(projection, edges, query)? as usize;
         let open = |cell| overlay.is_none_or(|overlay| overlay.is_allowed(cell));
         let mut nearest = None;
         for &position in &self.members[label] {
@@ -900,6 +935,27 @@ impl NavComponents {
             }
         }
         nearest.map(|(_, cell)| cell)
+    }
+
+    /// The component of the query's start, when its goal is in another.
+    fn apart(
+        &self,
+        projection: &NavProjection,
+        edges: Option<&NavEdgeAdmission>,
+        NavPathQuery { start, goal, .. }: NavPathQuery,
+    ) -> Option<u32> {
+        debug_assert_eq!(
+            (self.projection_hash, self.admission_hash),
+            (
+                projection.projection_hash(),
+                edges.map_or(0, NavEdgeAdmission::admission_hash)
+            ),
+            "the components describe another projection or admission"
+        );
+        let table = &projection.walkable;
+        let label = |cell| Some(self.labels[table.position(cell)?]);
+        let start = label(start)?;
+        (start != label(goal)?).then_some(start)
     }
 }
 
@@ -1611,7 +1667,7 @@ pub fn find_path_with_policy(
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
 ) -> Result<NavPathReadout, NavError> {
-    find_path_with_optional_edge_admission(projection, query, policy, None)
+    find_path_over_links(projection, query, policy, NavLinks::default())
 }
 
 /// Query a deterministic shortest path while requiring every transition to be
@@ -1626,14 +1682,22 @@ pub fn find_path_with_edge_admission(
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
 ) -> Result<NavPathReadout, NavError> {
-    find_path_with_optional_edge_admission(projection, query, policy, Some((edges, components)))
+    find_path_over_links(
+        projection,
+        query,
+        policy,
+        NavLinks {
+            edges: Some(edges),
+            components,
+        },
+    )
 }
 
-fn find_path_with_optional_edge_admission(
+fn find_path_over_links(
     projection: &NavProjection,
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
-    edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
+    links: NavLinks<'_>,
 ) -> Result<NavPathReadout, NavError> {
     if query.max_visited == 0 {
         return Err(NavError::InvalidQueryBudget);
@@ -1644,78 +1708,71 @@ fn find_path_with_optional_edge_admission(
     if !projection.is_walkable(query.goal) {
         return Err(NavError::GoalNotWalkable { goal: query.goal });
     }
-    if let Some(nearest) = separated(projection, None, edges, query) {
+    if let Some(nearest) = links.separated(projection, None, query) {
         return Ok(nav_readout(PlanarSearch::Stopped {
             visited: 0,
             budget_spent: false,
             nearest,
         }));
     }
-    let edges = edges.map(|(edges, _)| edges);
-    match search_planar(projection, None, edges, query, policy, false) {
+    match search_planar(projection, None, links.edges, query, policy, false) {
         Ok(search) => Ok(nav_readout(search)),
         Err(_) => unreachable!("a step of one cannot overflow"),
     }
 }
 
-/// The nearest open cell a labelled query cannot reach its goal from, if the
-/// labels say no path exists.
-fn separated(
-    projection: &NavProjection,
-    overlay: Option<&NavTraversalOverlay>,
-    edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
-    query: NavPathQuery,
-) -> Option<VoxelCoord> {
-    let (edges, components) = edges?;
-    components?.separation(projection, edges, overlay, query)
+/// How a projection's cells are joined: by the edges admitted between them,
+/// or without any by the steps to their neighbours, and the components that
+/// makes, where they are labelled.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NavLinks<'a> {
+    pub edges: Option<&'a NavEdgeAdmission>,
+    pub components: Option<&'a NavComponents>,
+}
+
+impl NavLinks<'_> {
+    /// The nearest open cell a labelled query cannot reach its goal from, if
+    /// the labels say no path exists.
+    fn separated(
+        self,
+        projection: &NavProjection,
+        overlay: Option<&NavTraversalOverlay>,
+        query: NavPathQuery,
+    ) -> Option<VoxelCoord> {
+        self.components?
+            .separation(projection, self.edges, overlay, query)
+    }
 }
 
 /// Query a deterministic path while respecting a retained traversal overlay,
 /// for read-only assisted steps. While an allowed cell costs more than one it
-/// is the cheapest path [`find_weighted_path_with_policy`] finds, which can
-/// expand many more cells of `max_visited`; otherwise it is a shortest path,
-/// at the ordinary planar query's cost.
-pub fn find_path_with_traversal_policy(
+/// is the cheapest path [`find_weighted_path`] finds, which can expand many
+/// more cells of `max_visited`; otherwise it is a shortest path, at the
+/// ordinary planar query's cost. With components, a query that fails only
+/// because of the overlay still searches. So does one for a goal in another
+/// component while the overlay closes cells, which can cut the start off from
+/// the nearest cell the labels give: it searches for a way there, and where
+/// there is none its nearest cell is the one it reached nearest the goal.
+pub fn find_open_path(
     projection: &NavProjection,
     overlay: &NavTraversalOverlay,
+    links: NavLinks<'_>,
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
 ) -> Result<NavPathReadout, WeightedNavPathError> {
-    let weighted = overlay.costly;
-    find_path_over(projection, overlay, query, policy, None, weighted)
-}
-
-/// Query a path as [`find_path_with_traversal_policy`] does while respecting
-/// collision-derived directed edge admission too, with `components` as in
-/// [`find_path_with_edge_admission`]. A query that fails only because of the
-/// overlay still searches. So does one for a goal in another component while
-/// the overlay closes cells, which can cut the start off from the nearest cell
-/// the labels give: it searches for a way there, and where there is none its
-/// nearest cell is the one it reached nearest the goal.
-pub fn find_path_with_traversal_and_edge_admission(
-    projection: &NavProjection,
-    overlay: &NavTraversalOverlay,
-    edges: &NavEdgeAdmission,
-    components: Option<&NavComponents>,
-    query: NavPathQuery,
-    policy: PlanarNavNeighborPolicy,
-) -> Result<NavPathReadout, WeightedNavPathError> {
-    let edges = Some((edges, components));
-    let weighted = overlay.costly;
-    find_path_over(projection, overlay, query, policy, edges, weighted)
+    find_path_over(projection, overlay, query, policy, links, overlay.costly)
 }
 
 /// The path with the fewest steps over what an overlay leaves open, whatever
-/// its cells cost; with an edge admission and its components as in
-/// [`find_path_with_traversal_and_edge_admission`].
+/// its cells cost; else as [`find_open_path`].
 pub fn find_shortest_open_path(
     projection: &NavProjection,
     overlay: &NavTraversalOverlay,
-    edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
+    links: NavLinks<'_>,
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
 ) -> Result<NavPathReadout, WeightedNavPathError> {
-    find_path_over(projection, overlay, query, policy, edges, false)
+    find_path_over(projection, overlay, query, policy, links, false)
 }
 
 fn find_path_over(
@@ -1723,13 +1780,12 @@ fn find_path_over(
     overlay: &NavTraversalOverlay,
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
-    edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
+    links: NavLinks<'_>,
     weighted: bool,
 ) -> Result<NavPathReadout, WeightedNavPathError> {
     check_traversal_query(projection, overlay, query)?;
-    let separated = separated(projection, Some(overlay), edges, query);
-    let edges = edges.map(|(edges, _)| edges);
-    if let Some(nearest) = separated {
+    let edges = links.edges;
+    if let Some(nearest) = links.separated(projection, Some(overlay), query) {
         let mut stopped = (0, nearest);
         if overlay.closes {
             let there = NavPathQuery {
@@ -1754,50 +1810,20 @@ fn find_path_over(
 }
 
 /// Query a deterministic, bounded minimum-cost path through a planar
-/// projection using caller-supplied [`NavTraversalOverlay`] facts.
-///
-/// This deliberately reuses the projection and planar-neighbor owners: it is
-/// the same search as [`find_path_with_policy`], charging each cell's
-/// traversal cost instead of one per step.
-pub fn find_weighted_path_with_policy(
+/// projection using caller-supplied [`NavTraversalOverlay`] facts: the same
+/// search as [`find_path_with_policy`], charging each cell's traversal cost
+/// and each edge's extra cost instead of one per step. With components, a goal
+/// in another than the start is `NoPath` with no cell visited.
+pub fn find_weighted_path(
     projection: &NavProjection,
     overlay: &NavTraversalOverlay,
+    links: NavLinks<'_>,
     query: NavPathQuery,
     policy: PlanarNavNeighborPolicy,
-) -> Result<WeightedNavPathReadout, WeightedNavPathError> {
-    find_weighted_path_with_optional_edge_admission(projection, overlay, query, policy, None)
-}
-
-/// Query a deterministic minimum-cost path while requiring collision-derived
-/// directed edge admission in addition to the caller's cell traversal facts,
-/// with `components` as in [`find_path_with_edge_admission`]: a goal in
-/// another component is `NoPath` with no cell visited.
-pub fn find_weighted_path_with_edge_admission(
-    projection: &NavProjection,
-    overlay: &NavTraversalOverlay,
-    edges: &NavEdgeAdmission,
-    components: Option<&NavComponents>,
-    query: NavPathQuery,
-    policy: PlanarNavNeighborPolicy,
-) -> Result<WeightedNavPathReadout, WeightedNavPathError> {
-    find_weighted_path_with_optional_edge_admission(
-        projection,
-        overlay,
-        query,
-        policy,
-        Some((edges, components)),
-    )
-}
-
-fn find_weighted_path_with_optional_edge_admission(
-    projection: &NavProjection,
-    overlay: &NavTraversalOverlay,
-    query: NavPathQuery,
-    policy: PlanarNavNeighborPolicy,
-    edges: Option<(&NavEdgeAdmission, Option<&NavComponents>)>,
 ) -> Result<WeightedNavPathReadout, WeightedNavPathError> {
     check_traversal_query(projection, overlay, query)?;
-    if separated(projection, None, edges, query).is_some() {
+    let components = links.components;
+    if components.is_some_and(|within| within.apart(projection, links.edges, query).is_some()) {
         return Ok(weighted_nav_readout(
             WeightedNavPathOutcome::NoPath,
             0,
@@ -1805,9 +1831,8 @@ fn find_weighted_path_with_optional_edge_admission(
             Vec::new(),
         ));
     }
-    let edges = edges.map(|(edges, _)| edges);
     let (outcome, visited, total_cost, path) =
-        match search_planar(projection, Some(overlay), edges, query, policy, true)? {
+        match search_planar(projection, Some(overlay), links.edges, query, policy, true)? {
             PlanarSearch::Reached {
                 visited,
                 cost,
@@ -2080,7 +2105,7 @@ fn search_planar_with(
         let costed = match edges {
             Some(edges) => admitted_steps(edges, current, offsets, max_step, candidates),
             None => {
-                column_steps(table, current, offsets, max_step, candidates);
+                column_steps(table, overlay, current, offsets, max_step, candidates);
                 false
             }
         };
@@ -2097,7 +2122,11 @@ fn search_planar_with(
                     Some(edges) if costed => edges.extra_cost(current, next_cell),
                     _ => 0,
                 };
-                cost.checked_add(overlay.map_or(1, |overlay| overlay.cost_for(next_cell)))
+                let entered = overlay.map_or(1, |overlay| overlay.cost_for(next_cell));
+                let longer = policy.long_diagonals && is_diagonal(current, next_cell);
+                let longer = if longer { diagonal_extra(entered) } else { 0 };
+                cost.checked_add(entered)
+                    .and_then(|cost| cost.checked_add(longer))
                     .and_then(|cost| cost.checked_add(extra))
                     .ok_or(WeightedNavPathError::CostOverflow)?
             } else {
@@ -2192,9 +2221,12 @@ fn admitted_steps(
 
 /// The walkable cells a search without an edge admission steps to from
 /// `current`: those of each adjacent column within `max_step`, appended to
-/// `candidates` in the canonical order.
+/// `candidates` in the canonical order. A diagonal one is stepped to only
+/// between a cell of either column beside both that `overlay` leaves open and
+/// that is within a step of each.
 fn column_steps(
     table: &ColumnTable<()>,
+    overlay: Option<&NavTraversalOverlay>,
     current: VoxelCoord,
     offsets: &[(i64, i64)],
     max_step: u64,
@@ -2205,13 +2237,19 @@ fn column_steps(
             continue;
         };
         let first = candidates.len();
+        let within = |a: VoxelCoord, b: VoxelCoord| a.y.abs_diff(b.y) <= max_step;
+        let passes = |(x, z): (i64, i64), to: VoxelCoord| {
+            table.column(x, z).1.iter().any(|&beside| {
+                within(current, beside)
+                    && within(beside, to)
+                    && overlay.is_none_or(|overlay| overlay.is_allowed(beside))
+            })
+        };
         let (_, column) = table.column(x, z);
-        candidates.extend(
-            column
-                .iter()
-                .copied()
-                .filter(|to| current.y.abs_diff(to.y) <= max_step),
-        );
+        candidates.extend(column.iter().copied().filter(|&to| {
+            within(current, to)
+                && (dx == 0 || dz == 0 || passes((x, current.z), to) && passes((current.x, z), to))
+        }));
         candidates[first..].sort_by_key(|&to| rank(current, to));
     }
 }
@@ -2698,6 +2736,7 @@ mod tests {
         let policy = PlanarNavNeighborPolicy {
             max_step_cells: 1,
             diagonal: false,
+            long_diagonals: false,
         };
 
         for (start, goal, expected) in [
@@ -2735,6 +2774,7 @@ mod tests {
             PlanarNavNeighborPolicy {
                 max_step_cells: 1,
                 diagonal: false,
+                long_diagonals: false,
             },
         )
         .expect("bounded drop query");
@@ -2750,6 +2790,7 @@ mod tests {
             PlanarNavNeighborPolicy {
                 max_step_cells: 2,
                 diagonal: false,
+                long_diagonals: false,
             },
         )
         .expect("explicit drop query");
@@ -2844,6 +2885,124 @@ mod tests {
         assert_eq!(grown.path.len(), 4);
     }
 
+    /// Diagonal steps over ground with holes, levels, closed and dear cells,
+    /// against every way walked out: none leads over the corner of a missing
+    /// or a closed cell, the weighted search finds the least cost with a
+    /// diagonal's length in it, and cells are labelled together exactly where
+    /// a way leads.
+    #[test]
+    fn diagonal_steps_keep_off_corners_and_cost_their_length() {
+        const SIDE: i64 = 9;
+        let policy = PlanarNavNeighborPolicy {
+            max_step_cells: 1,
+            diagonal: true,
+            long_diagonals: true,
+        };
+        let mut apart = 0;
+        for seed in 1..60_u64 {
+            let drawn = |x: i64, z: i64, of: u64| {
+                let mixed =
+                    ((x * SIDE + z + 1) as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ seed << 32;
+                (mixed ^ mixed >> 29).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 33 & 0xffff_ffff
+                    ^ of.wrapping_mul(0x94d0_49bb)
+            };
+            let columns = || (0..SIDE).flat_map(|x| (0..SIDE).map(move |z| (x, z)));
+            let cells: Vec<_> = columns()
+                .filter(|&(x, z)| drawn(x, z, 1) % 3 != 0)
+                .map(|(x, z)| VoxelCoord::new(x, (drawn(x, z, 2) % 5 / 2) as i64, z))
+                .collect();
+            let projection = NavProjection::from_walkable_cells(test_grid(), cells.clone());
+            let overlay = NavTraversalOverlay::from_cells(cells.iter().map(|&coord| {
+                let drawn = drawn(coord.x, coord.z, 3);
+                NavTraversalCell {
+                    coord,
+                    allowed: drawn % 7 != 0,
+                    cost: 10 + drawn % 50,
+                }
+            }))
+            .unwrap();
+            let steps = |from: VoxelCoord, overlay: &NavTraversalOverlay| -> Vec<VoxelCoord> {
+                let level = |a: VoxelCoord, b: VoxelCoord| (a.y - b.y).abs() <= 1;
+                let open = |x, z| {
+                    let cell = cells
+                        .iter()
+                        .copied()
+                        .find(|cell| (cell.x, cell.z) == (x, z));
+                    cell.filter(|&cell| overlay.is_allowed(cell))
+                };
+                let around = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)));
+                around
+                    .filter(|&step| step != (0, 0))
+                    .filter_map(|(dx, dz)| {
+                        let to = open(from.x + dx, from.z + dz)?;
+                        let beside = [(from.x + dx, from.z), (from.x, from.z + dz)];
+                        let clear = beside.iter().all(|&(x, z)| {
+                            open(x, z)
+                                .is_some_and(|beside| level(from, beside) && level(beside, to))
+                        });
+                        (level(from, to) && (dx == 0 || dz == 0 || clear)).then_some(to)
+                    })
+                    .collect()
+            };
+            let reach = |start: VoxelCoord, overlay: &NavTraversalOverlay| {
+                let mut least = BTreeMap::from([(start, 0_u64)]);
+                let mut open = vec![start];
+                while let Some(from) = open.pop() {
+                    for to in steps(from, overlay) {
+                        let entered = overlay.cost_for(to);
+                        let diagonal = from.x != to.x && from.z != to.z;
+                        let longer = if diagonal { entered * 41 / 100 } else { 0 };
+                        let cost = least[&from] + entered + longer;
+                        if least.get(&to).is_none_or(|&least| cost < least) {
+                            least.insert(to, cost);
+                            open.push(to);
+                        }
+                    }
+                }
+                least
+            };
+            let components = NavComponents::label_neighbours(&projection, policy);
+            let links = NavLinks {
+                edges: None,
+                components: Some(&components),
+            };
+            let start = *cells
+                .iter()
+                .find(|&&cell| overlay.is_allowed(cell))
+                .unwrap();
+            let (least, joined) = (
+                reach(start, &overlay),
+                reach(start, &NavTraversalOverlay::empty()),
+            );
+            for &goal in cells.iter().filter(|&&cell| overlay.is_allowed(cell)) {
+                let query = NavPathQuery {
+                    start,
+                    goal,
+                    max_visited: 1_000,
+                };
+                let found =
+                    find_weighted_path(&projection, &overlay, links, query, policy).unwrap();
+                match least.get(&goal) {
+                    Some(&cost) => {
+                        assert_eq!(found.outcome, WeightedNavPathOutcome::Reached);
+                        assert_eq!(found.total_cost, cost, "{seed}: {start:?} to {goal:?}");
+                        for pair in found.path.windows(2) {
+                            assert!(steps(pair[0], &overlay).contains(&pair[1]));
+                        }
+                    }
+                    None => assert_eq!(found.outcome, WeightedNavPathOutcome::NoPath),
+                }
+                let is_apart = components.apart(&projection, None, query).is_some();
+                assert_eq!(is_apart, !joined.contains_key(&goal), "{seed}: {goal:?}");
+                if is_apart {
+                    apart += 1;
+                    assert_eq!(found.visited, 0);
+                }
+            }
+        }
+        assert!(apart > 100, "{apart} goals lay apart");
+    }
+
     /// An admitted edge across a gap is a neighbour too, and its extra cost
     /// sends the weighted search the long way round when that is cheaper.
     #[test]
@@ -2856,6 +3015,7 @@ mod tests {
         let policy = PlanarNavNeighborPolicy {
             max_step_cells: 0,
             diagonal: false,
+            long_diagonals: false,
         };
         let neighbours = |coord: VoxelCoord| {
             [(1, 0), (-1, 0), (0, 1), (0, -1)]
@@ -2880,15 +3040,7 @@ mod tests {
 
         let overlay = NavTraversalOverlay::empty();
         let weighted = |edges: &NavEdgeAdmission| {
-            find_weighted_path_with_edge_admission(
-                &projection,
-                &overlay,
-                edges,
-                None,
-                query,
-                policy,
-            )
-            .unwrap()
+            find_weighted_path(&projection, &overlay, links(edges, None), query, policy).unwrap()
         };
         assert_eq!(weighted(&edges).path, vec![start, goal]);
         edges.set_cost(start, goal, 10);
@@ -2942,6 +3094,7 @@ mod tests {
             let policy = PlanarNavNeighborPolicy {
                 max_step_cells: (round % 3) as u8,
                 diagonal: round % 2 == 0,
+                long_diagonals: false,
             };
             let (mut projection, mut admission) = lay(VoxelCoord::new(0, 0, 0));
             let mut components = NavComponents::label(&projection, &admission, policy);
@@ -3003,6 +3156,7 @@ mod tests {
             let policy = PlanarNavNeighborPolicy {
                 max_step_cells: 1 + (round % 2) as u8,
                 diagonal: round % 3 == 0,
+                long_diagonals: false,
             };
             // How many of a hundred cells are there, and edges between them.
             let (cells, open) = [(100, 97), (80, 90), (62, 95), (95, 60)][round % 4];
@@ -3197,6 +3351,7 @@ mod tests {
         let policy = PlanarNavNeighborPolicy {
             max_step_cells: 1,
             diagonal: true,
+            long_diagonals: false,
         };
         let components = NavComponents::label(&projection, &edges, policy);
         assert_eq!(components.len(), 2);
@@ -3217,21 +3372,19 @@ mod tests {
         assert_eq!(labelled.visited, 0);
         assert_eq!(labelled.nearest, searched.nearest);
         assert_eq!(labelled.nearest, Some(near[3]));
-        let stepped = find_path_with_traversal_and_edge_admission(
+        let stepped = find_open_path(
             &projection,
             &overlay,
-            &edges,
-            Some(&components),
+            links(&edges, Some(&components)),
             query,
             policy,
         )
         .unwrap();
         assert_eq!(stepped, labelled);
-        let weighted = find_weighted_path_with_edge_admission(
+        let weighted = find_weighted_path(
             &projection,
             &overlay,
-            &edges,
-            Some(&components),
+            links(&edges, Some(&components)),
             query,
             policy,
         )
@@ -3269,6 +3422,7 @@ mod tests {
         let policy = PlanarNavNeighborPolicy {
             max_step_cells: 1,
             diagonal: false,
+            long_diagonals: false,
         };
         let components = NavComponents::label(&projection, &edges, policy);
         let query = NavPathQuery {
@@ -3282,11 +3436,10 @@ mod tests {
                 allowed: false,
                 cost: 1,
             });
-            find_path_with_traversal_and_edge_admission(
+            find_open_path(
                 &projection,
                 &NavTraversalOverlay::from_cells(closed).unwrap(),
-                &edges,
-                labels,
+                links(&edges, labels),
                 NavPathQuery {
                     max_visited,
                     ..query
@@ -3334,6 +3487,7 @@ mod tests {
         let policy = PlanarNavNeighborPolicy {
             max_step_cells: 1,
             diagonal: false,
+            long_diagonals: false,
         };
         let components = NavComponents::label(&projection, &edges, policy);
         assert_eq!(components.len(), 1);
@@ -3358,11 +3512,10 @@ mod tests {
             cost: 1,
         }])
         .unwrap();
-        let blocked = find_path_with_traversal_and_edge_admission(
+        let blocked = find_open_path(
             &projection,
             &overlay,
-            &edges,
-            Some(&components),
+            links(&edges, Some(&components)),
             NavPathQuery {
                 start: cells[0],
                 goal: cells[2],
@@ -3414,9 +3567,10 @@ mod tests {
         ])
         .expect("overlay");
 
-        let readout = find_weighted_path_with_policy(
+        let readout = find_weighted_path(
             &projection,
             &overlay,
+            NavLinks::default(),
             NavPathQuery {
                 start,
                 goal,
@@ -3453,9 +3607,10 @@ mod tests {
             cost: 1,
         }])
         .expect("fallback overlay");
-        let fallback_readout = find_weighted_path_with_policy(
+        let fallback_readout = find_weighted_path(
             &projection,
             &fallback,
+            NavLinks::default(),
             NavPathQuery {
                 start,
                 goal,
@@ -3483,9 +3638,10 @@ mod tests {
             },
         ])
         .expect("no-path overlay");
-        let no_path_readout = find_weighted_path_with_policy(
+        let no_path_readout = find_weighted_path(
             &projection,
             &no_path,
+            NavLinks::default(),
             NavPathQuery {
                 start,
                 goal,
@@ -3572,16 +3728,18 @@ mod tests {
         };
         let policy = PlanarNavNeighborPolicy {
             diagonal: true,
+            long_diagonals: false,
             ..PlanarNavNeighborPolicy::default()
         };
-        let plain = find_weighted_path_with_policy(
+        let plain = find_weighted_path(
             &projection,
             &NavTraversalOverlay::empty(),
+            NavLinks::default(),
             query,
             policy,
         )
         .expect("plain path");
-        let ruled = find_weighted_path_with_policy(&projection, &unwalked, query, policy)
+        let ruled = find_weighted_path(&projection, &unwalked, NavLinks::default(), query, policy)
             .expect("path beside an unwalkable rule");
         assert_eq!(ruled.outcome, WeightedNavPathOutcome::Reached);
         assert_eq!(
@@ -3615,9 +3773,10 @@ mod tests {
         ];
         let projection = NavProjection::from_walkable_cells(test_grid(), cells);
         let empty = NavTraversalOverlay::empty();
-        let budget = find_weighted_path_with_policy(
+        let budget = find_weighted_path(
             &projection,
             &empty,
+            NavLinks::default(),
             NavPathQuery {
                 start: cells[0],
                 goal: cells[2],
@@ -3643,15 +3802,16 @@ mod tests {
         ])
         .expect("overflow overlay");
         assert_eq!(
-            find_weighted_path_with_policy(
+            find_weighted_path(
                 &projection,
                 &overflow,
+                NavLinks::default(),
                 NavPathQuery {
                     start: cells[0],
                     goal: cells[2],
                     max_visited: 8,
                 },
-                PlanarNavNeighborPolicy::default(),
+                PlanarNavNeighborPolicy::default()
             ),
             Err(WeightedNavPathError::CostOverflow)
         );
@@ -3659,6 +3819,16 @@ mod tests {
 
     fn tunnel_nav_endpoints() -> (VoxelCoord, VoxelCoord) {
         (VoxelCoord::new(4, 1, 8), VoxelCoord::new(2, 1, 2))
+    }
+
+    fn links<'a>(
+        edges: &'a NavEdgeAdmission,
+        components: Option<&'a NavComponents>,
+    ) -> NavLinks<'a> {
+        NavLinks {
+            edges: Some(edges),
+            components,
+        }
     }
 
     fn test_grid() -> VoxelGridSpec {
@@ -4143,6 +4313,7 @@ mod tests {
         let policy = PlanarNavNeighborPolicy {
             max_step_cells: 2,
             diagonal: true,
+            long_diagonals: false,
         };
         let edges = NavEdgeAdmission::from_allowed_edges(cells.iter().flat_map(|&from| {
             planar_nav_offsets(true)
@@ -4179,11 +4350,10 @@ mod tests {
             };
             for (labelled, components) in [("unlabelled", None), ("labelled", Some(&components))] {
                 let run = || {
-                    find_path_with_traversal_and_edge_admission(
+                    find_open_path(
                         &projection,
                         &overlay,
-                        &edges,
-                        components,
+                        links(&edges, components),
                         query,
                         policy,
                     )
@@ -4196,11 +4366,10 @@ mod tests {
                 }
                 let per_query = started.elapsed() / REPEATS;
                 let weighted = || {
-                    find_weighted_path_with_edge_admission(
+                    find_weighted_path(
                         &projection,
                         &overlay,
-                        &edges,
-                        components,
+                        links(&edges, components),
                         query,
                         policy,
                     )

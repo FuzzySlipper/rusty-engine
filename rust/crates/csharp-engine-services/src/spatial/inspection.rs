@@ -177,9 +177,12 @@ mod tests {
                     cell_size: 1.0,
                     chunk_size: 8,
                     max_step_cells: 1,
+                    steps: NativeNavigationSteps::Straight,
                 },
                 cells: nav_cells.as_ptr(),
                 cells_len: nav_cells.len(),
+                edges: std::ptr::null(),
+                edges_len: 0,
             })
             .unwrap();
         let scene = Arc::new(VoxelCollisionScene::from_solid_voxels(1.0, 8, [[1, 1, 0]]).unwrap());

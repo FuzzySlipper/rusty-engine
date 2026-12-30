@@ -78,6 +78,7 @@ fn compose_content_navigation<'a>(
         policy: PlanarNavNeighborPolicy {
             max_step_cells,
             diagonal: false,
+            long_diagonals: false,
         },
         edge_admission: None,
         components: None,
@@ -537,6 +538,36 @@ fn content_residency_replaces_only_its_own_grid() {
         all.sort_unstable();
         all.dedup();
         assert_eq!(held(&mut bridge), all, "deferred: {deferred}");
+        // A grid of the product's own cells stands beside them too, and over
+        // the composition's grid it ends the composition.
+        let cells = [NativePlanarNavCell::default()];
+        let lay = |bridge: &mut RuntimeSpatialBridge, grid_id| {
+            bridge
+                .replace_navigation(&NativeNavigationReplaceRequest {
+                    session,
+                    config: NativePlanarNavConfig {
+                        grid_id,
+                        cell_size: 16.0,
+                        chunk_size: 8,
+                        max_step_cells: 1,
+                        steps: NativeNavigationSteps::Straight,
+                    },
+                    cells: cells.as_ptr(),
+                    cells_len: cells.len(),
+                    edges: std::ptr::null(),
+                    edges_len: 0,
+                })
+                .unwrap()
+        };
+        lay(&mut bridge, 9);
+        all.push(9);
+        assert_eq!(held(&mut bridge), all, "deferred: {deferred}");
+        assert!(bridge.sessions[&session.value].content.active);
+        if deferred {
+            lay(&mut bridge, content_grid);
+            assert_eq!(held(&mut bridge), all, "deferred: {deferred}");
+            assert!(!bridge.sessions[&session.value].content.active);
+        }
         bridge
             .clear_navigation(NativeNavigationClearRequest {
                 session,

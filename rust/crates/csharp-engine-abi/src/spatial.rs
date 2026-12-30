@@ -843,13 +843,33 @@ pub struct NativeSpatialContentArtifactReadout {
     pub navigation_projection_hash: u64,
 }
 
+/// Where a step leads from a cell of a planar grid.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NativeNavigationSteps {
+    /// To the four cells beside it, along X and Z.
+    #[default]
+    Straight = 0,
+    /// Also to the four across its corners, where both cells beside that
+    /// corner are open. A weighted path pays 1.41 times the cost of the cell a
+    /// diagonal step enters, rounded down.
+    Diagonal = 1,
+    /// Only along the request's `Edges`; without any, no cell leads to
+    /// another.
+    Edges = 2,
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativePlanarNavConfig {
     pub grid_id: u64,
     pub cell_size: f64,
     pub chunk_size: u32,
+    /// How many levels up or down a step leads. `NavigationSteps.Edges` takes
+    /// it from each edge instead.
     pub max_step_cells: u32,
+    /// Where a step leads: `Straight` by default.
+    pub steps: NativeNavigationSteps,
 }
 
 #[repr(C)]
@@ -860,6 +880,23 @@ pub struct NativePlanarNavCell {
     pub z: i64,
 }
 
+/// One way from a cell to another, for `NavigationSteps.Edges`. It leads one
+/// way: a step that can be taken back has a second edge.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeNavigationEdge {
+    pub from: NativePlanarNavCell,
+    /// A cell beside `from`, across its corner, or any distance away, such as
+    /// the far side of a bridge. One beside it or across its corner lies at
+    /// most 255 levels up or down.
+    pub to: NativePlanarNavCell,
+    /// What a weighted path pays for the edge beyond the cost of the cell it
+    /// enters, which for an edge across a corner is 1.41 times that cost.
+    pub extra_cost: u64,
+}
+
+/// Lays a planar grid of the product's own cells under its `GridId`. Grids
+/// under other ids stay. The records are borrowed only for this call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeNavigationReplaceRequest {
@@ -867,6 +904,10 @@ pub struct NativeNavigationReplaceRequest {
     pub config: NativePlanarNavConfig,
     pub cells: *const NativePlanarNavCell,
     pub cells_len: usize,
+    /// The ways between the cells, read where the configuration's `Steps` is
+    /// `Edges`. One from or to a cell that is not in `Cells` leads nowhere.
+    pub edges: *const NativeNavigationEdge,
+    pub edges_len: usize,
 }
 
 #[repr(C)]
@@ -1183,6 +1224,12 @@ pub struct NativeCollisionNavigationConfig {
     /// What a weighted path pays for a jump edge beyond its destination
     /// cell's cost, so a planner can prefer walking.
     pub jump_cost: u32,
+    /// How high a level of cells is, in metres: a support's `Y` is its height
+    /// over this, rounded down, and `vertical_search_cells` counts levels.
+    /// Zero for `cell_size`. Two floors over one another that are less than a
+    /// level apart can fall in one cell, and the lower is then left out, so
+    /// cells wider than a bridge is high need lower levels.
+    pub level_height: f64,
 }
 
 /// How a path reaches one of its cells from the one before.

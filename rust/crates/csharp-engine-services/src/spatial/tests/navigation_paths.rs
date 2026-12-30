@@ -17,9 +17,12 @@ fn replace_navigation(
                         cell_size: 1.0,
                         chunk_size: 8,
                         max_step_cells: 1,
+                        steps: NativeNavigationSteps::Straight,
                     },
                     cells: cells.as_ptr(),
                     cells_len: cells.len(),
+                    edges: std::ptr::null(),
+                    edges_len: 0,
                 },
                 &mut receipt,
                 std::ptr::null_mut(),
@@ -877,24 +880,22 @@ fn measure_navigation_search_without_ignored_areas() {
 
     let direct_start = VoxelCoord::new(start.x, start.y, start.z);
     let direct_goal = VoxelCoord::new(goal.x, goal.y, goal.z);
-    measure(
-        "direct find_weighted_path_with_policy (default overlay)",
-        &mut || {
-            let nav = bridge.sessions[&session.value].grid(0).unwrap();
-            let res = svc_pathfinding::find_weighted_path_with_policy(
-                &nav.projection,
-                nav.traversal(),
-                svc_pathfinding::NavPathQuery {
-                    start: direct_start,
-                    goal: direct_goal,
-                    max_visited: 8192,
-                },
-                nav.policy,
-            )
-            .unwrap();
-            std::hint::black_box(res.outcome);
-        },
-    );
+    measure("direct find_weighted_path (default overlay)", &mut || {
+        let nav = bridge.sessions[&session.value].grid(0).unwrap();
+        let res = svc_pathfinding::find_weighted_path(
+            &nav.projection,
+            nav.traversal(),
+            nav.links(),
+            svc_pathfinding::NavPathQuery {
+                start: direct_start,
+                goal: direct_goal,
+                max_visited: 8192,
+            },
+            nav.policy,
+        )
+        .unwrap();
+        std::hint::black_box(res.outcome);
+    });
     measure(
         "request_weighted_navigation_path (ignored = [])",
         &mut || {
@@ -957,4 +958,205 @@ fn measure_navigation_search_without_ignored_areas() {
             .unwrap();
         std::hint::black_box(res.outcome);
     });
+}
+
+/// Coarse land laid with a product's own edges: two banks of a river side by
+/// side that only a bridge joins, the way under that bridge, a cliff that is
+/// jumped down and not climbed, and an island.
+#[test]
+fn edges_alone_say_where_a_step_leads() {
+    let mut bridge = RuntimeSpatialBridge::new();
+    let session = create_session(&api(&mut bridge));
+    let cell = |x, y, z| NativePlanarNavCell { x, y, z };
+    let edge = |from, to, extra_cost| NativeNavigationEdge {
+        from,
+        to,
+        extra_cost,
+    };
+    let (west, east) = ([0, 1].map(|z| cell(0, 0, z)), [0, 1].map(|z| cell(1, 0, z)));
+    let (under, top, island) = (cell(1, 0, 2), cell(2, 300, 0), cell(9, 0, 9));
+    let there_and_back = |a, b, cost| [edge(a, b, cost), edge(b, a, cost)];
+    let edges: Vec<_> = [
+        there_and_back(west[0], west[1], 0),
+        there_and_back(east[0], east[1], 0),
+        // The bridge joins two cells that lie across a corner.
+        there_and_back(west[0], east[1], 5),
+        // Far: a ferry, which costs more.
+        there_and_back(west[1], under, 100),
+    ]
+    .into_iter()
+    .flatten()
+    // Off the cliff, on to the far side.
+    .chain([edge(top, west[0], 0), edge(cell(50, 0, 0), east[0], 0)])
+    .collect();
+    let cells = [west[0], west[1], east[0], east[1], under, top, island];
+    let lay = |bridge: &mut RuntimeSpatialBridge, edges: &[NativeNavigationEdge], steps| {
+        bridge
+            .replace_navigation(&NativeNavigationReplaceRequest {
+                session,
+                config: NativePlanarNavConfig {
+                    grid_id: 3,
+                    cell_size: 16.0,
+                    chunk_size: 16,
+                    max_step_cells: 0,
+                    steps,
+                },
+                cells: cells.as_ptr(),
+                cells_len: cells.len(),
+                edges: edges.as_ptr(),
+                edges_len: edges.len(),
+            })
+            .unwrap();
+        let rows = cells.map(|cell| NativeNavigationTraversalCell {
+            cell,
+            allowed: true,
+            traversal_cost: 10,
+        });
+        bridge
+            .replace_navigation_traversal(&NativeNavigationTraversalReplaceRequest {
+                session,
+                cells: rows.as_ptr(),
+                cells_len: rows.len(),
+                grid_id: 3,
+            })
+            .unwrap();
+    };
+    let route = |bridge: &mut RuntimeSpatialBridge, start, goal| {
+        let found = bridge
+            .request_weighted_navigation_path(NativeNavigationWeightedPathRequest {
+                session,
+                start,
+                goal,
+                max_visited: 100,
+                grid_id: 3,
+                ..Default::default()
+            })
+            .unwrap();
+        let path = unsafe { std::slice::from_raw_parts(found.path, found.path_len) };
+        let path: Vec<_> = path.iter().map(|cell| (cell.x, cell.y, cell.z)).collect();
+        (path, found.total_traversal_cost, found.visited)
+    };
+    lay(&mut bridge, &edges, NativeNavigationSteps::Edges);
+    // Over the bridge, 14 for the corner and 5 more, then 10.
+    assert_eq!(
+        route(&mut bridge, west[0], east[0]),
+        (vec![(0, 0, 0), (1, 0, 1), (1, 0, 0)], 29, 4)
+    );
+    // The far bank's neighbour is reached by the ferry alone.
+    assert_eq!(
+        route(&mut bridge, east[1], under).0,
+        [(1, 0, 1), (0, 0, 0), (0, 0, 1), (1, 0, 2)]
+    );
+    assert_eq!(route(&mut bridge, top, west[1]).1, 20);
+    // Up the cliff there is no way, which only a search can tell; to the
+    // island none either, which the labels say at once.
+    let (path, _, visited) = route(&mut bridge, west[0], top);
+    assert!(path.is_empty() && visited > 0);
+    assert_eq!(route(&mut bridge, west[0], island), (vec![], 0, 0));
+
+    // Without an edge no cell leads to another; without `Edges` the edges
+    // are not read.
+    lay(&mut bridge, &[], NativeNavigationSteps::Edges);
+    assert!(route(&mut bridge, west[0], west[1]).0.is_empty());
+    lay(&mut bridge, &edges, NativeNavigationSteps::Straight);
+    assert_eq!(route(&mut bridge, west[0], east[0]).1, 10);
+    lay(&mut bridge, &edges, NativeNavigationSteps::Diagonal);
+    assert_eq!(route(&mut bridge, west[0], east[1]).1, 14);
+}
+
+/// What coarse land costs to lay and to search.
+/// `cargo test --release -p csharp-engine-services -- --ignored --nocapture measure_coarse_land`
+#[test]
+#[ignore = "measurement"]
+fn measure_coarse_land() {
+    const REPEATS: u32 = 10;
+    for side in [64_i64, 128, 256] {
+        let mut bridge = RuntimeSpatialBridge::new();
+        let session = create_session(&api(&mut bridge));
+        let cell = |x, z| NativePlanarNavCell { x, y: 0, z };
+        // A river down the middle, so that half the land is out of reach.
+        let bank = |x: i64| x < side / 2;
+        let cells: Vec<_> = (0..side)
+            .flat_map(|x| (0..side).map(move |z| cell(x, z)))
+            .filter(|cell| cell.x != side / 2)
+            .collect();
+        let edges: Vec<_> = cells
+            .iter()
+            .flat_map(|&from| {
+                let around = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| (dx, dz)));
+                around
+                    .map(move |(dx, dz)| (from, cell(from.x + dx, from.z + dz)))
+                    .filter(|(from, to)| (from.x, from.z) != (to.x, to.z))
+                    .filter(|(from, to)| bank(from.x) == bank(to.x))
+                    .filter(|(_, to)| to.x != side / 2)
+                    .filter(|(_, to)| (0..side).contains(&to.x) && (0..side).contains(&to.z))
+            })
+            .map(|(from, to)| NativeNavigationEdge {
+                from,
+                to,
+                extra_cost: 0,
+            })
+            .collect();
+        let costed: Vec<_> = edges
+            .iter()
+            .map(|edge| NativeNavigationEdge {
+                extra_cost: 3,
+                ..*edge
+            })
+            .collect();
+        for (name, steps, edges) in [
+            ("straight", NativeNavigationSteps::Straight, &[][..]),
+            ("diagonal", NativeNavigationSteps::Diagonal, &[][..]),
+            ("edges", NativeNavigationSteps::Edges, &edges[..]),
+            (
+                "edges, each dear",
+                NativeNavigationSteps::Edges,
+                &costed[..],
+            ),
+        ] {
+            let started = std::time::Instant::now();
+            for _ in 0..REPEATS {
+                bridge
+                    .replace_navigation(&NativeNavigationReplaceRequest {
+                        session,
+                        config: NativePlanarNavConfig {
+                            grid_id: 1,
+                            cell_size: 16.0,
+                            chunk_size: 16,
+                            max_step_cells: 1,
+                            steps,
+                        },
+                        cells: cells.as_ptr(),
+                        cells_len: cells.len(),
+                        edges: edges.as_ptr(),
+                        edges_len: edges.len(),
+                    })
+                    .unwrap();
+            }
+            let lay = started.elapsed() / REPEATS;
+            let mut search = |goal| {
+                let started = std::time::Instant::now();
+                let mut visited = 0;
+                for _ in 0..REPEATS {
+                    visited = bridge
+                        .request_weighted_navigation_path(NativeNavigationWeightedPathRequest {
+                            session,
+                            start: cell(0, 0),
+                            goal,
+                            max_visited: 1_000_000,
+                            grid_id: 1,
+                            ..Default::default()
+                        })
+                        .unwrap()
+                        .visited;
+                }
+                (started.elapsed() / REPEATS, visited)
+            };
+            println!(
+                "{side} by {side}, {name}: laid in {lay:?}; across {:?}; out of reach {:?}",
+                search(cell(side / 2 - 1, side - 1)),
+                search(cell(side - 1, side - 1)),
+            );
+        }
+    }
 }

@@ -1330,15 +1330,57 @@ when it was the one published last the highest left takes its place; without
 one it clears them all. `ReadNavigationGrids` lists what the session holds: each
 grid's kind, cells, agent, and the columns it covers. A crawler's
 [surface grid](surface-crawlers.md#navigation) stands beside them on its own
-id, listed as `CollisionSurface`. `ReplaceNavigation` and
-`ReplaceVoxelNavigation` hold a session alone: they replace every grid, and a
-collision-derived grid then replaces them. A
+id, listed as `CollisionSurface`, and so does each grid of
+[a product's own cells](#a-products-own-cells). `ReplaceVoxelNavigation` alone
+holds a session by itself: it replaces every grid, and any other grid then
+replaces it. A
 [composition of placed artifacts](#placed-artifacts-side-by-side) stands
 beside collision-derived grids on other ids: placing or removing artifacts
 leaves them and their deferred derivations, and publishing one leaves the
 composition. A walker uses the composition's grid where it covers its start
 and a collision-derived grid elsewhere, such as one derived over a
 heightfield collider in a box that moves with the player.
+
+#### A product's own cells
+
+`Spatial.ReplaceNavigation` lays a grid of cells the product names itself, for
+ground that has no collision to derive it from: coarse land for travel on a map,
+or a board. It replaces only the grid under its own `GridId`, so walkers, wagons
+and boats each keep theirs in one session. `PlanarNavConfig.Steps` says where a
+step leads:
+
+| `NavigationSteps` | A step leads |
+|---|---|
+| `Straight` (default) | to the four cells beside one, up to `MaxStepCells` levels up or down |
+| `Diagonal` | also across its corners, where both cells beside the corner are open and within a step: never over the corner of a cell that is missing or closed |
+| `Edges` | only along the request's `Edges` |
+
+An edge leads one way, from a cell to one beside it, across its corner or any
+distance away, and may have an `ExtraCost`. Edges say what cells alone cannot: a
+drop that is not climbed back, a river between two cells side by side, the
+bridge over it, and the way under that bridge, whose cell has another `Y`.
+
+```csharp
+var land = new PlanarNavConfig(WagonGrid, CellSize, chunkSize: 16, maxStepCells: 0, NavigationSteps.Edges);
+engine.Spatial.ReplaceNavigation(new(session, land, cells, edges));
+```
+
+Give each cell its cost with `ReplaceNavigationTraversal` afterwards, and route with
+`RequestWeightedNavigationPath`. A diagonal step there costs 1.41 times what the
+cell it enters does, rounded down, so give open ground a cost of ten or more: at
+one, a diagonal costs the same as a straight step. `RequestNavigationPath` counts
+steps, and a diagonal is one.
+
+What ground costs belongs on its cells, and `ExtraCost` on the few edges that
+differ, such as a ford or a climb. 256 by 256 cells with every edge given took
+12 ms to lay, 112 ms with an extra cost on each of them, and a route across
+0.04 and 24 ms (Ryzen 7 8845HS).
+
+Laying the grid labels which cells are joined, so a goal nothing leads to is
+answered at once, as [below](#why-navigation-hangs-up). A crowd walks such a
+grid too, but only its edges to neighbours.
+
+#### Collision navigation options
 
 Start from `Spatial.DefaultCollisionNavigationConfig()` and change one option
 at a time with `with`:
@@ -1348,6 +1390,7 @@ at a time with `with`:
 | `GridId`, `CellSize`, `ChunkSize`, `MaximumCells` | The world-aligned grid and the most X/Z columns one publication may cover. | 1, 1 m, 16, 65,536 |
 | `Character` | The body navigation stands and moves with. Pass the `CharacterControllerConfig` the product's character uses: `Shape` radius, standing height and contact skin; `Surface` maximum slope, maximum step height (metres up), minimum step width and floor snap; `Recovery` tolerances. | `DefaultCharacterControllerConfig()` |
 | `MaximumDrop` | Farthest a one-way downward edge falls, in metres. | The default step height |
+| `LevelHeight` | How high one level of cells is (`Y`), in metres. Two floors over one another that are less than a level apart can fall in one cell, and the lower is then left out: cells wider than a bridge is high need lower levels. | 0 (`CellSize`) |
 | `VerticalSearchCells` | How many cell levels up or down a neighbouring support is searched for. The step height and drop decide which of those are edges; raise this with them, since a support beyond it is never a neighbour. | 1 |
 | `SupportsPerColumn` | Surfaces sampled per X/Z column, top down. A deeper layer is unknown, not walkable. | 8 |
 | `DiagonalNeighbors` | Also connect diagonal neighbours. A diagonal is one path step, as an orthogonal one is. | off |
@@ -1367,7 +1410,9 @@ any short stretch, so a riser or a cliff of the same grade is still refused. A
 level edge whose straight move catches a bump on a rough floor is walked the
 same way.
 
-To see why navigation hangs up, ask it:
+#### Why navigation hangs up
+
+To see why, ask it:
 
 - `ExplainCollisionNavigationColumn(session, x, z)` samples one column again
   against current collision with the published configuration. Each sample is
@@ -1569,8 +1614,9 @@ if (!grid.Pending) { /* grid.Installed is the publication's receipt */ }
   readout's `Refused` says so until the grid is published again, and the host
   log names why.
 - **Dropped.** Disposing the session, publishing or clearing the grid again,
-  replacing every grid (`ReplaceNavigation`, `ReplaceVoxelNavigation`, content
-  navigation, `ClearNavigation` without a grid) or a world-origin rebase drops
+  laying another grid under its id (`ReplaceNavigation`, content navigation),
+  replacing every grid (`ReplaceVoxelNavigation`, `ClearNavigation` without a
+  grid) or a world-origin rebase drops
   a derivation still running: the worker stops within a few columns and the
   readout reports the grid as the drop left it.
 - **Collision edits** while it derives are recorded, so the next publication
@@ -1604,12 +1650,13 @@ frame. So after commits whose receipts moved local coordinates by a total `d`
 content artifact replaced after the commit, starts again at (0, 0, 0) in the
 current frame.
 
-For cell size `s`, a retained support at world position `(x, supportY, z)` in
-the publication's frame has:
+For cell size `s` and level height `h` (`LevelHeight`, or `s` where that is 0),
+a retained support at world position `(x, supportY, z)` in the publication's
+frame has:
 
 ```text
 cell.X = floor(x / s)
-cell.Y = floor(supportY / s)
+cell.Y = floor(supportY / h)
 cell.Z = floor(z / s)
 ```
 
@@ -1617,13 +1664,14 @@ Use mathematical floor, including for negative values. The level is the
 **collision surface's support height** (on a slope, the height the feet stand
 at), not the occupied floor voxel's index,
 agent center, height above `WorldMin`, or a layer ordinal. For example, with
-`s = 0.5`, support `(-10.25, -2.0, 17.75)` maps to `(-21, -4, 35)` regardless
+`s = h = 0.5`, support `(-10.25, -2.0, 17.75)` maps to `(-21, -4, 35)` regardless
 of the publication box minimum. A solid voxel at `(-21, -5, 35)` supplies that
 top surface. `WalkableCellCount` counts retained supported cells over all sampled
 levels. Being inside the box alone does not establish walkability: support,
 headroom, slope and capsule clearance still have to pass.
 
-When a caller already knows the sampled support height, it can derive a cell:
+When a caller already knows the sampled support height, it can derive a cell
+(here with cubic ones):
 
 ```csharp
 static PlanarNavCell CellAtSupport(Vector3 support, double cellSize) => new(
@@ -1845,11 +1893,12 @@ SpatialContentArtifactResidencyReceipt resident = engine.Spatial.ApplyContentArt
 - **What else stays.** Removing one placement leaves the others, the base
   artifact and collision added through `ApplyCollisionResidency`.
 - **Ending the composition.** `ReplaceContentArtifact`,
-  `ReplaceCollision`, `ReplaceNavigation`, `ReplaceVoxelNavigation`,
+  `ReplaceCollision`, `ReplaceVoxelNavigation`,
   `ClearNavigation` with no `GridId` or with the composition's, and
-  `ReplaceCollisionNavigation` on the composition's `GridId` end it. Artifact
-  collision then stays as ordinary static collision. A collision-derived
-  grid on another `GridId` stands beside the composition instead (see
+  `ReplaceNavigation` or `ReplaceCollisionNavigation` on the composition's
+  `GridId` end it. Artifact
+  collision then stays as ordinary static collision. A grid of either kind
+  on another `GridId` stands beside the composition instead (see
   [several agent sizes](#several-agent-sizes)); a placement on a collision
   grid's `GridId` replaces that grid.
 - **Collision residency.** `ApplyCollisionResidency` that removes or

@@ -20,6 +20,10 @@ fn dirty_margin(cell_size: f64, radius: f64) -> f64 {
 /// middle can lie in the plane of a voxel's side, where the ray would run down
 /// the side and meet it again and again before the floor.
 const PROBE_ASIDE: f64 = 1.0e-4;
+/// How far under a level's height a support still counts as on it, in metres: a
+/// floor at that height is measured a rounding error off, and under a bridge,
+/// where the ray starts anew, another than beside it.
+const LEVEL_ROUNDING: f64 = 1.0e-6;
 
 /// A validated collision-navigation policy: everything besides the scene
 /// and the vertical range that a derived column or edge depends on.
@@ -27,6 +31,8 @@ const PROBE_ASIDE: f64 = 1.0e-4;
 pub(super) struct CollisionNavigationPolicy {
     pub(super) grid_id: u64,
     pub(super) cell_size: f64,
+    /// How high a level of cells is.
+    pub(super) level_height: f64,
     pub(super) chunk_size: u32,
     pub(super) character: CharacterControllerConfig,
     pub(super) maximum_drop: f64,
@@ -92,6 +98,11 @@ impl CollisionNavigationPolicy {
                 "collision navigation drop and snap distances must be finite",
             ));
         }
+        if !(config.level_height.is_finite() && config.level_height >= 0.0) {
+            return Err(invalid(
+                "collision navigation's level height must be positive, or zero for the cell size",
+            ));
+        }
         let vertical_search_cells = u8::try_from(config.vertical_search_cells)
             .map_err(|_| invalid("collision navigation searches at most 255 cell levels"))?;
         let gap_cells = u8::try_from(config.jump_gap_cells)
@@ -99,6 +110,11 @@ impl CollisionNavigationPolicy {
         let policy = Self {
             grid_id: config.grid_id,
             cell_size: config.cell_size,
+            level_height: if config.level_height == 0.0 {
+                config.cell_size
+            } else {
+                config.level_height
+            },
             chunk_size: config.chunk_size,
             character,
             maximum_drop: config.maximum_drop,
@@ -141,6 +157,7 @@ impl CollisionNavigationPolicy {
         PlanarNavNeighborPolicy {
             max_step_cells: self.vertical_search_cells,
             diagonal: self.diagonal,
+            long_diagonals: false,
         }
     }
 
@@ -150,6 +167,7 @@ impl CollisionNavigationPolicy {
             cell_size: self.cell_size,
             chunk_size: self.chunk_size,
             max_step_cells: self.reach_cells(),
+            steps: NativeNavigationSteps::Straight,
         })
     }
 }
@@ -478,8 +496,9 @@ impl CollisionNavigationCache {
         if self.scene != before {
             return;
         }
-        let cell_size = self.key.policy.cell_size;
-        let cells = shift.map(|value| value / cell_size);
+        let policy = &self.key.policy;
+        let cell = [policy.cell_size, policy.level_height, policy.cell_size];
+        let cells = [0, 1, 2].map(|axis| shift[axis] / cell[axis]);
         if cells
             .iter()
             .any(|value| value.fract() != 0.0 || value.abs() > 1.0e15)
@@ -1003,7 +1022,10 @@ pub(super) fn sample_column(
             )
             .map_or(below, |bottom| bottom - COLLISION_NAVIGATION_EPSILON);
         let standing_y = standing_on(standing, support_y, normal_y);
-        let cell = grid.world_to_voxel(core_space::WorldPos::new(center.x, standing_y, center.z));
+        let level = |height: f64| {
+            let y = ((height + LEVEL_ROUNDING) / policy.level_height).floor();
+            VoxelCoord::new(x, y as i64, z)
+        };
         let mut sample = ColumnSample {
             outcome: NativeCollisionNavigationSampleOutcome::Support,
             hit_kind,
@@ -1011,7 +1033,7 @@ pub(super) fn sample_column(
             normal_y,
             standing_y,
             offset: [0.0; 2],
-            cell,
+            cell: level(standing_y),
             overlap: None,
         };
         let placed = if normal_y >= minimum_upward_normal {
@@ -1028,11 +1050,7 @@ pub(super) fn sample_column(
         if let Some((offset, rest)) = placed {
             sample.standing_y = rest;
             sample.offset = offset;
-            sample.cell = grid.world_to_voxel(core_space::WorldPos::new(
-                center.x + offset[0],
-                rest,
-                center.z + offset[1],
-            ));
+            sample.cell = level(rest);
         }
         if normal_y < minimum_upward_normal {
             sample.outcome = NativeCollisionNavigationSampleOutcome::TooSteep;
@@ -1637,6 +1655,7 @@ pub(super) unsafe extern "C" fn default_config(
         jump_ledges: false,
         jump_gap_cells: 0,
         jump_cost: DEFAULT_JUMP_COST,
+        level_height: 0.0,
     };
     // SAFETY: the caller owns the output for this direct call.
     unsafe { *config = value };
@@ -1959,6 +1978,7 @@ pub(super) fn flat_config(
         jump_ledges: false,
         jump_gap_cells: 0,
         jump_cost: 0,
+        level_height: 0.0,
     }
 }
 
@@ -2707,36 +2727,141 @@ mod tests {
         assert!(grids(&mut bridge, session).is_empty());
     }
 
-    /// A projection of another kind holds a session alone.
+    /// Grids of a product's own cells stand beside the others, each replaced
+    /// by the next under its own id.
     #[test]
-    fn host_navigation_replaces_every_grid() {
+    fn host_navigation_replaces_only_its_own_grid() {
         let (mut bridge, session) = three_agents();
-        let cells = [NativePlanarNavCell { x: 0, y: 0, z: 0 }];
-        bridge
-            .replace_navigation(&NativeNavigationReplaceRequest {
-                session,
-                config: NativePlanarNavConfig {
-                    grid_id: 5,
-                    cell_size: 1.0,
-                    chunk_size: 16,
-                    max_step_cells: 1,
-                },
-                cells: cells.as_ptr(),
-                cells_len: cells.len(),
+        let lay = |bridge: &mut RuntimeSpatialBridge, grid_id, length| {
+            let cells: Vec<_> = (0..length)
+                .map(|x| NativePlanarNavCell { x, y: 0, z: 0 })
+                .collect();
+            bridge
+                .replace_navigation(&NativeNavigationReplaceRequest {
+                    session,
+                    config: NativePlanarNavConfig {
+                        grid_id,
+                        cell_size: 16.0,
+                        chunk_size: 16,
+                        max_step_cells: 1,
+                        steps: NativeNavigationSteps::Straight,
+                    },
+                    cells: cells.as_ptr(),
+                    cells_len: cells.len(),
+                    edges: std::ptr::null(),
+                    edges_len: 0,
+                })
+                .unwrap()
+        };
+        let held = |bridge: &mut RuntimeSpatialBridge| {
+            let held = grids(bridge, session).into_iter();
+            held.map(|grid| {
+                (
+                    grid.grid_id,
+                    grid.kind,
+                    grid.walkable_cell_count,
+                    grid.latest,
+                )
             })
-            .unwrap();
-        let held = grids(&mut bridge, session);
-        assert_eq!(held.len(), 1);
-        assert_eq!(held[0].grid_id, 5);
+            .collect::<Vec<_>>()
+        };
+        let agents = held(&mut bridge);
+        lay(&mut bridge, 5, 3);
+        lay(&mut bridge, 6, 4);
+        lay(&mut bridge, 5, 2);
+        let host = NativeNavigationProjectionKind::HostWalkableCells;
+        let stands = held(&mut bridge);
         assert_eq!(
-            held[0].kind,
-            NativeNavigationProjectionKind::HostWalkableCells
+            stands[..3],
+            agents
+                .iter()
+                .map(|&(id, kind, cells, _)| (id, kind, cells, false))
+                .collect::<Vec<_>>()
         );
-        assert_eq!(held[0].agent_radius, 0.0);
+        assert_eq!(stands[3..], [(5, host, 2, true), (6, host, 4, false)]);
+        for (grid, column) in [(1, 3), (2, 10), (3, 18)] {
+            assert_eq!(
+                crossing(&mut bridge, session, grid, 3.5),
+                Some(vec![column])
+            );
+        }
 
-        // A collision-derived grid then replaces it, and stands alone too.
-        publish_agent(&mut bridge, session, 1, 0.3, 1.6);
-        assert_eq!(grids(&mut bridge, session).len(), 1);
+        // Over a collision-derived grid's id, it takes that one's place, and
+        // the other way about.
+        lay(&mut bridge, 1, 1);
+        assert_eq!(held(&mut bridge)[0], (1, host, 1, true));
+        publish_agent(&mut bridge, session, 5, 0.3, 1.6);
+        let stands = held(&mut bridge);
+        assert_eq!(stands.len(), 5);
+        assert_eq!(
+            stands[3].1,
+            NativeNavigationProjectionKind::CollisionDerived
+        );
+    }
+
+    /// Cells twice as wide as a bridge is high keep the floor under it on
+    /// levels lower than they are wide, and lose it on cubic ones.
+    #[test]
+    fn a_wide_cell_keeps_the_floor_under_a_bridge_on_low_levels() {
+        // Ground at 0 m, and a deck from 4 to 5 m over all of it but one row
+        // of cells.
+        let ground = (0..32).flat_map(|x| (0..24).map(move |z| [x, -1, z]));
+        let deck = (0..32).flat_map(|x| (0..16).map(move |z| [x, 4, z]));
+        let scene = VoxelCollisionScene::from_solid_voxels(1.0, 16, ground.chain(deck)).unwrap();
+        let (mut bridge, session) = bridge_with(Arc::new(scene));
+        for (level_height, floors) in [(0.0, 12), (2.0, 20)] {
+            let mut config = flat_config(8.0, 1, 0.3, 1.6, 45.0);
+            config.character.surface.maximum_step_height = 0.5;
+            config.maximum_drop = 0.5;
+            config.level_height = level_height;
+            let receipt = bridge
+                .replace_collision_navigation(&NativeCollisionNavigationReplaceRequest {
+                    session,
+                    world_min: NativeVec3::default(),
+                    world_max: NativeVec3 {
+                        x: 32.0,
+                        y: 20.0,
+                        z: 24.0,
+                    },
+                    config,
+                    deferred: false,
+                })
+                .unwrap();
+            assert_eq!(receipt.walkable_cell_count, floors, "{level_height}");
+        }
+        // The deck is level 2, the floor under it level 0, and no step leads
+        // between them.
+        let mut route = |from: [f32; 3], target: [f32; 3]| {
+            let at = |[x, y, z]: [f32; 3]| NativeVec3 { x, y, z };
+            let result = bridge
+                .evaluate_navigation(NativeNavigationStepRequest {
+                    session,
+                    from: at(from),
+                    target: at(target),
+                    max_step_units: 1000.0,
+                    max_visited: 100,
+                    ..Default::default()
+                })
+                .unwrap();
+            let path = unsafe { std::slice::from_raw_parts(result.path, result.path_len) };
+            (
+                result.outcome,
+                path.iter().map(|cell| cell.y).collect::<Vec<_>>(),
+            )
+        };
+        let reached = NativeNavigationPathOutcome::Reached;
+        assert_eq!(
+            route([4.0, 0.0, 4.0], [4.0, 0.0, 20.0]),
+            (reached, vec![0; 3])
+        );
+        assert_eq!(
+            route([4.0, 5.0, 4.0], [28.0, 5.0, 4.0]),
+            (reached, vec![2; 4])
+        );
+        assert_eq!(
+            route([4.0, 5.0, 4.0], [4.0, 0.0, 4.0]).0,
+            NativeNavigationPathOutcome::NoPath
+        );
     }
 
     /// Every grid a change reaches derives it, the ones standing beside the

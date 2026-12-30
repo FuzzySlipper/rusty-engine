@@ -1,11 +1,9 @@
 use super::*;
 use svc_pathfinding::{
-    find_path_with_traversal_and_edge_admission, find_path_with_traversal_policy,
-    find_shortest_open_path, find_volumetric_path, find_weighted_path_with_edge_admission,
-    find_weighted_path_with_policy, find_weighted_volumetric_path, propose_direct_nav_movement,
-    DirectNavMovementRequest, NavPathOutcome, NavPathQuery, VolumetricNavError,
-    VolumetricNavOutcome, VolumetricNavQuery, WeightedNavPathError, WeightedNavPathOutcome,
-    WeightedVolumetricNavPathError,
+    find_open_path, find_shortest_open_path, find_volumetric_path, find_weighted_path,
+    find_weighted_volumetric_path, propose_direct_nav_movement, DirectNavMovementRequest,
+    NavPathOutcome, NavPathQuery, VolumetricNavError, VolumetricNavOutcome, VolumetricNavQuery,
+    WeightedNavPathError, WeightedNavPathOutcome, WeightedVolumetricNavPathError,
 };
 
 impl RuntimeSpatialBridge {
@@ -32,12 +30,11 @@ impl RuntimeSpatialBridge {
             goal: nav_cell(request.goal),
             max_visited: request.max_visited as usize,
         };
-        let edges = navigation.edge_admission.as_ref();
         let overlay = navigation.traversal_without(ignored);
         let result = find_shortest_open_path(
             &navigation.projection,
             &overlay,
-            edges.map(|edges| (edges, navigation.components.as_ref())),
+            navigation.links(),
             query,
             navigation.policy,
         );
@@ -93,25 +90,12 @@ impl RuntimeSpatialBridge {
             max_visited: request.max_visited as usize,
         };
         let overlay = navigation.traversal_without(ignored);
-        let result = navigation.edge_admission.as_ref().map_or_else(
-            || {
-                find_weighted_path_with_policy(
-                    &navigation.projection,
-                    &overlay,
-                    query,
-                    navigation.policy,
-                )
-            },
-            |edges| {
-                find_weighted_path_with_edge_admission(
-                    &navigation.projection,
-                    &overlay,
-                    edges,
-                    navigation.components.as_ref(),
-                    query,
-                    navigation.policy,
-                )
-            },
+        let result = find_weighted_path(
+            &navigation.projection,
+            &overlay,
+            navigation.links(),
+            query,
+            navigation.policy,
         );
         let (outcome, visited, total_traversal_cost, path) = match result {
             Ok(result) => (
@@ -449,25 +433,12 @@ fn evaluate_navigation_step_facts_with(
         goal,
         max_visited: request.max_visited as usize,
     };
-    let path = navigation.edge_admission.as_ref().map_or_else(
-        || {
-            find_path_with_traversal_policy(
-                &navigation.projection,
-                &overlay,
-                query,
-                navigation.policy,
-            )
-        },
-        |edges| {
-            find_path_with_traversal_and_edge_admission(
-                &navigation.projection,
-                &overlay,
-                edges,
-                navigation.components.as_ref(),
-                query,
-                navigation.policy,
-            )
-        },
+    let path = find_open_path(
+        &navigation.projection,
+        &overlay,
+        navigation.links(),
+        query,
+        navigation.policy,
     );
     let path = match path {
         Ok(path) => path,

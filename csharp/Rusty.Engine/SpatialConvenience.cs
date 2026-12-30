@@ -63,7 +63,26 @@ public readonly partial record struct CollisionNavigationConfig
             snapAcross,
             false,
             0,
+            0,
             0)
+    {
+    }
+}
+
+public readonly partial record struct PlanarNavConfig
+{
+    /// <summary>A grid whose steps lead to the four cells beside one.</summary>
+    public PlanarNavConfig(ulong gridId, double cellSize, uint chunkSize, uint maxStepCells)
+        : this(gridId, cellSize, chunkSize, maxStepCells, NavigationSteps.Straight)
+    {
+    }
+}
+
+public readonly partial record struct NavigationReplaceRequest
+{
+    /// <summary>A grid whose steps lead to a cell's neighbours, as <c>Config.Steps</c> says.</summary>
+    public NavigationReplaceRequest(SpatialSession session, PlanarNavConfig config, ReadOnlyMemory<PlanarNavCell> cells)
+        : this(session, config, cells, default)
     {
     }
 }

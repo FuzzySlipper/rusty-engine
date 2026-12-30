@@ -96,9 +96,12 @@ impl Place {
                     cell_size: 0.5,
                     chunk_size: 16,
                     max_step_cells: 1,
+                    steps: NativeNavigationSteps::Straight,
                 },
                 cells: cells.as_ptr(),
                 cells_len: cells.len(),
+                edges: std::ptr::null(),
+                edges_len: 0,
             };
             let mut receipt = NativeNavigationReplaceReceipt::default();
             ask!(api.spatial, replace_navigation, &request, &mut receipt);
@@ -3304,9 +3307,12 @@ fn an_ignoring_walker_follows_traversal_row_changes_beneath_a_closed_area() {
                 cell_size: 1.0,
                 chunk_size: 16,
                 max_step_cells: 1,
+                steps: NativeNavigationSteps::Straight,
             },
             cells: cells.as_ptr(),
             cells_len: cells.len(),
+            edges: std::ptr::null(),
+            edges_len: 0,
         };
         let mut receipt = NativeNavigationReplaceReceipt::default();
         ask!(api.spatial, replace_navigation, &request, &mut receipt);

@@ -1687,9 +1687,12 @@ fn crowd(world: &mut World, bodies: &[NativeCrowdBody]) -> NativeCrowdHandle {
                 cell_size: 0.25,
                 chunk_size: 16,
                 max_step_cells: 1,
+                steps: NativeNavigationSteps::Straight,
             },
             cells: cells.as_ptr(),
             cells_len: cells.len(),
+            edges: std::ptr::null(),
+            edges_len: 0,
         };
         let mut receipt = NativeNavigationReplaceReceipt::default();
         ask!(api.spatial, replace_navigation, &request, &mut receipt);

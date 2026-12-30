@@ -1,9 +1,9 @@
 use super::*;
 use core_space::{ChunkDims, GridId};
 use svc_pathfinding::{
-    build_nav_projection, NavComponents, NavProjectionConfig, NavTraversalCell,
-    VolumetricAgentVolume, VolumetricNavConfig, VolumetricNavTraversalCell, VolumetricNeighborSet,
-    VolumetricTraversalRule, VolumetricVerticalPolicy,
+    build_nav_projection, NavComponents, NavEdgeAdmission, NavLinks, NavProjectionConfig,
+    NavTraversalCell, VolumetricAgentVolume, VolumetricNavConfig, VolumetricNavTraversalCell,
+    VolumetricNeighborSet, VolumetricTraversalRule, VolumetricVerticalPolicy,
 };
 
 pub(super) const COLLISION_NAVIGATION_EPSILON: f64 = 0.001;
@@ -30,7 +30,7 @@ struct GridFinish {
     grid: VoxelGridSpec,
     policy: PlanarNavNeighborPolicy,
     step_height: f64,
-    cell_size: f64,
+    level_height: f64,
     snap: SupportSnap,
 }
 
@@ -77,11 +77,11 @@ impl GridFinish {
             edge_admission,
             jumps,
         } = graph;
-        let projection_hash = collision_navigation_projection_hash(&projection, &edge_admission);
+        let projection_hash = edged_projection_hash(&projection, &edge_admission);
         // Supports standing off their column's centre keep their cells:
         // positions still map to cells by column.
         let vertical_mapping = NavigationVerticalMapping::new(
-            self.cell_size,
+            self.level_height,
             stands,
             false,
             Some(self.snap),
@@ -212,6 +212,26 @@ impl SpatialSession {
             .insert(grid_id, NavigationGrid { navigation, cache })
     }
 
+    /// Publishes a grid of the product's own cells beside those under other
+    /// ids. Over the composition's own grid, it ends the composition.
+    fn publish_beside(&mut self, navigation: NavigationState) {
+        let grid_id = navigation.grid_id();
+        self.derivations.remove(&grid_id);
+        self.refused_derivations.remove(&grid_id);
+        if self.is_content_grid_id(grid_id) {
+            self.content = SpatialContentComposition::default();
+        }
+        self.drop_lone_grid();
+        self.publish(navigation, None);
+    }
+
+    /// Drops a grid that holds the session alone, for one that stands beside
+    /// others.
+    pub(super) fn drop_lone_grid(&mut self) {
+        self.grids
+            .retain(|_, grid| !matches!(grid.navigation.source, NavigationSource::VoxelDerived(_)));
+    }
+
     /// Publishes a grid the session holds alone, ending the composition.
     fn publish_alone(&mut self, navigation: NavigationState) {
         self.grids.clear();
@@ -330,11 +350,7 @@ impl SpatialSession {
             _ => SpatialContentComposition::default(),
         };
         let replaced = (self.publish(navigation, Some(cache)), content);
-        if !self.content.active {
-            // A grid of another kind held the session alone.
-            self.grids
-                .retain(|_, grid| grid.navigation.is_collision_derived());
-        }
+        self.drop_lone_grid();
         (receipt, replaced)
     }
 
@@ -388,10 +404,7 @@ impl SpatialSession {
         self.clear_surface_grid(grid_id);
         self.derivations.remove(&grid_id);
         self.refused_derivations.remove(&grid_id);
-        if self
-            .content_grid()
-            .is_some_and(|grid| grid.grid_id() == grid_id)
-        {
+        if self.is_content_grid_id(grid_id) {
             self.content = SpatialContentComposition::default();
         }
         self.grids.remove(&grid_id);
@@ -433,6 +446,8 @@ impl SpatialSession {
 )]
 pub(super) enum NavigationSource {
     HostWalkableCells,
+    /// The cells of the session's placed artifacts.
+    Content,
     VoxelDerived(VoxelCollisionScene),
     /// With the receipt of the publication that installed it.
     CollisionDerived(NativeCollisionNavigationReplaceReceipt),
@@ -444,8 +459,8 @@ pub(super) struct NavigationState {
     pub(super) projection_hash: u64,
     pub(super) policy: PlanarNavNeighborPolicy,
     pub(super) edge_admission: Option<NavEdgeAdmission>,
-    /// The components of the projection over the edge admission, labelled
-    /// at publication; collision-derived navigation only.
+    /// The components of the projection over the edge admission or the steps
+    /// to neighbours, labelled at publication; `None` for placed artifacts.
     pub(super) components: Option<NavComponents>,
     pub(super) agent_height_voxels: u32,
     pub(super) require_solid_floor: bool,
@@ -611,10 +626,6 @@ impl NavigationState {
         Some((graph, self.components?))
     }
 
-    pub(super) fn is_collision_derived(&self) -> bool {
-        matches!(self.source, NavigationSource::CollisionDerived(_))
-    }
-
     /// Brings a composed navigation's `touched` cells to what `composed`
     /// puts in them; every other cell keeps its support and lookup.
     pub(super) fn recompose(
@@ -669,9 +680,17 @@ impl NavigationState {
         u64::from(self.projection.grid().id().raw())
     }
 
+    fn replace_receipt(&self) -> NativeNavigationReplaceReceipt {
+        NativeNavigationReplaceReceipt {
+            walkable_cell_count: self.projection.walkable_len() as u64,
+            projection_hash: self.projection_hash,
+            navigation_revision: self.revision,
+        }
+    }
+
     pub(super) fn kind(&self) -> NativeNavigationProjectionKind {
         match &self.source {
-            NavigationSource::HostWalkableCells => {
+            NavigationSource::HostWalkableCells | NavigationSource::Content => {
                 NativeNavigationProjectionKind::HostWalkableCells
             }
             NavigationSource::VoxelDerived(_) => NativeNavigationProjectionKind::VoxelDerived,
@@ -685,7 +704,9 @@ impl NavigationState {
         match &self.source {
             // A collision-derived surface includes meshes; its voxel subset
             // cannot describe free 3D space for volumetric navigation.
-            NavigationSource::HostWalkableCells | NavigationSource::CollisionDerived(_) => None,
+            NavigationSource::HostWalkableCells
+            | NavigationSource::Content
+            | NavigationSource::CollisionDerived(_) => None,
             NavigationSource::VoxelDerived(scene) => Some(scene.voxel_world()),
         }
     }
@@ -698,7 +719,17 @@ impl NavigationState {
             NavigationSource::VoxelDerived(scene) => {
                 Some(scene.source_revision().raw() ^ scene.mesh_state().rotate_left(32))
             }
-            NavigationSource::HostWalkableCells | NavigationSource::CollisionDerived(_) => None,
+            NavigationSource::HostWalkableCells
+            | NavigationSource::Content
+            | NavigationSource::CollisionDerived(_) => None,
+        }
+    }
+
+    /// How its cells are joined.
+    pub(super) fn links(&self) -> NavLinks<'_> {
+        NavLinks {
+            edges: self.edge_admission.as_ref(),
+            components: self.components.as_ref(),
         }
     }
 
@@ -871,74 +902,124 @@ impl NavigationState {
     }
 }
 
-impl RuntimeSpatialBridge {
-    pub(super) fn replace_navigation(
-        &mut self,
-        request: &NativeNavigationReplaceRequest,
-    ) -> Result<NativeNavigationReplaceReceipt, CsharpEngineServicesError> {
-        self.settle_deferred(request.session)?;
-        self.session_mut(request.session)?
-            .refuse_surface_grid(request.config.grid_id)?;
-        let cells =
-            unsafe { borrowed_slice(request.cells, request.cells_len, "navigation cells") }?;
-        let dimensions = ChunkDims::cubic(request.config.chunk_size).ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_NAVIGATION_CONFIG",
-                "navigation chunk size was zero",
-            )
-        })?;
-        let grid_id = u32::try_from(request.config.grid_id).map_err(|_| {
-            CsharpEngineServicesError::new(
-                "CSHARP_NAVIGATION_CONFIG",
-                "navigation grid id exceeded u32",
-            )
-        })?;
-        let grid = VoxelGridSpec::new(GridId::new(grid_id), request.config.cell_size, dimensions)
-            .ok_or_else(|| {
-            CsharpEngineServicesError::new(
-                "CSHARP_NAVIGATION_CONFIG",
-                "navigation cell size was invalid",
-            )
-        })?;
-        let projection = NavProjection::from_walkable_cells(
-            grid,
-            cells
-                .iter()
-                .map(|cell| VoxelCoord::new(cell.x, cell.y, cell.z)),
-        );
-        let policy = PlanarNavNeighborPolicy {
-            max_step_cells: u8::try_from(request.config.max_step_cells).map_err(|_| {
+/// The steps a grid that is not derived from collision is laid with.
+struct Steps {
+    policy: PlanarNavNeighborPolicy,
+    edges: Option<NavEdgeAdmission>,
+}
+
+impl Steps {
+    fn new(
+        config: NativePlanarNavConfig,
+        edges: &[NativeNavigationEdge],
+    ) -> Result<Self, CsharpEngineServicesError> {
+        let by_edges = config.steps == NativeNavigationSteps::Edges;
+        let max_step_cells = if by_edges {
+            u8::MAX
+        } else {
+            u8::try_from(config.max_step_cells).map_err(|_| {
                 CsharpEngineServicesError::new(
                     "CSHARP_NAVIGATION_CONFIG",
                     "maximum navigation step exceeded u8",
                 )
-            })?,
-            diagonal: false,
+            })?
         };
-        let session = self.session_mut(request.session)?;
-        session.navigation_revision += 1;
-        let navigation_revision = session.navigation_revision;
-        let receipt = NativeNavigationReplaceReceipt {
-            walkable_cell_count: projection.walkable_len() as u64,
-            projection_hash: projection.projection_hash(),
-            navigation_revision,
+        let edges = by_edges.then(|| {
+            let ends = |edge: &NativeNavigationEdge| (nav_cell(edge.from), nav_cell(edge.to));
+            let mut admission = NavEdgeAdmission::from_allowed_edges(edges.iter().map(ends));
+            for edge in edges.iter().filter(|edge| edge.extra_cost > 0) {
+                let (from, to) = ends(edge);
+                admission.set_cost(from, to, edge.extra_cost);
+            }
+            admission
+        });
+        Ok(Self {
+            policy: PlanarNavNeighborPolicy {
+                max_step_cells,
+                diagonal: config.steps != NativeNavigationSteps::Straight,
+                long_diagonals: true,
+            },
+            edges,
+        })
+    }
+
+    /// The grid they make of `projection`.
+    fn over(
+        self,
+        source: NavigationSource,
+        projection: NavProjection,
+        revision: u64,
+    ) -> NavigationState {
+        let Self { policy, edges } = self;
+        let (components, projection_hash) = match &edges {
+            Some(edges) => (
+                NavComponents::label(&projection, edges, policy),
+                edged_projection_hash(&projection, edges),
+            ),
+            None => (
+                NavComponents::label_neighbours(&projection, policy),
+                projection.projection_hash(),
+            ),
         };
-        session.publish_alone(NavigationState {
-            source: NavigationSource::HostWalkableCells,
+        NavigationState {
+            source,
             projection,
-            projection_hash: receipt.projection_hash,
+            projection_hash,
             policy,
-            edge_admission: None,
-            components: None,
+            edge_admission: edges,
+            components: Some(components),
             agent_height_voxels: 0,
             require_solid_floor: false,
             traversal: NavigationRules::default(),
             volumetric_traversal: VolumetricNavTraversalOverlay::empty(),
             vertical_mapping: None,
-            revision: navigation_revision,
+            revision,
             grid_origin: [0.0; 3],
             edge_kinds: None,
-        });
+        }
+    }
+}
+
+impl RuntimeSpatialBridge {
+    pub(super) fn replace_navigation(
+        &mut self,
+        request: &NativeNavigationReplaceRequest,
+    ) -> Result<NativeNavigationReplaceReceipt, CsharpEngineServicesError> {
+        let config = request.config;
+        let session = self.session_mut(request.session)?;
+        session.refuse_surface_grid(config.grid_id)?;
+        // A content batch being admitted has the composition's cells.
+        if session.is_content_grid_id(config.grid_id) {
+            self.settle_deferred(request.session)?;
+        }
+        let cells =
+            unsafe { borrowed_slice(request.cells, request.cells_len, "navigation cells") }?;
+        let edges =
+            unsafe { borrowed_slice(request.edges, request.edges_len, "navigation edges") }?;
+        let projection = NavProjection::from_walkable_cells(
+            navigation_grid(config)?,
+            cells.iter().copied().map(nav_cell),
+        );
+        let steps = Steps::new(config, edges)?;
+        if !edges.is_empty() && steps.edges.is_none() {
+            self.request_warnings
+                .warn("CSHARP_NAVIGATION_EDGES_UNREAD", || {
+                    format!(
+                        "grid {} was laid with {} edges, which only NavigationSteps.Edges reads",
+                        config.grid_id,
+                        edges.len()
+                    )
+                });
+        }
+        let session = self.session_mut(request.session)?;
+        session.navigation_revision += 1;
+        let navigation = steps.over(
+            NavigationSource::HostWalkableCells,
+            projection,
+            session.navigation_revision,
+        );
+        let receipt = navigation.replace_receipt();
+        session.publish_beside(navigation);
         Ok(receipt)
     }
 
@@ -957,12 +1038,7 @@ impl RuntimeSpatialBridge {
             )
         }?;
         navigation_grid(request.config)?;
-        let max_step_cells = u8::try_from(request.config.max_step_cells).map_err(|_| {
-            CsharpEngineServicesError::new(
-                "CSHARP_NAVIGATION_CONFIG",
-                "maximum navigation step exceeded u8",
-            )
-        })?;
+        let steps = Steps::new(request.config, &[])?;
         let scene = VoxelCollisionScene::from_solid_voxels(
             request.config.cell_size,
             request.config.chunk_size,
@@ -983,31 +1059,17 @@ impl RuntimeSpatialBridge {
         })?;
         let session = self.session_mut(request.session)?;
         session.navigation_revision += 1;
-        let navigation_revision = session.navigation_revision;
-        let receipt = NativeNavigationReplaceReceipt {
-            walkable_cell_count: projection.walkable_len() as u64,
-            projection_hash: projection.projection_hash(),
-            navigation_revision,
-        };
-        session.publish_alone(NavigationState {
-            source: NavigationSource::VoxelDerived(scene),
-            projection,
-            projection_hash: receipt.projection_hash,
-            policy: PlanarNavNeighborPolicy {
-                max_step_cells,
-                diagonal: false,
-            },
-            edge_admission: None,
-            components: None,
+        let navigation = NavigationState {
             agent_height_voxels: request.agent_height_voxels,
             require_solid_floor: request.require_solid_floor,
-            traversal: NavigationRules::default(),
-            volumetric_traversal: VolumetricNavTraversalOverlay::empty(),
-            vertical_mapping: None,
-            revision: navigation_revision,
-            grid_origin: [0.0; 3],
-            edge_kinds: None,
-        });
+            ..steps.over(
+                NavigationSource::VoxelDerived(scene),
+                projection,
+                session.navigation_revision,
+            )
+        };
+        let receipt = navigation.replace_receipt();
+        session.publish_alone(navigation);
         Ok(receipt)
     }
 
@@ -1046,6 +1108,7 @@ impl RuntimeSpatialBridge {
         let grid = navigation_policy.grid()?;
         let policy = navigation_policy.neighbor_policy();
         let step_height = f64::from(navigation_policy.character.surface.maximum_step_height);
+        let level_height = navigation_policy.level_height;
         let max_cells = request.config.maximum_cells;
         let min_cell = grid.world_to_voxel(core_space::WorldPos::new(
             f64::from(world_min.x),
@@ -1113,7 +1176,7 @@ impl RuntimeSpatialBridge {
             grid,
             policy,
             step_height,
-            cell_size: request.config.cell_size,
+            level_height,
             snap,
         };
         let whole = WholeGrid {
@@ -1648,13 +1711,10 @@ pub(super) fn navigation_grid(
     })
 }
 
-fn collision_navigation_projection_hash(
-    projection: &NavProjection,
-    edges: &NavEdgeAdmission,
-) -> u64 {
-    // The generated surface handle exposes one projection identity. Collision
-    // geometry can preserve every walkable column while changing a separating
-    // wall or a climbable lip, so fold the retained edge policy into that
+fn edged_projection_hash(projection: &NavProjection, edges: &NavEdgeAdmission) -> u64 {
+    // The generated surface handle exposes one projection identity. The same
+    // walkable cells can be joined otherwise, as where collision has a new
+    // separating wall or a climbable lip, so fold the retained edges into that
     // identity rather than reporting a stale cell-only hash.
     projection.projection_hash().rotate_left(17) ^ edges.admission_hash().rotate_right(11)
 }

@@ -886,9 +886,12 @@ mod tests {
                 cell_size: 1.0,
                 chunk_size: 16,
                 max_step_cells: 1,
+                steps: NativeNavigationSteps::Straight,
             },
             cells: ptr::null(),
             cells_len: 0,
+            edges: std::ptr::null(),
+            edges_len: 0,
         };
         assert_eq!(
             unsafe {

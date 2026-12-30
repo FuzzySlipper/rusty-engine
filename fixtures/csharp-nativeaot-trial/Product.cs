@@ -324,6 +324,23 @@ public sealed class Product : IEngineProduct
             0.5f,
             16));
         Require(hostStep.Outcome == NavigationPathOutcome.Reached, "typed navigation step outcome did not reach C#");
+        // A way across a gap, there and not back, on a grid beside the first.
+        const ulong FerryGrid = 3;
+        PlanarNavCell[] banks = [new(0, 0, 0), new(5, 0, 0)];
+        _engine.Spatial.ReplaceNavigation(new NavigationReplaceRequest(
+            _spatial,
+            new PlanarNavConfig(FerryGrid, 16.0, 16, 0, NavigationSteps.Edges),
+            banks,
+            new[] { new NavigationEdge(banks[0], banks[1], ExtraCost: 7) }));
+        NavigationWeightedPathResult ferry = _engine.Spatial.RequestWeightedNavigationPath(new NavigationWeightedPathRequest(
+            _spatial, banks[0], banks[1], 16, FerryGrid));
+        Require(ferry.Outcome == NavigationPathOutcome.Reached && ferry.TotalTraversalCost == 8 && ferry.Path.Length == 2,
+            "a product's own navigation edge did not reach the Engine");
+        NavigationWeightedPathResult ferryBack = _engine.Spatial.RequestWeightedNavigationPath(new NavigationWeightedPathRequest(
+            _spatial, banks[1], banks[0], 16, FerryGrid));
+        Require(ferryBack.Outcome == NavigationPathOutcome.NoPath, "a navigation edge led both ways");
+        Require(_engine.Spatial.ReadNavigationProjection(new NavigationProjectionReadRequest(_spatial, 1)).Present,
+            "laying one navigation grid dropped another");
         NavigationReplaceReceipt voxelNavigation = _engine.Spatial.ReplaceVoxelNavigation(new NavigationVoxelReplaceRequest(
             _spatial,
             new PlanarNavConfig(2, 1.0, 16, 1),

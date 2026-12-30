@@ -170,13 +170,14 @@ impl ComposedCells {
             .into_iter()
             .map(|(cell, height, place)| (cell, Stand { height, place }));
         NavigationState {
-            source: NavigationSource::HostWalkableCells,
+            source: NavigationSource::Content,
             traversal: NavigationRules::default(),
             projection_hash: projection.projection_hash(),
             projection,
             policy: PlanarNavNeighborPolicy {
                 max_step_cells,
                 diagonal: false,
+                long_diagonals: false,
             },
             edge_admission: None,
             components: None,
@@ -301,6 +302,7 @@ impl SpatialContentComposition {
             current.policy = PlanarNavNeighborPolicy {
                 max_step_cells,
                 diagonal: false,
+                long_diagonals: false,
             };
             current.traversal.set_rows(NavTraversalOverlay::empty());
             current.volumetric_traversal = VolumetricNavTraversalOverlay::empty();
@@ -372,11 +374,15 @@ impl SpatialSession {
             .map(|navigation| navigation.projection.grid())
     }
 
-    /// Whether `navigation` is the composition's grid: while a composition
-    /// is active, the one grid the session holds that is not derived from
-    /// collision.
+    /// Whether `navigation` is the composition's grid.
     pub(super) fn is_content_grid(&self, navigation: &NavigationState) -> bool {
-        self.content.active && !navigation.is_collision_derived()
+        self.content.active && matches!(navigation.source, NavigationSource::Content)
+    }
+
+    /// Whether the composition's grid is under `grid_id`.
+    pub(super) fn is_content_grid_id(&self, grid_id: u64) -> bool {
+        let content = self.content_grid();
+        content.is_some_and(|content| content.grid_id() == grid_id)
     }
 
     /// The composition's grid.
@@ -388,16 +394,12 @@ impl SpatialSession {
     }
 
     /// Takes the composition's grid for a content publication on `grid_id`,
-    /// which follows. Collision-derived grids under other ids keep standing
-    /// and deriving; one under `grid_id` or the composition's id, and its
-    /// derivation, go. With no composition, a grid of another kind goes
-    /// too: it held the session alone.
+    /// which follows. Grids under other ids keep standing and deriving; one
+    /// under `grid_id` or the composition's id, and its derivation, go, as
+    /// does one that held the session alone.
     fn take_content_grid(&mut self, grid_id: u64) -> Option<NavigationState> {
         let content = self.content_grid().map(NavigationState::grid_id);
-        if !self.content.active {
-            self.grids
-                .retain(|_, grid| grid.navigation.is_collision_derived());
-        }
+        self.drop_lone_grid();
         for id in content.into_iter().chain([grid_id]) {
             self.derivations.remove(&id);
             self.refused_derivations.remove(&id);
@@ -490,6 +492,7 @@ impl RuntimeSpatialBridge {
             cell_size: admitted.navigation.cell_size,
             chunk_size: request.navigation_chunk_size,
             max_step_cells: request.navigation_max_step_cells,
+            steps: NativeNavigationSteps::Straight,
         })?;
         let max_step_cells = u8::try_from(request.navigation_max_step_cells).map_err(|_| {
             CsharpEngineServicesError::new(
@@ -901,6 +904,7 @@ fn plan_content_residency(
         cell_size: first_cells.map_or(1.0, |cells| cells.cell_size),
         chunk_size: config.chunk_size,
         max_step_cells: u32::from(config.max_step_cells),
+        steps: NativeNavigationSteps::Straight,
     })?;
     let mut level_quantum = None;
     for cells in resident_cells

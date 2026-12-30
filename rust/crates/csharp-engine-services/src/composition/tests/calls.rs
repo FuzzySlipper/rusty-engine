@@ -418,9 +418,12 @@ fn navigation_request(
             cell_size: 1.0,
             chunk_size,
             max_step_cells: 1,
+            steps: NativeNavigationSteps::Straight,
         },
         cells: cells.as_ptr(),
         cells_len: cells.len(),
+        edges: std::ptr::null(),
+        edges_len: 0,
     }
 }
 

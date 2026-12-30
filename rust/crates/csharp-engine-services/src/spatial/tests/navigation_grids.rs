@@ -602,6 +602,7 @@ fn volumetric_weighted_navigation_bridge_retains_overlay_and_source_identity() {
         cell_size: 1.0,
         chunk_size: 8,
         max_step_cells: 1,
+        steps: NativeNavigationSteps::Straight,
     };
     let mut navigation_receipt = NativeNavigationReplaceReceipt::default();
     assert_eq!(
@@ -904,9 +905,12 @@ fn host_walkable_navigation_follows_world_origin_commits() {
                         cell_size: 0.8,
                         chunk_size: 8,
                         max_step_cells: 1,
+                        steps: NativeNavigationSteps::Straight,
                     },
                     cells: cells.as_ptr(),
                     cells_len: cells.len(),
+                    edges: std::ptr::null(),
+                    edges_len: 0,
                 },
                 &mut receipt,
                 std::ptr::null_mut(),
@@ -1031,6 +1035,7 @@ fn collision_and_voxel_derived_navigation_follow_world_origin_commits() {
                         cell_size: 1.0,
                         chunk_size: 8,
                         max_step_cells: 1,
+                        steps: NativeNavigationSteps::Straight,
                     },
                     agent_height_voxels: 1,
                     require_solid_floor: true,
