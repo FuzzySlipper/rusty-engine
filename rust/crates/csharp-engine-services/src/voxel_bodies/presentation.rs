@@ -108,6 +108,14 @@ pub(super) struct Presentations {
     edits: Vec<VoxelBodyEdit>,
     /// The bodies the call took out of a scene, which drew them until then.
     detached: BTreeSet<VoxelBodyId>,
+    /// Bodies whose wanted state changed since the last settle (e.g. `show`).
+    dirty_wanted: BTreeSet<VoxelBodyId>,
+    /// Set when any presentation is created, updated, or destroyed.
+    presentations_dirty: bool,
+    /// Last `RuntimeVoxelBodiesBridge::place_seq` reconciled into `drawn`.
+    seen_place_seq: u64,
+    #[cfg(test)]
+    follow_visits: usize,
     drawings: VoxelBodyDrawings,
     cell_shaders: CellShaders,
     /// Removals ahead of the call's Graphics work, which may release a material
@@ -128,6 +136,11 @@ impl Default for Presentations {
             drawn: BTreeMap::new(),
             edits: Vec::new(),
             detached: BTreeSet::new(),
+            dirty_wanted: BTreeSet::new(),
+            presentations_dirty: false,
+            seen_place_seq: 0,
+            #[cfg(test)]
+            follow_visits: 0,
             drawings: VoxelBodyDrawings::new(
                 "voxel-body",
                 VOXEL_BODY_REGION_EDGE,
@@ -323,12 +336,16 @@ impl Presentations {
     }
 
     /// Bring the renderer from what it has to what the product wants.
+    /// When `dirty` is `Some`, only the listed bodies can have changed since
+    /// the last settle (sleeping unchanged bodies cost O(0)); when `None`,
+    /// reconciles every shown/drawn body.
     fn settle(
         &mut self,
         bodies: &VoxelBodies,
         surfaces: &BTreeMap<VoxelBodyId, Arc<SurfaceMeshOptions>>,
         surroundings: &Surroundings,
         asleep: &dyn Fn(VoxelBodyId) -> bool,
+        dirty: Option<&[VoxelBodyId]>,
     ) -> Result<(), CsharpEngineServicesError> {
         let started = Instant::now();
         let appearance = sibling(self.appearance);
@@ -350,109 +367,111 @@ impl Presentations {
         drawings.see_from(surroundings.scene, surroundings.backdrop);
         // The bodies on the screen in the last frame that are drawn anew.
         let mut on_screen = std::mem::take(&mut self.detached);
-        self.drawn.retain(|&id, drawn| {
-            let look = looks.get(&drawn.presentation);
-            let stays = look.is_some_and(|look| look.revision == drawn.revision);
-            if !stays {
-                on_screen.extend(drawn.visible.then_some(id));
-                early.extend(drawings.release(id));
-            }
-            stays
-        });
-        for edit in std::mem::take(&mut self.edits) {
-            // One that is not drawn yet is shown below as the edits left it. If
-            // it was on the screen, so were its pieces.
-            let Some(&parent) = self.drawn.get(&edit.body) else {
-                if on_screen.contains(&edit.body) {
-                    on_screen.extend(edit.children.iter().map(|child| child.id));
+        let full_reconcile = dirty.is_none()
+            || self.presentations_dirty
+            || !self.edits.is_empty()
+            || !on_screen.is_empty();
+        self.presentations_dirty = false;
+        self.dirty_wanted.clear();
+
+        if full_reconcile {
+            self.drawn.retain(|&id, drawn| {
+                let look = looks.get(&drawn.presentation);
+                let stays = look.is_some_and(|look| look.revision == drawn.revision);
+                if !stays {
+                    on_screen.extend(drawn.visible.then_some(id));
+                    early.extend(drawings.release(id));
                 }
-                continue;
-            };
-            late.extend(drawings.edit(&edit, bodies));
-            for child in &edit.children {
-                if let Some(body) = bodies.get(child.id) {
-                    let child_drawn = Drawn {
-                        pose: body.pose(),
-                        checked: 0,
-                        ..parent
-                    };
-                    self.drawn.insert(child.id, child_drawn);
-                }
-            }
-            if bodies.get(edit.body).is_none() {
-                self.drawn.remove(&edit.body);
-            }
-        }
-        self.wanted.retain(|&id, _| bodies.get(id).is_some());
-        let wanted = &self.wanted;
-        self.drawn.retain(|id, drawn| {
-            let wanted = wanted.get(id);
-            let stays = wanted.is_some_and(|wanted| wanted.presentation == drawn.presentation);
-            if !stays {
-                on_screen.extend(drawn.visible.then_some(*id));
-                late.extend(drawings.release(*id));
-            }
-            stays
-        });
-        for (&id, wanted) in wanted {
-            let (Some(body), Some(presentation)) =
-                (bodies.get(id), looks.get(&wanted.presentation))
-            else {
-                continue;
-            };
-            let drawn = self.drawn.entry(id).or_insert_with(|| {
-                let swatch = presentation.swatches.get(&id);
-                let drawing = match presentation.drawing {
-                    NativeVoxelBodyDrawing::Volume => VoxelBodyDrawing::Volume,
-                    NativeVoxelBodyDrawing::Meshes => VoxelBodyDrawing::Meshes,
-                    NativeVoxelBodyDrawing::Automatic => VoxelBodyDrawing::Automatic,
-                };
-                let drawing = swatch.copied().unwrap_or(drawing);
-                let in_place_of = on_screen.contains(&id).then_some(InPlaceOf::Scene);
-                let mut look = presentation.look.clone();
-                look.surface = surfaces.get(&id).cloned();
-                if swatch.is_some() {
-                    look.metadata.label = Some(SWATCH_LABEL.to_owned());
-                }
-                late.extend(drawings.show(id, body, look, drawing, in_place_of, by_volumes));
-                Drawn {
-                    presentation: wanted.presentation,
-                    revision: presentation.revision,
-                    pose: body.pose(),
-                    visible: true,
-                    checked: 0,
-                }
+                stays
             });
-            if drawn.pose != body.pose() {
-                drawn.pose = body.pose();
-                late.extend(drawings.place(id, body.pose()));
-            }
-            if drawn.visible != wanted.visible {
-                drawn.visible = wanted.visible;
-                late.extend(drawings.set_visible(id, wanted.visible));
-            }
-            let palette = body.palette().values();
-            for value in &palette[drawn.checked..] {
-                let Some(slot) = value.material().map(VoxelMaterialId::raw) else {
+            for edit in std::mem::take(&mut self.edits) {
+                // One that is not drawn yet is shown below as the edits left it. If
+                // it was on the screen, so were its pieces.
+                let Some(&parent) = self.drawn.get(&edit.body) else {
+                    if on_screen.contains(&edit.body) {
+                        on_screen.extend(edit.children.iter().map(|child| child.id));
+                    }
                     continue;
                 };
-                let bound = presentation.look.materials.contains_key(&slot);
-                if !bound && !presentation.swatches.contains_key(&id) {
-                    self.warnings.warn_for_part(
-                        "CSHARP_VOXEL_BODY_UNBOUND_SLOT",
-                        wanted.presentation,
-                        u32::from(slot),
-                        || {
-                            format!(
-                                "voxel body presentation {} has no material for slot {slot}, \
-                                 which draws with the fallback colour",
-                                wanted.presentation
-                            )
-                        },
-                    );
+                late.extend(drawings.edit(&edit, bodies));
+                for child in &edit.children {
+                    if let Some(body) = bodies.get(child.id) {
+                        let child_drawn = Drawn {
+                            pose: body.pose(),
+                            checked: 0,
+                            ..parent
+                        };
+                        self.drawn.insert(child.id, child_drawn);
+                    }
+                }
+                if bodies.get(edit.body).is_none() {
+                    self.drawn.remove(&edit.body);
                 }
             }
-            drawn.checked = palette.len();
+            self.wanted.retain(|&id, _| bodies.get(id).is_some());
+            let wanted = &self.wanted;
+            self.drawn.retain(|id, drawn| {
+                let wanted = wanted.get(id);
+                let stays = wanted.is_some_and(|wanted| wanted.presentation == drawn.presentation);
+                if !stays {
+                    on_screen.extend(drawn.visible.then_some(*id));
+                    late.extend(drawings.release(*id));
+                }
+                stays
+            });
+            for (&id, &wanted) in wanted {
+                reconcile_body(
+                    id,
+                    wanted,
+                    bodies,
+                    looks,
+                    surfaces,
+                    &on_screen,
+                    &by_volumes,
+                    drawings,
+                    &mut self.drawn,
+                    &mut late,
+                    &mut self.warnings,
+                );
+            }
+        } else if let Some(dirty) = dirty {
+            for &id in dirty {
+                if bodies.get(id).is_none() {
+                    self.wanted.remove(&id);
+                    if self.drawn.remove(&id).is_some() {
+                        late.extend(drawings.release(id));
+                    }
+                    continue;
+                }
+                let Some(&wanted) = self.wanted.get(&id) else {
+                    if self.drawn.remove(&id).is_some() {
+                        late.extend(drawings.release(id));
+                    }
+                    continue;
+                };
+                if self
+                    .drawn
+                    .get(&id)
+                    .is_some_and(|drawn| drawn.presentation != wanted.presentation)
+                {
+                    let prev = self.drawn.remove(&id).expect("checked present");
+                    on_screen.extend(prev.visible.then_some(id));
+                    late.extend(drawings.release(id));
+                }
+                reconcile_body(
+                    id,
+                    wanted,
+                    bodies,
+                    looks,
+                    surfaces,
+                    &on_screen,
+                    &by_volumes,
+                    drawings,
+                    &mut self.drawn,
+                    &mut late,
+                    &mut self.warnings,
+                );
+            }
         }
         let not_meshed = |error| refused(format!("a voxel body was not meshed: {error}"));
         let choosing = Instant::now();
@@ -478,6 +497,78 @@ impl Presentations {
         self.microseconds = started.elapsed().as_secs_f32() * 1e6;
         Ok(())
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_body(
+    id: VoxelBodyId,
+    wanted: Wanted,
+    bodies: &VoxelBodies,
+    looks: &BTreeMap<u64, Presentation>,
+    surfaces: &BTreeMap<VoxelBodyId, Arc<SurfaceMeshOptions>>,
+    on_screen: &BTreeSet<VoxelBodyId>,
+    by_volumes: &dyn Fn(&str) -> bool,
+    drawings: &mut VoxelBodyDrawings,
+    drawn_map: &mut BTreeMap<VoxelBodyId, Drawn>,
+    late: &mut Vec<RenderDiff>,
+    warnings: &mut RequestWarnings,
+) {
+    let (Some(body), Some(presentation)) = (bodies.get(id), looks.get(&wanted.presentation)) else {
+        return;
+    };
+    let drawn = drawn_map.entry(id).or_insert_with(|| {
+        let swatch = presentation.swatches.get(&id);
+        let drawing = match presentation.drawing {
+            NativeVoxelBodyDrawing::Volume => VoxelBodyDrawing::Volume,
+            NativeVoxelBodyDrawing::Meshes => VoxelBodyDrawing::Meshes,
+            NativeVoxelBodyDrawing::Automatic => VoxelBodyDrawing::Automatic,
+        };
+        let drawing = swatch.copied().unwrap_or(drawing);
+        let in_place_of = on_screen.contains(&id).then_some(InPlaceOf::Scene);
+        let mut look = presentation.look.clone();
+        look.surface = surfaces.get(&id).cloned();
+        if swatch.is_some() {
+            look.metadata.label = Some(SWATCH_LABEL.to_owned());
+        }
+        late.extend(drawings.show(id, body, look, drawing, in_place_of, by_volumes));
+        Drawn {
+            presentation: wanted.presentation,
+            revision: presentation.revision,
+            pose: body.pose(),
+            visible: true,
+            checked: 0,
+        }
+    });
+    if drawn.pose != body.pose() {
+        drawn.pose = body.pose();
+        late.extend(drawings.place(id, body.pose()));
+    }
+    if drawn.visible != wanted.visible {
+        drawn.visible = wanted.visible;
+        late.extend(drawings.set_visible(id, wanted.visible));
+    }
+    let palette = body.palette().values();
+    for value in &palette[drawn.checked..] {
+        let Some(slot) = value.material().map(VoxelMaterialId::raw) else {
+            continue;
+        };
+        let bound = presentation.look.materials.contains_key(&slot);
+        if !bound && !presentation.swatches.contains_key(&id) {
+            warnings.warn_for_part(
+                "CSHARP_VOXEL_BODY_UNBOUND_SLOT",
+                wanted.presentation,
+                u32::from(slot),
+                || {
+                    format!(
+                        "voxel body presentation {} has no material for slot {slot}, \
+                         which draws with the fallback colour",
+                        wanted.presentation
+                    )
+                },
+            );
+        }
+    }
+    drawn.checked = palette.len();
 }
 
 impl RuntimeVoxelBodiesBridge {
@@ -509,23 +600,148 @@ impl RuntimeVoxelBodiesBridge {
         self.presentations.frames.clear();
     }
 
+    #[cfg(test)]
+    pub(crate) fn drawing_follow_visits(&self) -> usize {
+        self.presentations.follow_visits
+    }
+
     /// As a call finishes: draw the shown bodies as it left them.
+    /// Follows only awake, newly transitioned, newly shown, or rebased bodies
+    /// so sleeping voxel bodies cost O(0) per frame.
     pub(crate) fn settle_drawing(
         &mut self,
         surroundings: &Surroundings,
     ) -> Result<(), CsharpEngineServicesError> {
-        let shown: Vec<_> = self.presentations.wanted.keys().copied().collect();
-        for id in shown {
-            self.follow(id);
+        let delta = sibling(self.dynamics)
+            .map(RuntimeDynamicsBridge::voxel_bodies_place_delta)
+            .unwrap_or_default();
+        let mut transitioned = Vec::new();
+        for &(id, rests) in &delta {
+            let changed = if rests {
+                self.place_awake.remove(&id)
+            } else {
+                self.place_awake.insert(id)
+            };
+            if changed {
+                transitioned.push(id);
+            }
         }
-        let (bound, dynamics) = (&self.bound, sibling(self.dynamics));
-        // Nothing moves a body without a Dynamics body but the product.
+        // Any body removed from `place_awake` on transition to rest will not be
+        // revisited by `sync_place_bodies`; follow unshown delta bodies too so
+        // `VoxelPlace`, `Fire`, and `Debris` always observe their settled poses.
+        for &(id, _) in &delta {
+            if !self.presentations.wanted.contains_key(&id) {
+                self.follow(id);
+            }
+        }
+        for id in transitioned {
+            self.note_place_body(id);
+        }
+
+        // Detect world-origin rebase (via Appearance shift, or an O(1) probe on
+        // one sleeping bound drawn body in case Dynamics rebased independently).
+        let mut rebased = self.presentations.shifted() != [0.0; 3];
+        if !rebased {
+            if let Some(dynamics) = sibling(self.dynamics) {
+                for (&id, &handle) in &self.bound {
+                    if !self.place_awake.contains(&id) && self.presentations.drawn.contains_key(&id)
+                    {
+                        if let (Some(live), Some(body)) =
+                            (dynamics.voxel_body_pose(handle), self.bodies.get(id))
+                        {
+                            if body.pose() != live {
+                                rebased = true;
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        let seen_seq = self.presentations.seen_place_seq;
+        let events_pruned = self.place_seq > seen_seq
+            && self
+                .place_events
+                .first()
+                .is_none_or(|&(first_seq, _)| first_seq > seen_seq + 1);
+
+        let mut dirty: Vec<VoxelBodyId> = Vec::new();
+        if rebased {
+            let shown: Vec<_> = self.presentations.wanted.keys().copied().collect();
+            for id in shown {
+                if self.bound.contains_key(&id) {
+                    #[cfg(test)]
+                    {
+                        self.presentations.follow_visits += 1;
+                    }
+                    self.follow(id);
+                }
+            }
+        } else {
+            let mut to_follow: Vec<VoxelBodyId> = Vec::new();
+            for &id in &self.place_awake {
+                if self.presentations.wanted.contains_key(&id) {
+                    to_follow.push(id);
+                }
+            }
+            for &(id, _) in &delta {
+                if self.presentations.wanted.contains_key(&id) {
+                    to_follow.push(id);
+                }
+            }
+            for &id in &self.presentations.dirty_wanted {
+                dirty.push(id);
+                if self.bound.contains_key(&id) {
+                    to_follow.push(id);
+                }
+            }
+            if !events_pruned && self.place_seq > seen_seq {
+                for &(_, id) in self.place_events_since(seen_seq) {
+                    dirty.push(id);
+                    if self.bound.contains_key(&id) && self.presentations.wanted.contains_key(&id) {
+                        to_follow.push(id);
+                    }
+                }
+            }
+            if !to_follow.is_empty() {
+                to_follow.sort_unstable();
+                to_follow.dedup();
+                for id in to_follow {
+                    #[cfg(test)]
+                    {
+                        self.presentations.follow_visits += 1;
+                    }
+                    self.follow(id);
+                    dirty.push(id);
+                }
+            }
+            if !dirty.is_empty() {
+                dirty.sort_unstable();
+                dirty.dedup();
+            }
+        }
+        self.presentations.seen_place_seq = self.place_seq;
+
+        let (bound, dynamics, place_awake) =
+            (&self.bound, sibling(self.dynamics), &self.place_awake);
+        // Sleeping bodies are already absent from `place_awake` (O(1) skip);
+        // awake bound bodies read their live solver state.
         let asleep = |id| {
-            let world = dynamics.as_ref().zip(bound.get(&id));
-            world.is_none_or(|(dynamics, handle)| dynamics.voxel_body_rests(*handle))
+            !place_awake.contains(&id)
+                || dynamics
+                    .as_ref()
+                    .zip(bound.get(&id))
+                    .is_none_or(|(dynamics, handle)| dynamics.voxel_body_rests(*handle))
         };
-        self.presentations
-            .settle(&self.bodies, &self.surfaces, surroundings, &asleep)
+        let dirty_slice = (!rebased && !events_pruned).then_some(dirty.as_slice());
+        self.presentations.settle(
+            &self.bodies,
+            &self.surfaces,
+            surroundings,
+            &asleep,
+            dirty_slice,
+        )
     }
 
     /// The call's removals ahead of its Graphics work, and its frames after.
@@ -544,6 +760,7 @@ impl RuntimeVoxelBodiesBridge {
         let presentation = self.presentations.resolve(request)?;
         let value = presentation.revision;
         self.presentations.presentations.insert(value, presentation);
+        self.presentations.presentations_dirty = true;
         self.show_swatch(value);
         Ok(NativeVoxelBodyPresentationHandle { value })
     }
@@ -588,6 +805,7 @@ impl RuntimeVoxelBodiesBridge {
         let Some(presentation) = presentations.presentations.remove(&handle.value) else {
             return Ok(());
         };
+        presentations.presentations_dirty = true;
         let wanted = &mut presentations.wanted;
         wanted.retain(|_, wanted| wanted.presentation != handle.value);
         for &swatch in presentation.swatches.keys() {
@@ -619,6 +837,7 @@ impl RuntimeVoxelBodiesBridge {
             .presentations
             .presentations
             .insert(handle, presentation);
+        self.presentations.presentations_dirty = true;
         self.show_swatch(handle);
         before.map_or(Ok(()), |before| {
             for &swatch in before.swatches.keys() {
@@ -639,6 +858,7 @@ impl RuntimeVoxelBodiesBridge {
                 visible: request.visible,
             };
             self.presentations.wanted.insert(id, wanted);
+            self.presentations.dirty_wanted.insert(id);
         }
         Ok(())
     }
@@ -738,3 +958,318 @@ pub(super) unsafe extern "C" fn read_presentation(
 #[cfg(test)]
 #[path = "presentation_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod settle_drawing_tests {
+    use std::ptr::{null, null_mut};
+
+    use runtime_diagnostics::RuntimeDiagnosticsSink;
+    use runtime_lifecycle::{RuntimeControlRevision, RuntimeGeneration, RuntimeInstanceId};
+    use runtime_ui::RuntimeUiRuntimeBinding;
+
+    use super::*;
+    use crate::composition::{parse_runtime_appearance_catalog, EngineServiceSet, ABI_OK};
+
+    fn make_services() -> EngineServiceSet {
+        EngineServiceSet::new(
+            parse_runtime_appearance_catalog(None).expect("default catalog"),
+            BTreeMap::new(),
+            None,
+            RuntimeDiagnosticsSink::new(Default::default()).unwrap(),
+        )
+        .expect("service set")
+    }
+
+    fn call<T>(
+        services: &mut EngineServiceSet,
+        f: impl FnOnce(&NativeEngineApi) -> T,
+    ) -> (T, Vec<RenderDiff>, usize) {
+        services.begin_call(RuntimeUiRuntimeBinding::new(
+            RuntimeInstanceId::new(1),
+            RuntimeGeneration::new(1),
+            RuntimeControlRevision::new(1),
+        ));
+        let api = services.api();
+        let out = f(&api);
+        let mut settled = services.finish_call().expect("finish call");
+        let visits = unsafe { &*(api.voxel_bodies.context as *const RuntimeVoxelBodiesBridge) }
+            .drawing_follow_visits();
+        let late: Vec<RenderDiff> = settled
+            .take_output()
+            .frames
+            .into_iter()
+            .flat_map(|frame| frame.ops)
+            .collect();
+        (out, late, visits)
+    }
+
+    fn body_props(sleeping: bool, linvel: [f32; 3]) -> NativeVoxelBodyProperties {
+        NativeVoxelBodyProperties {
+            density: 1000.0,
+            linear_velocity: NativeVec3 {
+                x: linvel[0],
+                y: linvel[1],
+                z: linvel[2],
+            },
+            angular_velocity: NativeVec3 {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+            },
+            axis_locks: NativeAxisLocks::default(),
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            gravity_scale: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            collision_groups: 1,
+            collision_mask: u32::MAX,
+            enabled: true,
+            sleeping,
+            continuous_collision: false,
+            sleep: NativeDynamicsSleepThresholds::default(),
+        }
+    }
+
+    #[test]
+    fn settle_drawing_skips_sleeping_bodies_and_updates_awake_ones() {
+        const SLEEPING: usize = 48;
+        const SLOT: u32 = 1;
+        let mut services = make_services();
+
+        let (world, bodies, _pres) = call(&mut services, |api| {
+            let appearance =
+                unsafe { &mut *api.graphics.context.cast::<RuntimeAppearanceBridge>() };
+            let material = crate::appearance::tests::plain_material(appearance);
+            let binding = NativeVoxelSceneMaterialBinding {
+                material_slot: SLOT,
+                material,
+            };
+            let pres_req = NativeVoxelBodyPresentationCreateRequest {
+                materials: &binding,
+                materials_len: 1,
+                face_materials: null(),
+                face_materials_len: 0,
+                see_through_slots: null(),
+                see_through_slots_len: 0,
+                drawing: NativeVoxelBodyDrawing::Meshes,
+                layer: NativeRenderLayer::Scene,
+                shadow_casting: NativeShadowCasting::Cast,
+                corner_occlusion: 0.0,
+            };
+            let mut pres = NativeVoxelBodyPresentationHandle::default();
+            assert_eq!(
+                unsafe {
+                    (api.voxel_bodies.create_presentation)(
+                        api.voxel_bodies.context,
+                        &pres_req,
+                        &mut pres,
+                        null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+
+            let mut world = NativeDynamicsWorldHandle::default();
+            let world_cfg = NativeDynamicsWorldConfig {
+                gravity: NativeVec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            };
+            assert_eq!(
+                unsafe {
+                    (api.dynamics.create_world)(
+                        api.dynamics.context,
+                        world_cfg,
+                        &mut world,
+                        null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+
+            let slots = [SLOT; 8];
+            let weight = NativeVoxelBodyWeight {
+                material_slot: SLOT,
+                density: 1000.0,
+            };
+            let mut handles = Vec::with_capacity(SLEEPING);
+            for i in 0..SLEEPING {
+                let create_req = NativeVoxelBodyCreateRequest {
+                    size: NativeVoxelBodyCell { x: 2, y: 2, z: 2 },
+                    cell_size: 0.25,
+                    transform: NativeTransform {
+                        translation: NativeVec3 {
+                            x: i as f32 * 2.0,
+                            y: 0.0,
+                            z: 0.0,
+                        },
+                        rotation: NativeQuat {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                            w: 1.0,
+                        },
+                        scale: NativeVec3 {
+                            x: 1.0,
+                            y: 1.0,
+                            z: 1.0,
+                        },
+                    },
+                    texture_origin: NativeVoxelAddress::default(),
+                    surface_session: NativeOptionalSpatialSession::default(),
+                    densities: null(),
+                    densities_len: 0,
+                    crossings: null(),
+                    crossings_len: 0,
+                    material_slots: slots.as_ptr(),
+                    material_slots_len: slots.len(),
+                    states: null(),
+                    states_len: 0,
+                    support_cells: null(),
+                    support_cells_len: 0,
+                    protected_cells: null(),
+                    protected_cells_len: 0,
+                };
+                let mut body = NativeVoxelBodyHandle::default();
+                assert_eq!(
+                    unsafe {
+                        (api.voxel_bodies.create)(
+                            api.voxel_bodies.context,
+                            &create_req,
+                            &mut body,
+                            null_mut(),
+                        )
+                    },
+                    ABI_OK
+                );
+                let bind_req = NativeVoxelBodyBindRequest {
+                    world,
+                    body: NativeVoxelBodyReference { value: body.value },
+                    properties: body_props(true, [0.0; 3]),
+                    weights: &weight,
+                    weights_len: 1,
+                };
+                let mut dyn_body = NativeDynamicsBodyHandle::default();
+                assert_eq!(
+                    unsafe {
+                        (api.voxel_bodies.bind)(
+                            api.voxel_bodies.context,
+                            &bind_req,
+                            &mut dyn_body,
+                            null_mut(),
+                        )
+                    },
+                    ABI_OK
+                );
+                let show_req = NativeVoxelBodyShowRequest {
+                    presentation: pres,
+                    body: NativeVoxelBodyReference { value: body.value },
+                    visible: true,
+                };
+                assert_eq!(
+                    unsafe {
+                        (api.voxel_bodies.show)(api.voxel_bodies.context, &show_req, null_mut())
+                    },
+                    ABI_OK
+                );
+                handles.push(body);
+            }
+            (world, handles, pres)
+        })
+        .0;
+
+        // One settle call drains any initial transitions; subsequent idle frames
+        // must visit 0 sleeping bodies in `settle_drawing`.
+        let (_, _, visits_before) = call(&mut services, |_| ());
+        let mut visits_after = visits_before;
+        for _ in 0..10 {
+            let (_, late, visits) = call(&mut services, |_| ());
+            assert!(late.is_empty(), "idle frame should emit no render diffs");
+            visits_after = visits;
+        }
+        assert_eq!(
+            visits_after - visits_before,
+            0,
+            "10 idle frames with {SLEEPING} sleeping bodies must visit 0 bodies"
+        );
+
+        // Wake 1 body with velocity and step Dynamics: only that 1 body is
+        // followed, and its rendered transform updates.
+        let watched = bodies[0];
+        let (_, _, wake_before) = call(&mut services, |_| ());
+        let (_, late, wake_after) = call(&mut services, |api| {
+            let req = NativeVoxelBodyPropertiesRequest {
+                body: NativeVoxelBodyReference {
+                    value: watched.value,
+                },
+                properties: body_props(false, [6.0, 0.0, 0.0]),
+            };
+            assert_eq!(
+                unsafe {
+                    (api.voxel_bodies.set_properties)(api.voxel_bodies.context, &req, null_mut())
+                },
+                ABI_OK
+            );
+            let step = NativeDynamicsStepRequest {
+                world,
+                step_seconds: 1.0 / 60.0,
+                steps: 6,
+                actions: null(),
+                actions_len: 0,
+            };
+            let mut receipt = NativeDynamicsStepReceipt::default();
+            assert_eq!(
+                unsafe {
+                    (api.dynamics.step)(api.dynamics.context, &step, &mut receipt, null_mut())
+                },
+                ABI_OK
+            );
+        });
+        assert_eq!(
+            wake_after - wake_before,
+            1,
+            "waking and stepping 1 of {SLEEPING} bodies must follow only 1 body"
+        );
+        assert!(
+            late.iter().any(|op| matches!(
+                op,
+                RenderDiff::Update {
+                    transform: Some(transform),
+                    ..
+                } if transform.translation[0] > 0.2
+            )),
+            "moved awake body must emit an updated transform diff: {late:?}"
+        );
+
+        // Put the watched body back to sleep: once its resting transition settles,
+        // idle frames return to 0 follow visits.
+        call(&mut services, |api| {
+            let req = NativeVoxelBodyPropertiesRequest {
+                body: NativeVoxelBodyReference {
+                    value: watched.value,
+                },
+                properties: body_props(true, [0.0; 3]),
+            };
+            assert_eq!(
+                unsafe {
+                    (api.voxel_bodies.set_properties)(api.voxel_bodies.context, &req, null_mut())
+                },
+                ABI_OK
+            );
+        });
+        let (_, _, rest_before) = call(&mut services, |_| ());
+        let mut rest_after = rest_before;
+        for _ in 0..5 {
+            let (_, _, visits) = call(&mut services, |_| ());
+            rest_after = visits;
+        }
+        assert_eq!(
+            rest_after - rest_before,
+            0,
+            "idle frames after body sleeps again must visit 0 bodies"
+        );
+    }
+}

@@ -295,6 +295,9 @@ pub struct DynamicsSolver {
     kinematic_targets: BTreeMap<DynamicsBodyId, Pose>,
     pub(crate) soft_bodies: BTreeMap<DynamicsSoftBodyId, SolverSoftBody>,
     pub(crate) soft_settings: DynamicsSoftBodySettings,
+    /// Bodies given non-zero velocity since the last `step()`, before Rapier
+    /// registers them in `world.islands.active_bodies()`.
+    pub(crate) pending_active: Vec<RigidBodyHandle>,
     generation: u64,
 }
 
@@ -345,6 +348,7 @@ impl DynamicsSolver {
             kinematic_targets: BTreeMap::new(),
             soft_bodies: BTreeMap::new(),
             soft_settings: DynamicsSoftBodySettings::default(),
+            pending_active: Vec::new(),
             generation: 0,
         }
     }
@@ -590,7 +594,11 @@ impl DynamicsSolver {
             return;
         };
         let pose = *body.position();
+        let has_vel = body.linvel().length_squared() > 0.0;
         let colliders: Vec<_> = body.colliders().to_vec();
+        if has_vel {
+            self.pending_active.push(handle);
+        }
         for ch in colliders {
             let Some(collider) = self.world.colliders.get_mut(ch) else {
                 continue;
@@ -1626,6 +1634,7 @@ impl DynamicsSolver {
             } else {
                 self.world.step_with_events(&self.wedged, &());
             }
+            self.pending_active.clear();
             if !self.wedged.is_empty() {
                 self.wedged.look(&mut self.world, dt);
             }

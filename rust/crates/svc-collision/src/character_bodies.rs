@@ -5,7 +5,7 @@ use parry3d_f64::bounding_volume::{Aabb, BoundingVolume};
 use parry3d_f64::math::{Pose, Vector};
 use parry3d_f64::query::{PointQuery, Ray, ShapeCastHit, ShapeCastOptions};
 use parry3d_f64::shape::{Capsule, Cuboid, Shape};
-use rapier3d_f64::prelude::{Collider, RigidBody};
+use rapier3d_f64::prelude::{Collider, RigidBody, RigidBodyHandle};
 
 use core_space::{WorldPos, WorldVec};
 
@@ -181,12 +181,64 @@ impl DynamicsSolver {
         let near = Capsule::new_y(capsule.half_height, capsule.radius)
             .compute_aabb(&place)
             .loosened(reach);
-        let mut bodies = Vec::new();
-        for (&id, &handle) in &self.bodies {
-            let body = &self.world.bodies[handle];
-            if !meets_characters(id, body, filter) {
+        // Gather candidate bodies via Rapier's synced broadphase BVH (O(log N + K)
+        // over all sleeping/fixed/kinematic/awake bodies near `near`), plus active
+        // (awake) bodies whose velocity may expand `near` by `|linvel| * seconds`,
+        // plus `holds` regardless of distance.
+        let mut candidates: Vec<(DynamicsBodyId, RigidBodyHandle)> = Vec::new();
+        for (_, collider) in self
+            .world
+            .query_pipeline()
+            .intersect_aabb_conservative(near)
+        {
+            let Some(handle) = collider.parent() else {
                 continue;
+            };
+            let Some(body) = self.world.bodies.get(handle) else {
+                continue;
+            };
+            let Some(id) = crate::dynamics::dynamic_id(body.user_data) else {
+                continue;
+            };
+            if meets_characters(id, body, filter) && in_mask(collider, filter) {
+                candidates.push((id, handle));
             }
+        }
+        if seconds > 0.0 {
+            for handle in self
+                .world
+                .islands
+                .active_bodies()
+                .chain(self.pending_active.iter().copied())
+            {
+                let Some(body) = self.world.bodies.get(handle) else {
+                    continue;
+                };
+                if body.linvel().length_squared() == 0.0 {
+                    continue;
+                }
+                let Some(id) = crate::dynamics::dynamic_id(body.user_data) else {
+                    continue;
+                };
+                if meets_characters(id, body, filter) {
+                    candidates.push((id, handle));
+                }
+            }
+        }
+        if let Some(id) = holds {
+            if let Some(&handle) = self.bodies.get(&id) {
+                let body = &self.world.bodies[handle];
+                if meets_characters(id, body, filter) {
+                    candidates.push((id, handle));
+                }
+            }
+        }
+        candidates.sort_unstable_by_key(|(id, _)| *id);
+        candidates.dedup_by_key(|(id, _)| *id);
+
+        let mut bodies = Vec::new();
+        for (id, handle) in candidates {
+            let body = &self.world.bodies[handle];
             let near = near.loosened(body.linvel().length() * seconds);
             let mut moving = None;
             for &collider in body.colliders() {
@@ -386,5 +438,203 @@ mod tests {
             *(if expected { &mut met } else { &mut missed }) += 1;
         }
         assert!(met > 500 && missed > 1000, "{met} {missed}");
+    }
+
+    #[test]
+    fn broadphase_character_bodies_matches_full_scan_across_sleeping_awake_and_held() {
+        use crate::{
+            DynamicsBodyInput, DynamicsCompound, DynamicsPart, DynamicsShape, DynamicsSleep,
+        };
+
+        let mut solver = DynamicsSolver::new([0.0, -9.81, 0.0]);
+        let make_body = |id: u64,
+                         translation: [f64; 3],
+                         linvel: [f64; 3],
+                         sleeping: bool,
+                         enabled: bool,
+                         groups: u32,
+                         mass: f64,
+                         shape: DynamicsShape| DynamicsBodyInput {
+            id: DynamicsBodyId(id),
+            translation,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            shape,
+            mass,
+            mass_properties: None,
+            linear_velocity: linvel,
+            angular_velocity: [0.0; 3],
+            locked_translation_axes: [false; 3],
+            locked_rotation_axes: [false; 3],
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            gravity_scale: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            collision_groups: groups,
+            collision_mask: u32::MAX,
+            enabled,
+            sleeping,
+            continuous_collision: false,
+            sleep: DynamicsSleep::default(),
+        };
+
+        // 200 sleeping bodies scattered on a 10x10x2 grid spaced by 3 m.
+        let mut next_id = 1_u64;
+        for iz in 0..10 {
+            for ix in 0..10 {
+                for iy in 0..2 {
+                    let pos = [ix as f64 * 3.0, iy as f64 * 3.0, iz as f64 * 3.0];
+                    let groups = if next_id.is_multiple_of(11) {
+                        0b10
+                    } else {
+                        0b01
+                    };
+                    let enabled = !next_id.is_multiple_of(17);
+                    let shape = if next_id.is_multiple_of(7) {
+                        DynamicsShape::Compound(std::sync::Arc::new(DynamicsCompound::new(vec![
+                            DynamicsPart {
+                                translation: [-0.3, 0.0, 0.0],
+                                rotation: [0.0, 0.0, 0.0, 1.0],
+                                shape: DynamicsShape::Cuboid {
+                                    half_extents: [0.25, 0.25, 0.25],
+                                },
+                            },
+                            DynamicsPart {
+                                translation: [0.3, 0.0, 0.0],
+                                rotation: [0.0, 0.0, 0.0, 1.0],
+                                shape: DynamicsShape::Sphere { radius: 0.2 },
+                            },
+                        ])))
+                    } else {
+                        DynamicsShape::Cuboid {
+                            half_extents: [0.4, 0.4, 0.4],
+                        }
+                    };
+                    solver
+                        .insert_body(make_body(
+                            next_id,
+                            pos,
+                            [0.0; 3],
+                            true,
+                            enabled,
+                            groups,
+                            if next_id.is_multiple_of(5) { 5.0 } else { 50.0 },
+                            shape,
+                        ))
+                        .unwrap();
+                    next_id += 1;
+                }
+            }
+        }
+        // Fast-moving awake bodies whose `|linvel| * seconds` expands `near`.
+        for (offset, vel) in [
+            ([10.0, 1.0, 10.0], [25.0, 0.0, 0.0]),
+            ([15.0, 1.0, 15.0], [0.0, -30.0, 10.0]),
+            ([2.5, 0.5, 2.5], [12.0, 5.0, -12.0]),
+        ] {
+            solver
+                .insert_body(make_body(
+                    next_id,
+                    offset,
+                    vel,
+                    false,
+                    true,
+                    0b01,
+                    40.0,
+                    DynamicsShape::Sphere { radius: 0.35 },
+                ))
+                .unwrap();
+            next_id += 1;
+        }
+        // A distant body used as `holds`.
+        let distant_hold = DynamicsBodyId(next_id);
+        solver
+            .insert_body(make_body(
+                next_id,
+                [500.0, 500.0, 500.0],
+                [0.0; 3],
+                true,
+                true,
+                0b01,
+                80.0,
+                DynamicsShape::Cuboid {
+                    half_extents: [0.5, 0.5, 0.5],
+                },
+            ))
+            .unwrap();
+
+        let reference = |capsule: CharacterCapsule,
+                         reach: f64,
+                         seconds: f64,
+                         holds: Option<DynamicsBodyId>,
+                         filter: DynamicsRayFilter,
+                         solid_mass: f64| {
+            let place = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
+            let near = Capsule::new_y(capsule.half_height, capsule.radius)
+                .compute_aabb(&place)
+                .loosened(reach);
+            let mut out = Vec::new();
+            for (&id, &handle) in &solver.bodies {
+                let body = &solver.world.bodies[handle];
+                if !meets_characters(id, body, filter) {
+                    continue;
+                }
+                let near = near.loosened(body.linvel().length() * seconds);
+                for &collider in body.colliders() {
+                    let collider = &solver.world.colliders[collider];
+                    if !in_mask(collider, filter) {
+                        continue;
+                    }
+                    let pose =
+                        body.position() * collider.position_wrt_parent().unwrap_or(&Pose::IDENTITY);
+                    let bounds = collider.shape().compute_aabb(&pose);
+                    if holds != Some(id) && !bounds.intersects(&near) {
+                        continue;
+                    }
+                    out.push((id, body.is_sleeping(), is_solid(body, solid_mass), bounds));
+                }
+            }
+            out
+        };
+
+        let queries = [
+            ([0.0, 0.0, 0.0], 1.5, 0.05, None, 0b01, None),
+            ([11.5, 1.0, 10.0], 1.0, 0.1, None, 0b01, None),
+            (
+                [15.0, 0.0, 15.0],
+                0.5,
+                0.15,
+                Some(distant_hold),
+                0b01,
+                Some(DynamicsBodyId(10)),
+            ),
+            ([9.0, 1.5, 9.0], 3.0, 0.0, None, 0b11, None),
+            (
+                [25.0, 2.0, 25.0],
+                2.0,
+                0.02,
+                Some(DynamicsBodyId(1)),
+                0b10,
+                None,
+            ),
+        ];
+        for (center, reach, seconds, holds, mask, ignore) in queries {
+            let capsule = CharacterCapsule {
+                center: WorldPos::new(center[0], center[1], center[2]),
+                half_height: 0.6,
+                radius: 0.35,
+            };
+            let filter = DynamicsRayFilter {
+                collision_mask: mask,
+                ignore,
+            };
+            let actual: Vec<_> = solver
+                .character_bodies(capsule, reach, seconds, holds, filter, 20.0)
+                .into_iter()
+                .map(|b| (b.id, b.sleeping, b.solid, b.bounds))
+                .collect();
+            let expected = reference(capsule, reach, seconds, holds, filter, 20.0);
+            assert_eq!(actual, expected, "mismatch for query center={center:?}");
+        }
     }
 }
