@@ -897,7 +897,9 @@ impl RuntimeVoxelPlaceBridge {
         handle: NativeVoxelPlaceHandle,
     ) -> Result<NativePlaceWaterSavedResult, CsharpEngineServicesError> {
         self.place(handle)?;
-        self.look_over(handle.value, &self.still());
+        self.sync_bodies();
+        self.look_over(handle.value);
+        self.prune_body_events();
         let place = self.places.get_mut(&handle.value).expect("found above");
         let mut saved = Vec::new();
         if place.kept.is_some() {

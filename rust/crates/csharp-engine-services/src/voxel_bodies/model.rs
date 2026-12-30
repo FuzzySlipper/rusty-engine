@@ -381,9 +381,9 @@ impl RuntimeVoxelBodiesBridge {
                 model.object.id
             )));
         }
-        Ok(NativeVoxelBodyHandle {
-            value: self.bodies.insert(placed).0,
-        })
+        let id = self.bodies.insert(placed);
+        self.note_place_body(id);
+        Ok(NativeVoxelBodyHandle { value: id.0 })
     }
 
     fn restore(
@@ -432,9 +432,9 @@ impl RuntimeVoxelBodiesBridge {
         if let Some(parts) = part.loose.parts() {
             body = body.with_parts(Arc::clone(parts));
         }
-        Ok(NativeVoxelBodyHandle {
-            value: self.bodies.insert(body).0,
-        })
+        let id = self.bodies.insert(body);
+        self.note_place_body(id);
+        Ok(NativeVoxelBodyHandle { value: id.0 })
     }
 }
 

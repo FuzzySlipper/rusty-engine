@@ -68,8 +68,14 @@ pub(crate) struct RuntimeVoxelBodiesBridge {
     /// have disposed it since ([`Self::follow`]).
     bound: BTreeMap<VoxelBodyId, u64>,
     /// Bodies currently awake in Dynamics, tracked incrementally for
-    /// [`Self::still`] without querying sleeping bodies.
+    /// [`Self::sync_place_bodies`] without querying sleeping bodies.
     place_awake: std::collections::BTreeSet<VoxelBodyId>,
+    /// Monotonic revision and change log of bodies created, edited, moved,
+    /// destroyed, or transitioned between awake and resting in Dynamics.
+    place_seq: u64,
+    place_events: Vec<(u64, VoxelBodyId)>,
+    #[cfg(test)]
+    place_sync_visits: usize,
     /// The sibling Dynamics bridge (`bind_dynamics`).
     dynamics: Option<*mut RuntimeDynamicsBridge>,
     /// The sibling Spatial bridge (`bind_spatial`).
@@ -142,6 +148,13 @@ impl RuntimeVoxelBodiesBridge {
         self.dynamics = Some(dynamics as *mut RuntimeDynamicsBridge);
     }
 
+    /// Record that `id` may have changed its presence, cells, pose, support,
+    /// or resting state for [`crate::voxel_place`] reconciliation.
+    pub(crate) fn note_place_body(&mut self, id: VoxelBodyId) {
+        self.place_seq += 1;
+        self.place_events.push((self.place_seq, id));
+    }
+
     /// Bring a body to where the solver has it now. Returns its Dynamics body,
     /// if it still has one.
     fn follow(&mut self, id: VoxelBodyId) -> Option<u64> {
@@ -149,12 +162,20 @@ impl RuntimeVoxelBodiesBridge {
         let dynamics = sibling(self.dynamics)?;
         let live = dynamics.voxel_body_pose(handle);
         let pose = live.or_else(|| dynamics.take_parted_voxel_body(id));
+        let mut changed = false;
         if let (Some(pose), Some(body)) = (pose, self.bodies.get_mut(id)) {
-            body.set_pose(pose);
+            if body.pose() != pose {
+                body.set_pose(pose);
+                changed = true;
+            }
         }
         if live.is_none() {
             self.bound.remove(&id);
             self.place_awake.remove(&id);
+            changed = true;
+        }
+        if changed {
+            self.note_place_body(id);
         }
         live.map(|_| handle)
     }
@@ -190,31 +211,97 @@ impl RuntimeVoxelBodiesBridge {
         self.bodies.get(id)
     }
 
-    /// The bodies that stand still, where they stand, and whether each has a
-    /// support cell to hold it there. Updates only awake or newly transitioned
-    /// bodies from Dynamics (`O(awake)` instead of scanning every sleeping body).
-    pub(crate) fn still(&mut self) -> Vec<(VoxelBodyId, bool, &VoxelBody)> {
+    /// Update only awake or newly transitioned bodies from Dynamics
+    /// (`O(awake + transitions)`), recording changes in `place_events` without
+    /// walking or allocating over sleeping bodies.
+    pub(crate) fn sync_place_bodies(&mut self) -> u64 {
+        let delta = sibling(self.dynamics)
+            .map(RuntimeDynamicsBridge::voxel_bodies_place_delta)
+            .unwrap_or_default();
+        if self.place_awake.is_empty() && delta.is_empty() {
+            return self.place_seq;
+        }
         let mut to_follow: Vec<VoxelBodyId> = self.place_awake.iter().copied().collect();
-        if let Some(dynamics) = sibling(self.dynamics) {
-            for (id, rests) in dynamics.voxel_bodies_place_delta() {
-                if rests {
-                    self.place_awake.remove(&id);
-                } else {
-                    self.place_awake.insert(id);
-                }
-                to_follow.push(id);
+        let mut transitioned = Vec::new();
+        for (id, rests) in delta {
+            let changed = if rests {
+                self.place_awake.remove(&id)
+            } else {
+                self.place_awake.insert(id)
+            };
+            if changed {
+                transitioned.push(id);
             }
+            to_follow.push(id);
         }
         to_follow.sort_unstable();
         to_follow.dedup();
         for id in to_follow {
+            #[cfg(test)]
+            {
+                self.place_sync_visits += 1;
+            }
             self.follow(id);
         }
+        for id in transitioned {
+            self.note_place_body(id);
+        }
+        self.place_seq
+    }
+
+    pub(crate) fn place_seq(&self) -> u64 {
+        self.place_seq
+    }
+
+    pub(crate) fn place_events_since(&self, since: u64) -> &[(u64, VoxelBodyId)] {
+        let start = self.place_events.partition_point(|(seq, _)| *seq <= since);
+        &self.place_events[start..]
+    }
+
+    pub(crate) fn prune_place_events(&mut self, min_seen_seq: u64) {
+        if self
+            .place_events
+            .last()
+            .is_none_or(|(seq, _)| *seq <= min_seen_seq)
+        {
+            self.place_events.clear();
+            return;
+        }
+        let keep = self
+            .place_events
+            .partition_point(|(seq, _)| *seq <= min_seen_seq);
+        if keep > 0 {
+            self.place_events.drain(..keep);
+        }
+    }
+
+    /// Whether `id` currently stands still (either held by support or not
+    /// awake in Dynamics), returning `(held, body)`.
+    pub(crate) fn still_body(&self, id: VoxelBodyId) -> Option<(bool, &VoxelBody)> {
+        if self.presentations.is_swatch(id) {
+            return None;
+        }
+        let body = self.bodies.get(id)?;
+        let held = body.support().count() > 0;
+        (held || !self.place_awake.contains(&id)).then_some((held, body))
+    }
+
+    /// All currently still bodies, used once when initializing a new place.
+    pub(crate) fn all_still(&self) -> impl Iterator<Item = (VoxelBodyId, bool, &VoxelBody)> + '_ {
         let place_awake = &self.place_awake;
-        (self.bodies.iter())
-            .map(|(id, body)| (id, body.support().count() > 0, body))
-            .filter(|(id, held, _)| *held || !place_awake.contains(id))
-            .collect()
+        let presentations = &self.presentations;
+        self.bodies.iter().filter_map(move |(id, body)| {
+            if presentations.is_swatch(id) {
+                return None;
+            }
+            let held = body.support().count() > 0;
+            (held || !place_awake.contains(&id)).then_some((id, held, body))
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn place_sync_visits(&self) -> usize {
+        self.place_sync_visits
     }
 
     /// The body a handle or reference names, unless it is gone. Refuses one
@@ -339,6 +426,7 @@ impl RuntimeVoxelBodiesBridge {
         }
         let id = self.bodies.insert(body);
         self.surfaces.extend(surface.map(|surface| (id, surface)));
+        self.note_place_body(id);
         Ok(NativeVoxelBodyHandle { value: id.0 })
     }
 
@@ -355,6 +443,7 @@ impl RuntimeVoxelBodiesBridge {
             self.bodies.remove(id);
             self.place_awake.remove(&id);
             self.surfaces.remove(&id);
+            self.note_place_body(id);
             if let (Some(handle), Some(dynamics)) = (self.bound.remove(&id), sibling(self.dynamics))
             {
                 dynamics.release_voxel_body(handle, id)?;
@@ -395,6 +484,7 @@ impl RuntimeVoxelBodiesBridge {
             &weights,
         )?;
         self.bound.insert(id, handle);
+        self.note_place_body(id);
         Ok(NativeDynamicsBodyHandle { value: handle })
     }
 
@@ -450,6 +540,7 @@ impl RuntimeVoxelBodiesBridge {
                     .into_iter()
                     .for_each(|body| body.set_pose(pose)),
             }
+            self.note_place_body(id);
         }
         self.read(request.body)
     }
@@ -750,6 +841,13 @@ impl RuntimeVoxelBodiesBridge {
             ..self.receipt(rows)
         };
         if let Some(edit) = edit {
+            if edit.after.is_none() {
+                self.place_awake.remove(&id);
+            }
+            self.note_place_body(id);
+            for child in &edit.children {
+                self.note_place_body(child.id);
+            }
             let children = edit.children.iter();
             self.parted.extend(
                 children.map(|child| (child.id, Parent::Body(id, child.offset.to_array()))),

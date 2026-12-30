@@ -16,7 +16,7 @@ use std::{
 use core_math::Vec3;
 use core_space::{ChunkCoord, VoxelCoord};
 use csharp_engine_abi::*;
-use engine_spatial::{EntityTransform, VoxelBody, VoxelBodyId, VoxelCollisionScene};
+use engine_spatial::{EntityTransform, VoxelBodyId, VoxelCollisionScene};
 use render_model::{RenderDiff, RenderFrameDiff};
 use render_projection::WaterSurfaceProjector;
 use svc_volume::VoxelChunk;
@@ -108,6 +108,12 @@ struct Place {
     /// How the session drew its materials then.
     surfaces: Surfaces,
     bodies: BTreeMap<VoxelBodyId, bodies::Seen>,
+    /// Whether `bodies` has completed its initial full body scan.
+    bodies_initialized: bool,
+    /// `RuntimeVoxelBodiesBridge::place_seq` last reconciled into `bodies`.
+    bodies_seq: u64,
+    /// The place corner when `bodies` was last reconciled.
+    bodies_corner: [f64; 3],
     /// The water the bodies were last looked at with.
     bathed: Option<Weak<WaterSnapshot>>,
     /// What it was last told is outside.
@@ -325,6 +331,10 @@ pub(crate) struct RuntimeVoxelPlaceBridge {
     /// The sibling voxel bodies (`bind_bodies`).
     bodies: Option<*mut RuntimeVoxelBodiesBridge>,
     warnings: crate::diagnostics::RequestWarnings,
+    #[cfg(test)]
+    look_over_calls: usize,
+    #[cfg(test)]
+    body_reconcile_visits: usize,
 }
 
 impl RuntimeVoxelPlaceBridge {
@@ -345,7 +355,21 @@ impl RuntimeVoxelPlaceBridge {
             appearance: None,
             bodies: None,
             warnings: crate::diagnostics::RequestWarnings::default(),
+            #[cfg(test)]
+            look_over_calls: 0,
+            #[cfg(test)]
+            body_reconcile_visits: 0,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn look_over_calls(&self) -> usize {
+        self.look_over_calls
+    }
+
+    #[cfg(test)]
+    pub(crate) fn body_reconcile_visits(&self) -> usize {
+        self.body_reconcile_visits
     }
 
     pub(crate) fn bind_diagnostics_sink(
@@ -367,12 +391,27 @@ impl RuntimeVoxelPlaceBridge {
         self.bodies = Some(bodies as *mut RuntimeVoxelBodiesBridge);
     }
 
-    /// The voxel bodies that stand still ([`RuntimeVoxelBodiesBridge::still`]).
-    fn still<'a>(&self) -> Vec<(VoxelBodyId, bool, &'a VoxelBody)> {
+    /// Update awake/transitioned bodies from Dynamics once per due settle.
+    pub(crate) fn sync_bodies(&mut self) {
         // SAFETY: as `bind_bodies` says; the places read them during a call and
         // as it ends, when nothing else does, and keep none.
-        let bodies = self.bodies.map(|bodies| unsafe { &mut *bodies });
-        bodies.map_or_else(Vec::new, RuntimeVoxelBodiesBridge::still)
+        if let Some(bodies) = self.bodies.map(|bodies| unsafe { &mut *bodies }) {
+            bodies.sync_place_bodies();
+        }
+    }
+
+    fn prune_body_events(&mut self) {
+        let Some(bodies) = self.bodies.map(|bodies| unsafe { &mut *bodies }) else {
+            return;
+        };
+        let min_seq = self
+            .places
+            .values()
+            .filter(|place| place.bodies_initialized)
+            .map(|place| place.bodies_seq)
+            .min()
+            .unwrap_or_else(|| bodies.place_seq());
+        bodies.prune_place_events(min_seq);
     }
 
     fn appearance_mut(
@@ -402,7 +441,7 @@ impl RuntimeVoxelPlaceBridge {
 
     /// Finds the chunks of a place's session that changed, and the bodies that
     /// came to stand still in it or no longer do, and hands them over.
-    fn look_over(&mut self, place: u64, still: &[(VoxelBodyId, bool, &VoxelBody)]) {
+    pub(crate) fn look_over(&mut self, place: u64) {
         let Some(corner) = (self.places.get(&place)).and_then(|place| self.corner(place).ok())
         else {
             return;
@@ -442,14 +481,65 @@ impl RuntimeVoxelPlaceBridge {
         };
         let water = place.water.of().map(Arc::downgrade);
         let flowed = water.as_ref().map(Weak::as_ptr) != place.bathed.as_ref().map(Weak::as_ptr);
-        let bodies = bodies::look(
-            &mut place.bodies,
-            &place.area,
-            corner,
-            still,
-            flowed,
-            floats,
-        );
+        // SAFETY: as `bind_bodies` says; the places read bodies synchronously
+        // during a call/settle and retain no references.
+        let bodies_bridge = self.bodies.map(|bodies| unsafe { &*bodies });
+        let (bodies, visited) = match bodies_bridge {
+            None => (BTreeMap::new(), 0),
+            Some(bodies_bridge) => {
+                let current_seq = bodies_bridge.place_seq();
+                if !place.bodies_initialized || place.bodies_corner != corner {
+                    let result = bodies::look_all(
+                        &mut place.bodies,
+                        &place.area,
+                        corner,
+                        bodies_bridge.all_still(),
+                        flowed,
+                        floats,
+                    );
+                    place.bodies_initialized = true;
+                    place.bodies_seq = current_seq;
+                    place.bodies_corner = corner;
+                    result
+                } else {
+                    let events = bodies_bridge.place_events_since(place.bodies_seq);
+                    if !flowed && events.is_empty() {
+                        (BTreeMap::new(), 0)
+                    } else {
+                        let mut candidates = BTreeSet::new();
+                        for &(_, id) in events {
+                            candidates.insert(id);
+                        }
+                        if flowed {
+                            candidates.extend(
+                                place
+                                    .bodies
+                                    .iter()
+                                    .filter(|(_, seen)| !seen.held())
+                                    .map(|(&id, _)| id),
+                            );
+                        }
+                        let result = bodies::look_candidates(
+                            &mut place.bodies,
+                            &place.area,
+                            corner,
+                            candidates,
+                            |id| bodies_bridge.still_body(id),
+                            flowed,
+                            floats,
+                        );
+                        place.bodies_seq = current_seq;
+                        result
+                    }
+                }
+            }
+        };
+        #[cfg(test)]
+        {
+            self.look_over_calls += 1;
+            self.body_reconcile_visits += visited;
+        }
+        let _ = visited;
         place.bathed = water;
         place.changes.absorb(VoxelChanges {
             chunks,
@@ -472,15 +562,25 @@ impl RuntimeVoxelPlaceBridge {
             owing.pay(fields);
         }
         if self.places.is_empty() {
+            self.prune_body_events();
             return;
         }
-        let still = self.still();
         let handles: Vec<u64> = self.places.keys().copied().collect();
-        for handle in handles {
+        let mut due_handles = Vec::new();
+        for &handle in &handles {
             let due = |place: &mut Place| place.is_due(seconds);
             if self.places.get_mut(&handle).is_some_and(due) {
-                self.look_over(handle, &still);
+                due_handles.push(handle);
             }
+        }
+        if !due_handles.is_empty() {
+            self.sync_bodies();
+            for handle in due_handles {
+                self.look_over(handle);
+            }
+            self.prune_body_events();
+        }
+        for handle in handles {
             let place = self.places.get_mut(&handle).expect("listed above");
             let publication = self.spatial.cursor_identity(place.session).ok();
             place.late = publication.is_some() && place.publication != publication;
@@ -610,6 +710,9 @@ impl RuntimeVoxelPlaceBridge {
                 seen: BTreeMap::new(),
                 surfaces: Surfaces::default(),
                 bodies: BTreeMap::new(),
+                bodies_initialized: false,
+                bodies_seq: 0,
+                bodies_corner: [f64::NAN; 3],
                 bathed: None,
                 flooded: (None, 0.0),
                 weather: None,
@@ -643,6 +746,7 @@ impl RuntimeVoxelPlaceBridge {
         if let Some(workers) = &self.workers {
             workers.retire(handle.value);
         }
+        self.prune_body_events();
         Ok(())
     }
 

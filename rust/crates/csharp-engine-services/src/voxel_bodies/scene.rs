@@ -81,6 +81,7 @@ impl RuntimeVoxelBodiesBridge {
             let Some(edit) = self.bodies.let_go(id, &lost).filter(VoxelBodyEdit::freed) else {
                 continue;
             };
+            self.note_place_body(id);
             if let (Some(handle), Some(dynamics)) = (handle, sibling(self.dynamics)) {
                 dynamics.edit_voxel_body(handle, &edit, &self.bodies, &self.surfaces)?;
             }
@@ -181,6 +182,7 @@ impl RuntimeVoxelBodiesBridge {
         let state = native_state(body.state());
         let id = self.bodies.insert(body);
         self.surfaces.extend(surface.map(|surface| (id, surface)));
+        self.note_place_body(id);
         self.presentations.detached(id);
         let first = [origin.x, origin.y, origin.z];
         self.parted

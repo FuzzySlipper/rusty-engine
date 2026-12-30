@@ -93,14 +93,159 @@ pub(super) struct Seen {
     /// The place's corner then, and where the body stood from it.
     corner: [f64; 3],
     stance: Stance,
+    /// Whether the body was held in place by support cells.
+    held: bool,
     /// Whether it was handed to the worker and not taken back since.
     read: bool,
 }
 
-/// What a place makes of the bodies that stand still now, given with whether
-/// each is held in place: those to read anew, and by none those that went,
-/// moved off or are in the water, of which `floats` is asked for loose ones,
-/// and again only if it `flowed` since.
+impl Seen {
+    pub(super) fn held(&self) -> bool {
+        self.held
+    }
+}
+
+/// Reconcile a single candidate body against `seen`, recording any change for
+/// the worker in `changed`.
+#[allow(clippy::too_many_arguments)]
+fn reconcile_one(
+    seen: &mut BTreeMap<VoxelBodyId, Seen>,
+    changed: &mut BTreeMap<u64, Option<Block>>,
+    size: [f64; 3],
+    area: &Area,
+    corner: [f64; 3],
+    id: VoxelBodyId,
+    still: Option<(bool, &VoxelBody)>,
+    flowed: bool,
+    floats: &impl Fn([[f64; 3]; 2]) -> bool,
+) {
+    let Some((held, body)) = still else {
+        if let Some(last) = seen.remove(&id) {
+            if last.read {
+                changed.insert(id.0, None);
+            }
+        }
+        return;
+    };
+    let Some(occupied) = body.occupied() else {
+        if let Some(last) = seen.remove(&id) {
+            if last.read {
+                changed.insert(id.0, None);
+            }
+        }
+        return;
+    };
+    let revisions = body.revisions();
+    let last = seen.remove(&id);
+    let known = (last.as_ref()).is_some_and(|last| {
+        last.revisions == revisions && last.corner == corner && last.held == held
+    });
+    if known && (held || !flowed) {
+        seen.extend(last.map(|last| (id, last)));
+        return;
+    }
+    let stood = last.filter(|last| last.read);
+    let mut stance = Stance::of(body, corner, area.fine());
+    let bounds = stance.bounds(occupied);
+    let inside = (0..3).all(|along| bounds[1][along] > 0.0 && bounds[0][along] < size[along]);
+    let read = inside && (held || !floats(bounds));
+    let as_it_was = stood.as_ref().filter(|last| {
+        last.revisions.occupancy == revisions.occupancy
+            && last.revisions.material == revisions.material
+            && last.stance.stands_as(&stance, occupied)
+    });
+    match (read, as_it_was) {
+        // Keeps where it was read, so that small moves add up.
+        (true, Some(last)) => stance = last.stance,
+        (true, None) => {
+            let block = Block {
+                cells: body.cells().clone(),
+                occupied,
+                stance,
+            };
+            changed.insert(id.0, Some(block));
+        }
+        (false, _) if stood.is_some() => {
+            changed.insert(id.0, None);
+        }
+        (false, _) => {}
+    }
+    if inside {
+        seen.insert(
+            id,
+            Seen {
+                revisions,
+                corner,
+                stance,
+                held,
+                read,
+            },
+        );
+    }
+}
+
+/// Initial full scan of all still bodies when a place is first looked over.
+pub(super) fn look_all<'a>(
+    seen: &mut BTreeMap<VoxelBodyId, Seen>,
+    area: &Area,
+    corner: [f64; 3],
+    still: impl IntoIterator<Item = (VoxelBodyId, bool, &'a VoxelBody)>,
+    flowed: bool,
+    floats: impl Fn([[f64; 3]; 2]) -> bool,
+) -> (BTreeMap<u64, Option<Block>>, usize) {
+    let mut changed = BTreeMap::new();
+    let size = area.cells().map(|cells| (cells * area.side) as f64);
+    let mut visited = 0usize;
+    for (id, held, body) in still {
+        visited += 1;
+        reconcile_one(
+            seen,
+            &mut changed,
+            size,
+            area,
+            corner,
+            id,
+            Some((held, body)),
+            flowed,
+            &floats,
+        );
+    }
+    (changed, visited)
+}
+
+/// Incremental reconciliation of only the body ids in `candidates`, leaving
+/// untouched sleeping bodies unvisited.
+pub(super) fn look_candidates<'a>(
+    seen: &mut BTreeMap<VoxelBodyId, Seen>,
+    area: &Area,
+    corner: [f64; 3],
+    candidates: impl IntoIterator<Item = VoxelBodyId>,
+    mut lookup: impl FnMut(VoxelBodyId) -> Option<(bool, &'a VoxelBody)>,
+    flowed: bool,
+    floats: impl Fn([[f64; 3]; 2]) -> bool,
+) -> (BTreeMap<u64, Option<Block>>, usize) {
+    let mut changed = BTreeMap::new();
+    let size = area.cells().map(|cells| (cells * area.side) as f64);
+    let mut visited = 0usize;
+    for id in candidates {
+        visited += 1;
+        let still = lookup(id);
+        reconcile_one(
+            seen,
+            &mut changed,
+            size,
+            area,
+            corner,
+            id,
+            still,
+            flowed,
+            &floats,
+        );
+    }
+    (changed, visited)
+}
+
+#[cfg(test)]
 pub(super) fn look(
     seen: &mut BTreeMap<VoxelBodyId, Seen>,
     area: &Area,
@@ -109,57 +254,41 @@ pub(super) fn look(
     flowed: bool,
     floats: impl Fn([[f64; 3]; 2]) -> bool,
 ) -> BTreeMap<u64, Option<Block>> {
+    let present: std::collections::BTreeSet<VoxelBodyId> =
+        still.iter().map(|&(id, _, _)| id).collect();
+    let gone: Vec<VoxelBodyId> = seen
+        .keys()
+        .copied()
+        .filter(|id| !present.contains(id))
+        .collect();
     let mut changed = BTreeMap::new();
-    let mut gone = std::mem::take(seen);
     let size = area.cells().map(|cells| (cells * area.side) as f64);
-    for &(id, held, body) in still {
-        let Some(occupied) = body.occupied() else {
-            continue;
-        };
-        let revisions = body.revisions();
-        let last = gone.remove(&id);
-        let known = (last.as_ref())
-            .is_some_and(|last| last.revisions == revisions && last.corner == corner);
-        if known && (held || !flowed) {
-            seen.extend(last.map(|last| (id, last)));
-            continue;
-        }
-        let stood = last.filter(|last| last.read);
-        let mut stance = Stance::of(body, corner, area.fine());
-        let bounds = stance.bounds(occupied);
-        let inside = (0..3).all(|along| bounds[1][along] > 0.0 && bounds[0][along] < size[along]);
-        let read = inside && (held || !floats(bounds));
-        let as_it_was = stood.as_ref().filter(|last| {
-            last.revisions.occupancy == revisions.occupancy
-                && last.revisions.material == revisions.material
-                && last.stance.stands_as(&stance, occupied)
-        });
-        match (read, as_it_was) {
-            // Keeps where it was read, so that small moves add up.
-            (true, Some(last)) => stance = last.stance,
-            (true, None) => {
-                let block = Block {
-                    cells: body.cells().clone(),
-                    occupied,
-                    stance,
-                };
-                changed.insert(id.0, Some(block));
-            }
-            (false, _) if stood.is_some() => {
-                changed.insert(id.0, None);
-            }
-            (false, _) => {}
-        }
-        let now = Seen {
-            revisions,
+    for id in gone {
+        reconcile_one(
+            seen,
+            &mut changed,
+            size,
+            area,
             corner,
-            stance,
-            read,
-        };
-        seen.insert(id, now);
+            id,
+            None,
+            flowed,
+            &floats,
+        );
     }
-    let went = gone.iter().filter(|(_, last)| last.read);
-    changed.extend(went.map(|(id, _)| (id.0, None)));
+    for &(id, held, body) in still {
+        reconcile_one(
+            seen,
+            &mut changed,
+            size,
+            area,
+            corner,
+            id,
+            Some((held, body)),
+            flowed,
+            &floats,
+        );
+    }
     changed
 }
 

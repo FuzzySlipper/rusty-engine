@@ -1067,3 +1067,274 @@ fn auto_coarsen_caps_at_max_coarsen_for_one_centimetre_voxels() {
     }
     assert!(readout.reads > 0, "{readout:?}");
 }
+
+/// After initial reconciliation, consecutive idle due settlements with many
+/// sleeping rubble bodies visit zero bodies in both `VoxelBodies` and
+/// `VoxelPlace`, while edits, moves, removals, and wake/rest transitions visit
+/// only the affected body.
+#[test]
+fn idle_settlements_visit_zero_sleeping_bodies_and_changes_reconcile_incrementally() {
+    let mut house = House::new();
+    const SLEEPING: usize = 64;
+    let mut rubble = Vec::with_capacity(SLEEPING);
+    let mut world = NativeDynamicsWorldHandle::default();
+    let mut dyn_body = NativeDynamicsBodyHandle::default();
+    let props = |sleeping: bool, linear_velocity: NativeVec3| NativeVoxelBodyProperties {
+        density: 1000.0,
+        linear_velocity,
+        angular_velocity: at(0.0, 0.0, 0.0),
+        axis_locks: NativeAxisLocks::default(),
+        linear_damping: 0.0,
+        angular_damping: 0.0,
+        gravity_scale: 0.0,
+        friction: 0.5,
+        restitution: 0.0,
+        collision_groups: 1,
+        collision_mask: 1,
+        enabled: true,
+        sleeping,
+        continuous_collision: false,
+        sleep: NativeDynamicsSleepThresholds::default(),
+    };
+    // Create all 64 rubble bodies and bind one sleeping body in one call.
+    house.call(|_, api| {
+        let slots = [STONE; 8];
+        let foot = NativeVoxelBodyRegion {
+            min: NativeVoxelBodyCell::default(),
+            max: NativeVoxelBodyCell { x: 2, y: 1, z: 2 },
+        };
+        let bodies = &api.voxel_bodies;
+        let err = std::ptr::null_mut();
+        for i in 0..SLEEPING {
+            let x = -2.0 + (i % 8) as f32 * 0.5;
+            let z = -1.5 + (i / 8) as f32 * 0.35;
+            let req = NativeVoxelBodyCreateRequest {
+                size: NativeVoxelBodyCell { x: 2, y: 2, z: 2 },
+                cell_size: 0.25,
+                transform: NativeTransform {
+                    translation: at(x, 0.25, z),
+                    rotation: UNTURNED,
+                    ..Default::default()
+                },
+                material_slots: slots.as_ptr(),
+                material_slots_len: slots.len(),
+                states: std::ptr::null(),
+                states_len: 0,
+                support_cells: &foot,
+                support_cells_len: 0,
+                protected_cells: std::ptr::null(),
+                protected_cells_len: 0,
+                texture_origin: address(0, 0, 0),
+                surface_session: NativeOptionalSpatialSession::default(),
+                densities: std::ptr::null(),
+                densities_len: 0,
+                crossings: std::ptr::null(),
+                crossings_len: 0,
+            };
+            let mut body = NativeVoxelBodyHandle::default();
+            assert_eq!(
+                unsafe { (bodies.create)(bodies.context, &req, &mut body, err) },
+                ABI_OK
+            );
+            rubble.push(body);
+        }
+        let dyn_api = &api.dynamics;
+        let cfg = NativeDynamicsWorldConfig {
+            gravity: at(0.0, 0.0, 0.0),
+        };
+        assert_eq!(
+            unsafe { (dyn_api.create_world)(dyn_api.context, cfg, &mut world, err) },
+            ABI_OK
+        );
+        let weight = NativeVoxelBodyWeight {
+            material_slot: STONE,
+            density: 1000.0,
+        };
+        let bind_req = NativeVoxelBodyBindRequest {
+            world,
+            body: NativeVoxelBodyReference {
+                value: rubble[0].value,
+            },
+            properties: props(true, at(0.0, 0.0, 0.0)),
+            weights: &weight,
+            weights_len: 1,
+        };
+        assert_eq!(
+            unsafe { (bodies.bind)(bodies.context, &bind_req, &mut dyn_body, err) },
+            ABI_OK
+        );
+    });
+    let watched = rubble[0];
+    let step_world = |house: &mut House| {
+        house.call(|_, api| {
+            let dyn_api = &api.dynamics;
+            let step = NativeDynamicsStepRequest {
+                world,
+                step_seconds: 1.0 / 60.0,
+                steps: 4,
+                actions: std::ptr::null(),
+                actions_len: 0,
+            };
+            let mut receipt = NativeDynamicsStepReceipt::default();
+            assert_eq!(
+                unsafe {
+                    (dyn_api.step)(dyn_api.context, &step, &mut receipt, std::ptr::null_mut())
+                },
+                ABI_OK
+            );
+        });
+    };
+    let wait_ready = |house: &mut House| {
+        for _ in 0..PATIENCE {
+            let r = house.read();
+            if !r.pending {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        panic!("voxel place worker did not settle");
+    };
+    // Initial reconciliation settles and drains the worker queue.
+    step_world(&mut house);
+    wait_ready(&mut house);
+    house.admit(12);
+    wait_ready(&mut house);
+
+    let (looks_before, sync_before, rec_before) = house.services.voxel_place_body_visits();
+    // 10 consecutive due settlements (`12 * 1/60 = 0.2s > BETWEEN_READINGS`):
+    // `look_over` runs all 10 times, yet visits 0 bodies in both VoxelBodies
+    // and VoxelPlace.
+    for _ in 0..10 {
+        house.admit(12);
+    }
+    let (looks_after, sync_after, rec_after) = house.services.voxel_place_body_visits();
+    assert_eq!(
+        looks_after - looks_before,
+        10,
+        "all 10 idle settlements must be due and invoke look_over"
+    );
+    assert_eq!(
+        (sync_after - sync_before, rec_after - rec_before),
+        (0, 0),
+        "10 idle due settlements with {SLEEPING} sleeping bodies must visit 0 bodies"
+    );
+
+    // Edit one sleeping body: only that 1 body is reconciled.
+    let edited = rubble[1];
+    let (_, _, rec_before) = house.services.voxel_place_body_visits();
+    house.shoot(edited, at(-1.5, 0.35, -1.5), 0.2);
+    house.admit(12);
+    let (_, _, rec_after) = house.services.voxel_place_body_visits();
+    assert_eq!(
+        rec_after - rec_before,
+        1,
+        "editing 1 sleeping body must reconcile only 1 body, not all {SLEEPING}"
+    );
+    wait_ready(&mut house);
+
+    // Destroy one sleeping body: only that 1 body is reconciled.
+    let gone = rubble[2];
+    let (_, _, rec_before) = house.services.voxel_place_body_visits();
+    house.call(|_, api| {
+        let bodies = &api.voxel_bodies;
+        assert_eq!(
+            unsafe { (bodies.destroy)(bodies.context, gone, std::ptr::null_mut()) },
+            ABI_OK
+        );
+    });
+    house.admit(12);
+    let (_, _, rec_after) = house.services.voxel_place_body_visits();
+    assert_eq!(
+        rec_after - rec_before,
+        1,
+        "destroying 1 sleeping body must reconcile only 1 body"
+    );
+    wait_ready(&mut house);
+
+    // Move one sleeping body via set_pose: only that 1 body is reconciled.
+    let moved = rubble[3];
+    let (_, _, rec_before) = house.services.voxel_place_body_visits();
+    house.call(|_, api| {
+        let bodies = &api.voxel_bodies;
+        let req = NativeVoxelBodyPoseRequest {
+            body: NativeVoxelBodyReference { value: moved.value },
+            transform: NativeTransform {
+                translation: at(0.0, 0.5, 0.0),
+                rotation: UNTURNED,
+                ..Default::default()
+            },
+        };
+        let mut readout = NativeVoxelBodyReadout::default();
+        assert_eq!(
+            unsafe { (bodies.set_pose)(bodies.context, req, &mut readout, std::ptr::null_mut()) },
+            ABI_OK
+        );
+    });
+    house.admit(12);
+    let (_, _, rec_after) = house.services.voxel_place_body_visits();
+    assert_eq!(
+        rec_after - rec_before,
+        1,
+        "moving 1 sleeping body must reconcile only 1 body"
+    );
+    wait_ready(&mut house);
+
+    // Wake the 1 Dynamics-bound body, step, and verify only that 1 body is
+    // followed and reconciled while the remaining sleeping bodies stay unvisited.
+    let (_, sync_before, rec_before) = house.services.voxel_place_body_visits();
+    house.call(|_, api| {
+        let bodies = &api.voxel_bodies;
+        let req = NativeVoxelBodyPropertiesRequest {
+            body: NativeVoxelBodyReference {
+                value: watched.value,
+            },
+            properties: props(false, at(1.0, 0.0, 0.0)),
+        };
+        assert_eq!(
+            unsafe { (bodies.set_properties)(bodies.context, &req, std::ptr::null_mut()) },
+            ABI_OK
+        );
+    });
+    step_world(&mut house);
+    house.admit(12);
+    let (_, sync_after, rec_after) = house.services.voxel_place_body_visits();
+    assert!(
+        // `house.call`, `step_world`, and `house.admit` each settle once while
+        // the single watched body is awake, so O(awake) visits 1 body per settle.
+        (1..=3).contains(&(sync_after - sync_before))
+            && (1..=3).contains(&(rec_after - rec_before)),
+        "waking 1 body must visit O(1) bodies, not all {SLEEPING}: sync={}, rec={}",
+        sync_after - sync_before,
+        rec_after - rec_before
+    );
+    wait_ready(&mut house);
+
+    // Put the watched body back to sleep: once settled, idle visits return to 0.
+    house.call(|_, api| {
+        let bodies = &api.voxel_bodies;
+        let req = NativeVoxelBodyPropertiesRequest {
+            body: NativeVoxelBodyReference {
+                value: watched.value,
+            },
+            properties: props(true, at(0.0, 0.0, 0.0)),
+        };
+        assert_eq!(
+            unsafe { (bodies.set_properties)(bodies.context, &req, std::ptr::null_mut()) },
+            ABI_OK
+        );
+    });
+    step_world(&mut house);
+    house.admit(12);
+    wait_ready(&mut house);
+    let (looks_before, sync_before, rec_before) = house.services.voxel_place_body_visits();
+    for _ in 0..5 {
+        house.admit(12);
+    }
+    let (looks_after, sync_after, rec_after) = house.services.voxel_place_body_visits();
+    assert_eq!(looks_after - looks_before, 5);
+    assert_eq!(
+        (sync_after - sync_before, rec_after - rec_before),
+        (0, 0),
+        "after watched body returns to sleep, idle settlements visit 0 bodies again"
+    );
+}

@@ -406,6 +406,18 @@ impl EngineServiceSet {
     pub(crate) fn wait_for_ocean_keyframes(&self) {
         self.ocean.wait_for_keyframes();
     }
+
+    /// Cumulative `(look_over_calls, place_sync_visits, body_reconcile_visits)`
+    /// across voxel place settlements, for verifying incremental sleeping-body
+    /// skipping.
+    #[cfg(test)]
+    pub(crate) fn voxel_place_body_visits(&self) -> (usize, usize, usize) {
+        (
+            self.voxel_place.look_over_calls(),
+            self.voxel_bodies.place_sync_visits(),
+            self.voxel_place.body_reconcile_visits(),
+        )
+    }
 }
 
 /// Admits the optional retained-appearance catalog carried by product content.
