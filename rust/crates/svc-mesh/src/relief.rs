@@ -1151,6 +1151,9 @@ mod tests {
             .map(|face| CubeFace::unpack(*face).cell[0])
             .max()
             .unwrap_or(0);
-        assert!(max_x >= 256, "expected packed half-cube x >= 256, got {max_x}");
+        assert!(
+            max_x >= 256,
+            "expected packed half-cube x >= 256, got {max_x}"
+        );
     }
 }

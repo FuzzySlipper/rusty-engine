@@ -413,6 +413,7 @@ impl Atlas {
 
     /// Write a 3D sub-box of a slot (`size` texels from `within` on), unrolling
     /// its Z slices along Y inside the slot's 2D rectangle.
+    #[allow(clippy::too_many_arguments, reason = "one sub-box atlas upload")]
     fn write_box(
         &mut self,
         gpu: &Gpu,
@@ -428,7 +429,14 @@ impl Atlas {
         let stride = width * texel_bytes;
         if size[1] == texels && height == texels as usize {
             let origin = slot_origin(slot, texels, within);
-            self.write_2d(gpu, cells, origin, bytes, stride, [size[0], size[1] * size[2]]);
+            self.write_2d(
+                gpu,
+                cells,
+                origin,
+                bytes,
+                stride,
+                [size[0], size[1] * size[2]],
+            );
             return;
         }
         let slice_bytes = stride * height;
@@ -1387,9 +1395,8 @@ impl Volumes {
                     let mut block_base = self.rows.row(macro_row_at)[0];
                     let part_size = part.size();
                     let has_solid = (0..part_size[2] as usize).any(|cz| {
-                        (0..part_size[1] as usize).any(|cy| {
-                            (0..part_size[0] as usize).any(|cx| entry([cx, cy, cz]) != 0)
-                        })
+                        (0..part_size[1] as usize)
+                            .any(|cy| (0..part_size[0] as usize).any(|cx| entry([cx, cy, cz]) != 0))
                     });
                     if block_base == NO_SLOT {
                         if !has_solid {
@@ -1443,9 +1450,8 @@ impl Volumes {
         let old_row = self.rows.row(at);
         let [slot, low, high, w] = old_row;
         let [width, height, depth] = size.map(|edge| edge as usize);
-        let patch_wide = (0..depth).any(|z| {
-            (0..height).any(|y| (0..width).any(|x| entry([x, y, z]) > 0xff))
-        });
+        let patch_wide =
+            (0..depth).any(|z| (0..height).any(|y| (0..width).any(|x| entry([x, y, z]) > 0xff)));
         if w != NO_SLOT || patch_wide {
             let dims = stored.volume.cells.dims();
             let corner = tile.map(|at| at * VOLUME_TILE_CELLS);
@@ -1537,8 +1543,11 @@ impl Volumes {
             (across, down),
             bricks_along,
         );
-        self.rows
-            .write(gpu, at, &[[slot, held as u32, (held >> 32) as u32, NO_SLOT]]);
+        self.rows.write(
+            gpu,
+            at,
+            &[[slot, held as u32, (held >> 32) as u32, NO_SLOT]],
+        );
     }
 
     /// Give back all a volume holds.
@@ -1580,9 +1589,7 @@ impl Volumes {
         let [x, y, z] = volume.texture_origin.map(|at| at as f32);
         Some(VolumePart {
             words: [
-                macros
-                    | (stored.macro_across[0] - 1) << 22
-                    | (stored.macro_across[1] - 1) << 26,
+                macros | (stored.macro_across[0] - 1) << 22 | (stored.macro_across[1] - 1) << 26,
                 // In steps of 1/255, over the most rows there are.
                 palette | ((volume.corner_occlusion.clamp(0.0, 1.0) * 255.0).round() as u32) << 24,
                 packed_cell(occupied.min)

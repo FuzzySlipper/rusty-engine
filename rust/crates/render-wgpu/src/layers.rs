@@ -380,7 +380,13 @@ impl LayerBuilder {
                 [place.corner.0, place.corner.1, place.size.0, place.size.1]
                     .map(|length| length >> level);
             if copied {
-                copy_with_gutter(encoder, &source.texture, level, level, [x, y, width, height]);
+                copy_with_gutter(
+                    encoder,
+                    &source.texture,
+                    level,
+                    level,
+                    [x, y, width, height],
+                );
                 continue;
             }
             let from = match level {

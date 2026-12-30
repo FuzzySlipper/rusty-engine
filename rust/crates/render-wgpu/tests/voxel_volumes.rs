@@ -1158,7 +1158,11 @@ fn palette_entries_mod_128_stay_distinct_under_msaa() {
     let mut filler = Vec::new();
     for slot in 2u16..129 {
         filler.push(RenderDiff::DefineMaterial {
-            material: material(&format!("voxel-material/{slot}"), [0.5, 0.5, 0.5, 1.0], None),
+            material: material(
+                &format!("voxel-material/{slot}"),
+                [0.5, 0.5, 0.5, 1.0],
+                None,
+            ),
         });
     }
     harness.apply(vec![

@@ -844,8 +844,7 @@ impl DynamicsSolver {
             (groups.memberships.bits() & filter.collision_mask != 0).then_some(id)
         };
         let is_surface = |id: DynamicsBodyId| {
-            self.surface_body_count > 0
-                && self.voxels.get(&id).is_some_and(|v| v.surface.is_some())
+            self.surface_body_count > 0 && self.voxels.get(&id).is_some_and(|v| v.surface.is_some())
         };
         let non_surface = |_: rapier3d_f64::prelude::ColliderHandle, collider: &Collider| {
             candidate_id(collider).is_some_and(|id| !is_surface(id))
@@ -891,7 +890,10 @@ impl DynamicsSolver {
                 let Some(surface) = self.voxels.get(&id).and_then(|v| v.surface.as_ref()) else {
                     continue;
                 };
-                let Some(pose) = collider.parent().and_then(|p| Some(self.world.bodies.get(p)?.position())) else {
+                let Some(pose) = collider
+                    .parent()
+                    .and_then(|p| Some(self.world.bodies.get(p)?.position()))
+                else {
                     continue;
                 };
                 let local = ray.inverse_transform_by(pose);

@@ -477,7 +477,9 @@ impl Volumes {
                     let changed = volume_box(changed);
                     let grown = VolumeBox {
                         min: changed.min.map(|at| at.saturating_sub(reach)),
-                        max: std::array::from_fn(|axis| (changed.max[axis] + reach).min(dims[axis])),
+                        max: std::array::from_fn(|axis| {
+                            (changed.max[axis] + reach).min(dims[axis])
+                        }),
                     };
                     grown.bricks(dims)
                 })
@@ -802,7 +804,12 @@ mod tests {
         let mut bodies = VoxelBodies::default();
         let id = bodies.insert(VoxelBody::new(dims, 0.03125, &values).unwrap());
         let body = bodies.get(id).unwrap();
-        let carved = carve(body.cells(), body.texture_origin().to_array(), &look, &reliefs);
+        let carved = carve(
+            body.cells(),
+            body.texture_origin().to_array(),
+            &look,
+            &reliefs,
+        );
         // Verify slabbed carve matches whole-volume relief_cells exactly.
         let whole_region = LocalVoxelRegion::new(
             LocalVoxelCoord::new(0, 0, 0),
@@ -816,7 +823,12 @@ mod tests {
             &relief_options(&look),
         );
         let [hx, hy, hz] = dims.to_array().map(|e| 2 * e);
-        for (z, y, x) in [(0, 0, 0), (15, 40, 120), (hz - 1, hy - 1, hx - 1), (8, 63, 64)] {
+        for (z, y, x) in [
+            (0, 0, 0),
+            (15, 40, 120),
+            (hz - 1, hy - 1, hx - 1),
+            (8, 63, 64),
+        ] {
             let idx = (x + hx * (y + hy * z)) as usize;
             assert_eq!(carved.cells.get([x, y, z]) != 0, whole[idx].is_solid());
         }
@@ -856,13 +868,22 @@ mod tests {
             .unwrap();
         let body = bodies.get(id).unwrap();
         let op = volumes.edit(&edit, body).expect("partial update");
-        assert!(matches!(op, RenderDiff::UpdateVoxelVolume { .. }), "must not wipe to smooth(): {op:?}");
+        assert!(
+            matches!(op, RenderDiff::UpdateVoxelVolume { .. }),
+            "must not wipe to smooth(): {op:?}"
+        );
         assert!(volumes.is_carved(id));
         let (gen, regions) = volumes.pending_carve(id).expect("queued async re-carve");
         assert_eq!(regions.len(), 2, "disjoint hits stay separate regions");
         let stale = volumes.apply_carved_regions(id, gen - 1, body, Vec::new());
         assert!(stale.is_none());
-        let done = carve_regions(body.cells(), &regions, body.texture_origin().to_array(), &look, &reliefs);
+        let done = carve_regions(
+            body.cells(),
+            &regions,
+            body.texture_origin().to_array(),
+            &look,
+            &reliefs,
+        );
         let op = volumes
             .apply_carved_regions(id, gen, body, done)
             .expect("apply carved regions");

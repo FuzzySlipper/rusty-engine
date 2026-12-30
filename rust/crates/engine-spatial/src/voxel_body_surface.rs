@@ -51,8 +51,7 @@ fn blocks_of(
     let build = |block: [u32; 3]| {
         let min = block.map(|at| at * block_edge);
         let size = body.dims().to_array();
-        let max: [u32; 3] =
-            std::array::from_fn(|axis| (min[axis] + block_edge).min(size[axis]));
+        let max: [u32; 3] = std::array::from_fn(|axis| (min[axis] + block_edge).min(size[axis]));
         let cell = |[x, y, z]: [u32; 3]| LocalVoxelCoord::new(x, y, z);
         let region = LocalVoxelRegion::new(cell(min), cell(max));
         let ends = row_ends(body, region);

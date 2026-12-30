@@ -595,7 +595,11 @@ impl DynamicsSolver {
             let Some(collider) = self.world.colliders.get_mut(ch) else {
                 continue;
             };
-            let place = pose * collider.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
+            let place = pose
+                * collider
+                    .position_wrt_parent()
+                    .copied()
+                    .unwrap_or(Pose::IDENTITY);
             if update_pos {
                 collider.set_position(place);
             }

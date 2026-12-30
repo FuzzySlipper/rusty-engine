@@ -53,9 +53,8 @@ impl CubeFace {
         let levels = (0..4).fold(0, |bits, corner| {
             bits | u32::from(self.levels[corner]) << (2 * corner)
         });
-        let high_cell = u32::from(x >> 8 & 7) << 21
-            | u32::from(y >> 8 & 7) << 24
-            | u32::from(z >> 8 & 7) << 27;
+        let high_cell =
+            u32::from(x >> 8 & 7) << 21 | u32::from(y >> 8 & 7) << 24 | u32::from(z >> 8 & 7) << 27;
         [
             u32::from_le_bytes([x as u8, y as u8, z as u8, first]),
             u32::from(second)
