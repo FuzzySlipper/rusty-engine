@@ -317,7 +317,8 @@ fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
         return VolumeOut();
     }
     let rays = rays_across(box_across(in.point, in.clip_w), vec2<f32>(0.0), in.eye);
-    let hit = kept_hit(grid, face, rays.point, volume_direction(rays.point, rays.eye));
+    // Match `fs_depth`'s hit point; `box_across` round-trips through `w` and can shift depth by 1 ULP.
+    let hit = kept_hit(grid, face, in.point, volume_direction(in.point, in.eye));
     return lit(in, grid, hit, rays, covers, vec2<f32>(0.0));
 }
 

@@ -151,8 +151,12 @@ struct CellsOut {
 // The surface of `face`, shaded and `guided` by now, for the samples `covers`
 // of the pixel, as deep as the ray `at` so many pixels from its middle meets it.
 fn covered(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>, covers: u32, at: vec2<f32>, color: vec3<f32>) -> CellsOut {
-    let rays = rays_across(box_across(in.point, in.clip_w), at, in.eye);
-    let place = vec4<f32>(kept_hit(grid, face, rays.point, volume_direction(rays.point, rays.eye)).point, 1.0);
+    let point = select(
+        rays_across(box_across(in.point, in.clip_w), at, in.eye).point,
+        in.point,
+        all(at == vec2<f32>(0.0)),
+    );
+    let place = vec4<f32>(kept_hit(grid, face, point, volume_direction(point, in.eye)).point, 1.0);
     var out: CellsOut;
     out.covers = covers;
     out.depth = clamp(depth_of(in, place), 0.0, 1.0);

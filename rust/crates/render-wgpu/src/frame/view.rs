@@ -56,6 +56,8 @@ struct ViewPlan<'a> {
     /// The layer draws scatter copies the GPU selects.
     selected: bool,
     occluding: Occluding,
+    /// `occlusion-depth` draws directly into `view.target.depth` as a Z-prepass.
+    shared_occlusion_depth: bool,
     /// The CPU list's opaque batches, for the passes that draw the view's
     /// opaque depth: the occlusion's pre-pass and the ray mask's.
     prepass: Vec<batch::Batch>,
@@ -947,6 +949,19 @@ impl Renderer {
         if volume_faces {
             (self.volume_faces).prepare(&self.gpu, size, hdr_format.samples > 1);
         }
+        // Multisampled volume pre-pass (`fs_depth_2`/`fs_depth_4`) computes its own
+        // sample mask and can disagree with `fs_edges` at silhouette and hole edges.
+        let shared_occlusion_depth = !matches!(occluding, Occluding::Nothing)
+            && view.start == PassStart::Target
+            && !(volume_faces && samples > 1);
+        if !matches!(occluding, Occluding::Nothing) {
+            self.occlusion.prepare_depth(
+                &self.gpu,
+                (view.target.width, view.target.height),
+                view.target.samples,
+                shared_occlusion_depth,
+            );
+        }
 
         let batches = &self.view_cache(view.layer).list.batches;
         let blend_start = batches
@@ -1080,6 +1095,7 @@ impl Renderer {
             culled,
             selected,
             occluding,
+            shared_occlusion_depth,
             prepass,
             volume_faces,
             material_cells,
@@ -1311,13 +1327,6 @@ impl Renderer {
                 view.target.samples,
             ));
         }
-        let shared_depth = view.start == PassStart::Target;
-        self.occlusion.prepare_depth(
-            &self.gpu,
-            (view.target.width, view.target.height),
-            view.target.samples,
-            shared_depth,
-        );
         (occluding, created)
     }
 
@@ -1559,7 +1568,7 @@ impl Renderer {
                 view_proj,
             );
             self.encode_volume_faces(encoder, view, plan, Keeping::Occluders);
-            let shared = (view.start == PassStart::Target).then_some(view.target.depth);
+            let shared = plan.shared_occlusion_depth.then_some(view.target.depth);
             self.occlusion
                 .encode_depth(encoder, view.viewport, shared, |pass| {
                     self.bind_view_depth(pass, DepthCamera::Drawn, plan);
@@ -1610,7 +1619,7 @@ impl Renderer {
         match &plan.occluding {
             Occluding::Copies(occluders) => {
                 let samples = view.target.samples;
-                let shared = (view.start == PassStart::Target).then_some(view.target.depth);
+                let shared = plan.shared_occlusion_depth.then_some(view.target.depth);
                 self.encode_volume_faces(encoder, view, plan, Keeping::All);
                 self.occlusion
                     .encode_depth(encoder, view.viewport, shared, |pass| {
@@ -2058,7 +2067,7 @@ impl Renderer {
             // its backdrop's.
             depth_stencil_attachment: Some(depth_attachment(
                 view.target.depth,
-                if whole && matches!(plan.occluding, Occluding::Nothing) {
+                if whole && !plan.shared_occlusion_depth {
                     crate::depth::CLEAR
                 } else {
                     wgpu::LoadOp::Load
