@@ -58,7 +58,7 @@ const HOOK_SHARE: Real = 0.1;
 /// The boxes of every chunk in the solver's scene.
 #[derive(Default)]
 pub(crate) struct SceneBoxes {
-    chunks: BTreeMap<ChunkCoord, Arc<Compound>>,
+    chunks: BTreeMap<ChunkCoord, crate::ChunkCubes>,
     /// The grid, and what takes a point in the shapes' frame to it.
     grid: Option<(VoxelGridSpec, WorldVec)>,
 }
@@ -97,10 +97,16 @@ impl SceneBoxes {
         let beyond = *pose * beyond;
         let at = WorldPos::new(beyond.x, beyond.y, beyond.z) + *to_grid;
         let chunk = grid.voxel_to_chunk(grid.world_to_voxel(at));
-        self.chunks.get(&chunk).is_some_and(|boxes| {
-            let at = Aabb::new(beyond, beyond);
-            let covered = boxes.bvh().intersect_aabb(&at).next().is_some();
-            covered
+        self.chunks.get(&chunk).is_some_and(|cubes| match cubes {
+            crate::ChunkCubes::Compound(boxes) => {
+                let at = Aabb::new(beyond, beyond);
+                let covered = boxes.bvh().intersect_aabb(&at).next().is_some();
+                covered
+            }
+            crate::ChunkCubes::Voxels { shape, pose, .. } => {
+                let key = shape.voxel_at_point(beyond - pose.translation);
+                shape.voxel_state(key).is_some_and(|v| !v.is_empty())
+            }
         })
     }
 

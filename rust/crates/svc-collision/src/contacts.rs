@@ -263,8 +263,9 @@ fn world_shapes(
         if !character_query_may_intersect(bounds, projection.collider_bounds(collider)) {
             continue;
         }
-        for shape in collider.shapes_within(built) {
-            shapes.push((ContactSource::Voxel, voxel, shape));
+        for (offset, shape) in collider.shapes_within(built) {
+            let pose = Pose::from_translation(voxel.translation + offset);
+            shapes.push((ContactSource::Voxel, pose, shape));
         }
     }
     let placed = projection.static_meshes.shape_pose();

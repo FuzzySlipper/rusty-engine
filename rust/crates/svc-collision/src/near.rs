@@ -10,7 +10,7 @@
 use core_space::{WorldPos, WorldVec};
 use parry3d_f64::bounding_volume::{Aabb, BoundingVolume};
 use parry3d_f64::math::{Pose, Real, Vector};
-use parry3d_f64::shape::{Capsule, Triangle};
+use parry3d_f64::shape::{Capsule, Shape, Triangle};
 use std::ops::ControlFlow;
 use std::sync::OnceLock;
 
@@ -134,12 +134,34 @@ impl CollisionProjection {
         for (coord, collider) in self.character_candidates(bounds) {
             let source = CharacterCollisionSource::VoxelChunk(*coord);
             if let Some(cubes) = &collider.cubes {
-                for index in cubes.bvh().intersect_aabb(&query) {
-                    let (pose, shape) = &cubes.shapes()[index as usize];
-                    if let Some(cuboid) = shape.as_cuboid() {
-                        let middle = pose.translation + shift;
-                        let piece = Aabb::from_half_extents(middle, cuboid.half_extents);
-                        visit(source, Piece::Box(piece))?;
+                match cubes {
+                    crate::ChunkCubes::Compound(cubes) => {
+                        for index in cubes.bvh().intersect_aabb(&query) {
+                            let (pose, shape) = &cubes.shapes()[index as usize];
+                            if let Some(cuboid) = shape.as_cuboid() {
+                                let middle = pose.translation + shift;
+                                let piece = Aabb::from_half_extents(middle, cuboid.half_extents);
+                                visit(source, Piece::Box(piece))?;
+                            }
+                        }
+                    }
+                    crate::ChunkCubes::Voxels { shape, pose, .. } => {
+                        let offset = pose.translation + shift;
+                        let world_bounds = shape.compute_aabb(&Pose::from_translation(offset));
+                        let clamped_min = query.mins.max(world_bounds.mins);
+                        let clamped_max = query.maxs.min(world_bounds.maxs);
+                        if clamped_min.x <= clamped_max.x
+                            && clamped_min.y <= clamped_max.y
+                            && clamped_min.z <= clamped_max.z
+                        {
+                            let local_query =
+                                Aabb::new(clamped_min - offset, clamped_max - offset);
+                            let half = shape.voxel_size() * 0.5;
+                            for vox in shape.voxels_intersecting_local_aabb(&local_query) {
+                                let piece = Aabb::from_half_extents(vox.center + offset, half);
+                                visit(source, Piece::Box(piece))?;
+                            }
+                        }
                     }
                 }
             }

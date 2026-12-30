@@ -135,14 +135,93 @@ use svc_volume::VoxelChunk;
 use crate::changes::ChunkChanges;
 use crate::sweep::cast_capsule;
 use parry3d_f64::bounding_volume::Aabb;
-use parry3d_f64::math::{Pose, Real, Vector};
+use parry3d_f64::math::{IVector, Pose, Real, Vector};
 use parry3d_f64::query::{
     cast_shapes, contact, intersection_test, Contact, PointQueryWithLocation, Ray as ParryRay,
     RayCast, ShapeCastHit, ShapeCastOptions, ShapeCastStatus,
 };
 use parry3d_f64::shape::{
     Ball, Capsule, CompositeShapeRef, Compound, Cuboid, Shape, SharedShape, TriMesh, TriMeshFlags,
+    Voxels,
 };
+
+/// Merged-box count above which a static chunk switches from a `Compound` of
+/// `Cuboid`s to a Parry `Voxels` shape (measured 5.7×–111× less memory and
+/// 1.7×–2.3× faster raycasts on detailed/damaged 3–4 cm chunks).
+const VOXEL_COLLIDER_THRESHOLD: usize = 200;
+
+/// Solid voxel geometry for a single chunk.
+#[derive(Clone)]
+enum ChunkCubes {
+    Compound(Arc<Compound>),
+    Voxels {
+        shape: Arc<Voxels>,
+        /// Translation from chunk-local voxel space (`0..dims`) into the
+        /// projection's shape frame (`origin_low + world_offset - shape_shift`).
+        pose: Pose,
+        /// Exact occupancy bitset from `CellRows` (~4 KiB at 32³) for reuse
+        /// and `collides_as` without storing `VoxelBox` lists.
+        words: Arc<[u64]>,
+    },
+}
+
+impl ChunkCubes {
+    fn offset(&self) -> Vector {
+        match self {
+            Self::Compound(_) => Vector::ZERO,
+            Self::Voxels { pose, .. } => pose.translation,
+        }
+    }
+
+    fn world_aabb(&self) -> Option<WorldAabb> {
+        match self {
+            Self::Compound(cubes) => shape_world_aabb(&**cubes),
+            Self::Voxels { shape, pose, .. } => shape_aabb_at(&**shape, pose),
+        }
+    }
+
+    fn as_compound(&self) -> Option<&Arc<Compound>> {
+        match self {
+            Self::Compound(cubes) => Some(cubes),
+            Self::Voxels { .. } => None,
+        }
+    }
+
+    fn local_aabb_shifted(&self, shift: Vector) -> Aabb {
+        match self {
+            Self::Compound(cubes) => {
+                let b = cubes.local_aabb();
+                Aabb::new(b.mins + shift, b.maxs + shift)
+            }
+            Self::Voxels { shape, pose, .. } => {
+                let b = shape.compute_aabb(pose);
+                Aabb::new(b.mins + shift, b.maxs + shift)
+            }
+        }
+    }
+
+    fn ptr_eq(a: &Self, b: &Self) -> bool {
+        match (a, b) {
+            (Self::Compound(a), Self::Compound(b)) => Arc::ptr_eq(a, b),
+            (Self::Voxels { shape: a, .. }, Self::Voxels { shape: b, .. }) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    fn shape(&self) -> &dyn Shape {
+        match self {
+            Self::Compound(cubes) => &**cubes,
+            Self::Voxels { shape, .. } => &**shape,
+        }
+    }
+
+    fn shared_shape(&self) -> (SharedShape, Vector) {
+        match self {
+            Self::Compound(cubes) => (SharedShape(cubes.clone()), Vector::ZERO),
+            Self::Voxels { shape, pose, .. } => (SharedShape(shape.clone()), pose.translation),
+        }
+    }
+}
 
 /// How a voxel value participates in collision. Derived from the value/material;
 /// per-material collision kinds (decision 1) are deferred behind this enum.
@@ -289,8 +368,9 @@ impl CollisionHit {
 /// collidable part has no collider entry.
 #[derive(Clone)]
 struct ChunkCollider {
-    /// World-positioned solid cuboids.
-    cubes: Option<Arc<Compound>>,
+    /// World-positioned solid cuboids, or a `Voxels` fallback past
+    /// [`VOXEL_COLLIDER_THRESHOLD`] merged boxes.
+    cubes: Option<ChunkCubes>,
     /// The canonical voxels of each Compound child, in the same order as
     /// `cubes.shapes()`. A cube voxel's own cuboid names its voxel exactly:
     /// a ray may strike a top face precisely at an adjacent sparse-cell
@@ -329,7 +409,7 @@ impl VoxelBox {
 /// [`CollisionProjection::prepare_chunk`].
 pub struct PreparedChunkParts {
     boxes: Arc<[VoxelBox]>,
-    cubes: Option<Arc<Compound>>,
+    cubes: Option<ChunkCubes>,
     surface: Option<ChunkSurface>,
 }
 
@@ -373,12 +453,14 @@ impl ChunkCollider {
         self.surface.as_ref().map_or(&[], |surface| &surface.parts)
     }
 
-    /// The shapes a query within `query` (in the shapes' frame) can touch.
-    fn shapes_within(&self, query: Option<WorldAabb>) -> impl Iterator<Item = &dyn Shape> {
+    /// The shapes a query within `query` (in the shapes' frame) can touch,
+    /// each paired with its translation offset relative to the projection's
+    /// shape pose.
+    fn shapes_within(&self, query: Option<WorldAabb>) -> impl Iterator<Item = (Vector, &dyn Shape)> {
         self.cubes
             .iter()
-            .map(|cubes| &**cubes as &dyn Shape)
-            .chain(self.surfaces_within(query))
+            .map(|cubes| (cubes.offset(), cubes.shape()))
+            .chain(self.surfaces_within(query).map(|shape| (Vector::ZERO, shape)))
     }
 
     /// The surface parts of [`Self::shapes_within`].
@@ -920,9 +1002,12 @@ impl CollisionProjection {
             }) {
                 continue;
             }
-            let shape: &dyn Shape = match (part, &collider.cubes) {
-                (Some(part), _) => &*part.shape,
-                (None, Some(cubes)) => &**cubes,
+            let (shape_pose, shape): (Pose, &dyn Shape) = match (part, &collider.cubes) {
+                (Some(part), _) => (obstacle_pose, &*part.shape),
+                (None, Some(cubes)) => (
+                    Pose::from_translation(obstacle_pose.translation + cubes.offset()),
+                    cubes.shape(),
+                ),
                 (None, None) => continue,
             };
             stats.voxel_narrow_phase_queries = stats.voxel_narrow_phase_queries.saturating_add(1);
@@ -930,13 +1015,13 @@ impl CollisionProjection {
                 &moving_pose,
                 velocity,
                 &moving_shape,
-                &obstacle_pose,
+                &shape_pose,
                 shape,
                 best.as_ref().map_or(1.0, |best| best.time_of_impact),
                 options,
             )
             .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?;
-            keep_nearest_character_hit(&mut best, source, placed(hit, &obstacle_pose));
+            keep_nearest_character_hit(&mut best, source, placed(hit, &shape_pose));
         }
         for (instance, asset, shape) in self.static_meshes.near(query_bounds) {
             stats.static_mesh_candidates = stats.static_mesh_candidates.saturating_add(1);
@@ -1015,11 +1100,26 @@ impl CollisionProjection {
             if let Some(cubes) = &collider.cubes {
                 stats.voxel_narrow_phase_queries =
                     stats.voxel_narrow_phase_queries.saturating_add(1);
-                let contact = overlap::capsule_in_boxes(built, cubes).map(|mut contact| {
-                    contact.point1 += obstacle_pose.translation;
-                    contact.point2 += obstacle_pose.translation;
-                    contact
-                });
+                let contact = match cubes {
+                    ChunkCubes::Compound(compound) => {
+                        overlap::capsule_in_boxes(built, compound).map(|mut contact| {
+                            contact.point1 += obstacle_pose.translation;
+                            contact.point2 += obstacle_pose.translation;
+                            contact
+                        })
+                    }
+                    ChunkCubes::Voxels { shape, pose, .. } => {
+                        let chunk_pose =
+                            Pose::from_translation(obstacle_pose.translation + pose.translation);
+                        overlap::capsule_in_shape(
+                            &capsule_pose,
+                            &capsule_shape,
+                            &chunk_pose,
+                            &**shape,
+                        )
+                        .map_err(|_| CharacterCollisionQueryError::UnsupportedBackendQuery)?
+                    }
+                };
                 keep_deepest_character_overlap(&mut best, source, contact);
             }
             for shape in collider.surfaces_within(built_bounds) {
@@ -1109,10 +1209,11 @@ impl CollisionProjection {
             if !character_query_may_intersect(query_bounds, self.collider_bounds(collider)) {
                 continue;
             }
-            for shape in collider.shapes_within(built_bounds) {
+            for (offset, shape) in collider.shapes_within(built_bounds) {
+                let pose = Pose::from_translation(obstacle_pose.translation + offset);
                 keep(
                     CharacterCollisionSource::VoxelChunk(*coord),
-                    &obstacle_pose,
+                    &pose,
                     shape,
                 )?;
             }
@@ -1147,12 +1248,13 @@ impl CollisionProjection {
         let (obstacle_pose, static_pose) = (self.shape_pose(), self.static_meshes.shape_pose());
         let mut best = None;
         for (coord, collider) in &self.chunks {
-            for shape in collider.shapes_within(None) {
+            for (offset, shape) in collider.shapes_within(None) {
+                let pose = Pose::from_translation(obstacle_pose.translation + offset);
                 let hit = cast_shapes(
                     &moving_pose,
                     velocity,
                     &moving_shape,
-                    &obstacle_pose,
+                    &pose,
                     Vector::ZERO,
                     shape,
                     options,
@@ -1161,7 +1263,7 @@ impl CollisionProjection {
                 keep_nearest_character_hit(
                     &mut best,
                     CharacterCollisionSource::VoxelChunk(*coord),
-                    placed(hit, &obstacle_pose),
+                    placed(hit, &pose),
                 );
             }
         }
@@ -1322,41 +1424,80 @@ impl CollisionProjection {
         surface_key: u64,
         surface: impl FnOnce(Option<u64>) -> ChunkSurfaceParts,
     ) -> PreparedChunkParts {
-        let boxes = cells.merge_boxes(self.grid.chunk_origin_voxel(coord));
+        let origin = self.grid.chunk_origin_voxel(coord);
         let previous = self.chunks.get(&coord);
-        let kept_cubes = previous
-            .filter(|previous| *previous.boxes == *boxes)
-            .map(|previous| previous.cubes.clone());
+        let (boxes, cubes): (Arc<[VoxelBox]>, Option<ChunkCubes>) =
+            match cells.merge_boxes_up_to(origin, VOXEL_COLLIDER_THRESHOLD) {
+                Some(boxes) => {
+                    let kept_cubes = previous
+                        .filter(|previous| {
+                            matches!(previous.cubes, Some(ChunkCubes::Compound(_)) | None)
+                                && *previous.boxes == *boxes
+                        })
+                        .map(|previous| previous.cubes.clone());
+                    let cubes = kept_cubes.unwrap_or_else(|| {
+                        (!boxes.is_empty()).then(|| {
+                            let parts = boxes
+                                .iter()
+                                .map(|cells| {
+                                    let (low, _) = self.grid.voxel_bounds_world(cells.min);
+                                    let (_, high) = self.grid.voxel_bounds_world(cells.max);
+                                    let center = WorldPos::new(
+                                        (low.x + high.x) * 0.5,
+                                        (low.y + high.y) * 0.5,
+                                        (low.z + high.z) * 0.5,
+                                    ) + self.world_offset
+                                        - self.shape_shift;
+                                    (
+                                        Pose::translation(center.x, center.y, center.z),
+                                        SharedShape::cuboid(
+                                            (high.x - low.x) * 0.5,
+                                            (high.y - low.y) * 0.5,
+                                            (high.z - low.z) * 0.5,
+                                        ),
+                                    )
+                                })
+                                .collect();
+                            ChunkCubes::Compound(Arc::new(Compound::new(parts)))
+                        })
+                    });
+                    (boxes.into(), cubes)
+                }
+                None => {
+                    let kept = previous.and_then(|previous| match &previous.cubes {
+                        Some(ChunkCubes::Voxels {
+                            shape,
+                            pose,
+                            words,
+                        }) if words.as_ref() == cells.words.as_slice() => {
+                            Some(ChunkCubes::Voxels {
+                                shape: Arc::clone(shape),
+                                pose: *pose,
+                                words: Arc::clone(words),
+                            })
+                        }
+                        _ => None,
+                    });
+                    let cubes = kept.unwrap_or_else(|| {
+                        let keys = cells.voxel_keys();
+                        let (low, _) = self.grid.voxel_bounds_world(origin);
+                        let base = low + self.world_offset - self.shape_shift;
+                        ChunkCubes::Voxels {
+                            shape: Arc::new(Voxels::new(
+                                Vector::splat(self.grid.voxel_size()),
+                                &keys,
+                            )),
+                            pose: Pose::translation(base.x, base.y, base.z),
+                            words: Arc::from(cells.words.into_boxed_slice()),
+                        }
+                    });
+                    (Arc::from([]), Some(cubes))
+                }
+            };
         let kept_surface = previous
             .and_then(|previous| previous.surface.as_ref())
             .filter(|previous| previous.key == surface_key)
             .cloned();
-        let cubes = kept_cubes.unwrap_or_else(|| {
-            (!boxes.is_empty()).then(|| {
-                let parts = boxes
-                    .iter()
-                    .map(|cells| {
-                        let (low, _) = self.grid.voxel_bounds_world(cells.min);
-                        let (_, high) = self.grid.voxel_bounds_world(cells.max);
-                        let center = WorldPos::new(
-                            (low.x + high.x) * 0.5,
-                            (low.y + high.y) * 0.5,
-                            (low.z + high.z) * 0.5,
-                        ) + self.world_offset
-                            - self.shape_shift;
-                        (
-                            Pose::translation(center.x, center.y, center.z),
-                            SharedShape::cuboid(
-                                (high.x - low.x) * 0.5,
-                                (high.y - low.y) * 0.5,
-                                (high.z - low.z) * 0.5,
-                            ),
-                        )
-                    })
-                    .collect();
-                Arc::new(Compound::new(parts))
-            })
-        });
         let surface = kept_surface.or_else(|| {
             let installed = previous.and_then(|previous| previous.surface.as_ref());
             let (mut parts, built) = match surface(installed.map(|surface| surface.key)) {
@@ -1432,7 +1573,7 @@ impl CollisionProjection {
         // One part of unknown bounds leaves the chunk's unknown.
         let bounds = cubes
             .iter()
-            .map(|cubes| shape_world_aabb(&**cubes))
+            .map(ChunkCubes::world_aabb)
             .chain(
                 surface
                     .iter()
@@ -1576,13 +1717,23 @@ impl CollisionProjection {
         let chunk = self.grid.voxel_to_chunk(voxel);
         let point = self.shape_point(p);
         if let Some(cubes) = self.chunks.get(&chunk).and_then(|c| c.cubes.as_ref()) {
-            let part_contains = |part: u32| {
-                let (pose, shape) = &cubes.shapes()[part as usize];
-                shape.contains_point(pose, point)
-            };
-            let at = Aabb::new(point, point);
-            if cubes.bvh().intersect_aabb(&at).any(part_contains) {
-                return true;
+            match cubes {
+                ChunkCubes::Compound(cubes) => {
+                    let part_contains = |part: u32| {
+                        let (pose, shape) = &cubes.shapes()[part as usize];
+                        shape.contains_point(pose, point)
+                    };
+                    let at = Aabb::new(point, point);
+                    if cubes.bvh().intersect_aabb(&at).any(part_contains) {
+                        return true;
+                    }
+                }
+                ChunkCubes::Voxels { shape, pose, .. } => {
+                    let key = shape.voxel_at_point(point - pose.translation);
+                    if shape.voxel_state(key).is_some_and(|v| !v.is_empty()) {
+                        return true;
+                    }
+                }
             }
         }
         self.surface_contains(chunk, point)
@@ -1698,37 +1849,67 @@ impl CollisionProjection {
         for Approached {
             entry,
             order,
+            coord,
             collider,
             part,
-            ..
         } in approached
         {
             let reach = best.as_ref().map_or(max_distance, |best| best.0);
             if entry > reach {
                 break;
             }
-            let shape = match part {
-                None => collider.cubes.as_ref().map(|cubes| {
-                    CompositeShapeRef(&**cubes)
+            let (hit, voxel) = match part {
+                None => match collider.cubes.as_ref() {
+                    Some(ChunkCubes::Compound(cubes)) => {
+                        let Some((primitive, hit)) = CompositeShapeRef(&**cubes)
+                            .cast_local_ray_and_get_normal(&parry_ray, reach, true)
+                        else {
+                            continue;
+                        };
+                        let Some(&cells) = collider.boxes.get(primitive as usize) else {
+                            debug_assert!(false, "a ray's primitive must retain a voxel owner");
+                            continue;
+                        };
+                        (hit, self.voxel_at_impact(cells, ray, dir, &hit))
+                    }
+                    Some(ChunkCubes::Voxels { shape, pose, .. }) => {
+                        let local_ray =
+                            ParryRay::new(parry_ray.origin - pose.translation, parry_ray.dir);
+                        let Some(hit) =
+                            shape.cast_local_ray_and_get_normal(&local_ray, reach, true)
+                        else {
+                            continue;
+                        };
+                        let origin = self.grid.chunk_origin_voxel(*coord);
+                        let dims = self.grid.chunk_dims().to_array();
+                        let cells = VoxelBox {
+                            min: origin,
+                            max: VoxelCoord::new(
+                                origin.x + i64::from(dims[0]) - 1,
+                                origin.y + i64::from(dims[1]) - 1,
+                                origin.z + i64::from(dims[2]) - 1,
+                            ),
+                        };
+                        (hit, self.voxel_at_impact(cells, ray, dir, &hit))
+                    }
+                    None => continue,
+                },
+                Some(part) => {
+                    let Some((primitive, hit)) = CompositeShapeRef(&*part.shape)
                         .cast_local_ray_and_get_normal(&parry_ray, reach, true)
-                }),
-                Some(part) => Some(
-                    CompositeShapeRef(&*part.shape)
-                        .cast_local_ray_and_get_normal(&parry_ray, reach, true),
-                ),
-            };
-            let Some((primitive, hit)) = shape.flatten() else {
-                continue;
-            };
-            let owners = part.map_or(&collider.boxes, |part| &part.owners);
-            let Some(&cells) = owners.get(primitive as usize) else {
-                debug_assert!(false, "a ray's primitive must retain a voxel owner");
-                continue;
+                    else {
+                        continue;
+                    };
+                    let Some(&cells) = part.owners.get(primitive as usize) else {
+                        debug_assert!(false, "a ray's primitive must retain a voxel owner");
+                        continue;
+                    };
+                    (hit, self.voxel_at_impact(cells, ray, dir, &hit))
+                }
             };
             if best.is_none_or(|(distance, first, _, _)| {
                 hit.time_of_impact < distance || hit.time_of_impact == distance && order < first
             }) {
-                let voxel = self.voxel_at_impact(cells, ray, dir, &hit);
                 best = Some((hit.time_of_impact, order, hit.normal, voxel));
             }
         }
@@ -1782,7 +1963,27 @@ impl CollisionProjection {
             let parts = |chunk: &ChunkCollider| chunk.surface.as_ref().map(|it| it.parts.clone());
             let (a_parts, b_parts) = (parts(a), parts(b));
             let (a_parts, b_parts) = (a_parts.as_deref(), b_parts.as_deref());
-            (Arc::ptr_eq(&a.boxes, &b.boxes) || a.boxes == b.boxes)
+            let cubes_same = match (&a.cubes, &b.cubes) {
+                (Some(a_c), Some(b_c)) if ChunkCubes::ptr_eq(a_c, b_c) => true,
+                (Some(ChunkCubes::Compound(_)), Some(ChunkCubes::Compound(_))) => {
+                    Arc::ptr_eq(&a.boxes, &b.boxes) || a.boxes == b.boxes
+                }
+                (
+                    Some(ChunkCubes::Voxels {
+                        pose: ap,
+                        words: aw,
+                        ..
+                    }),
+                    Some(ChunkCubes::Voxels {
+                        pose: bp,
+                        words: bw,
+                        ..
+                    }),
+                ) => ap == bp && (Arc::ptr_eq(aw, bw) || aw == bw),
+                (None, None) => true,
+                _ => false,
+            };
+            cubes_same
                 && a_parts.map(<[_]>::len) == b_parts.map(<[_]>::len)
                 && (a_parts.into_iter().flatten())
                     .zip(b_parts.into_iter().flatten())
@@ -1923,8 +2124,10 @@ impl CollisionProjection {
         let mut surfaces = false;
         let mut overlaps = |collider: &ChunkCollider| {
             surfaces |= collider.surface.is_some();
-            collider.shapes_within(built).any(|shape| {
-                intersection_test(pose, cuboid, &shapes, shape).is_ok_and(|hit| hit.intersecting)
+            collider.shapes_within(built).any(|(offset, shape)| {
+                let shape_pose = Pose::from_translation(shapes.translation + offset);
+                intersection_test(pose, cuboid, &shape_pose, shape)
+                    .is_ok_and(|hit| hit.intersecting)
             })
         };
         // A span covering more chunk cells than there are colliders is
@@ -2060,22 +2263,26 @@ impl CellRows {
         }
     }
 
-    /// Merge the cells into boxes in a chunk at `origin`: each grows along X
-    /// within a word, then whole rows along Y, then whole slabs along Z.
+    /// Merge the cells into boxes in a chunk at `origin`, returning `None`
+    /// without finishing if more than `limit` boxes would be produced.
     /// Deterministic for a given set of cells.
-    fn merge_boxes(mut self, origin: VoxelCoord) -> Vec<VoxelBox> {
+    fn merge_boxes_up_to(&self, origin: VoxelCoord, limit: usize) -> Option<Vec<VoxelBox>> {
+        let mut words = self.words.clone();
         let [_, height, depth] = self.size;
         let mut boxes = Vec::new();
         for z in 0..depth {
             for y in 0..height {
                 for word in 0..self.row_words {
                     let at = |y: usize, z: usize| (z * height + y) * self.row_words + word;
-                    while self.words[at(y, z)] != 0 {
-                        let open = self.words[at(y, z)];
+                    while words[at(y, z)] != 0 {
+                        if boxes.len() >= limit {
+                            return None;
+                        }
+                        let open = words[at(y, z)];
                         let first = open.trailing_zeros();
                         let length = (open >> first).trailing_ones();
                         let run = (u64::MAX >> (u64::BITS - length)) << first;
-                        let covered = |y, z| self.words[at(y, z)] & run == run;
+                        let covered = |y, z| words[at(y, z)] & run == run;
                         let mut end_y = y + 1;
                         while end_y < height && covered(end_y, z) {
                             end_y += 1;
@@ -2086,7 +2293,7 @@ impl CellRows {
                         }
                         for z in z..end_z {
                             for y in y..end_y {
-                                self.words[at(y, z)] &= !run;
+                                words[at(y, z)] &= !run;
                             }
                         }
                         let first = word * 64 + first as usize;
@@ -2105,12 +2312,40 @@ impl CellRows {
                 }
             }
         }
-        boxes
+        Some(boxes)
+    }
+
+    /// Chunk-local `(x, y, z)` coordinates for every set cell bit.
+    fn voxel_keys(&self) -> Vec<IVector> {
+        let [_, height, depth] = self.size;
+        let mut keys = Vec::new();
+        for z in 0..depth {
+            for y in 0..height {
+                let row = (z * height + y) * self.row_words;
+                for word in 0..self.row_words {
+                    let mut bits = self.words[row + word];
+                    while bits != 0 {
+                        let bit = bits.trailing_zeros() as usize;
+                        bits &= bits - 1;
+                        keys.push(IVector::new(
+                            (word * 64 + bit) as i64,
+                            y as i64,
+                            z as i64,
+                        ));
+                    }
+                }
+            }
+        }
+        keys
     }
 }
 
 fn shape_world_aabb(shape: &dyn Shape) -> Option<WorldAabb> {
-    let bounds = shape.compute_aabb(&identity());
+    shape_aabb_at(shape, &identity())
+}
+
+fn shape_aabb_at(shape: &dyn Shape, pose: &Pose) -> Option<WorldAabb> {
+    let bounds = shape.compute_aabb(pose);
     let min = WorldPos::new(bounds.mins.x, bounds.mins.y, bounds.mins.z);
     let max = WorldPos::new(bounds.maxs.x, bounds.maxs.y, bounds.maxs.z);
     if [min.x, min.y, min.z, max.x, max.y, max.z]
@@ -2397,7 +2632,9 @@ mod tests {
                     }
                 }
                 assert_eq!(
-                    cells.merge_boxes(VoxelCoord::new(0, 0, 0)),
+                    cells
+                        .merge_boxes_up_to(VoxelCoord::new(0, 0, 0), usize::MAX)
+                        .expect("unbounded merge"),
                     boxes_by_cell(size, open),
                     "{name} {size:?}"
                 );
@@ -2433,7 +2670,7 @@ mod tests {
         let mut world = world_with(coord, &[LocalVoxelCoord::new(0, 0, 0)]);
         let mut projection = CollisionProjection::build(&world);
         let snapshot = projection.clone();
-        assert!(Arc::ptr_eq(
+        assert!(ChunkCubes::ptr_eq(
             projection.chunks[&coord].cubes.as_ref().unwrap(),
             snapshot.chunks[&coord].cubes.as_ref().unwrap()
         ));
@@ -2444,7 +2681,7 @@ mod tests {
             .set(LocalVoxelCoord::new(1, 0, 0), VoxelValue::solid_raw(1))
             .unwrap();
         projection.reconcile(&world, &[coord]);
-        assert!(!Arc::ptr_eq(
+        assert!(!ChunkCubes::ptr_eq(
             projection.chunks[&coord].cubes.as_ref().unwrap(),
             snapshot.chunks[&coord].cubes.as_ref().unwrap()
         ));
@@ -2452,6 +2689,8 @@ mod tests {
             snapshot.chunks[&coord]
                 .cubes
                 .as_ref()
+                .unwrap()
+                .as_compound()
                 .unwrap()
                 .shapes()
                 .len(),
@@ -2513,7 +2752,7 @@ mod tests {
         let shapes = rebased.chunks[&coord].cubes.clone().unwrap();
         let version = rebased.version();
         rebased.rebase(moved, delta).unwrap();
-        assert!(Arc::ptr_eq(
+        assert!(ChunkCubes::ptr_eq(
             &shapes,
             rebased.chunks[&coord].cubes.as_ref().unwrap()
         ));
@@ -3363,5 +3602,111 @@ mod tests {
         // Sign tie-break keeps the winning axis's own sign.
         assert_eq!(p.resolve(Vector::new(-1.0, -1.0, 0.0)), Face::NegX);
         assert_eq!(p.resolve(Vector::new(0.0, -1.0, -1.0)), Face::NegY);
+    }
+
+    #[test]
+    fn dense_chunk_falls_back_to_voxels_and_preserves_queries_and_rebase() {
+        let grid = VoxelGridSpec::new(
+            GridId::new(1),
+            0.03125,
+            ChunkDims::cubic(16).unwrap(),
+        )
+        .unwrap();
+        let coord = ChunkCoord::new(1, 0, 0);
+        let mut world = VoxelWorld::new(grid);
+        let mut chunk = VoxelChunk::from_spec(&grid);
+        // 3D checkerboard inside a 16³ chunk gives > 200 disjoint boxes.
+        for z in 0..16 {
+            for y in 0..16 {
+                for x in 0..16 {
+                    if (x + y + z) % 2 == 0 {
+                        chunk
+                            .set(LocalVoxelCoord::new(x, y, z), VoxelValue::solid_raw(1))
+                            .unwrap();
+                    }
+                }
+            }
+        }
+        world.insert(coord, chunk);
+        let mut projection = CollisionProjection::build(&world);
+        let cubes = projection.chunks[&coord].cubes.as_ref().unwrap();
+        assert!(matches!(cubes, ChunkCubes::Voxels { .. }));
+        assert!(projection.chunks[&coord].boxes.is_empty());
+
+        // Check occupancy and raycast on a known solid cell (16, 0, 0).
+        let (low, high) = grid.voxel_bounds_world(VoxelCoord::new(16, 0, 0));
+        let center = WorldPos::new(
+            (low.x + high.x) * 0.5,
+            (low.y + high.y) * 0.5,
+            (low.z + high.z) * 0.5,
+        );
+        assert!(projection.contains_point(center));
+        let (empty_low, empty_high) = grid.voxel_bounds_world(VoxelCoord::new(17, 0, 0));
+        assert!(!projection.contains_point(WorldPos::new(
+            (empty_low.x + empty_high.x) * 0.5,
+            (empty_low.y + empty_high.y) * 0.5,
+            (empty_low.z + empty_high.z) * 0.5,
+        )));
+        let hit = projection
+            .raycast(
+                Ray::new(
+                    WorldPos::new(center.x, center.y + 1.0, center.z),
+                    WorldVec::new(0.0, -1.0, 0.0),
+                ),
+                2.0,
+            )
+            .expect("ray hits dense Voxels chunk");
+        assert_eq!(hit.voxel.x, 16);
+        assert_eq!(hit.voxel.z, 0);
+        assert_eq!(hit.face, Face::PosY);
+        assert!(projection.aabb_overlaps_solid(low, high));
+
+        // Reconcile unchanged keeps the exact same Arc<Voxels>.
+        let before = cubes.clone();
+        projection.reconcile(&world, &[coord]);
+        assert!(ChunkCubes::ptr_eq(
+            &before,
+            projection.chunks[&coord].cubes.as_ref().unwrap()
+        ));
+
+        // Rebase keeps the Arc<Voxels> and shifts queries identically.
+        let delta = WorldVec::new(-12.5, 3.0, 7.25);
+        let moved = grid.with_origin(WorldPos::new(delta.x, delta.y, delta.z));
+        projection.rebase(moved, delta).unwrap();
+        assert!(ChunkCubes::ptr_eq(
+            &before,
+            projection.chunks[&coord].cubes.as_ref().unwrap()
+        ));
+        assert!(projection.contains_point(center + delta));
+        let rebased_hit = projection
+            .raycast(
+                Ray::new(
+                    WorldPos::new(center.x + delta.x, center.y + delta.y + 1.0, center.z + delta.z),
+                    WorldVec::new(0.0, -1.0, 0.0),
+                ),
+                2.0,
+            )
+            .expect("ray hits rebased dense Voxels chunk");
+        assert_eq!(rebased_hit.voxel, hit.voxel);
+
+        // Filling the chunk solid merges back to 1 cuboid (`Compound`).
+        let mut solid = VoxelChunk::from_spec(&grid);
+        for z in 0..16 {
+            for y in 0..16 {
+                for x in 0..16 {
+                    solid
+                        .set(LocalVoxelCoord::new(x, y, z), VoxelValue::solid_raw(1))
+                        .unwrap();
+                }
+            }
+        }
+        world.insert(coord, solid);
+        let mut rebuilt = CollisionProjection::build(&world);
+        assert!(matches!(
+            rebuilt.chunks[&coord].cubes.as_ref().unwrap(),
+            ChunkCubes::Compound(_)
+        ));
+        rebuilt.rebase(moved, delta).unwrap();
+        assert!(!projection.collides_as(&rebuilt));
     }
 }

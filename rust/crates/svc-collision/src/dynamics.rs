@@ -401,7 +401,7 @@ impl DynamicsSolver {
         for chunk in gone {
             if let Some(bound) = self.environment.chunks.remove(&chunk) {
                 changed.push(chunk);
-                removed.extend(bound.shapes.iter().map(|(_, collider)| *collider));
+                removed.extend(bound.shapes.iter().map(|(_, _, collider)| *collider));
             }
         }
         // For a whole scene only: it makes room for just so many.
@@ -449,7 +449,7 @@ impl DynamicsSolver {
             self.environment.static_meshes = bind_shapes(
                 &mut self.world,
                 std::mem::take(&mut self.environment.static_meshes),
-                meshes.dynamics_shapes(),
+                meshes.dynamics_shapes().map(|shape| (shape, Vector::ZERO)),
                 meshes_are.1,
                 &mut self.still,
                 &mut receipt,
@@ -487,15 +487,18 @@ impl DynamicsSolver {
     ) -> bool {
         /// How far from a body a cell still counts as where it lies, in cells.
         const NEAR: f64 = 0.5;
-        let (Some(old), Some(new)) = (&bound.collider.cubes, &after.cubes) else {
+        let (Some(crate::ChunkCubes::Compound(old)), Some(crate::ChunkCubes::Compound(new))) =
+            (&bound.collider.cubes, &after.cubes)
+        else {
             return false;
         };
         let (old, new) = (SharedShape(old.clone()), SharedShape(new.clone()));
         if shape_key(&old) == shape_key(&new) {
             return false;
         }
-        let part = (bound.shapes.iter_mut()).find(|(shape, _)| shape_key(shape) == shape_key(&old));
-        let Some((shape, handle)) = part else {
+        let part =
+            (bound.shapes.iter_mut()).find(|(shape, _, _)| shape_key(shape) == shape_key(&old));
+        let Some((shape, _, handle)) = part else {
             return false;
         };
         let handle = *handle;
@@ -2201,14 +2204,15 @@ struct BoundChunk {
 /// Shapes in the world, in the projection's order. Which collider goes first
 /// decides which handles are used again, and so the order the solver works in:
 /// it must not come from where the shapes are in memory.
-type BoundShapes = Vec<(SharedShape, ColliderHandle)>;
+type BoundShapes = Vec<(SharedShape, Vector, ColliderHandle)>;
 
-/// The world's colliders for `shapes` at `at`: those `previous` has, and new
-/// ones for the rest. Those left over go to `removed`.
+/// The world's colliders for `shapes` at `at` (plus each shape's local offset):
+/// those `previous` has, and new ones for the rest. Those left over go to
+/// `removed`.
 fn bind_shapes(
     world: &mut PhysicsWorld,
     previous: BoundShapes,
-    shapes: impl Iterator<Item = SharedShape>,
+    shapes: impl Iterator<Item = (SharedShape, Vector)>,
     at: Vector,
     still: &mut StillContacts,
     receipt: &mut DynamicsEnvironmentReceipt,
@@ -2216,11 +2220,11 @@ fn bind_shapes(
 ) -> BoundShapes {
     let mut held: BTreeMap<_, _> = previous
         .iter()
-        .map(|(shape, collider)| (shape_key(shape), *collider))
+        .map(|(shape, _, collider)| (shape_key(shape), *collider))
         .collect();
     let mut seen = BTreeSet::new();
     let mut bound = BoundShapes::new();
-    for shape in shapes {
+    for (shape, offset) in shapes {
         let key = shape_key(&shape);
         if !seen.insert(key) {
             continue;
@@ -2231,7 +2235,7 @@ fn bind_shapes(
             receipt.inserted += 1;
             let collider = world.insert_collider(
                 ColliderBuilder::new(shape.clone())
-                    .translation(at)
+                    .translation(at + offset)
                     // Fixed terrain contributes no dynamic mass. Avoid
                     // walking every voxel child to derive its inertia.
                     .mass_properties(MassProperties::default())
@@ -2242,32 +2246,33 @@ fn bind_shapes(
             still.place(collider);
             collider
         };
-        bound.push((shape, collider));
+        bound.push((shape, offset, collider));
     }
     if place(world, &bound, at) {
         still.forget();
     }
     let left = previous
         .iter()
-        .filter(|(shape, _)| held.contains_key(&shape_key(shape)));
-    removed.extend(left.map(|(_, collider)| *collider));
+        .filter(|(shape, _, _)| held.contains_key(&shape_key(shape)));
+    removed.extend(left.map(|(_, _, collider)| *collider));
     bound
 }
 
-/// Move the colliders of `shapes` that are elsewhere to `at`. Returns whether
-/// any was.
-fn place(world: &mut PhysicsWorld, shapes: &[(SharedShape, ColliderHandle)], at: Vector) -> bool {
+/// Move the colliders of `shapes` that are elsewhere to `at` plus their local
+/// offset. Returns whether any was.
+fn place(world: &mut PhysicsWorld, shapes: &BoundShapes, at: Vector) -> bool {
     let mut moved = false;
-    for (_, handle) in shapes {
+    for (_, offset, handle) in shapes {
+        let target = at + *offset;
         // Asked first: reaching for one to write marks it changed.
         let elsewhere = world
             .colliders
             .get(*handle)
-            .is_some_and(|collider| collider.translation() != at);
+            .is_some_and(|collider| collider.translation() != target);
         if elsewhere {
             moved = true;
             if let Some(collider) = world.colliders.get_mut(*handle) {
-                collider.set_translation(at);
+                collider.set_translation(target);
             }
         }
     }
@@ -2278,7 +2283,7 @@ impl ChunkCollider {
     /// Whether both hold the very same shapes.
     fn shares_shapes(&self, other: &Self) -> bool {
         let cubes = match (&self.cubes, &other.cubes) {
-            (Some(own), Some(other)) => Arc::ptr_eq(own, other),
+            (Some(own), Some(other)) => crate::ChunkCubes::ptr_eq(own, other),
             (own, other) => own.is_none() && other.is_none(),
         };
         cubes
@@ -2288,14 +2293,14 @@ impl ChunkCollider {
             }
     }
 
-    fn shared_shapes(&self) -> impl Iterator<Item = SharedShape> + '_ {
+    fn shared_shapes(&self) -> impl Iterator<Item = (SharedShape, Vector)> + '_ {
         self.cubes
             .iter()
-            .map(|cubes| SharedShape(cubes.clone()))
+            .map(crate::ChunkCubes::shared_shape)
             .chain(
                 self.surfaces()
                     .iter()
-                    .map(|part| SharedShape(part.shape.clone())),
+                    .map(|part| (SharedShape(part.shape.clone()), Vector::ZERO)),
             )
     }
 }
@@ -3255,7 +3260,7 @@ mod tests {
             (environment.chunks.iter())
                 .map(|(chunk, bound)| (*chunk, boxes(bound), bound.shapes.clone()))
                 .map(|(chunk, boxes, shapes)| {
-                    let handles = shapes.iter().map(|(_, handle)| handle.into_raw_parts());
+                    let handles = shapes.iter().map(|(_, _, handle)| handle.into_raw_parts());
                     (chunk, boxes, handles.collect::<Vec<_>>())
                 })
                 .collect::<Vec<_>>()
@@ -3513,7 +3518,7 @@ mod tests {
                 }
                 solver.bind_environment(&projection);
                 let meshes = &solver.environment.static_meshes;
-                bound.push(meshes.iter().map(|(_, handle)| *handle).collect::<Vec<_>>());
+                bound.push(meshes.iter().map(|(_, _, handle)| *handle).collect::<Vec<_>>());
             }
             bound
         };

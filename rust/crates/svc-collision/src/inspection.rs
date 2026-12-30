@@ -170,7 +170,7 @@ impl CollisionProjection {
                 let shapes = collider
                     .cubes
                     .iter()
-                    .map(|cubes| local_bounds(*cubes.local_aabb(), shift));
+                    .map(|cubes| local_bounds(cubes.local_aabb_shifted(shift), Vector::ZERO));
                 let surface = collider
                     .surfaces()
                     .iter()
@@ -220,7 +220,11 @@ impl CollisionProjection {
 
     fn collider_cuboids(&self, source: InspectedColliderSource) -> Option<&Compound> {
         match source {
-            InspectedColliderSource::VoxelChunk(coord) => self.chunks[&coord].cubes.as_deref(),
+            InspectedColliderSource::VoxelChunk(coord) => self.chunks[&coord]
+                .cubes
+                .as_ref()
+                .and_then(crate::ChunkCubes::as_compound)
+                .map(std::sync::Arc::as_ref),
             InspectedColliderSource::StaticMesh { .. } => None,
         }
     }
