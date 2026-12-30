@@ -21,6 +21,28 @@ use svc_volume::{VoxelBodies, VoxelBody, VoxelBodyPose};
 const CORNER: [i64; 3] = [110_248, 0, -36_920];
 const CHUNKS: usize = 9;
 
+/// The binary's tests share one `gpu.meshes` arena (`CHUNK_BYTES = 4 MiB`).
+/// `cube_meshes_stay_batched_after_index_buffer_grows` uploads a ~3.8 MiB
+/// inline mesh (`> FIRST_FACES`) when comparing against streams; if that
+/// overlaps a multi-chunk inline upload on another thread, the chunks can
+/// split across two arena buffers, changing `batch::by_material` draw order
+/// and flipping 1 LSB on a 4x MSAA chunk-seam pixel under reverse-Z
+/// `GreaterEqual`. Hold a read guard around ordinary inline uploads and a
+/// write guard around the oversized inline upload so they never collide.
+static INLINE_ARENA: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+fn inline_arena_shared() -> std::sync::RwLockReadGuard<'static, ()> {
+    INLINE_ARENA
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn inline_arena_exclusive() -> std::sync::RwLockWriteGuard<'static, ()> {
+    INLINE_ARENA
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Hills of cubes over nine chunks, their tiles turned and their corners
 /// shaded, 110 km from the grid's origin; with a shaft dug in two of them, one
 /// near and one drawn from wider cubes where there are levels.
@@ -153,6 +175,7 @@ fn stage(
 
 /// Pictures of the hills, and of them dug into.
 fn pictures(gpu: &Gpu, case: &Case, drawn: Drawn) -> [Vec<u8>; 2] {
+    let _arena = (drawn != Drawn::Faces).then(inline_arena_shared);
     let (mut harness, materials) = stage(gpu, case, drawn);
     let mut projector = VoxelRenderProjector::new();
     if case.levels {
@@ -578,6 +601,7 @@ const PLACES: [([f32; 3], f32); 5] = [
 ];
 
 fn wood(gpu: &Gpu, case: &Case, drawn: Drawn, wood: Wood, copies: usize) -> Vec<u8> {
+    let _arena = (drawn != Drawn::Faces).then(inline_arena_shared);
     let mut harness = Harness::on(
         gpu.clone(),
         RendererOptions {
@@ -908,6 +932,7 @@ fn cube_meshes_stay_batched_after_index_buffer_grows() {
     );
 
     let run = |cube_triangles: bool| {
+        let _arena = cube_triangles.then(inline_arena_exclusive);
         let mut harness = Harness::on(
             gpu.clone(),
             RendererOptions {
@@ -1031,6 +1056,7 @@ fn relief_decoupling_holds_in_packed_and_stream_modes_and_preserves_none_gi() {
                 zoom: None,
             }),
         );
+        let _arena = cube_triangles.then(inline_arena_shared);
         let mut harness = Harness::on(
             gpu.clone(),
             RendererOptions {
@@ -1427,6 +1453,7 @@ fn closed_opaque_cube_casters_cull_and_open_boundaries_fall_back() {
         ..CASE
     };
     let render_mixed = |drawn: Drawn| {
+        let _arena = (drawn != Drawn::Faces).then(inline_arena_shared);
         let (mut harness, mats) = stage(&gpu, &mixed_case, drawn);
         let mut projector = VoxelRenderProjector::new();
         let mut voxels = Vec::new();
