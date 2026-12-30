@@ -417,10 +417,17 @@ impl GpuMesh {
 
     /// Bind the arena's buffers it shares, to draw it by its place there
     /// ([`Self::shared`]).
-    pub fn bind_shared(&self, pass: &mut wgpu::RenderPass<'_>) {
-        if self.cubes.is_none() {
-            pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
+    pub fn bind_shared(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        cube_indices: Option<&wgpu::Buffer>,
+    ) {
+        if self.cubes.is_some() {
+            let indices = cube_indices.unwrap_or(&self.indices.buffer);
+            pass.set_index_buffer(indices.slice(..), wgpu::IndexFormat::Uint32);
+            return;
         }
+        pass.set_vertex_buffer(0, self.vertices.buffer.slice(..));
         if let Some(extra) = &self.extra {
             pass.set_vertex_buffer(1, extra.buffer.slice(..));
         }

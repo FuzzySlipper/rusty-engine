@@ -31,7 +31,7 @@ const BRIGHTER: u32 = 1 << 31;
 /// more draws as streams.
 const FIRST_FACES: u32 = 1 << 14;
 const MOST_FACES: u32 = 1 << 21;
-/// `Place::chunk` of the first index buffer made, past any of the mesh
+/// `Place::chunk` of the shared cube index buffer, past any of the mesh
 /// arena's.
 const PLACES: u32 = 1 << 31;
 
@@ -79,9 +79,6 @@ impl CubePage {
 pub(crate) struct CubePages {
     quads: Option<wgpu::Buffer>,
     faces: u32,
-    /// How many were made: a larger one takes the last one's place for the
-    /// meshes after it.
-    made: u32,
 }
 
 /// What draws a mesh from its faces.
@@ -95,7 +92,12 @@ pub(crate) struct CubeRanges {
 impl CubePages {
     /// Whether any mesh was ever drawn so.
     pub fn any(&self) -> bool {
-        self.made > 0
+        self.quads.is_some()
+    }
+
+    /// The current shared index buffer covering every uploaded cube mesh.
+    pub fn indices(&self) -> Option<&wgpu::Buffer> {
+        self.quads.as_ref()
     }
 
     /// Put a mesh's faces in `pages`; none where they have no room for it.
@@ -131,8 +133,8 @@ impl CubePages {
             vertices: pages.no_vertices(),
             indices: BufferRange::own(indices),
             place: Place {
-                chunk: PLACES + self.made,
-                index_chunk: PLACES + self.made,
+                chunk: PLACES,
+                index_chunk: PLACES,
                 streams: Streams::Plain,
                 base_vertex: 0,
                 first_index: 0,
@@ -166,7 +168,7 @@ impl CubePages {
             )
         });
         let made = made.ok()?;
-        (self.faces, self.made) = (room, self.made + 1);
+        self.faces = room;
         Some(self.quads.insert(made).clone())
     }
 }

@@ -207,11 +207,52 @@ fn noise_matches() {
     }
 }
 
-/// A chunk whose rows do not fit a word is meshed cell by cell.
+/// Chunks wider than a 64-bit word mesh through 128-bit boards up to 126, and
+/// chunks wider than 126 still fall back cell by cell.
 #[test]
 fn a_chunk_wider_than_a_word_still_meshes() {
-    let world = world([64, 4, 4], |_| solid(1, 0));
-    matches_reference("wide", &world);
+    for dims in [
+        [64, 4, 4],
+        [4, 64, 4],
+        [4, 4, 64],
+        [126, 3, 5],
+        [5, 126, 3],
+        [3, 5, 126],
+        [128, 4, 4],
+    ] {
+        matches_reference(
+            &format!("wide {dims:?}"),
+            &world(dims, |[x, y, z]| {
+                if (x + y + z).rem_euclid(5) == 0 {
+                    VoxelValue::EMPTY
+                } else {
+                    solid(1 + (x.rem_euclid(7) / 4) as u16, y.rem_euclid(3) as u16)
+                }
+            }),
+        );
+    }
+}
+
+/// A 64³ chunk matches cell-by-cell through the 128-bit binary boards.
+#[test]
+fn a_64_cubed_chunk_matches_reference() {
+    let dims = [64, 64, 64];
+    matches_reference(
+        "64 cubed",
+        &world(dims, |[x, y, z]| {
+            if y < 6 {
+                solid(1, 0)
+            } else if (x - 32).abs() < 18 && (z - 32).abs() < 18 && y < 44 {
+                if (x + z).rem_euclid(11) == 0 {
+                    solid(GLASS, 0)
+                } else {
+                    solid(2, (x.rem_euclid(4)) as u16)
+                }
+            } else {
+                VoxelValue::EMPTY
+            }
+        }),
+    );
 }
 
 /// A body's grid with cells and holes of every kind in it.

@@ -70,6 +70,11 @@ struct EdgeSurface {
 @group(3) @binding(2) var<storage, read> edges: Blocks;
 @group(3) @binding(3) var<storage, read_write> drawn: Drawn;
 @group(3) @binding(4) var<storage, read_write> surfaces: array<EdgeSurface>;
+// Each draw's identity: its volume kind number, or `MATERIAL_TAG | material`
+// for a material-cell draw.
+@group(3) @binding(5) var<storage, read> draw_tags: array<u32>;
+
+const MATERIAL_TAG: u32 = 0x80000000u;
 
 // A block has four samples of each of four pixels, though a view of two uses
 // two of them.
@@ -171,7 +176,9 @@ var<workgroup> own: array<atomic<u32>, BLOCKS>;
 var<workgroup> firsts: array<atomic<u32>, BLOCKS>;
 // Where in the list the surfaces of the first go, and those of each after them.
 var<workgroup> first_place: u32;
+var<workgroup> emitted_count: u32;
 var<workgroup> places: array<u32, BLOCKS>;
+var<workgroup> emitted_tags: array<u32, 64>;
 // Where the list has no room for them: each pixel's samples then all see what
 // its own ray does.
 const NO_ROOM: u32 = 0xffffffffu;
@@ -263,15 +270,12 @@ fn cs_rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
             places[of_group] = count;
             count += countOneBits(atomicLoad(&firsts[of_group]));
         }
+        emitted_count = count;
         if count != 0u {
             let start = atomicAdd(&drawn.count, count);
             first_place = start;
             if start + count > arrayLength(&surfaces) {
                 first_place = NO_ROOM;
-            } else {
-                for (var draw = 0u; draw < arrayLength(&drawn.draws); draw++) {
-                    atomicMax(&drawn.draws[draw].surfaces, start + count);
-                }
             }
         }
     }
@@ -280,7 +284,29 @@ fn cs_rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
         textureStore(own_samples, block, vec4<u32>(select(owned, ALL_SAMPLES, start == NO_ROOM)));
     }
     if is_first && start != NO_ROOM {
-        let place = start + places[slot] + countOneBits(atomicLoad(&firsts[slot]) & ((1u << at) - 1u));
-        surfaces[place] = EdgeSurface(block.x | (block.y << 16u), covers | (drawer << 16u), face);
+        let local = places[slot] + countOneBits(atomicLoad(&firsts[slot]) & ((1u << at) - 1u));
+        emitted_tags[local] = select(
+            u32(parts[kept_part(face)].instance.y),
+            (drawer - 2u) | MATERIAL_TAG,
+            drawer >= 2u,
+        );
+        surfaces[start + local] = EdgeSurface(block.x | (block.y << 16u), covers | (drawer << 16u), face);
+    }
+    workgroupBarrier();
+    let count = emitted_count;
+    if count != 0u && start != NO_ROOM {
+        let draws = arrayLength(&drawn.draws);
+        for (var draw = lane; draw < draws; draw += 64u) {
+            let tag = draw_tags[draw];
+            var last = 0u;
+            for (var i = 0u; i < count; i++) {
+                if emitted_tags[i] == tag {
+                    last = i + 1u;
+                }
+            }
+            if last != 0u {
+                atomicMax(&drawn.draws[draw].surfaces, start + last);
+            }
+        }
     }
 }

@@ -131,8 +131,9 @@ fn squared_distances(occupied: &[bool], target: bool) -> Vec<f32> {
 /// parabolas each input raises.
 fn transform_1d(input: &[f32], output: &mut [f32]) {
     let n = input.len();
-    let mut vertices = vec![0usize; n];
-    let mut boundaries = vec![0.0f32; n + 1];
+    debug_assert!(n <= GRID);
+    let mut vertices = [0usize; GRID];
+    let mut boundaries = [0.0f32; GRID + 1];
     let mut k = 0;
     vertices[0] = 0;
     boundaries[0] = f32::NEG_INFINITY;

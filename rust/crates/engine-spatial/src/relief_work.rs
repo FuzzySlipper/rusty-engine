@@ -6,9 +6,15 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
-/// Two chunks after a shot are made side by side, and the game keeps its
-/// processors.
-const WORKERS: usize = 3;
+/// At least three threads (two chunks after a shot side by side) and up to
+/// half the machine's processors (capped at eight) so small-voxel relief keeps
+/// up without starving the game.
+fn worker_count() -> usize {
+    static COUNT: OnceLock<usize> = OnceLock::new();
+    *COUNT.get_or_init(|| {
+        std::thread::available_parallelism().map_or(3, |cores| (cores.get() / 2).clamp(3, 8))
+    })
+}
 
 type Job = Box<dyn FnOnce() + Send>;
 
@@ -27,7 +33,7 @@ fn work(job: Job, urgent: bool) {
     static QUEUE: OnceLock<Arc<Queue>> = OnceLock::new();
     let queue = QUEUE.get_or_init(|| {
         let queue = Arc::new(Queue::default());
-        for _ in 0..WORKERS {
+        for _ in 0..worker_count() {
             let queue = Arc::clone(&queue);
             let worker = move || loop {
                 let mut jobs = lock(&queue.jobs);
@@ -78,7 +84,7 @@ where
     let count = items.len();
     let shared = Arc::new((items, make, AtomicUsize::new(0)));
     let (done, finished) = channel();
-    for _ in 1..count.min(WORKERS + 1) {
+    for _ in 1..count.min(worker_count() + 1) {
         let (shared, done) = (Arc::clone(&shared), done.clone());
         work(Box::new(move || run(&shared, &done)), true);
     }

@@ -32,6 +32,9 @@ const DRAWN_BYTES: u64 = 4;
 const DRAW_BYTES: u64 = 16;
 /// `volume_edges.wgsl` `EdgeSurface`: a vertex buffer's row.
 pub(crate) const SURFACE_BYTES: u64 = 16;
+/// `volume_edges.wgsl` `MATERIAL_TAG`: distinguishes material-cell draws from
+/// volume-kind draws that share the same number.
+const MATERIAL_TAG: u32 = 1 << 31;
 /// How many surfaces there is room for, for each block of the view: as many as
 /// one of leaves lists, for a view full of them. A corridor in pieces lists one
 /// for 17 blocks. The edges of blocks beyond that stay stepped.
@@ -90,6 +93,7 @@ impl EdgesLayouts {
             (2, storage(true)),
             (3, storage(false)),
             (4, storage(false)),
+            (5, storage(true)),
         ]);
         let pipeline = |last| {
             device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -154,6 +158,7 @@ struct Held {
     draws: usize,
     gathered: wgpu::Buffer,
     drawn: wgpu::Buffer,
+    draw_tags: wgpu::Buffer,
     surfaces: wgpu::Buffer,
 }
 
@@ -185,23 +190,30 @@ impl VolumeEdges {
     }
 
     /// Find the edges of a view, whose surfaces are drawn by a draw of each of
-    /// `numbers` (`Self::draw`): a volume's kind or a material's place, as the
-    /// `y` of a part row's `instance` has it.
+    /// `draws` (`Self::draw`): `(number, is_material_cells)`, where `number` is
+    /// a volume's kind or a material's place as the `y` of a part row's
+    /// `instance` has it.
     pub fn encode(
         &mut self,
         gpu: &Gpu,
         encoder: &mut wgpu::CommandEncoder,
         (layouts, pipelines): (&EdgesLayouts, &EdgesPipelines),
         seen: &Seen<'_>,
-        numbers: impl Iterator<Item = u32>,
+        draws: impl Iterator<Item = (u32, bool)>,
     ) {
         // Their count, then each draw's arguments: a strip over a block, and no
         // surface yet. The first vertex says which draw it is.
         let mut drawn = vec![0u32];
-        for number in numbers {
+        let mut tags = Vec::new();
+        for (number, material_cells) in draws {
             drawn.extend([4, 0, number << 2, 0]);
+            tags.push(if material_cells {
+                number | MATERIAL_TAG
+            } else {
+                number
+            });
         }
-        let draws = drawn.len() / 4;
+        let draws = tags.len();
         let fits = |held: &Held| held.size == seen.size && held.draws >= draws;
         if !self.held.as_ref().is_some_and(fits) {
             self.held = Some(Held::new(gpu, seen.size, draws.next_power_of_two()));
@@ -214,6 +226,8 @@ impl VolumeEdges {
         );
         gpu.queue
             .write_buffer(&held.drawn, 0, bytemuck::cast_slice(&drawn));
+        gpu.queue
+            .write_buffer(&held.draw_tags, 0, bytemuck::cast_slice(&tags));
         let group = |layout, entries: &[(u32, wgpu::BindingResource<'_>)]| {
             let entries: Vec<_> = (entries.iter())
                 .map(|(binding, resource)| wgpu::BindGroupEntry {
@@ -228,10 +242,15 @@ impl VolumeEdges {
             })
         };
         let covers = wgpu::BindingResource::TextureView(seen.covers);
-        let draws = wgpu::BufferBinding {
+        let drawn_binding = wgpu::BufferBinding {
             buffer: &held.drawn,
             offset: 0,
             size: wgpu::BufferSize::new(DRAWN_BYTES + DRAW_BYTES * draws as u64),
+        };
+        let tags_binding = wgpu::BufferBinding {
+            buffer: &held.draw_tags,
+            offset: 0,
+            size: wgpu::BufferSize::new(4 * draws as u64),
         };
         let view = group(
             &layouts.view,
@@ -256,8 +275,9 @@ impl VolumeEdges {
             &[
                 (1, covers),
                 (2, held.gathered.as_entire_binding()),
-                (3, wgpu::BindingResource::Buffer(draws)),
+                (3, wgpu::BindingResource::Buffer(drawn_binding)),
                 (4, held.surfaces.as_entire_binding()),
+                (5, wgpu::BindingResource::Buffer(tags_binding)),
             ],
         );
         if let Some(timer) = &mut self.timer {
@@ -333,6 +353,11 @@ impl Held {
                 "render-wgpu volume edge draws",
                 DRAWN_BYTES + DRAW_BYTES * draws as u64,
                 indirect,
+            ),
+            draw_tags: buffer(
+                "render-wgpu volume edge draw tags",
+                4 * draws as u64,
+                wgpu::BufferUsages::COPY_DST,
             ),
             surfaces: buffer(
                 "render-wgpu volume edge surfaces",

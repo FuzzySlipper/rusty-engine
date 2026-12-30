@@ -2101,7 +2101,9 @@ impl Renderer {
                 size,
                 region: view.viewport,
             },
-            plan.volume_edges.iter().map(|draw| draw.number),
+            plan.volume_edges
+                .iter()
+                .map(|draw| (draw.number, draw.features.is_material_cells())),
         );
     }
 

@@ -9,6 +9,7 @@
 //! patch turns about a cube's corner that is left whole, so a line of cubes
 //! laid diagonally stays one.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Arc;
@@ -134,6 +135,44 @@ fn chance(of: [i64; 3], seed: u32) -> f32 {
     (h ^ (h >> 15)) as f32 / u32::MAX as f32
 }
 
+/// Largest scratch capacities kept on a worker thread between calls: covers
+/// 64³ chunks (`76³` around, `130³` halves) while releasing one-off huge grids.
+const MAX_RETAINED_AROUND: usize = (64 + 2 * RELIEF_REACH).pow(3);
+const MAX_RETAINED_HALVES: usize = (2usize * 64 + 2).pow(3);
+
+#[derive(Default)]
+struct Scratch {
+    around_cells: Vec<VoxelValue>,
+    around_picture: Vec<u8>,
+    around_open: Vec<bool>,
+    halves_cells: Vec<VoxelValue>,
+}
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch::default());
+}
+
+fn with_scratch<R>(run: impl FnOnce(&mut Scratch) -> R) -> R {
+    SCRATCH.with_borrow_mut(|scratch| {
+        let out = run(scratch);
+        if scratch.around_cells.capacity() > MAX_RETAINED_AROUND {
+            scratch.around_cells = Vec::new();
+            scratch.around_picture = Vec::new();
+            scratch.around_open = Vec::new();
+        }
+        if scratch.halves_cells.capacity() > MAX_RETAINED_HALVES {
+            scratch.halves_cells = Vec::new();
+        }
+        out
+    })
+}
+
+fn prepare<T: Copy>(buf: &mut Vec<T>, count: usize, value: T) -> &mut [T] {
+    buf.clear();
+    buf.resize(count, value);
+    buf.as_mut_slice()
+}
+
 /// A box of cubes and those within [`RELIEF_REACH`] about it.
 struct Around<'a> {
     reliefs: &'a Reliefs,
@@ -143,11 +182,11 @@ struct Around<'a> {
     edges: [usize; 3],
     /// The address of the box's first cube, by which pictures are placed.
     first: [i64; 3],
-    cells: Vec<VoxelValue>,
+    cells: &'a mut [VoxelValue],
     /// One more than the picture of each; 0 for none.
-    picture: Vec<u8>,
+    picture: &'a mut [u8],
     /// Whether what is beside it shows a side there.
-    open: Vec<bool>,
+    open: &'a mut [bool],
 }
 
 impl<'a> Around<'a> {
@@ -156,6 +195,9 @@ impl<'a> Around<'a> {
         options: &'a SurfaceMeshOptions,
         size: [usize; 3],
         first: [i64; 3],
+        cells: &'a mut Vec<VoxelValue>,
+        picture: &'a mut Vec<u8>,
+        open: &'a mut Vec<bool>,
     ) -> Self {
         let edges = size.map(|edge| edge + 2 * RELIEF_REACH);
         let count = edges.iter().product();
@@ -165,9 +207,9 @@ impl<'a> Around<'a> {
             size,
             edges,
             first,
-            cells: vec![VoxelValue::EMPTY; count],
-            picture: vec![0; count],
-            open: vec![true; count],
+            cells: prepare(cells, count, VoxelValue::EMPTY),
+            picture: prepare(picture, count, 0),
+            open: prepare(open, count, true),
         }
     }
 
@@ -335,11 +377,11 @@ impl<'a> Around<'a> {
     }
 
     /// The box in half cubes, with one about it.
-    fn halves(&self) -> Halves {
+    fn halves<'b>(&self, cells: &'b mut Vec<VoxelValue>) -> Halves<'b> {
         let edges = self.size.map(|edge| 2 * edge + 2);
-        let mut halves = Halves {
+        let halves = Halves {
             edges,
-            cells: vec![VoxelValue::EMPTY; edges.iter().product()],
+            cells: prepare(cells, edges.iter().product(), VoxelValue::EMPTY),
         };
         let last = self.size.map(|edge| edge as i64);
         let sides = Direction6::ALL.map(|side| self.step_to(side));
@@ -397,13 +439,13 @@ fn runs(row: &[VoxelValue]) -> impl Iterator<Item = (VoxelValue, Range<usize>)> 
 }
 
 /// A box of half cubes, with one about it.
-struct Halves {
+struct Halves<'a> {
     /// With those about it.
     edges: [usize; 3],
-    cells: Vec<VoxelValue>,
+    cells: &'a mut [VoxelValue],
 }
 
-impl Halves {
+impl Halves<'_> {
     /// Where the row at `y` and `z` starts, one before the box.
     fn row(&self, y: i64, z: i64) -> Option<usize> {
         let [y, z] = [usize::try_from(y + 1).ok()?, usize::try_from(z + 1).ok()?];
@@ -495,34 +537,44 @@ pub fn mesh_relief_chunk(
     let grid = world.grid();
     let size = grid.chunk_dims().to_array().map(|edge| edge as usize);
     let first = grid.chunk_origin_voxel(coord).to_array();
-    let mut around = Around::new(reliefs, options, size, first);
-    let steps = size.map(|edge| {
-        let chunks = RELIEF_REACH.div_ceil(edge) as i64;
-        -chunks..=chunks
-    });
-    for z in steps[2].clone() {
-        for y in steps[1].clone() {
-            for x in steps[0].clone() {
-                let there = ChunkCoord::new(coord.x + x, coord.y + y, coord.z + z);
-                if let Some(chunk) = world.get(there).filter(|chunk| !chunk.is_empty()) {
-                    let by = [x, y, z];
-                    around.put(
-                        chunk,
-                        std::array::from_fn(|axis| by[axis] * size[axis] as i64),
-                    );
+    with_scratch(|scratch| {
+        let mut around = Around::new(
+            reliefs,
+            options,
+            size,
+            first,
+            &mut scratch.around_cells,
+            &mut scratch.around_picture,
+            &mut scratch.around_open,
+        );
+        let steps = size.map(|edge| {
+            let chunks = RELIEF_REACH.div_ceil(edge) as i64;
+            -chunks..=chunks
+        });
+        for z in steps[2].clone() {
+            for y in steps[1].clone() {
+                for x in steps[0].clone() {
+                    let there = ChunkCoord::new(coord.x + x, coord.y + y, coord.z + z);
+                    if let Some(chunk) = world.get(there).filter(|chunk| !chunk.is_empty()) {
+                        let by = [x, y, z];
+                        around.put(
+                            chunk,
+                            std::array::from_fn(|axis| by[axis] * size[axis] as i64),
+                        );
+                    }
                 }
             }
         }
-    }
-    let halves = around.halves();
-    let mesh = halves.mesh([0; 3], grid.voxel_size(), options);
-    Some(mesh.map(|mesh| ReliefMesh {
-        mesh: mesh.map(|mut mesh| {
-            mesh.origin = first;
-            mesh
-        }),
-        seams: seams(&around, &halves, grid.voxel_size(), options),
-    }))
+        let halves = around.halves(&mut scratch.halves_cells);
+        let mesh = halves.mesh([0; 3], grid.voxel_size(), options);
+        Some(mesh.map(|mesh| ReliefMesh {
+            mesh: mesh.map(|mut mesh| {
+                mesh.origin = first;
+                mesh
+            }),
+            seams: seams(&around, &halves, grid.voxel_size(), options),
+        }))
+    })
 }
 
 /// Mesh the cells of one region of a grid with nothing beyond it with their
@@ -543,10 +595,22 @@ pub fn mesh_relief_region(
         return Ok(None);
     }
     let first = std::array::from_fn(|axis| address[axis] + low[axis]);
-    let mut around = Around::new(reliefs, options, size, first);
-    around.put(cells, low.map(|edge| -edge));
     let base = low.map(|edge| 2 * edge as i32);
-    let mesh = around.halves().mesh(base, cell_size, options)?;
+    let mesh = with_scratch(|scratch| {
+        let mut around = Around::new(
+            reliefs,
+            options,
+            size,
+            first,
+            &mut scratch.around_cells,
+            &mut scratch.around_picture,
+            &mut scratch.around_open,
+        );
+        around.put(cells, low.map(|edge| -edge));
+        around
+            .halves(&mut scratch.halves_cells)
+            .mesh(base, cell_size, options)
+    })?;
     Ok(mesh.map(|mut mesh| {
         mesh.shape.brighter_diagonal = options.vertex_occlusion > 0.0;
         // Its pictures are placed from the grid's first cell, as without.
@@ -575,10 +639,22 @@ pub fn mesh_relief_grid(
     if dims.iter().any(|edge| *edge > RELIEF_GRID_MAX_EDGE) {
         return Err(MeshError::CoordinateRangeTooLarge);
     }
-    let mut around = Around::new(reliefs, options, dims.map(|edge| edge as usize), address);
-    around.put(cells, [0; 3]);
     let base = foot.map(|cell| -2 * cell);
-    let mesh = around.halves().mesh(base, cell_size, options)?;
+    let mesh = with_scratch(|scratch| {
+        let mut around = Around::new(
+            reliefs,
+            options,
+            dims.map(|edge| edge as usize),
+            address,
+            &mut scratch.around_cells,
+            &mut scratch.around_picture,
+            &mut scratch.around_open,
+        );
+        around.put(cells, [0; 3]);
+        around
+            .halves(&mut scratch.halves_cells)
+            .mesh(base, cell_size, options)
+    })?;
     Ok(mesh.map(|mut mesh| {
         mesh.shape.brighter_diagonal = options.vertex_occlusion > 0.0;
         mesh.origin = foot.map(i64::from);
@@ -602,23 +678,33 @@ pub fn relief_cells(
         return Vec::new();
     }
     let first = std::array::from_fn(|axis| address[axis] + low[axis]);
-    let mut around = Around::new(reliefs, options, size, first);
-    around.put(cells, low.map(|edge| -edge));
-    let halves = around.halves();
-    let [x, y, z] = size.map(|edge| 2 * edge);
-    let mut values = Vec::with_capacity(x * y * z);
-    for row in (0..z as i64).flat_map(|z| (0..y as i64).map(move |y| (y, z))) {
-        let row = halves.row(row.0, row.1).expect("a row of the box") + 1;
-        values.extend_from_slice(&halves.cells[row..row + x]);
-    }
-    values
+    with_scratch(|scratch| {
+        let mut around = Around::new(
+            reliefs,
+            options,
+            size,
+            first,
+            &mut scratch.around_cells,
+            &mut scratch.around_picture,
+            &mut scratch.around_open,
+        );
+        around.put(cells, low.map(|edge| -edge));
+        let halves = around.halves(&mut scratch.halves_cells);
+        let [x, y, z] = size.map(|edge| 2 * edge);
+        let mut values = Vec::with_capacity(x * y * z);
+        for row in (0..z as i64).flat_map(|z| (0..y as i64).map(move |y| (y, z))) {
+            let row = halves.row(row.0, row.1).expect("a row of the box") + 1;
+            values.extend_from_slice(&halves.cells[row..row + x]);
+        }
+        values
+    })
 }
 
 /// The faces of what is beside a chunk that a half cube cut from it shows,
 /// where that has no relief.
 fn seams(
     around: &Around<'_>,
-    halves: &Halves,
+    halves: &Halves<'_>,
     cell_size: f64,
     options: &SurfaceMeshOptions,
 ) -> [Option<CubeFaces>; 6] {
@@ -1011,5 +1097,43 @@ mod tests {
         assert_eq!(solid(&wall, &same), solid(&one, &same));
         let bricks = drawn(&["##", ".."], 0, 0.0);
         assert_ne!(solid(&wall, &reliefs(bricks)), solid(&one, &same));
+    }
+
+    #[test]
+    fn a_32_cubed_relief_chunk_meshes_in_one_pass_without_midline_splits() {
+        let dims = ChunkDims::cubic(32).unwrap();
+        let mut world = VoxelWorld::new(VoxelGridSpec::new(GridId::new(1), 0.03125, dims).unwrap());
+        let chunk = grid([32, 32, 32], |[x, y, z]| {
+            if z == 0 {
+                // Plain backing wall covering the full 32x32 face (64x64 half-cubes).
+                Some(2)
+            } else if z == 1 && (4..28).contains(&x) && (4..28).contains(&y) {
+                // Plated panel spanning across the x=16 / y=16 chunk midlines.
+                Some(1)
+            } else {
+                None
+            }
+        });
+        world.insert(ChunkCoord::ORIGIN, chunk.clone());
+        let reliefs = Reliefs::of([(1, plate(0.0))]);
+        let options = SurfaceMeshOptions::default();
+        let made = mesh_relief_chunk(&world, ChunkCoord::ORIGIN, &reliefs, &options)
+            .unwrap()
+            .unwrap();
+        let mesh = made.mesh.expect("relief mesh");
+        let mut found = Vec::new();
+        half_faces(&mesh, [0; 3], &mut found);
+        found.sort();
+        assert_eq!(found, shown(&carved(&chunk, &reliefs, &options)));
+
+        // The plain 64x64 back face (-Z) merges into a single quad instead of
+        // splitting into four across x=32 and y=32.
+        let back_faces = mesh
+            .faces
+            .iter()
+            .map(|face| CubeFace::unpack(*face))
+            .filter(|face| face.direction == Direction6::NegZ && face.cell[2] == 0)
+            .count();
+        assert_eq!(back_faces, 1, "64x64 half-cube face should not split");
     }
 }

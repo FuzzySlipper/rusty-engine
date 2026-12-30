@@ -854,3 +854,124 @@ fn a_placed_tree_becomes_a_body_of_its_cells_unseen() {
     // two pixels falls to the other one here and there.
     assert!(differing < 0.004 && apart < 0.12);
 }
+
+/// Cube meshes uploaded before and after `CubePages` grows its shared index
+/// buffer past `FIRST_FACES` (16,384 faces) still share one buffer identity
+/// and batch into a single multi-draw call, drawing identically to streams.
+#[test]
+fn cube_meshes_stay_batched_after_index_buffer_grows() {
+    let gpu = gpu();
+    let make_chunk = |edge: u32, checker: bool| {
+        let dims = ChunkDims::cubic(edge).unwrap();
+        let mut cells = vec![VoxelValue::EMPTY; dims.volume() as usize];
+        for z in 0..edge {
+            for y in 0..edge {
+                for x in 0..edge {
+                    if !checker || (x + y + z) % 2 == 0 {
+                        let idx = (x + edge * (y + edge * z)) as usize;
+                        cells[idx] = VoxelValue::solid_raw(1);
+                    }
+                }
+            }
+        }
+        let body = VoxelBody::new(dims, 0.125, &cells).unwrap();
+        let look = VoxelBodyLook {
+            materials: BTreeMap::from([(1, voxel_material_id(1))]),
+            corner_occlusion: 0.4,
+            ..VoxelBodyLook::default()
+        };
+        let mesh = cube_mesh(
+            CubeMeshCells {
+                cells: body.cells(),
+                cell_size: 0.125,
+                foot: [0; 3],
+                texture_origin: [0; 3],
+                doublings: 0,
+            },
+            &look,
+            |_| None,
+        )
+        .unwrap()
+        .unwrap();
+        mesh
+    };
+    let small_before = make_chunk(4, false);
+    let large = make_chunk(18, true); // ~17,496 faces > FIRST_FACES (16,384)
+    let small_after = make_chunk(4, false);
+    let MeshPayloadSource::CubeFaces(ref large_faces) = large.payload.source else {
+        panic!("expected CubeFaces");
+    };
+    assert!(
+        large_faces.faces.len() > 16_384,
+        "large mesh must trigger CubePages::quads growth: {}",
+        large_faces.faces.len()
+    );
+
+    let run = |cube_triangles: bool| {
+        let mut harness = Harness::on(
+            gpu.clone(),
+            RendererOptions {
+                default_world_lights: false,
+                cube_triangles,
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
+        );
+        let mut ops = vec![
+            RenderDiff::DefineMaterial {
+                material: material(&voxel_material_id(1), [0.8, 0.7, 0.6, 1.0], None),
+            },
+            directional([-0.5, -0.8, -0.4], true),
+        ];
+        for (i, (mesh, x)) in [
+            (&small_before, -3.5_f32),
+            (&large, -1.0_f32),
+            (&small_after, 2.5_f32),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let asset = format!("mesh/cube-batch-{i}");
+            ops.push(RenderDiff::DefineStaticMesh {
+                asset: StaticMeshAsset {
+                    asset: asset.clone(),
+                    payload: mesh.payload.clone(),
+                    material_slots: mesh.materials.clone(),
+                    collision: MeshCollisionPolicy::VisualOnly,
+                    deferred: false,
+                },
+            });
+            ops.push(instance(
+                10 + i as u64,
+                None,
+                &asset,
+                transform([x, 0.0, -7.0], 0.0, [1.0; 3]),
+            ));
+        }
+        harness.apply(ops);
+        let view = camera([0.0, 1.5, 1.0], 0.0, -10.0);
+        let first = harness.render(&view);
+        let second = harness.render(&view);
+        (first, second)
+    };
+
+    let ((faces_stats, faces_img), (cached_stats, _)) = run(false);
+    let ((_, tri_img), _) = run(true);
+    assert_eq!(faces_img, tri_img, "batched faces must match streams");
+    assert_eq!(
+        faces_stats.draw_calls,
+        1 + faces_stats.shadow_layers,
+        "all three cube meshes should share one multi-draw call per pass after buffer growth (got {} calls for {} draws across {} shadow layers)",
+        faces_stats.draw_calls,
+        faces_stats.draws,
+        faces_stats.shadow_layers,
+    );
+    assert_eq!(cached_stats.shadow_layers, 0);
+    assert_eq!(
+        cached_stats.draw_calls, 1,
+        "world pass should issue one multi-draw call for all three cube meshes"
+    );
+}

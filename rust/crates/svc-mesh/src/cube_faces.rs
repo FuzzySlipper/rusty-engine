@@ -1,8 +1,6 @@
 //! A mesh of cubes alone, kept as its faces (`svc_cube_faces`) with the
 //! groups, bounds and counts a [`MeshPayload`] has.
 
-use std::collections::BTreeSet;
-
 use svc_cube_faces::{
     state_direction, CubeFace, CubeMesh, CubeShape, PackedFace, FACE_INDICES, FACE_VERTICES,
 };
@@ -50,10 +48,21 @@ impl CubeFaces {
                 limit: limits.max_indices,
             });
         }
-        let slots: BTreeSet<_> = quads.iter().map(|quad| quad.slot).collect();
-        if slots.len() as u64 > u64::from(limits.max_material_partitions) {
+        let mut slots = 0_u64;
+        let mut last_slot: Option<u16> = None;
+        for quad in quads {
+            if last_slot != Some(quad.slot) {
+                debug_assert!(
+                    last_slot.is_none_or(|prev| quad.slot > prev),
+                    "quads must be ordered by slot"
+                );
+                slots += 1;
+                last_slot = Some(quad.slot);
+            }
+        }
+        if slots > u64::from(limits.max_material_partitions) {
             return Err(MeshError::TooManyMaterialPartitions {
-                partitions: slots.len() as u64,
+                partitions: slots,
                 limit: limits.max_material_partitions,
             });
         }
@@ -146,6 +155,17 @@ impl CubeFaces {
         let Some(first) = regions.first() else {
             return Ok(None);
         };
+        if regions.len() == 1 && first.shape.base == [0; 3] {
+            let mut single = regions.into_iter().next().expect("checked len == 1");
+            let from_foot = foot.map(|cell| (f64::from(cell) * single.shape.cell_size) as f32);
+            single.shape.base = foot.map(|cell| -cell);
+            single.origin = foot.map(i64::from);
+            for (axis, offset) in from_foot.iter().enumerate() {
+                single.bounds.min[axis] -= offset;
+                single.bounds.max[axis] -= offset;
+            }
+            return Ok(Some(single));
+        }
         let shape = CubeShape {
             base: foot.map(|cell| -cell),
             ..first.shape

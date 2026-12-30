@@ -25,7 +25,7 @@
 #import rusty::ground_patch::patch_vertex
 #endif
 #ifdef CUBE_FACES
-#import rusty::cubes::cube_vertex
+#import rusty::cubes::{cube_vertex, cube_position}
 #endif
 #import rusty::material::{material, albedo, albedo_sampler}
 #import rusty::surface::{transform_uv, voxel_uv, triplanar_uvs, triplanar_weights, hex_tiles, hex_texture}
@@ -56,15 +56,8 @@ struct Layer {
 
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-    @location(1) @interpolate(flat) part: u32,
-    @location(2) alpha: f32,
-    @location(5) world_position: vec3<f32>,
-#ifdef BILLBOARD
-    // A lean in whole texels (`rusty::wind::billboard_lean`).
-    @location(6) @interpolate(flat) lean_share: f32,
-#endif
 #ifdef IMPOSTOR
+    @location(5) world_position: vec3<f32>,
     // The card's ray and its views (`rusty::card::CardVertex`), and its
     // mesh's space to the world.
     @location(6) card_point: vec4<f32>,
@@ -74,10 +67,19 @@ struct VsOut {
     @location(10) @interpolate(flat) turn_x: vec3<f32>,
     @location(11) @interpolate(flat) turn_y: vec3<f32>,
     @location(12) @interpolate(flat) turn_z: vec3<f32>,
+#else ifdef CASTER_FRAGMENT
+    @location(0) uv: vec2<f32>,
+    @location(1) @interpolate(flat) part: u32,
+    @location(2) alpha: f32,
+    @location(5) world_position: vec3<f32>,
+#ifdef BILLBOARD
+    // A lean in whole texels (`rusty::wind::billboard_lean`).
+    @location(6) @interpolate(flat) lean_share: f32,
 #endif
 #ifdef TRIPLANAR
     @location(3) texture_position: vec3<f32>,
     @location(4) texture_normal: vec3<f32>,
+#endif
 #endif
 };
 
@@ -137,11 +139,30 @@ fn vs_shadow(
     // A light's map has all of what comes and of what goes.
     let there = row.instance.x * shadow_views[layer.index].origin.w;
 #endif
+#ifdef CASTER_FRAGMENT
     let cube = cube_vertex(row, vertex_index, there);
     let mesh_position = cube.position;
     let mesh_normal = cube.normal;
     let uv = cube.tile;
     let color = cube.color;
+#else ifdef PRODUCT_DISPLACES
+    let cube = cube_vertex(row, vertex_index, there);
+    let mesh_position = cube.position;
+    let mesh_normal = cube.normal;
+    let uv = cube.tile;
+    let color = cube.color;
+#else ifdef WIND
+    let cube = cube_vertex(row, vertex_index, there);
+    let mesh_position = cube.position;
+    let mesh_normal = cube.normal;
+    let uv = cube.tile;
+    let color = cube.color;
+#else
+    let mesh_position = cube_position(row, vertex_index, there);
+    let mesh_normal = vec3<f32>(0.0);
+    let uv = vec2<f32>(0.0);
+    let color = vec4<f32>(1.0);
+#endif
 #endif
 #ifdef BILLBOARD
     // As the world pass places it, so the depth is the picture's.
@@ -260,9 +281,8 @@ fn vs_shadow(
 #endif
     var out: VsOut;
     out.clip = caster_clip(layer.index, world);
-    out.world_position = world;
 #ifdef IMPOSTOR
-    out.uv = uv;
+    out.world_position = world;
     out.card_point = card.point;
     out.card_eye = card.eye;
     out.card_cell = card.cell;
@@ -270,7 +290,8 @@ fn vs_shadow(
     out.turn_x = card.turn[0];
     out.turn_y = card.turn[1];
     out.turn_z = card.turn[2];
-#else
+#else ifdef CASTER_FRAGMENT
+    out.world_position = world;
 #ifdef BILLBOARD
     out.uv = quad_uv;
     out.lean_share = lean_share;
@@ -279,7 +300,6 @@ fn vs_shadow(
     out.uv = texture_space_position(parts[part], mesh_position).xz;
 #else
     out.uv = uv;
-#endif
 #endif
 #endif
     out.part = part;
@@ -293,6 +313,7 @@ fn vs_shadow(
 #ifdef TRIPLANAR
     out.texture_position = texture_space_position(parts[part], position);
     out.texture_normal = normal;
+#endif
 #endif
     return out;
 }

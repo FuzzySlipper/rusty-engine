@@ -2373,7 +2373,8 @@ impl Renderer {
             }
             if let Some(place) = shared {
                 if buffers_bound != Some(place.buffers()) {
-                    self.drawn_mesh(part).bind_shared(pass);
+                    self.drawn_mesh(part)
+                        .bind_shared(pass, self.cube_pages.indices());
                 }
             } else {
                 let mesh = self.drawn_mesh(part);
@@ -2866,7 +2867,8 @@ impl Renderer {
             pass.set_bind_group(1, material, &[]);
             if let Some(place) = selected.place {
                 if buffers_bound != Some(place.buffers()) {
-                    self.drawn_mesh(part).bind_shared(pass);
+                    self.drawn_mesh(part)
+                        .bind_shared(pass, self.cube_pages.indices());
                 }
             } else {
                 let mesh = self.drawn_mesh(part);
@@ -3113,7 +3115,8 @@ impl Renderer {
             if let Some(place) = state.place {
                 if buffers_bound != Some(place.buffers()) {
                     runs.end(self, pass, most, &mut encoded);
-                    self.drawn_mesh(part).bind_shared(pass);
+                    self.drawn_mesh(part)
+                        .bind_shared(pass, self.cube_pages.indices());
                     buffers_bound = Some(place.buffers());
                 }
                 for range in ranges {

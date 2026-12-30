@@ -102,11 +102,10 @@ fn alike(one: &Read, other: &Read, reach: usize) -> bool {
             });
             zs.into_iter().all(|z| {
                 ys.clone().all(|y| {
-                    let row = |chunk: &VoxelChunk| {
-                        let row = chunk.row(y as u32, z as u32).columns(xs.clone());
-                        row.runs().collect::<Vec<_>>()
-                    };
-                    row(one) == row(other)
+                    one.row(y as u32, z as u32)
+                        .columns(xs.clone())
+                        .runs()
+                        .eq(other.row(y as u32, z as u32).columns(xs.clone()).runs())
                 })
             })
         }

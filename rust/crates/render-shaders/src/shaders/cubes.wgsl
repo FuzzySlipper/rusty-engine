@@ -128,3 +128,22 @@ fn cube_vertex(row: Part, index: u32, share: f32) -> CubeVertex {
         vec4<f32>(1.0, 1.0, 1.0, light),
     );
 }
+
+// Position alone, for depth-only shadow and prepass casters (`shadow.wgsl`):
+// preserves the exact split diagonal and position of `cube_vertex` while
+// skipping normal, tile coordinates, and the corner-occlusion texel read.
+fn cube_position(row: Part, index: u32, share: f32) -> vec3<f32> {
+    let mesh = row.palette.x;
+    let first = mesh & CUBE_FIRST;
+    let texels = terrain_two(first, first + CUBE_HEADER + (index >> 3u));
+    let header = texels.a;
+    let pair = texels.b;
+    let face = select(pair.xy, pair.zw, (index & 4u) != 0u);
+    let corner = (index + select(0u, 1u, cube_split(mesh, face))) & 3u;
+    let place = f32(((index >> 2u) * 2654435769u) >> 8u) / 16777216.0;
+    let there = share == 0.0 || (place < abs(share)) == (share > 0.0);
+    let along = select(0.0, 1.0, there && (corner == 1u || corner == 2u));
+    let over = select(0.0, 1.0, there && corner >= 2u);
+    let cell = vec3<f32>(bitcast<vec3<i32>>(header.xyz)) + cube_place(face, along, over);
+    return cell * bitcast<f32>(header.w);
+}
