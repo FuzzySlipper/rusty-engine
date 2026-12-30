@@ -90,42 +90,58 @@ impl Room {
         (self.runs.last_key_value()).map_or(0, |(first, (count, _))| first + count)
     }
 
-    fn moves(&mut self, end: u32) -> Vec<Move> {
+    /// Plan compaction moves against a cloned free list without mutating
+    /// live runs, slot pointers, `left`, or `free`.
+    fn plan_moves(&self, end: u32) -> (Vec<Move>, Vec<Move>) {
+        let mut free = self.free.clone();
         let before = self.runs.range(..end).next_back();
         let from = before.map_or(end, |(&first, _)| first);
         let past: Vec<(u32, u32)> = (self.runs.range(from..))
             .map(|(&first, &(count, _))| (first, count))
             .filter(|(first, count)| first + count > end)
             .collect();
-        let mut moves: Vec<Move> = Vec::new();
+        let mut applied: Vec<Move> = Vec::new();
+        let mut copies: Vec<Move> = Vec::new();
         let (mut runs, mut blocks) = (0, 0);
         for (from, count) in past {
             if runs == STEP_RUNS || (runs > 0 && blocks + count > STEP_BLOCKS) {
                 break;
             }
-            let Some(to) = self.free.take(count) else {
+            let Some(to) = free.take(count) else {
                 continue;
             };
             if to > from {
-                self.free.give(to, count);
+                free.give(to, count);
                 continue;
             }
-            let run = self.runs.remove(&from).expect("listed above");
-            run.1.store(to, Ordering::Relaxed);
-            self.left.insert(from);
-            self.runs.insert(to, run);
+            applied.push(Move { from, to, count });
             (runs, blocks) = (runs + 1, blocks + count);
-            match moves.last_mut() {
+            match copies.last_mut() {
                 Some(last) if last.from + last.count == from && last.to + last.count == to => {
                     last.count += count;
                 }
-                _ => moves.push(Move { from, to, count }),
+                _ => copies.push(Move { from, to, count }),
             }
         }
-        for run in &moves {
-            self.free.give(run.from, run.count);
+        (applied, copies)
+    }
+
+    /// Commit moves planned by [`Self::plan_moves`] after staging buffer
+    /// allocation has already succeeded.
+    fn apply_moves(&mut self, applied: &[Move]) {
+        for &m in applied {
+            let Some(to) = self.free.take(m.count) else {
+                unreachable!("free range was reserved in plan_moves");
+            };
+            debug_assert_eq!(to, m.to);
+            let run = self.runs.remove(&m.from).expect("listed in plan_moves");
+            run.1.store(m.to, Ordering::Relaxed);
+            self.left.insert(m.from);
+            self.runs.insert(m.to, run);
         }
-        moves
+        for m in applied {
+            self.free.give(m.from, m.count);
+        }
     }
 }
 
@@ -292,10 +308,27 @@ impl CubePages {
         if now.duration_since(*self.roomy.get_or_insert(now)) < ROOMY {
             return;
         }
-        let moves = room.moves(enough);
-        if !moves.is_empty() {
+        let (planned, copies) = room.plan_moves(enough);
+        if !planned.is_empty() {
+            // Keep `room` locked across staging allocation so no concurrent
+            // slot drop races with the plan; only mutate `room` once `between`
+            // is allocated.
+            let count: u32 = copies.iter().map(|run| run.count).sum();
+            let Some(between) = crate::gpu::allocating(&gpu.device, || {
+                gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("render-wgpu cube pages move"),
+                    size: u64::from(count) * BLOCK_BYTES,
+                    usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
+            })
+            .ok() else {
+                return;
+            };
+            room.apply_moves(&planned);
             drop(room);
-            self.carry(gpu, &moves);
+            self.moved_blocks += u64::from(count);
+            self.carry(gpu, &between, &copies);
             return;
         }
         let end = room
@@ -309,20 +342,7 @@ impl CubePages {
         }
     }
 
-    fn carry(&mut self, gpu: &Gpu, moves: &[Move]) {
-        let count: u32 = moves.iter().map(|run| run.count).sum();
-        self.moved_blocks += u64::from(count);
-        let Some(between) = crate::gpu::allocating(&gpu.device, || {
-            gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("render-wgpu cube pages move"),
-                size: u64::from(count) * BLOCK_BYTES,
-                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            })
-        })
-        .ok() else {
-            return;
-        };
+    fn carry(&mut self, gpu: &Gpu, between: &wgpu::Buffer, moves: &[Move]) {
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -334,9 +354,9 @@ impl CubePages {
                 let bytes = u64::from(run.count) * BLOCK_BYTES;
                 let data_offset = u64::from(if out { run.from } else { run.to }) * BLOCK_BYTES;
                 if out {
-                    encoder.copy_buffer_to_buffer(&self.data, data_offset, &between, offset, bytes);
+                    encoder.copy_buffer_to_buffer(&self.data, data_offset, between, offset, bytes);
                 } else {
-                    encoder.copy_buffer_to_buffer(&between, offset, &self.data, data_offset, bytes);
+                    encoder.copy_buffer_to_buffer(between, offset, &self.data, data_offset, bytes);
                 }
                 offset += bytes;
             }

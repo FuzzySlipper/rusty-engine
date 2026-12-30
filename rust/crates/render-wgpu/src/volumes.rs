@@ -70,7 +70,7 @@ const SLOT_BYTES: u64 = (SLOT_CELLS + SLOT_BRICKS * BRICK_BYTES) as u64;
 pub(crate) type Row = [u32; 4];
 
 /// Free runs of rows, by where they start.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Ranges(BTreeMap<u32, u32>);
 
 impl Ranges {

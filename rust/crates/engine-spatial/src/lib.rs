@@ -1580,6 +1580,16 @@ impl VoxelCollisionScene {
         self.rebuild_snapshot_for(dirty, &BTreeSet::new(), None)
     }
 
+    pub(crate) fn snapshot_halo(&self) -> i64 {
+        if self.mesh_options.distance_fields {
+            svc_mesh::distance_field_reach_voxels(self.chunk_size)
+                .div_ceil(self.chunk_size)
+                .max(1) as i64
+        } else {
+            1
+        }
+    }
+
     pub(crate) fn rebuild_snapshot_for(
         &self,
         dirty: &BTreeSet<ChunkCoord>,
@@ -1588,13 +1598,7 @@ impl VoxelCollisionScene {
     ) -> RebuildSnapshot {
         let resident = self.voxel_world.resident_len();
         let seed_count = dirty.len() + field_dirty.len() + coarse.map_or(0, BTreeSet::len);
-        let halo = if self.mesh_options.distance_fields {
-            svc_mesh::distance_field_reach_voxels(self.chunk_size)
-                .div_ceil(self.chunk_size)
-                .max(1) as i64
-        } else {
-            1
-        };
+        let halo = self.snapshot_halo();
         let side = (2 * halo + 1) as usize;
         let reach_volume = side * side * side;
         let world = if seed_count.saturating_mul(reach_volume).saturating_mul(2) >= resident {
@@ -1929,13 +1933,14 @@ impl VoxelCollisionScene {
     pub(crate) fn publish_local_change(
         &mut self,
         dirty: &BTreeSet<ChunkCoord>,
+        field_dirty: &BTreeSet<ChunkCoord>,
         rebuild: ChunkRebuild,
     ) {
         self.source_revision = self.source_revision.next();
         self.publish_rebuild(dirty, rebuild);
         self.sync_seq += 1;
         if !self.deferring.is_empty() {
-            for &chunk in dirty {
+            for &chunk in dirty.iter().chain(field_dirty.iter()) {
                 self.sync_touched.insert(chunk, self.sync_seq);
             }
         }

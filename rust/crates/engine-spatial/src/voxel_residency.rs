@@ -271,7 +271,7 @@ impl VoxelChunkResidencyService {
         account(scene, &written.previous);
         write_microseconds += microseconds_since(started);
         let started = Instant::now();
-        scene.publish_local_change(&written.dirty, rebuild);
+        scene.publish_local_change(&written.dirty, &written.field_dirty, rebuild);
         rebuild_microseconds += microseconds_since(started);
         Ok(VoxelChunkResidencyReceipt {
             write_microseconds,
@@ -444,6 +444,38 @@ impl DeferredChunkRebuild {
         }
     }
 
+    fn is_stale(&self, scene: &VoxelCollisionScene) -> bool {
+        if scene.global_sync_state != self.global_sync_state {
+            return true;
+        }
+        if scene.sync_seq == self.sync_seq {
+            return false;
+        }
+        let halo = scene.snapshot_halo();
+        let within = |a: ChunkCoord, b: ChunkCoord, span: i64| {
+            (a.x - b.x)
+                .abs()
+                .max((a.y - b.y).abs())
+                .max((a.z - b.z).abs())
+                <= span
+        };
+        scene
+            .sync_touched
+            .iter()
+            .filter(|(_, &seq)| seq > self.sync_seq)
+            .any(|(&touched, _)| {
+                self.changed
+                    .iter()
+                    .chain(self.dirty.iter())
+                    .chain(self.field_dirty.iter())
+                    .any(|&chunk| within(chunk, touched, halo))
+                    || self
+                        .coarse
+                        .as_ref()
+                        .is_some_and(|coarse| coarse.iter().any(|&chunk| within(chunk, touched, 1)))
+            })
+    }
+
     /// Wait for the meshes and colliders and install them, so the scene's
     /// projections show its voxels up to this change. Deferred changes made
     /// after it install after it, and theirs replace its chunks they share.
@@ -453,6 +485,7 @@ impl DeferredChunkRebuild {
     /// [`VoxelChunkResidencyService::apply`] does, unless a later change
     /// wrote over them, and returns the error.
     pub fn install(self, scene: &mut VoxelCollisionScene) -> Result<(), CollisionSceneError> {
+        let stale = self.is_stale(scene);
         let built = match self.built {
             Built::Building(worker) => worker.join().expect("chunk meshing does not panic"),
             Built::Ready(built) => built,
@@ -463,22 +496,6 @@ impl DeferredChunkRebuild {
         // Changes after this one are still building.
         scene.projected_revision =
             (scene.source_revision != self.accepted).then_some(self.accepted);
-        let stale = if scene.global_sync_state != self.global_sync_state {
-            true
-        } else if scene.sync_seq == self.sync_seq {
-            false
-        } else {
-            let touched = |chunk: &ChunkCoord| {
-                scene
-                    .sync_touched
-                    .get(chunk)
-                    .is_some_and(|&seq| seq > self.sync_seq)
-            };
-            self.changed.iter().any(touched)
-                || self.dirty.iter().any(touched)
-                || self.field_dirty.iter().any(touched)
-                || self.coarse.as_ref().is_some_and(|c| c.iter().any(touched))
-        };
         if scene.deferring.is_empty() {
             scene.sync_touched.clear();
         }
@@ -886,5 +903,46 @@ mod tests {
             snapshot.world.get_shared(untouched).unwrap(),
             scene.voxel_world.get_shared(untouched).unwrap()
         ));
+    }
+
+    #[test]
+    fn sync_edit_invalidates_deferred_rebuild_within_neighbor_halo_only() {
+        let edge = 8u32;
+        let payload = VoxelChunkPayload::new([edge; 3], vec![1u16; (edge as usize).pow(3)]);
+        let mut scene = VoxelCollisionScene::from_material_voxels(1.0, edge, []).unwrap();
+        let admit = |coord: [i64; 3]| VoxelChunkResidencyOperation::Admit {
+            chunk: VoxelChunkIdentity::from(ChunkCoord::new(coord[0], coord[1], coord[2])),
+            payload: payload.clone(),
+        };
+        VoxelChunkResidencyService::apply(&mut scene, &[admit([1, 0, 0]), admit([10, 0, 0])])
+            .unwrap();
+        let (_, rebuild) =
+            VoxelChunkResidencyService::apply_deferred(&mut scene, &[admit([0, 0, 0])]).unwrap();
+        while !rebuild.is_built() {
+            std::thread::yield_now();
+        }
+        assert!(!rebuild.is_stale(&scene));
+
+        // Edit strictly inside far chunk (10, 0, 0): must not invalidate (0, 0, 0).
+        crate::VoxelEditService::apply(
+            &mut scene,
+            &[crate::VoxelEdit::Clear {
+                address: [84, 4, 4],
+            }],
+        )
+        .unwrap();
+        assert!(!rebuild.is_stale(&scene));
+
+        // Edit strictly inside halo neighbor (1, 0, 0) (not touching border x=8,
+        // so only (1, 0, 0) enters sync_touched): must invalidate (0, 0, 0).
+        crate::VoxelEditService::apply(
+            &mut scene,
+            &[crate::VoxelEdit::Clear {
+                address: [12, 4, 4],
+            }],
+        )
+        .unwrap();
+        assert!(rebuild.is_stale(&scene));
+        rebuild.install(&mut scene).unwrap();
     }
 }

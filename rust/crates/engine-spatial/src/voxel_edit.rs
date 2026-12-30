@@ -316,7 +316,7 @@ impl VoxelEditService {
             let (added, removed) = (solid(|change| change.after), solid(|change| change.before));
             scene.account_voxels(run[0].chunk, added, removed);
         }
-        scene.publish_local_change(&edit.dirty, rebuild);
+        scene.publish_local_change(&edit.dirty, &edit.field_dirty, rebuild);
 
         let bound = |pick: fn(i64, i64) -> i64| {
             [0, 1, 2].map(|axis| {

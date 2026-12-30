@@ -146,9 +146,10 @@ use parry3d_f64::shape::{
 };
 
 /// Merged-box count above which a static chunk switches from a `Compound` of
-/// `Cuboid`s to a Parry `Voxels` shape (measured 5.7×–111× less memory and
-/// 1.7×–2.3× faster raycasts on detailed/damaged 3–4 cm chunks).
-const VOXEL_COLLIDER_THRESHOLD: usize = 200;
+/// `Cuboid`s to a Parry `Voxels` shape (crossover around 500–600 boxes on
+/// 32³ 3.125 cm chunks; keeps lightly cratered walls on fast `Compound`s
+/// while bounding heavy damage and checkerboards).
+const VOXEL_COLLIDER_THRESHOLD: usize = 512;
 
 /// Solid voxel geometry for a single chunk.
 #[derive(Clone)]
@@ -1878,16 +1879,26 @@ impl CollisionProjection {
                             continue;
                         };
                         let origin = self.grid.chunk_origin_voxel(*coord);
-                        let dims = self.grid.chunk_dims().to_array();
-                        let cells = VoxelBox {
-                            min: origin,
-                            max: VoxelCoord::new(
-                                origin.x + i64::from(dims[0]) - 1,
-                                origin.y + i64::from(dims[1]) - 1,
-                                origin.z + i64::from(dims[2]) - 1,
+                        let voxel = match shape.voxel_at_flat_id(hit.subshape) {
+                            Some(local) => VoxelCoord::new(
+                                origin.x + local.x,
+                                origin.y + local.y,
+                                origin.z + local.z,
                             ),
+                            None => {
+                                let dims = self.grid.chunk_dims().to_array();
+                                let cells = VoxelBox {
+                                    min: origin,
+                                    max: VoxelCoord::new(
+                                        origin.x + i64::from(dims[0]) - 1,
+                                        origin.y + i64::from(dims[1]) - 1,
+                                        origin.z + i64::from(dims[2]) - 1,
+                                    ),
+                                };
+                                self.voxel_at_impact(cells, ray, dir, &hit)
+                            }
                         };
-                        (hit, self.voxel_at_impact(cells, ray, dir, &hit))
+                        (hit, voxel)
                     }
                     None => continue,
                 },
@@ -3701,5 +3712,84 @@ mod tests {
         ));
         rebuilt.rebase(moved, delta).unwrap();
         assert!(!projection.collides_as(&rebuilt));
+    }
+
+    #[test]
+    fn dense_voxels_grazing_rays_always_report_a_solid_voxel() {
+        let cell = 0.03125;
+        let grid = VoxelGridSpec::new(GridId::new(1), cell, ChunkDims::cubic(16).unwrap()).unwrap();
+        let coord = ChunkCoord::new(1, 0, 0);
+        let mut world = VoxelWorld::new(grid);
+        let mut chunk = VoxelChunk::from_spec(&grid);
+        for z in 0..16 {
+            for y in 0..16 {
+                for x in 0..16 {
+                    if (x + y + z) % 2 == 0 {
+                        chunk
+                            .set(LocalVoxelCoord::new(x, y, z), VoxelValue::solid_raw(1))
+                            .unwrap();
+                    }
+                }
+            }
+        }
+        world.insert(coord, chunk);
+        let projection = CollisionProjection::build(&world);
+        assert!(matches!(
+            projection.chunks[&coord].cubes.as_ref().unwrap(),
+            ChunkCubes::Voxels { .. }
+        ));
+        let origin = grid.chunk_origin_voxel(coord);
+        // Aim rays straight along voxel face boundaries, edges, and corners.
+        let mut hits = 0usize;
+        for iz in 0..=16i64 {
+            for iy in 0..=16i64 {
+                let (low, _) = grid.voxel_bounds_world(VoxelCoord::new(
+                    origin.x,
+                    origin.y + iy,
+                    origin.z + iz,
+                ));
+                let ray = Ray::new(
+                    WorldPos::new(low.x - 0.5, low.y, low.z),
+                    WorldVec::new(1.0, 0.0, 0.0),
+                );
+                if let Some(hit) = projection.raycast(ray, 2.0) {
+                    let lx = hit.voxel.x - origin.x;
+                    let ly = hit.voxel.y - origin.y;
+                    let lz = hit.voxel.z - origin.z;
+                    assert_eq!(
+                        (lx + ly + lz).rem_euclid(2),
+                        0,
+                        "grazing edge ray hit empty voxel ({lx}, {ly}, {lz})"
+                    );
+                    hits += 1;
+                }
+            }
+        }
+        // Diagonal rays passing right through corners of solid/empty cells.
+        for iy in 1..15i64 {
+            for ix in 1..15i64 {
+                let (low, _) = grid.voxel_bounds_world(VoxelCoord::new(
+                    origin.x + ix,
+                    origin.y + iy,
+                    origin.z,
+                ));
+                let ray = Ray::new(
+                    WorldPos::new(low.x - 0.5, low.y - 0.5, low.z - 0.5),
+                    WorldVec::new(1.0, 1.0, 1.0),
+                );
+                if let Some(hit) = projection.raycast(ray, 4.0) {
+                    let lx = hit.voxel.x - origin.x;
+                    let ly = hit.voxel.y - origin.y;
+                    let lz = hit.voxel.z - origin.z;
+                    assert_eq!(
+                        (lx + ly + lz).rem_euclid(2),
+                        0,
+                        "grazing corner ray hit empty voxel ({lx}, {ly}, {lz})"
+                    );
+                    hits += 1;
+                }
+            }
+        }
+        assert!(hits > 100, "expected grazing hits, got {hits}");
     }
 }
