@@ -24,16 +24,20 @@
 // the world pass binds as many storage buffers as WebGPU allows already.
 //
 // The first row's x is where the material rows start. Then, for each volume,
-// a row per tile and a row per palette entry (`VolumeGrid`):
+// a row per 64^3 macro cell (4x4x4 tiles), a block of 64 tile rows per
+// non-empty macro cell, and a row per palette entry (`VolumeGrid`):
+// - a macro cell: x the first row of its 64 tile rows, or NO_SLOT when empty.
 // - a tile: x its slot in the textures below, or NO_SLOT when it is empty; yz
-//   a bit for each of its 64 bricks that has a solid cell; w the slot with
-//   the high bytes of its entries, or NO_SLOT when they fit in one.
+//   a bit for each of its 64 bricks that has a solid cell; w is NO_SLOT when
+//   all entries fit in a byte, a tile-local 8-bit palette descriptor when
+//   LOCAL_PALETTE_TAG is set (`cell_entry`), or a second slot with high bytes.
 // - a palette entry: xyz the material row of each face (+X, -X, +Y, -Y, +Z,
 //   -Z), 16 bits each; w its quarter turns, two bits, then its kind
 //   (`see_through_kind`).
 //
-// `volume_bricks` has four texels an axis for each slot: a brick's solid
-// cells, a bit each. `volume_cells` has sixteen: a cell's palette entry.
+// `volume_bricks` and `volume_cells` are 2D texture arrays (`SLOTS_ACROSS_X`
+// by `SLOTS_ACROSS_Y` slots per layer, z slices unrolled along y) to avoid 3D
+// texture copy limits and grow across array layers.
 //
 // What draws a volume binds them in group 1, in place of a material. A pass
 // that traces rays (RAY_TRACE) has other things there and meets any volume,
@@ -42,17 +46,17 @@
 // that find a face after the faces the view kept, in group 2.
 #ifdef RAY_TRACE
 @group(4) @binding(11) var volume_rows: texture_2d<u32>;
-@group(4) @binding(12) var volume_bricks: texture_3d<u32>;
-@group(4) @binding(13) var volume_cells: texture_3d<u32>;
+@group(4) @binding(12) var volume_bricks: texture_2d_array<u32>;
+@group(4) @binding(13) var volume_cells: texture_2d_array<u32>;
 #else
 #ifdef MATERIAL_CELLS
 @group(2) @binding(7) var volume_rows: texture_2d<u32>;
-@group(2) @binding(8) var volume_bricks: texture_3d<u32>;
-@group(2) @binding(9) var volume_cells: texture_3d<u32>;
+@group(2) @binding(8) var volume_bricks: texture_2d_array<u32>;
+@group(2) @binding(9) var volume_cells: texture_2d_array<u32>;
 #else
 @group(1) @binding(0) var volume_rows: texture_2d<u32>;
-@group(1) @binding(1) var volume_bricks: texture_3d<u32>;
-@group(1) @binding(2) var volume_cells: texture_3d<u32>;
+@group(1) @binding(1) var volume_bricks: texture_2d_array<u32>;
+@group(1) @binding(2) var volume_cells: texture_2d_array<u32>;
 #endif
 #endif
 
@@ -60,8 +64,9 @@ const NO_SLOT: u32 = 0xffffffffu;
 // Rows across `volume_rows`, a power of two (render-wgpu
 // `volumes::ROWS_ACROSS`).
 const ROWS_ACROSS: u32 = 1024u;
-// Slots across the textures (render-wgpu `volumes::SLOTS_ACROSS`).
-const SLOTS_ACROSS: u32 = 32u;
+// `tile.w` tag for a tile-local 8-bit palette stored in `volume_rows`.
+const LOCAL_PALETTE_TAG: u32 = 0x80000000u;
+const LOCAL_PALETTE_BASE: u32 = 0x003fffffu;
 
 fn volume_row(index: u32) -> vec4<u32> {
     return textureLoad(volume_rows, vec2<u32>(index % ROWS_ACROSS, index / ROWS_ACROSS), 0);
@@ -117,8 +122,8 @@ fn unpack_cell(word: u32) -> vec3<i32> {
 
 fn volume_grid(words: vec4<u32>) -> VolumeGrid {
     return VolumeGrid(
-        words.x & 0xfffffu,
-        (vec2<u32>(words.x >> 20u, words.x >> 26u) & vec2<u32>(0x3fu)) + 1u,
+        words.x & 0x3fffffu,
+        (vec2<u32>(words.x >> 22u, words.x >> 26u) & vec2<u32>(0xfu)) + 1u,
         words.y & 0xffffffu,
         f32(words.y >> 24u) / 255.0,
         unpack_cell(words.z),
@@ -310,14 +315,33 @@ fn cell_after(walk: Walk, time: f32, also: vec3<bool>, low: vec3<i32>, high: vec
     return clamp(cell, low, high);
 }
 
-fn slot_corner(slot: u32) -> vec3<u32> {
-    return vec3<u32>(slot % SLOTS_ACROSS, slot / SLOTS_ACROSS % SLOTS_ACROSS, slot / (SLOTS_ACROSS * SLOTS_ACROSS));
+fn slot_layer(slot: u32) -> u32 {
+    return slot >> 8u;
 }
 
-// The row of the tile with `cell`, a cell of the grid.
+fn brick_texel(slot: u32, brick: vec3<u32>) -> vec2<i32> {
+    let sx = (slot & 63u) << 2u;
+    let sy = ((slot >> 6u) & 3u) << 4u;
+    return vec2<i32>(i32(sx + brick.x), i32(sy + brick.y + (brick.z << 2u)));
+}
+
+fn cell_texel(slot: u32, within: vec3<u32>) -> vec2<i32> {
+    let sx = (slot & 63u) << 4u;
+    let sy = ((slot >> 6u) & 3u) << 8u;
+    return vec2<i32>(i32(sx + within.x), i32(sy + within.y + (within.z << 4u)));
+}
+
+// The row of the tile with `cell`, via its 64^3 macro cell (4x4x4 tiles).
+// An empty macro cell returns `w == 0u` so `empty_around` skips all 64 cells;
+// an empty tile inside a populated macro cell returns `w == NO_SLOT` (skip 16).
 fn tile_row(grid: VolumeGrid, cell: vec3<i32>) -> vec4<u32> {
-    let tile = vec3<u32>(cell) >> vec3<u32>(4u);
-    return volume_row(grid.tiles + tile.x + (tile.y + tile.z * grid.across.y) * grid.across.x);
+    let macro_at = vec3<u32>(cell) >> vec3<u32>(6u);
+    let macro_row = volume_row(grid.tiles + macro_at.x + (macro_at.y + macro_at.z * grid.across.y) * grid.across.x);
+    if macro_row.x == NO_SLOT {
+        return vec4<u32>(NO_SLOT, 0u, 0u, 0u);
+    }
+    let sub = (vec3<u32>(cell) >> vec3<u32>(4u)) & vec3<u32>(3u);
+    return volume_row(macro_row.x + sub.x + (sub.y + sub.z * 4u) * 4u);
 }
 
 // The bit of a brick in its tile, or of a cell in its brick.
@@ -331,7 +355,7 @@ fn has_bit(bits: vec2<u32>, bit: u32) -> bool {
 
 fn brick_cells(slot: u32, cell: vec3<i32>) -> vec2<u32> {
     let brick = (vec3<u32>(cell) >> vec3<u32>(2u)) & vec3<u32>(3u);
-    return textureLoad(volume_bricks, vec3<i32>(slot_corner(slot) * 4u + brick), 0).xy;
+    return textureLoad(volume_bricks, brick_texel(slot, brick), slot_layer(slot), 0).xy;
 }
 
 // The solid cells of the brick with `cell`, a cell of the grid: a bit each.
@@ -345,11 +369,16 @@ fn solid_around(grid: VolumeGrid, cell: vec3<i32>) -> vec2<u32> {
 
 fn cell_entry(tile: vec4<u32>, cell: vec3<i32>) -> u32 {
     let within = vec3<u32>(cell) & vec3<u32>(15u);
-    let entry = textureLoad(volume_cells, vec3<i32>(slot_corner(tile.x) * 16u + within), 0).x;
-    if tile.w == NO_SLOT {
+    let entry = textureLoad(volume_cells, cell_texel(tile.x, within), slot_layer(tile.x), 0).x;
+    if tile.w == NO_SLOT || entry == 0u {
         return entry;
     }
-    return entry | (textureLoad(volume_cells, vec3<i32>(slot_corner(tile.w) * 16u + within), 0).x << 8u);
+    if (tile.w & LOCAL_PALETTE_TAG) != 0u {
+        let idx = entry - 1u;
+        let word = volume_row((tile.w & LOCAL_PALETTE_BASE) + (idx >> 3u))[(idx >> 1u) & 3u];
+        return (word >> ((idx & 1u) * 16u)) & 0xffffu;
+    }
+    return entry | (textureLoad(volume_cells, cell_texel(tile.w, within), slot_layer(tile.w), 0).x << 8u);
 }
 
 // Where a ray is in a volume: in `cell`, which it came into at `time` across
@@ -401,7 +430,7 @@ fn volume_enter(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, start:
 // it has a solid cell.
 fn empty_around(tile: vec4<u32>, cell: vec3<i32>) -> i32 {
     if tile.x == NO_SLOT {
-        return 16;
+        return select(16, 64, tile.w == 0u);
     }
     // The bricks of the tile's octant around the cell, in the half of the
     // bits its z is in.

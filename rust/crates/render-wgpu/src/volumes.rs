@@ -39,23 +39,32 @@ use crate::tables::{Aabb, CellLook, Tables, VolumeSurface};
 use crate::volume_materials::{ProductCells, VolumeMaterials};
 use crate::Gpu;
 
-/// `rusty::volume` `SLOTS_ACROSS`: slots along x and y of the atlases.
-const SLOTS_ACROSS: u32 = 32;
-const SLOTS_PER_LAYER: u32 = SLOTS_ACROSS * SLOTS_ACROSS;
-/// Layers of slots the atlases start with.
-const INITIAL_LAYERS: u32 = 1;
-/// The deepest the atlases get, in texels. An NVIDIA card is lost to a copy
-/// from a texture into a 3D texture any deeper, though it offers 16,384
-/// (#12685).
-const MOST_DEEP: u32 = 2048;
+/// `rusty::volume`: slots along x and y per 2D-array layer (`volume_cells`
+/// is 1024×1024 per layer, `volume_bricks` is 256×64 per layer, Z slices
+/// unrolled along Y).
+const SLOTS_ACROSS_X: u32 = 64;
+const SLOTS_ACROSS_Y: u32 = 4;
+const SLOTS_PER_LAYER: u32 = SLOTS_ACROSS_X * SLOTS_ACROSS_Y;
+/// Layers of slots the atlases start with (`4 * 256 = 1024` slots, 4.5 MiB).
+const INITIAL_LAYERS: u32 = 4;
 /// `rusty::volume` `ROWS_ACROSS`.
 const ROWS_ACROSS: u32 = 1024;
 const INITIAL_LINES: u32 = 4;
 /// `rusty::volume` `NO_SLOT`.
 pub(crate) const NO_SLOT: u32 = u32::MAX;
-/// Lines of the rows a part can name a tile in (`rusty::volume`
-/// `volume_grid`).
-const MOST_LINES: u32 = (1 << 20) / ROWS_ACROSS;
+/// `tile.w` encoding for a tile-local 8-bit palette stored in `volume_rows`
+/// (`LOCAL_PALETTE_TAG | ((rows - 1) << 22) | base_row`).
+const LOCAL_PALETTE_TAG: u32 = 0x8000_0000;
+const LOCAL_PALETTE_BASE: u32 = 0x003f_ffff;
+const LOCAL_PALETTE_ROWS_SHIFT: u32 = 22;
+const LOCAL_PALETTE_ROWS_MASK: u32 = 0x1f;
+/// Lines of the rows a part can name a macro table in (`rusty::volume`
+/// `volume_grid`, 22-bit base row).
+const MOST_LINES: u32 = (1 << 22) / ROWS_ACROSS;
+/// Tiles per edge of a `64³` macro cell (`4×4×4 = 64` tile rows per block).
+const MACRO_TILES: u32 = 4;
+const MACRO_CELLS: u32 = VOLUME_TILE_CELLS * MACRO_TILES;
+const MACRO_BLOCK_ROWS: u32 = MACRO_TILES * MACRO_TILES * MACRO_TILES;
 
 const TILE: usize = VOLUME_TILE_CELLS as usize;
 const BRICK: usize = VOLUME_BRICK_CELLS as usize;
@@ -252,13 +261,13 @@ fn atlas_texture(gpu: &Gpu, label: &str, texels: u32, layers: u32, cells: bool) 
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {
-            width: SLOTS_ACROSS * texels,
-            height: SLOTS_ACROSS * texels,
-            depth_or_array_layers: layers * texels,
+            width: SLOTS_ACROSS_X * texels,
+            height: SLOTS_ACROSS_Y * texels * texels,
+            depth_or_array_layers: layers,
         },
         mip_level_count: 1,
         sample_count: 1,
-        dimension: wgpu::TextureDimension::D3,
+        dimension: wgpu::TextureDimension::D2,
         format: if cells {
             wgpu::TextureFormat::R8Uint
         } else {
@@ -284,13 +293,15 @@ fn atlas_textures(gpu: &Gpu, layers: u32) -> (wgpu::Texture, wgpu::Texture) {
     )
 }
 
-/// A slot's place in an atlas of `texels` texels an axis for each, `within`
-/// texels into it.
+/// A slot's origin in its 2D-array atlas (`z` is the array layer, and `within`'s
+/// z slice is unrolled along `y`).
 fn slot_origin(slot: u32, texels: u32, within: [u32; 3]) -> wgpu::Origin3d {
     wgpu::Origin3d {
-        x: slot % SLOTS_ACROSS * texels + within[0],
-        y: slot / SLOTS_ACROSS % SLOTS_ACROSS * texels + within[1],
-        z: slot / SLOTS_PER_LAYER * texels + within[2],
+        x: (slot % SLOTS_ACROSS_X) * texels + within[0],
+        y: ((slot / SLOTS_ACROSS_X) % SLOTS_ACROSS_Y) * texels * texels
+            + within[1]
+            + within[2] * texels,
+        z: slot / SLOTS_PER_LAYER,
     }
 }
 
@@ -302,8 +313,7 @@ impl Atlas {
             bricks,
             layers: INITIAL_LAYERS,
             free: (0..INITIAL_LAYERS * SLOTS_PER_LAYER).map(Reverse).collect(),
-            most_layers: (gpu.device.limits().max_texture_dimension_3d).min(MOST_DEEP)
-                / TILE as u32,
+            most_layers: gpu.device.limits().max_texture_array_layers,
             written: 0,
             moved: 0,
             grown: false,
@@ -327,8 +337,8 @@ impl Atlas {
         self.full = None;
     }
 
-    /// Make room for twice the slots, or for as many as there may be, with
-    /// what the slots hold now.
+    /// Make room for twice the slots, or for as many as the device's 2D array
+    /// layers allow, copying existing layers intact.
     fn grow(&mut self, gpu: &Gpu) {
         if self.full.is_some() {
             return;
@@ -338,7 +348,7 @@ impl Atlas {
             crate::gpu::allocating(&gpu.device, || atlas_textures(gpu, layers))
                 .map_err(|error| error.to_string())
         } else {
-            Err("they are as deep as a card can copy into".to_owned())
+            Err("they fill the device's texture array layers".to_owned())
         };
         let (cells, bricks) = match made {
             Ok(made) => made,
@@ -368,16 +378,15 @@ impl Atlas {
         self.grown = true;
     }
 
-    /// Write `size` texels of an atlas at `origin`: `bytes` holds them X
-    /// first, `stride` bytes a row and `rows` rows a layer.
-    fn write(
+    /// Write a 2D slab of `size` texels (`size[2] == 1`) at `origin`.
+    fn write_2d(
         &mut self,
         gpu: &Gpu,
         cells: bool,
         origin: wgpu::Origin3d,
         bytes: &[u8],
-        (stride, rows): (usize, usize),
-        size: [u32; 3],
+        stride: usize,
+        size: [u32; 2],
     ) {
         let texel = if cells { 1 } else { BRICK_BYTES };
         gpu.queue.write_texture(
@@ -391,19 +400,55 @@ impl Atlas {
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(stride as u32),
-                rows_per_image: Some(rows as u32),
+                rows_per_image: None,
             },
             wgpu::Extent3d {
                 width: size[0],
                 height: size[1],
-                depth_or_array_layers: size[2],
+                depth_or_array_layers: 1,
             },
         );
-        self.written += (size.iter().product::<u32>() as usize * texel) as u64;
+        self.written += u64::from(size[0]) * u64::from(size[1]) * texel as u64;
+    }
+
+    /// Write a 3D sub-box of a slot (`size` texels from `within` on), unrolling
+    /// its Z slices along Y inside the slot's 2D rectangle.
+    fn write_box(
+        &mut self,
+        gpu: &Gpu,
+        cells: bool,
+        slot: u32,
+        within: [u32; 3],
+        bytes: &[u8],
+        (width, height): (usize, usize),
+        size: [u32; 3],
+    ) {
+        let texels = if cells { TILE as u32 } else { BRICKS as u32 };
+        let texel_bytes = if cells { 1 } else { BRICK_BYTES };
+        let stride = width * texel_bytes;
+        if size[1] == texels && height == texels as usize {
+            let origin = slot_origin(slot, texels, within);
+            self.write_2d(gpu, cells, origin, bytes, stride, [size[0], size[1] * size[2]]);
+            return;
+        }
+        let slice_bytes = stride * height;
+        for z in 0..size[2] {
+            let origin = slot_origin(slot, texels, [within[0], within[1], within[2] + z]);
+            let start = z as usize * slice_bytes;
+            self.write_2d(
+                gpu,
+                cells,
+                origin,
+                &bytes[start..start + slice_bytes],
+                stride,
+                [size[0], size[1]],
+            );
+        }
     }
 }
 
-/// Slots next to each other along x whose texels go to the atlases together.
+/// Slots next to each other along x within a row of [`SLOTS_ACROSS_X`] whose
+/// texels go to the atlases together.
 #[derive(Default)]
 struct Run {
     first: u32,
@@ -415,7 +460,7 @@ impl Run {
     fn holds(&self, slot: u32) -> bool {
         !self.cells.is_empty()
             && slot == self.first + self.cells.len() as u32
-            && !slot.is_multiple_of(SLOTS_ACROSS)
+            && !slot.is_multiple_of(SLOTS_ACROSS_X)
     }
 
     fn write(&mut self, gpu: &Gpu, atlas: &mut Atlas) {
@@ -423,37 +468,41 @@ impl Run {
         if count == 0 {
             return;
         }
+        let tile = TILE as u32;
+        let rows = TILE * TILE;
         let mut cells = vec![0; count * SLOT_CELLS];
         for (slot, held) in self.cells.iter().enumerate() {
-            for (row, texels) in held.as_chunks::<TILE>().0.iter().enumerate() {
-                let at = (row * count + slot) * TILE;
-                cells[at..at + TILE].copy_from_slice(texels);
+            for row in 0..rows {
+                let src = row * TILE;
+                let dst = (row * count + slot) * TILE;
+                cells[dst..dst + TILE].copy_from_slice(&held[src..src + TILE]);
             }
         }
-        let tile = TILE as u32;
-        atlas.write(
+        atlas.write_2d(
             gpu,
             true,
             slot_origin(self.first, tile, [0; 3]),
             &cells,
-            (count * TILE, TILE),
-            [count as u32 * tile, tile, tile],
+            count * TILE,
+            [count as u32 * tile, rows as u32],
         );
+        let edge = BRICKS as u32;
+        let brick_rows = BRICKS * BRICKS;
         let mut bricks = vec![0u64; count * SLOT_BRICKS];
         for (slot, held) in self.bricks.iter().enumerate() {
-            for (row, texels) in held.as_chunks::<BRICKS>().0.iter().enumerate() {
-                let at = (row * count + slot) * BRICKS;
-                bricks[at..at + BRICKS].copy_from_slice(texels);
+            for row in 0..brick_rows {
+                let src = row * BRICKS;
+                let dst = (row * count + slot) * BRICKS;
+                bricks[dst..dst + BRICKS].copy_from_slice(&held[src..src + BRICKS]);
             }
         }
-        let edge = BRICKS as u32;
-        atlas.write(
+        atlas.write_2d(
             gpu,
             false,
             slot_origin(self.first, edge, [0; 3]),
             &brick_bytes(&bricks),
-            (count * BRICKS * BRICK_BYTES, BRICKS),
-            [count as u32 * edge, edge, edge],
+            count * BRICKS * BRICK_BYTES,
+            [count as u32 * edge, brick_rows as u32],
         );
         self.cells.clear();
         self.bricks.clear();
@@ -467,10 +516,12 @@ fn brick_bytes(bricks: &[u64]) -> Vec<u8> {
 
 /// Where a volume is in the textures.
 struct Stored {
-    /// Its grid in tiles.
+    /// Its grid in tiles (for `lit`/`relight`).
     across: [u32; 3],
-    /// Its first tile row; none when the rows had no room for them.
-    tiles: Option<u32>,
+    /// Its grid in `64³` macro cells.
+    macro_across: [u32; 3],
+    /// Its first macro row; none when the rows had no room for them.
+    macros: Option<u32>,
     /// Its palette's first row, the entries there and the rows it holds.
     palette: Option<u32>,
     entries: u32,
@@ -827,8 +878,17 @@ pub(crate) struct Volumes {
 }
 
 fn store_views(rows: &Rows, atlas: &Atlas) -> [wgpu::TextureView; 3] {
-    [&rows.texture, &atlas.bricks, &atlas.cells]
-        .map(|texture| texture.create_view(&Default::default()))
+    let array = |texture: &wgpu::Texture| {
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        })
+    };
+    [
+        rows.texture.create_view(&Default::default()),
+        array(&atlas.bricks),
+        array(&atlas.cells),
+    ]
 }
 
 /// What a volume's passes bind in group 1 (`rusty::volume`,
@@ -862,8 +922,8 @@ pub(crate) fn store_entries(
     let mut binding = first;
     [
         texture(uint, wgpu::TextureViewDimension::D2),
-        texture(uint, wgpu::TextureViewDimension::D3),
-        texture(uint, wgpu::TextureViewDimension::D3),
+        texture(uint, wgpu::TextureViewDimension::D2Array),
+        texture(uint, wgpu::TextureViewDimension::D2Array),
         color,
         color,
         color,
@@ -956,12 +1016,14 @@ impl Volumes {
         let before = self.written();
         let dims = volume.cells.dims();
         let across = dims.map(|edge| edge.div_ceil(VOLUME_TILE_CELLS));
-        let count: u32 = across.iter().product();
+        let macro_across = dims.map(|edge| edge.div_ceil(MACRO_CELLS));
+        let macro_count: u32 = macro_across.iter().product();
         let fits = dims.iter().all(|&edge| edge <= MAX_VOLUME_CELLS);
-        let tiles = fits.then(|| self.rows.take(gpu, count)).flatten();
+        let macros = fits.then(|| self.rows.take(gpu, macro_count)).flatten();
         let mut stored = Stored {
             across,
-            tiles,
+            macro_across,
+            macros,
             palette: None,
             entries: 0,
             held: 0,
@@ -979,33 +1041,69 @@ impl Volumes {
         };
         self.extend_look(gpu, &mut stored, &volume.palette, &volume.materials);
         stored.look(&self.materials, tables);
-        if let Some(tiles) = tiles {
-            let mut rows = Vec::with_capacity(count as usize);
+        if let Some(macros) = macros {
+            let mut macro_rows = Vec::with_capacity(macro_count as usize);
             let mut run = Run::default();
-            for z in 0..across[2] {
-                for y in 0..across[1] {
-                    for x in 0..across[0] {
-                        rows.push(if volume.cells.tile_is_empty([x, y, z]) {
-                            [NO_SLOT, 0, 0, NO_SLOT]
-                        } else {
-                            let min = [x, y, z].map(|at| at * VOLUME_TILE_CELLS);
-                            let region = VolumeBox {
-                                min,
-                                max: std::array::from_fn(|axis| {
-                                    (min[axis] + VOLUME_TILE_CELLS).min(dims[axis])
-                                }),
-                            };
-                            self.store_tile(gpu, &mut run, region, &volume.cells.region(region))
+            for mz in 0..macro_across[2] {
+                for my in 0..macro_across[1] {
+                    for mx in 0..macro_across[0] {
+                        let base_t = [mx, my, mz].map(|at| at * MACRO_TILES);
+                        let end_t: [u32; 3] = std::array::from_fn(|axis| {
+                            (base_t[axis] + MACRO_TILES).min(across[axis])
                         });
+                        let populated = (base_t[2]..end_t[2]).any(|tz| {
+                            (base_t[1]..end_t[1]).any(|ty| {
+                                (base_t[0]..end_t[0])
+                                    .any(|tx| !volume.cells.tile_is_empty([tx, ty, tz]))
+                            })
+                        });
+                        if !populated {
+                            macro_rows.push([NO_SLOT, 0, 0, 0]);
+                            continue;
+                        }
+                        let Some(block_base) = self.rows.take(gpu, MACRO_BLOCK_ROWS) else {
+                            self.readout.tiles_refused += u64::from(MACRO_BLOCK_ROWS);
+                            macro_rows.push([NO_SLOT, 0, 0, 0]);
+                            continue;
+                        };
+                        let mut tile_rows = [[NO_SLOT, 0, 0, NO_SLOT]; MACRO_BLOCK_ROWS as usize];
+                        for tz in base_t[2]..end_t[2] {
+                            for ty in base_t[1]..end_t[1] {
+                                for tx in base_t[0]..end_t[0] {
+                                    if volume.cells.tile_is_empty([tx, ty, tz]) {
+                                        continue;
+                                    }
+                                    let min = [tx, ty, tz].map(|at| at * VOLUME_TILE_CELLS);
+                                    let region = VolumeBox {
+                                        min,
+                                        max: std::array::from_fn(|axis| {
+                                            (min[axis] + VOLUME_TILE_CELLS).min(dims[axis])
+                                        }),
+                                    };
+                                    let sub = (tx - base_t[0])
+                                        + ((ty - base_t[1]) + (tz - base_t[2]) * MACRO_TILES)
+                                            * MACRO_TILES;
+                                    tile_rows[sub as usize] = self.store_tile(
+                                        gpu,
+                                        &mut run,
+                                        region,
+                                        &volume.cells.region(region),
+                                    );
+                                }
+                            }
+                        }
+                        self.rows.write(gpu, block_base, &tile_rows);
+                        macro_rows.push([block_base, 0, 0, 0]);
                     }
                 }
             }
             run.write(gpu, &mut self.atlas);
-            self.rows.write(gpu, tiles, &rows);
+            self.rows.write(gpu, macros, &macro_rows);
         } else {
+            let count: u32 = across.iter().product();
             // A part and a kept face have ten bits for a cell along each axis.
             let why = match fits {
-                true => format!("there is no room for the rows of its {count} tiles"),
+                true => format!("there is no room for the rows of its {macro_count} macro cells"),
                 false => {
                     format!("its {dims:?} cells are more than {MAX_VOLUME_CELLS} along an edge")
                 }
@@ -1024,50 +1122,135 @@ impl Volumes {
         self.rows.written + self.atlas.written
     }
 
+    /// Encode a full `16³` tile into `low` bytes plus either `NO_SLOT`, a
+    /// compact tile-local 8-bit palette in `volume_rows` (up to 255 distinct
+    /// non-zero `u16` entries), or raw `high` bytes when one tile alone holds
+    /// more than 255 distinct entries.
+    fn encode_tile(
+        &mut self,
+        gpu: &Gpu,
+        raw: &[u16; SLOT_CELLS],
+    ) -> ([u8; SLOT_CELLS], Option<[u8; SLOT_CELLS]>, u32) {
+        let mut low = [0u8; SLOT_CELLS];
+        if raw.iter().all(|&entry| entry <= 0xff) {
+            for (dst, &src) in low.iter_mut().zip(raw) {
+                *dst = src as u8;
+            }
+            return (low, None, NO_SLOT);
+        }
+        let mut map = HashMap::<u16, u8>::new();
+        let mut unique = Vec::<u16>::new();
+        let mut fits_local = true;
+        for (dst, &entry) in low.iter_mut().zip(raw) {
+            if entry == 0 {
+                continue;
+            }
+            if let Some(&idx) = map.get(&entry) {
+                *dst = idx;
+                continue;
+            }
+            if unique.len() >= 255 {
+                fits_local = false;
+                break;
+            }
+            let idx = unique.len() as u8 + 1;
+            unique.push(entry);
+            map.insert(entry, idx);
+            *dst = idx;
+        }
+        if fits_local {
+            let rows_needed = unique.len().div_ceil(8) as u32;
+            if let Some(base) = self.rows.take(gpu, rows_needed) {
+                let mut rows = vec![[0u32; 4]; rows_needed as usize];
+                for (i, &entry) in unique.iter().enumerate() {
+                    rows[i >> 3][(i >> 1) & 3] |= u32::from(entry) << ((i & 1) * 16);
+                }
+                self.rows.write(gpu, base, &rows);
+                let tag =
+                    LOCAL_PALETTE_TAG | ((rows_needed - 1) << LOCAL_PALETTE_ROWS_SHIFT) | base;
+                return (low, None, tag);
+            }
+        }
+        let mut high = [0u8; SLOT_CELLS];
+        for ((lo, hi), &entry) in low.iter_mut().zip(&mut high).zip(raw) {
+            [*lo, *hi] = entry.to_le_bytes();
+        }
+        (low, Some(high), NO_SLOT)
+    }
+
+    fn store_full_tile(&mut self, gpu: &Gpu, run: &mut Run, raw: &[u16; SLOT_CELLS]) -> Row {
+        let mut bricks = [0u64; SLOT_BRICKS];
+        for z in 0..TILE {
+            for y in 0..TILE {
+                for x in 0..TILE {
+                    if raw[x + (y + z * TILE) * TILE] == 0 {
+                        continue;
+                    }
+                    let brick = x / BRICK + (y / BRICK + z / BRICK * BRICKS) * BRICKS;
+                    bricks[brick] |= 1 << (x % BRICK + (y % BRICK + z % BRICK * BRICK) * BRICK);
+                }
+            }
+        }
+        let held = brick_mask(&bricks);
+        if held == 0 {
+            return [NO_SLOT, 0, 0, NO_SLOT];
+        }
+        let Some(slot) = self.atlas.take(gpu) else {
+            self.readout.tiles_refused += 1;
+            return [NO_SLOT, 0, 0, NO_SLOT];
+        };
+        let (low, high, mut w) = self.encode_tile(gpu, raw);
+        if !run.holds(slot) {
+            run.write(gpu, &mut self.atlas);
+            run.first = slot;
+        }
+        run.cells.push(low);
+        run.bricks.push(bricks);
+        if let Some(high) = high {
+            if let Some(wide) = self.atlas.take(gpu) {
+                self.atlas.write_box(
+                    gpu,
+                    true,
+                    wide,
+                    [0; 3],
+                    &high,
+                    (TILE, TILE),
+                    [TILE as u32; 3],
+                );
+                w = wide;
+            }
+        }
+        [slot, held as u32, (held >> 32) as u32, w]
+    }
+
+    fn free_tile_row(&mut self, [slot, _, _, w]: Row) {
+        if slot != NO_SLOT {
+            self.atlas.give(slot);
+        }
+        if w == NO_SLOT {
+            return;
+        }
+        if w & LOCAL_PALETTE_TAG != 0 {
+            let base = w & LOCAL_PALETTE_BASE;
+            let count = ((w >> LOCAL_PALETTE_ROWS_SHIFT) & LOCAL_PALETTE_ROWS_MASK) + 1;
+            self.rows.give(base, count);
+        } else {
+            self.atlas.give(w);
+        }
+    }
+
     /// A new tile's row, its cells (X first over `region`, which starts at
     /// the tile's corner) added to `run`, which is written when the tile's
     /// slot does not follow it.
     fn store_tile(&mut self, gpu: &Gpu, run: &mut Run, region: VolumeBox, cells: &[u16]) -> Row {
-        let mut low = [0u8; SLOT_CELLS];
-        let mut high = [0u8; SLOT_CELLS];
-        let mut bricks = [0u64; SLOT_BRICKS];
+        let mut raw = [0u16; SLOT_CELLS];
         let size = region.size().map(|edge| edge as usize);
-        let mut wide = false;
         for (row, entries) in cells.chunks_exact(size[0]).enumerate() {
             let (y, z) = (row % size[1], row / size[1]);
-            for (x, &entry) in entries.iter().enumerate() {
-                if entry == 0 {
-                    continue;
-                }
-                let at = x + (y + z * TILE) * TILE;
-                [low[at], high[at]] = entry.to_le_bytes();
-                wide |= entry > 0xff;
-                let brick = x / BRICK + (y / BRICK + z / BRICK * BRICKS) * BRICKS;
-                bricks[brick] |= 1 << (x % BRICK + (y % BRICK + z % BRICK * BRICK) * BRICK);
-            }
+            let dst = (y + z * TILE) * TILE;
+            raw[dst..dst + size[0]].copy_from_slice(entries);
         }
-        let mut store = |cells: [u8; SLOT_CELLS], bricks: [u64; SLOT_BRICKS]| {
-            let slot = self.atlas.take(gpu)?;
-            if !run.holds(slot) {
-                run.write(gpu, &mut self.atlas);
-                run.first = slot;
-            }
-            run.cells.push(cells);
-            run.bricks.push(bricks);
-            Some(slot)
-        };
-        let Some(slot) = store(low, bricks) else {
-            self.readout.tiles_refused += 1;
-            return [NO_SLOT, 0, 0, NO_SLOT];
-        };
-        let wide = wide.then(|| store(high, [0; SLOT_BRICKS])).flatten();
-        let held = brick_mask(&bricks);
-        [
-            slot,
-            held as u32,
-            (held >> 32) as u32,
-            wide.unwrap_or(NO_SLOT),
-        ]
+        self.store_full_tile(gpu, run, &raw)
     }
 
     /// Add `palette` and `materials` to the end of a volume's.
@@ -1147,8 +1330,14 @@ impl Volumes {
         self.extend_look(gpu, &mut stored, &edit.palette, &edit.materials);
         for patch in &edit.patches {
             self.patch(gpu, &stored, patch);
+            Arc::make_mut(&mut stored.volume).apply(&VolumeEdit {
+                palette: Vec::new(),
+                materials: Vec::new(),
+                occupied: edit.occupied,
+                patches: std::slice::from_ref(patch).to_vec(),
+            });
         }
-        Arc::make_mut(&mut stored.volume).apply(edit);
+        Arc::make_mut(&mut stored.volume).occupied = edit.occupied;
         if !(edit.palette.is_empty() && edit.materials.is_empty()) {
             stored.look(&self.materials, tables);
         }
@@ -1162,15 +1351,17 @@ impl Volumes {
         Some(carved)
     }
 
-    /// Write the bricks a patch covers, a tile at a time.
+    /// Write the bricks a patch covers, a tile at a time, allocating or
+    /// freeing `64³` macro blocks as they become populated or empty.
     fn patch(&mut self, gpu: &Gpu, stored: &Stored, patch: &VolumePatch) {
-        let Some(tiles) = stored.tiles else {
+        let Some(macros) = stored.macros else {
             return;
         };
         let VolumeBox { min, max } = patch.region;
         let size = patch.region.size().map(|edge| edge as usize);
         let first = min.map(|at| at / VOLUME_TILE_CELLS);
         let last = max.map(|at| at.div_ceil(VOLUME_TILE_CELLS));
+        let mut touched_macros = BTreeSet::new();
         for z in first[2]..last[2] {
             for y in first[1]..last[1] {
                 for x in first[0]..last[0] {
@@ -1189,39 +1380,117 @@ impl Volumes {
                             + (from[1] + cell[1] + (from[2] + cell[2]) * size[1]) * size[0]]
                     };
                     let within = std::array::from_fn(|axis| part.min[axis] - corner[axis]);
-                    let at = tiles + x + (y + z * stored.across[1]) * stored.across[0];
-                    self.patch_tile(gpu, at, within, part.size(), entry);
+                    let m = [x, y, z].map(|at| at / MACRO_TILES);
+                    let macro_row_at = macros
+                        + m[0]
+                        + (m[1] + m[2] * stored.macro_across[1]) * stored.macro_across[0];
+                    let mut block_base = self.rows.row(macro_row_at)[0];
+                    let part_size = part.size();
+                    let has_solid = (0..part_size[2] as usize).any(|cz| {
+                        (0..part_size[1] as usize).any(|cy| {
+                            (0..part_size[0] as usize).any(|cx| entry([cx, cy, cz]) != 0)
+                        })
+                    });
+                    if block_base == NO_SLOT {
+                        if !has_solid {
+                            continue;
+                        }
+                        let Some(new_base) = self.rows.take(gpu, MACRO_BLOCK_ROWS) else {
+                            self.readout.tiles_refused += 1;
+                            continue;
+                        };
+                        self.rows.write(
+                            gpu,
+                            new_base,
+                            &[[NO_SLOT, 0, 0, NO_SLOT]; MACRO_BLOCK_ROWS as usize],
+                        );
+                        self.rows.write(gpu, macro_row_at, &[[new_base, 0, 0, 0]]);
+                        block_base = new_base;
+                    }
+                    let sub = (x % MACRO_TILES)
+                        + ((y % MACRO_TILES) + (z % MACRO_TILES) * MACRO_TILES) * MACRO_TILES;
+                    let at = block_base + sub;
+                    self.patch_tile(gpu, stored, [x, y, z], at, within, part_size, entry);
+                    touched_macros.insert((macro_row_at, block_base));
                 }
+            }
+        }
+        for (macro_row_at, block_base) in touched_macros {
+            let empty = (block_base..block_base + MACRO_BLOCK_ROWS)
+                .all(|at| self.rows.row(at)[0] == NO_SLOT);
+            if empty {
+                self.rows.give(block_base, MACRO_BLOCK_ROWS);
+                self.rows.write(gpu, macro_row_at, &[[NO_SLOT, 0, 0, 0]]);
             }
         }
     }
 
     /// Replace the bricks of the tile whose row is at `at`: `size` cells from
-    /// `within` on, `entry` saying what each is.
+    /// `within` on, `entry` saying what each is. Fast partial-brick path when
+    /// both existing and new entries fit in a raw byte; full tile re-encoding
+    /// when a tile-local 8-bit palette or wide slot is involved.
+    #[allow(clippy::too_many_arguments)]
     fn patch_tile(
         &mut self,
         gpu: &Gpu,
+        stored: &Stored,
+        tile: [u32; 3],
         at: u32,
         within: [u32; 3],
         size: [u32; 3],
         entry: impl Fn([usize; 3]) -> u16,
     ) {
-        let [slot, low, high, wide] = self.rows.row(at);
-        let mut held = u64::from(low) | u64::from(high) << 32;
+        let old_row = self.rows.row(at);
+        let [slot, low, high, w] = old_row;
         let [width, height, depth] = size.map(|edge| edge as usize);
+        let patch_wide = (0..depth).any(|z| {
+            (0..height).any(|y| (0..width).any(|x| entry([x, y, z]) > 0xff))
+        });
+        if w != NO_SLOT || patch_wide {
+            let dims = stored.volume.cells.dims();
+            let corner = tile.map(|at| at * VOLUME_TILE_CELLS);
+            let tile_box = VolumeBox {
+                min: corner,
+                max: std::array::from_fn(|axis| (corner[axis] + VOLUME_TILE_CELLS).min(dims[axis])),
+            };
+            let tile_size = tile_box.size().map(|edge| edge as usize);
+            let existing = stored.volume.cells.region(tile_box);
+            let mut raw = [0u16; SLOT_CELLS];
+            for (row, entries) in existing.chunks_exact(tile_size[0]).enumerate() {
+                let (y, z) = (row % tile_size[1], row / tile_size[1]);
+                let dst = (y + z * TILE) * TILE;
+                raw[dst..dst + tile_size[0]].copy_from_slice(entries);
+            }
+            for z in 0..depth {
+                for y in 0..height {
+                    for x in 0..width {
+                        let dst = within[0] as usize
+                            + x
+                            + (within[1] as usize + y + (within[2] as usize + z) * TILE) * TILE;
+                        raw[dst] = entry([x, y, z]);
+                    }
+                }
+            }
+            self.free_tile_row(old_row);
+            let mut run = Run::default();
+            let row = self.store_full_tile(gpu, &mut run, &raw);
+            run.write(gpu, &mut self.atlas);
+            self.rows.write(gpu, at, &[row]);
+            return;
+        }
+        let mut held = u64::from(low) | u64::from(high) << 32;
         let bricks_along = size.map(|edge| edge.div_ceil(VOLUME_BRICK_CELLS));
         let [across, down, _] = bricks_along.map(|edge| edge as usize);
         let first = within.map(|at| at as usize / BRICK);
         let mut lows = vec![0u8; width * height * depth];
-        let mut highs = lows.clone();
         let mut masks = vec![0u64; bricks_along.iter().product::<u32>() as usize];
         for z in 0..depth {
             for y in 0..height {
                 for x in 0..width {
-                    let entry = entry([x, y, z]);
+                    let value = entry([x, y, z]);
                     let cell = x + (y + z * height) * width;
-                    [lows[cell], highs[cell]] = entry.to_le_bytes();
-                    if entry != 0 {
+                    lows[cell] = value as u8;
+                    if value != 0 {
                         masks[x / BRICK + (y / BRICK + z / BRICK * down) * across] |=
                             1 << (x % BRICK + (y % BRICK + z % BRICK * BRICK) * BRICK);
                     }
@@ -1241,10 +1510,7 @@ impl Volumes {
             held = if mask == 0 { held & !bit } else { held | bit };
         }
         if held == 0 {
-            // Nothing solid is left: the tile gives its slots back.
-            for slot in [slot, wide].into_iter().filter(|&slot| slot != NO_SLOT) {
-                self.atlas.give(slot);
-            }
+            self.free_tile_row(old_row);
             if slot != NO_SLOT {
                 self.rows.write(gpu, at, &[[NO_SLOT, 0, 0, NO_SLOT]]);
             }
@@ -1252,7 +1518,6 @@ impl Volumes {
         }
         let slot = match slot {
             NO_SLOT => match self.atlas.take(gpu) {
-                // What the slot held is not read: no bit names its bricks.
                 Some(slot) => slot,
                 None => {
                     self.readout.tiles_refused += 1;
@@ -1261,44 +1526,19 @@ impl Volumes {
             },
             slot => slot,
         };
-        let tile = TILE as u32;
-        let mut wide = wide;
-        if wide == NO_SLOT && highs.iter().any(|&high| high != 0) {
-            if let Some(slot) = self.atlas.take(gpu) {
-                // The rest of the tile's entries fit in a byte.
-                self.atlas.write(
-                    gpu,
-                    true,
-                    slot_origin(slot, tile, [0; 3]),
-                    &[0; SLOT_CELLS],
-                    (TILE, TILE),
-                    [tile; 3],
-                );
-                wide = slot;
-            }
-        }
-        for (slot, bytes) in [(slot, &lows), (wide, &highs)] {
-            if slot != NO_SLOT {
-                self.atlas.write(
-                    gpu,
-                    true,
-                    slot_origin(slot, tile, within),
-                    bytes,
-                    (width, height),
-                    size,
-                );
-            }
-        }
-        self.atlas.write(
+        self.atlas
+            .write_box(gpu, true, slot, within, &lows, (width, height), size);
+        self.atlas.write_box(
             gpu,
             false,
-            slot_origin(slot, BRICKS as u32, first.map(|at| at as u32)),
+            slot,
+            first.map(|at| at as u32),
             &brick_bytes(&masks),
-            (across * BRICK_BYTES, down),
+            (across, down),
             bricks_along,
         );
         self.rows
-            .write(gpu, at, &[[slot, held as u32, (held >> 32) as u32, wide]]);
+            .write(gpu, at, &[[slot, held as u32, (held >> 32) as u32, NO_SLOT]]);
     }
 
     /// Give back all a volume holds.
@@ -1307,15 +1547,20 @@ impl Volumes {
             return;
         };
         self.unstored.take_if(|(volume, _)| volume == id);
-        if let Some(tiles) = stored.tiles {
-            let count: u32 = stored.across.iter().product();
-            for at in tiles..tiles + count {
-                let [slot, _, _, wide] = self.rows.row(at);
-                for slot in [slot, wide].into_iter().filter(|&slot| slot != NO_SLOT) {
-                    self.atlas.give(slot);
+        if let Some(macros) = stored.macros {
+            let macro_count: u32 = stored.macro_across.iter().product();
+            for m_at in macros..macros + macro_count {
+                let block_base = self.rows.row(m_at)[0];
+                if block_base == NO_SLOT {
+                    continue;
                 }
+                for at in block_base..block_base + MACRO_BLOCK_ROWS {
+                    let row = self.rows.row(at);
+                    self.free_tile_row(row);
+                }
+                self.rows.give(block_base, MACRO_BLOCK_ROWS);
             }
-            self.rows.give(tiles, count);
+            self.rows.give(macros, macro_count);
         }
         if let Some(palette) = stored.palette {
             self.rows.give(palette, stored.held);
@@ -1331,11 +1576,13 @@ impl Volumes {
         let stored = self.volumes.get(id)?;
         let volume = &stored.volume;
         let occupied = volume.occupied?;
-        let (tiles, palette) = (stored.tiles?, stored.palette?);
+        let (macros, palette) = (stored.macros?, stored.palette?);
         let [x, y, z] = volume.texture_origin.map(|at| at as f32);
         Some(VolumePart {
             words: [
-                tiles | (stored.across[0] - 1) << 20 | (stored.across[1] - 1) << 26,
+                macros
+                    | (stored.macro_across[0] - 1) << 22
+                    | (stored.macro_across[1] - 1) << 26,
                 // In steps of 1/255, over the most rows there are.
                 palette | ((volume.corner_occlusion.clamp(0.0, 1.0) * 255.0).round() as u32) << 24,
                 packed_cell(occupied.min)
@@ -2402,7 +2649,8 @@ mod tests {
         };
         let mut stored = Stored {
             across: DIMS.map(|edge| edge.div_ceil(VOLUME_TILE_CELLS)),
-            tiles: None,
+            macro_across: DIMS.map(|edge| edge.div_ceil(MACRO_CELLS)),
+            macros: None,
             palette: None,
             entries: 0,
             held: 0,
@@ -2501,16 +2749,20 @@ mod tests {
             fixture.volumes.readout()
         };
 
-        // An entry past a byte takes the tile a second slot, whose rest is
-        // cleared; the next sends its brick to both.
+        // An entry past a byte uses a tile-local 8-bit palette with zero extra
+        // atlas slots.
         let wide = apply(&mut fixture, &mut held, brick_of(1), 300);
-        assert_eq!(wide.slots_used, defined.slots_used + 1);
+        assert_eq!(wide.slots_used, defined.slots_used);
         assert_eq!(
             read(&mut fixture, "beads", 3),
             [Some(7), Some(300), Some(7)]
         );
         let again = apply(&mut fixture, &mut held, brick_of(1), 301);
-        assert_eq!(again.edited_bytes - wide.edited_bytes, 64 * 2 + 8 + 16);
+        assert!(again.edited_bytes > wide.edited_bytes);
+        assert_eq!(
+            read(&mut fixture, "beads", 3),
+            [Some(7), Some(301), Some(7)]
+        );
 
         // The last solid brick of a tile gone, a ray passes the tile whole
         // and its slots are free.
@@ -2529,5 +2781,79 @@ mod tests {
         assert_eq!((filled.defined, filled.edits), (1, 4));
         assert_eq!(filled.defined_bytes, defined.defined_bytes);
         assert_eq!((filled.grown, filled.grown_bytes), (0, 0));
+    }
+
+    #[test]
+    fn four_sparse_1024_volumes_fit_in_macro_grid() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut fixture = Fixture::new(&gpu, Default::default());
+        for index in 0..4u32 {
+            let mut cells = VolumeCells::empty([MAX_VOLUME_CELLS; 3]);
+            let corner = [1000, 1000, 1000];
+            let patch = VolumePatch {
+                region: VolumeBox {
+                    min: corner,
+                    max: corner.map(|at| at + VOLUME_BRICK_CELLS),
+                },
+                cells: vec![1; 64],
+            };
+            cells.apply(&patch);
+            let mut vol = volume(&format!("sparse/{index}"), cells);
+            vol.occupied = Some(patch.region);
+            fixture.volumes.define(&gpu, &fixture.tables, &vol);
+            let hit = fixture.walk(
+                &vol.id,
+                &[Ray {
+                    point: [1000.5, 1000.5, -1.0],
+                    start: 0.0,
+                    direction: [0.0, 0.0, 1.0],
+                    sees_out: true,
+                    face: 0,
+                }],
+            );
+            assert_eq!(hit[0].map(|h| h.entry), Some(1), "volume {index}");
+        }
+        let readout = fixture.volumes.readout();
+        assert_eq!(readout.refused, None, "{readout:?}");
+        assert_eq!(readout.tiles_refused, 0);
+        assert_eq!(readout.slots_used, 4);
+    }
+
+    #[test]
+    fn tile_with_more_than_255_distinct_entries_falls_back_to_wide_slot() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut fixture = Fixture::new(&gpu, Default::default());
+        let cells = VolumeCells::from_fn([16, 16, 16], |[x, y, z]| {
+            let idx = x + y * 16 + z * 256;
+            if idx < 260 {
+                (idx + 1) as u16
+            } else {
+                0
+            }
+        });
+        let mut vol = volume("wide_fallback", cells);
+        vol.palette = vec![VolumePaletteEntry::default(); 261];
+        fixture.volumes.define(&gpu, &fixture.tables, &vol);
+        let readout = fixture.volumes.readout();
+        assert_eq!(readout.slots_used, 2, "one tile >255 unique needs 2 slots");
+        let rays = [
+            Ray {
+                point: [0.5, 0.5, -1.0],
+                start: 0.0,
+                direction: [0.0, 0.0, 1.0],
+                sees_out: true,
+                face: 0,
+            },
+            Ray {
+                point: [3.5, 0.5, 2.5],
+                start: 0.0,
+                direction: [0.0, 0.0, -1.0],
+                sees_out: true,
+                face: 0,
+            },
+        ];
+        let hits = fixture.walk("wide_fallback", &rays);
+        assert_eq!(hits[0].map(|h| h.entry), Some(1));
+        assert_eq!(hits[1].map(|h| h.entry), Some(260));
     }
 }
