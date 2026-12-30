@@ -147,28 +147,57 @@ fn cs_cull_occluded(@builtin(global_invocation_id) id: vec3<u32>) {
     atomicAdd(&stats[0], 1u);
 }
 
-// One batch's visible candidates, in the list's order, to its run. A
-// batch's candidates follow the batch before's, as its run's start does.
+// One workgroup per batch writes its visible candidates, in the list's order,
+// to its run via a 64-lane prefix scan so large single-batch volume lists do
+// not serialize on one thread.
+var<workgroup> compact_prefix: array<u32, 64>;
+var<workgroup> compact_running: u32;
+
 @compute @workgroup_size(64)
-fn cs_compact(@builtin(global_invocation_id) id: vec3<u32>) {
-    let batch = id.x;
+fn cs_compact(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
+    let batch = group.x;
     let batches = params.counts.y;
     if batch >= batches {
         return;
     }
     let base = draws[0].first_instance;
     let first = draws[batch].first_instance;
+    let start = first - base;
     var end = params.counts.x;
     if batch + 1u < batches {
         end = draws[batch + 1u].first_instance - base;
     }
-    var count = 0u;
-    for (var candidate = first - base; candidate < end; candidate++) {
-        let part = candidates[candidate];
-        if (shown[part] & SEEN) != 0u {
-            visible[first + count] = part;
-            count++;
-        }
+    if lane == 0u {
+        compact_running = 0u;
     }
-    atomicStore(&draws[batch].instance_count, count);
+    workgroupBarrier();
+    for (var chunk = start; chunk < end; chunk += WORKGROUP) {
+        let candidate = chunk + lane;
+        var keep = 0u;
+        var part = 0u;
+        if candidate < end {
+            part = candidates[candidate];
+            keep = u32((shown[part] & SEEN) != 0u);
+        }
+        compact_prefix[lane] = keep;
+        workgroupBarrier();
+        for (var offset = 1u; offset < WORKGROUP; offset <<= 1u) {
+            let add = select(0u, compact_prefix[lane - offset], lane >= offset);
+            workgroupBarrier();
+            compact_prefix[lane] += add;
+            workgroupBarrier();
+        }
+        let base_out = compact_running;
+        if keep != 0u {
+            visible[first + base_out + compact_prefix[lane] - 1u] = part;
+        }
+        workgroupBarrier();
+        if lane == WORKGROUP - 1u {
+            compact_running = base_out + compact_prefix[WORKGROUP - 1u];
+        }
+        workgroupBarrier();
+    }
+    if lane == 0u {
+        atomicStore(&draws[batch].instance_count, compact_running);
+    }
 }

@@ -142,7 +142,7 @@ impl<'a> Apart<'a> {
     fn shatter(&mut self, shatter: &VoxelShatter, stamps: &[Stamp], taken: &[u64]) {
         let (body, solid) = (self.body, self.body.solid());
         let width = (shatter.shard / body.cell_size()).max(2.0);
-        let seeds = Seeds::new(width, body.grain());
+        let mut seeds = Seeds::new(width, body.grain());
         let mut numbers = HashMap::new();
         // Shards of another material are others.
         let first = self.shards.iter().copied().max().unwrap_or(0) + 1;
@@ -153,12 +153,14 @@ impl<'a> Apart<'a> {
             let stays = taken[word] & bit != 0 || body.protected().contains(cell);
             slot == Some(shatter.slot) && !stays
         };
+        let mut inner = Vec::new();
         for stamp in stamps {
             stamp.cells(solid, reach, |cell| {
                 if breaks(cell) {
-                    let next = first + numbers.len() as u32;
                     let seed = seeds.nearest(self.address(cell));
-                    numbers.entry(seed).or_insert(next);
+                    let next = first + numbers.len() as u32;
+                    let number = *numbers.entry(seed).or_insert(next);
+                    inner.push((cell, number));
                 }
             });
         }
@@ -169,14 +171,20 @@ impl<'a> Apart<'a> {
         if self.shards.is_empty() {
             self.shards = vec![0; body.dims().volume() as usize];
         }
-        // A shard that is reached is broken out whole.
+        for (cell, number) in inner {
+            let index = self.index(cell);
+            self.shards[index] = number;
+        }
+        // A shard that is reached is broken out whole; cells already stamped
+        // in the inner pass skip a second 27-Voronoi lookup.
         for stamp in stamps {
             stamp.cells(solid, reach + 2.0 * width, |cell| {
+                let index = self.index(cell);
+                if self.shards[index] != 0 || !breaks(cell) {
+                    return;
+                }
                 if let Some(&number) = numbers.get(&seeds.nearest(self.address(cell))) {
-                    if breaks(cell) {
-                        let index = self.index(cell);
-                        self.shards[index] = number;
-                    }
+                    self.shards[index] = number;
                 }
             });
         }
@@ -248,6 +256,16 @@ impl<'a> Apart<'a> {
     /// their first cells.
     pub fn pieces(&self, taken: &[u64]) -> Vec<(Found, Vec<LocalVoxelCoord>)> {
         let (solid, support) = (self.body.solid(), self.body.support());
+        let [dx, dy, dz] = self.body.dims().to_array();
+        let (has_shards, has_breaks) = (!self.shards.is_empty(), !self.broken.is_empty());
+        let shards = self.shards.as_slice();
+        let shard_at = |cell: LocalVoxelCoord| {
+            if has_shards {
+                shards[(cell.x + dx * (cell.y + dy * cell.z)) as usize]
+            } else {
+                0
+            }
+        };
         let mut left: Vec<u64> = (solid.words().iter().zip(taken))
             .map(|(solid, taken)| solid & !taken)
             .collect();
@@ -260,18 +278,26 @@ impl<'a> Apart<'a> {
                 let mut at = 0;
                 while let Some(&cell) = cells.get(at) {
                     at += 1;
-                    for axis in 0..3 {
-                        for beside in [next(cell, axis), before(cell, axis)] {
-                            let inside = beside.filter(|&beside| solid.contains(beside));
-                            let Some(beside) = inside else {
-                                continue;
-                            };
-                            let (word, bit) = solid.at(beside);
-                            let one = self.shard(cell) == self.shard(beside);
-                            if left[word] & bit != 0 && one && self.is_glued(cell, beside) {
-                                left[word] &= !bit;
-                                cells.push(beside);
-                            }
+                    let own_shard = shard_at(cell);
+                    let [x, y, z] = cell.to_array();
+                    let neighbors = [
+                        (x + 1 < dx).then(|| LocalVoxelCoord::new(x + 1, y, z)),
+                        (x > 0).then(|| LocalVoxelCoord::new(x - 1, y, z)),
+                        (y + 1 < dy).then(|| LocalVoxelCoord::new(x, y + 1, z)),
+                        (y > 0).then(|| LocalVoxelCoord::new(x, y - 1, z)),
+                        (z + 1 < dz).then(|| LocalVoxelCoord::new(x, y, z + 1)),
+                        (z > 0).then(|| LocalVoxelCoord::new(x, y, z - 1)),
+                    ];
+                    for beside in neighbors.into_iter().flatten() {
+                        let (word, bit) = solid.at(beside);
+                        if left[word] & bit == 0 {
+                            continue;
+                        }
+                        if (!has_shards || own_shard == shard_at(beside))
+                            && (!has_breaks || self.is_glued(cell, beside))
+                        {
+                            left[word] &= !bit;
+                            cells.push(beside);
                         }
                     }
                 }
@@ -357,15 +383,25 @@ fn before(cell: LocalVoxelCoord, axis: usize) -> Option<LocalVoxelCoord> {
 }
 
 /// The middles of shards: one in each cube of a grid as wide as a shard, at a
-/// chance place in it.
+/// chance place in it. Caches the 27 neighbour seed positions for the most
+/// recently queried `home` cube so adjacent cells reuse them without hashing.
 struct Seeds {
     width: f64,
+    inv_width: f64,
     grain: u64,
+    cached_home: Option<[i64; 3]>,
+    cached: [([f64; 3], [i64; 3]); 27],
 }
 
 impl Seeds {
     fn new(width: f64, grain: u64) -> Self {
-        Self { width, grain }
+        Self {
+            width,
+            inv_width: 1.0 / width,
+            grain,
+            cached_home: None,
+            cached: [([0.0; 3], [0; 3]); 27],
+        }
     }
 
     fn middle(&self, cube: [i64; 3]) -> [f64; 3] {
@@ -385,24 +421,40 @@ impl Seeds {
     }
 
     /// The cube whose shard the cell at an address is in.
-    fn nearest(&self, address: [i64; 3]) -> [i64; 3] {
+    fn nearest(&mut self, address: [i64; 3]) -> [i64; 3] {
         let at = address.map(|at| at as f64 + 0.5);
-        let home = at.map(|at| (at / self.width).floor() as i64);
-        let around = (0..27).map(|near: i64| {
-            [
-                home[0] + near % 3 - 1,
-                home[1] + near / 3 % 3 - 1,
-                home[2] + near / 9 - 1,
-            ]
-        });
-        let apart = |cube: &[i64; 3]| -> f64 {
-            let middle = self.middle(*cube);
-            (0..3).map(|axis| (middle[axis] - at[axis]).powi(2)).sum()
-        };
-        around
-            .map(|cube| (apart(&cube), cube))
-            .min_by(|(one, _), (other, _)| one.total_cmp(other))
-            .expect("cubes about it")
-            .1
+        let home = at.map(|at| (at * self.inv_width).floor() as i64);
+        if self.cached_home != Some(home) {
+            for near in 0..27_i64 {
+                let cube = [
+                    home[0] + near % 3 - 1,
+                    home[1] + near / 3 % 3 - 1,
+                    home[2] + near / 9 - 1,
+                ];
+                self.cached[near as usize] = (self.middle(cube), cube);
+            }
+            self.cached_home = Some(home);
+        }
+        let mut best_dist = f64::INFINITY;
+        let mut best_cube = home;
+        for &(middle, cube) in &self.cached {
+            let dx = middle[0] - at[0];
+            let dx2 = dx * dx;
+            if dx2 >= best_dist {
+                continue;
+            }
+            let dy = middle[1] - at[1];
+            let dxy2 = dx2 + dy * dy;
+            if dxy2 >= best_dist {
+                continue;
+            }
+            let dz = middle[2] - at[2];
+            let dist = dxy2 + dz * dz;
+            if dist < best_dist {
+                best_dist = dist;
+                best_cube = cube;
+            }
+        }
+        best_cube
     }
 }

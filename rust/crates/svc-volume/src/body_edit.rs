@@ -301,16 +301,16 @@ impl VoxelBodies {
         let mut pieces = Vec::new();
         if !plan.children.is_empty() {
             // A cell stops being support or protected as it leaves, so the
-            // pieces look their own up here.
-            let support = body.support().clone();
-            let protected = body.protected().clone();
+            // pieces look their own up here; skip cloning empty masks.
+            let support = (body.support().count() > 0).then(|| body.support().clone());
+            let protected = (body.protected().count() > 0).then(|| body.protected().clone());
             for (at, cells) in plan.children.iter().enumerate() {
                 let to = VacatedTo::Child(pieces.len() as u32);
                 let taken = take(body, cells, to, &mut vacated);
                 let broken = breaks.as_ref().map(|breaks| &breaks.children[at]);
                 pieces.extend(piece(
                     body,
-                    [&support, &protected],
+                    [support.as_ref(), protected.as_ref()],
                     &vacated[taken..],
                     broken,
                 ));
@@ -473,7 +473,7 @@ fn region(cells: &[VacatedCell]) -> Option<LocalVoxelRegion> {
 /// about it that its parent had.
 fn piece(
     parent: &VoxelBody,
-    [support, protected]: [&CellMask; 2],
+    [support, protected]: [Option<&CellMask>; 2],
     cells: &[VacatedCell],
     broken: Option<&BrokenSurface>,
 ) -> Option<(LocalVoxelCoord, VoxelBody)> {
@@ -486,33 +486,29 @@ fn piece(
     let local = |cell: LocalVoxelCoord| {
         LocalVoxelCoord::new(cell.x - offset.x, cell.y - offset.y, cell.z - offset.z)
     };
-    let mut values = vec![VoxelValue::EMPTY; dims.volume() as usize];
-    for vacated in cells {
-        let at = local(vacated.cell);
-        let index = at.x as usize + x as usize * (at.y as usize + y as usize * at.z as usize);
-        values[index] = vacated.value;
-    }
     let origin = parent.texture_origin();
-    let among = |mask| {
-        cells
-            .iter()
-            .filter(move |vacated| CellMask::contains(mask, vacated.cell))
-            .map(|vacated| local(vacated.cell))
-    };
-    let mut child = VoxelBody::new(dims, parent.cell_size(), &values)
-        .expect("a value for every cell")
-        .with_support(among(support))
-        .with_protected(among(protected))
-        .with_pose(VoxelBodyPose {
-            translation: parent.pose().to_world(parent.cell_min(offset)),
-            rotation: parent.pose().rotation,
-        })
-        .with_texture_origin(VoxelCoord::new(
-            origin.x + i64::from(offset.x),
-            origin.y + i64::from(offset.y),
-            origin.z + i64::from(offset.z),
-        ));
-    Arc::make_mut(&mut child.known).palette = parent.palette().clone();
+    let mut child = VoxelBody::from_piece(
+        dims,
+        parent.cell_size(),
+        parent.palette().clone(),
+        cells.iter().map(|vacated| {
+            (
+                local(vacated.cell),
+                vacated.value,
+                support.is_some_and(|mask| mask.contains(vacated.cell)),
+                protected.is_some_and(|mask| mask.contains(vacated.cell)),
+            )
+        }),
+    )
+    .with_pose(VoxelBodyPose {
+        translation: parent.pose().to_world(parent.cell_min(offset)),
+        rotation: parent.pose().rotation,
+    })
+    .with_texture_origin(VoxelCoord::new(
+        origin.x + i64::from(offset.x),
+        origin.y + i64::from(offset.y),
+        origin.z + i64::from(offset.z),
+    ));
     child.grain = parent.grain;
     if let Some(parts) = parent.parts() {
         child = child.with_parts(Arc::clone(parts));
@@ -520,7 +516,7 @@ fn piece(
     if let Some(broken) = broken {
         let from = offset.to_array();
         let to = [from[0] + x, from[1] + y, from[2] + z];
-        let mut densities = Vec::with_capacity(values.len());
+        let mut densities = Vec::with_capacity(dims.volume() as usize);
         for z in from[2]..to[2] {
             for y in from[1]..to[1] {
                 let row = (from[0]..to[0]).map(|x| LocalVoxelCoord::new(x, y, z));

@@ -790,11 +790,10 @@ impl GpuCulling {
             }
             pass.dispatch_workgroups(count.div_ceil(WORKGROUP), 1, 1);
             pass.set_pipeline(&pipelines.compact);
-            pass.dispatch_workgroups(
-                (candidates.list.batches.len() as u32).div_ceil(WORKGROUP),
-                1,
-                1,
-            );
+            let batches = candidates.list.batches.len() as u32;
+            if batches > 0 {
+                pass.dispatch_workgroups(batches, 1, 1);
+            }
             drop(pass);
             if let Some(timer) = &mut self.timer {
                 timer.resolve(encoder);

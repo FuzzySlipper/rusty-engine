@@ -462,6 +462,54 @@ impl VoxelBody {
         })
     }
 
+    /// Construct a cropped piece directly from its solid cells and parent
+    /// palette without allocating a dense `Vec<VoxelValue>` or re-scanning
+    /// empty cells.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn from_piece(
+        dims: ChunkDims,
+        cell_size: f64,
+        palette: VoxelPalette,
+        cells: impl IntoIterator<Item = (LocalVoxelCoord, VoxelValue, bool, bool)>,
+    ) -> Self {
+        let mut chunk = VoxelChunk::new(GridId::new(0), dims);
+        let mut solid = CellMask::new(dims);
+        let mut support = CellMask::new(dims);
+        let mut protected = CellMask::new(dims);
+        let mut planes = dims.to_array().map(|size| vec![0; size as usize]);
+        for (at, value, is_support, is_protected) in cells {
+            chunk.set(at, value).expect("piece cell in bounds");
+            solid.insert(at);
+            if is_support {
+                support.insert(at);
+            }
+            if is_protected {
+                protected.insert(at);
+            }
+            for (plane, coord) in planes.iter_mut().zip(at.to_array()) {
+                plane[coord as usize] += 1;
+            }
+        }
+        Self {
+            cells: Arc::new(chunk),
+            known: Arc::new(Known {
+                palette,
+                solid,
+                support,
+                protected,
+                planes,
+            }),
+            cell_size,
+            texture_origin: VoxelCoord::ORIGIN,
+            pieces: None,
+            pose: VoxelBodyPose::IDENTITY,
+            revisions: VoxelBodyRevisions::default(),
+            kind: None,
+            parts: None,
+            grain: 0,
+        }
+    }
+
     /// Glued together from parts, as its pieces are.
     pub fn with_parts(mut self, parts: Arc<GluedParts>) -> Self {
         self.parts = Some(parts);
