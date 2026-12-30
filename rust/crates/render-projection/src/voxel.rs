@@ -14,7 +14,7 @@ use render_model::{
 use svc_cube_faces::{CubeShape, PackedFace, FACE_INDICES};
 use svc_mesh::texture_mapping::voxel_tile_offset;
 
-use crate::cube_levels::{DrawnPieces, Piece, PieceCheck};
+use crate::cube_levels::{DrawnPieces, Piece, PieceCheck, SeamKind};
 use crate::voxel_scatter::{scatter_changed, ScatterProjection, ScatterSnapshot};
 use crate::{RenderHandleNamespace, StableHandleRegistry, VoxelScatterField, VoxelScatterReadout};
 
@@ -131,6 +131,7 @@ struct ChunkSnapshot {
     field_hash: u64,
     translation: [f32; 3],
     closed_solid: bool,
+    shadow_casting: ShadowCasting,
 }
 
 /// What the renderer holds for one instance.
@@ -830,14 +831,26 @@ impl VoxelRenderProjector {
                     changed.extend(recreated_level0);
                 }
                 for drawn in changed {
-                    let mesh = match drawn {
-                        (piece, None) => pieces.mesh(piece),
-                        (piece, Some(side)) => pieces.seam((piece, side)),
-                    };
-                    let view_shadow = if decouple && drawn.0 .0 == 0 {
-                        ShadowCasting::ViewOnly
-                    } else {
-                        ShadowCasting::Cast
+                    let (mesh, view_shadow) = match drawn {
+                        (piece, None) => (
+                            pieces.mesh(piece),
+                            if decouple && piece.0 == 0 {
+                                ShadowCasting::ViewOnly
+                            } else {
+                                ShadowCasting::Cast
+                            },
+                        ),
+                        (piece, Some(side)) => match pieces.seam_entry((piece, side)) {
+                            Some(seam) => (
+                                Some(&seam.mesh),
+                                if decouple && seam.kind == SeamKind::Relief {
+                                    ShadowCasting::ViewOnly
+                                } else {
+                                    ShadowCasting::Cast
+                                },
+                            ),
+                            None => (None, ShadowCasting::Cast),
+                        },
                     };
                     chunks.project_mesh_with_shadow(drawn, mesh, view_shadow);
                     if decouple && drawn.0 .0 == 0 && drawn.1.is_none() {
@@ -1098,13 +1111,24 @@ impl ChunkProjection<'_> {
         };
         // Single-sided LOD skirt seams are open strips, not closed volumes.
         let chunk_closed = self.closed_solid && drawn.1.is_none();
-        let previous = self.retained.insert(
+        let mut previous = self.retained.get(&drawn).copied();
+        if previous.is_some_and(|previous| previous.shadow_casting != shadow_casting) {
+            self.retained.remove(&drawn);
+            let handle = self
+                .registry
+                .remove(&key)
+                .expect("retained voxel chunk has a render handle");
+            self.operations.push(RenderDiff::Destroy { handle });
+            previous = None;
+        }
+        self.retained.insert(
             drawn,
             ChunkSnapshot {
                 content_hash: chunk.content_hash,
                 field_hash: chunk.field_hash,
                 translation: chunk.translation,
                 closed_solid: chunk_closed,
+                shadow_casting,
             },
         );
         let handle = match previous {
@@ -1187,6 +1211,7 @@ impl ChunkProjection<'_> {
                 field_hash: chunk.field_hash,
                 translation: chunk.translation,
                 closed_solid: chunk_closed,
+                shadow_casting: ShadowCasting::Only,
             },
         );
         let handle = match previous {
@@ -3687,5 +3712,199 @@ mod vertex_occlusion_tests {
             )
         });
         assert!(destroyed_shadow && created_cast);
+    }
+
+    #[test]
+    fn mixed_level_relief_scene_keeps_level_seams_casting_two_sided_and_relief_seams_view_only() {
+        const EDGE: u32 = 4;
+        let voxels = (-24..24).flat_map(|x: i64| {
+            (-24..24).flat_map(move |z: i64| {
+                let high = 5 + (x / 6 + z / 9).rem_euclid(5) + (x * z).rem_euclid(3);
+                (0..high).map(move |y| MaterialVoxel {
+                    state: 0,
+                    address: [x, y, z],
+                    material_slot: 1 + (y == high - 1) as u16,
+                })
+            })
+        });
+        let options = SurfaceMeshOptions::with_mode(SurfaceMode::GreedyCubes);
+        let mut scene =
+            VoxelCollisionScene::from_material_voxels_with_mesh_options(0.5, EDGE, voxels, options)
+                .unwrap();
+        scene.set_coarse_meshes(true);
+        let cut = vec![true, false, false, false];
+        let bricks = Arc::new(svc_mesh::CubeRelief::new(2, cut, 0, 0.0).unwrap());
+        let reliefs = svc_mesh::Reliefs::of([1, 2].map(|slot| (slot, bricks.clone())));
+        scene.set_reliefs(Arc::new(reliefs));
+
+        let materials = BTreeMap::from([
+            (
+                1,
+                RenderMaterialDescriptor::plain(crate::voxel_material_id(1)),
+            ),
+            (
+                2,
+                RenderMaterialDescriptor::plain(crate::voxel_material_id(2)),
+            ),
+        ]);
+        fn instance(scene: &VoxelCollisionScene) -> VoxelProjectionInstance<'_> {
+            VoxelProjectionInstance {
+                instance_id: "hills".to_owned(),
+                asset_id: "hills".to_owned(),
+                transform: Transform::IDENTITY,
+                scene,
+            }
+        }
+
+        let mut projector = VoxelRenderProjector::new();
+        let mut live_shadow = BTreeMap::<RenderHandle, ShadowCasting>::new();
+        let mut live_closed = BTreeMap::<RenderHandle, bool>::new();
+        let apply = |ops: &[RenderDiff],
+                     live_shadow: &mut BTreeMap<RenderHandle, ShadowCasting>,
+                     live_closed: &mut BTreeMap<RenderHandle, bool>| {
+            for op in ops {
+                match op {
+                    RenderDiff::Create { handle, node, .. } => {
+                        live_shadow.insert(*handle, node.shadow_casting);
+                    }
+                    RenderDiff::ReplaceMeshPayload { handle, payload } => {
+                        live_closed.insert(*handle, payload.closed_solid.is_some());
+                    }
+                    RenderDiff::Destroy { handle } => {
+                        live_shadow.remove(handle);
+                        live_closed.remove(handle);
+                    }
+                    _ => {}
+                }
+            }
+        };
+
+        let all_chunks: Vec<_> = scene.mesh_chunks().map(|chunk| chunk.chunk).collect();
+        let verify_state = |projector: &VoxelRenderProjector,
+                            live_shadow: &BTreeMap<RenderHandle, ShadowCasting>,
+                            live_closed: &BTreeMap<RenderHandle, bool>|
+         -> (usize, usize) {
+            let state = projector
+                .last_instances
+                .get("hills")
+                .expect("projected hills");
+            let mut level0_level_seams = 0usize;
+            let mut level0_relief_seams = 0usize;
+            for (&drawn, snapshot) in &state.chunks {
+                let handle = projector
+                    .registry
+                    .handle_of(&VoxelRenderKey::Chunk {
+                        instance: "hills".to_owned(),
+                        drawn,
+                    })
+                    .expect("live chunk handle");
+                let actual_shadow = live_shadow[&handle];
+                let actual_closed = live_closed[&handle];
+                assert_eq!(actual_shadow, snapshot.shadow_casting);
+                match drawn {
+                    ((0, _), None) => {
+                        assert_eq!(actual_shadow, ShadowCasting::ViewOnly);
+                    }
+                    ((0, coord), Some(side)) => {
+                        let seam = state
+                            .pieces
+                            .seam_entry(((0, coord), side))
+                            .expect("retained seam has entry");
+                        assert!(!actual_closed, "seams must cast two-sided");
+                        match seam.kind {
+                            SeamKind::Level => {
+                                assert_eq!(
+                                    actual_shadow,
+                                    ShadowCasting::Cast,
+                                    "level-0 LOD seam must cast shadows and contribute to GI"
+                                );
+                                level0_level_seams += 1;
+                            }
+                            SeamKind::Relief => {
+                                assert_eq!(
+                                    actual_shadow,
+                                    ShadowCasting::ViewOnly,
+                                    "relief-only seam must stay ViewOnly"
+                                );
+                                level0_relief_seams += 1;
+                            }
+                        }
+                    }
+                    ((_, _), Some(_)) => {
+                        assert_eq!(actual_shadow, ShadowCasting::Cast);
+                        assert!(!actual_closed, "coarser LOD seams must cast two-sided");
+                    }
+                    ((_, _), None) => {
+                        assert_eq!(actual_shadow, ShadowCasting::Cast);
+                    }
+                }
+            }
+            (level0_level_seams, level0_relief_seams)
+        };
+
+        // Step 1: relief near viewer, coarser pieces farther out -> both seam kinds exist.
+        let lod_a = VoxelLevelOfDetail {
+            viewer: [0.0, 6.0, 0.0],
+            coarse_distance: 6.0,
+            relief_distance: 3.0,
+            zoom: None,
+        };
+        projector.set_level_of_detail("hills", Some(lod_a));
+        let frame = projector.project(&[instance(&scene)], &materials);
+        apply(&frame.frame.ops, &mut live_shadow, &mut live_closed);
+        scene.await_relief(&all_chunks, std::time::Duration::from_secs(30));
+        scene.take_in_relief();
+        let frame = projector.project(&[instance(&scene)], &materials);
+        apply(&frame.frame.ops, &mut live_shadow, &mut live_closed);
+
+        let (level_a, relief_a) = verify_state(&projector, &live_shadow, &live_closed);
+        assert!(
+            level_a > 0 && relief_a > 0,
+            "expected both level-0 LOD seams ({level_a}) and relief-only seams ({relief_a})"
+        );
+
+        // Record relief-only seam keys so we can pull the coarse boundary right onto them.
+        let relief_sides_a: BTreeSet<_> = projector.last_instances["hills"]
+            .chunks
+            .keys()
+            .copied()
+            .filter(|&drawn| {
+                matches!(drawn, ((0, _), Some(_)))
+                    && projector.last_instances["hills"]
+                        .pieces
+                        .seam_entry((drawn.0, drawn.1.unwrap()))
+                        .is_some_and(|seam| seam.kind == SeamKind::Relief)
+            })
+            .collect();
+        assert!(!relief_sides_a.is_empty());
+
+        // Step 2: pull coarse_distance in to relief_distance so former relief-only
+        // boundaries become level-0 <-> level-1 seams (and recreate with Cast).
+        let lod_b = VoxelLevelOfDetail {
+            viewer: [0.0, 6.0, 0.0],
+            coarse_distance: 3.0,
+            relief_distance: 3.0,
+            zoom: None,
+        };
+        projector.set_level_of_detail("hills", Some(lod_b));
+        let frame = projector.project(&[instance(&scene)], &materials);
+        apply(&frame.frame.ops, &mut live_shadow, &mut live_closed);
+        scene.await_relief(&all_chunks, std::time::Duration::from_secs(30));
+        scene.take_in_relief();
+        let frame = projector.project(&[instance(&scene)], &materials);
+        apply(&frame.frame.ops, &mut live_shadow, &mut live_closed);
+
+        let (level_b, _) = verify_state(&projector, &live_shadow, &live_closed);
+        assert!(level_b > 0);
+        let transitioned = relief_sides_a.iter().any(|&drawn| {
+            projector.last_instances["hills"]
+                .pieces
+                .seam_entry((drawn.0, drawn.1.unwrap()))
+                .is_some_and(|seam| seam.kind == SeamKind::Level)
+        });
+        assert!(
+            transitioned,
+            "at least one former relief-only seam should transition to a level seam"
+        );
     }
 }

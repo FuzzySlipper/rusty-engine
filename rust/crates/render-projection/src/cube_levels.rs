@@ -19,6 +19,21 @@ use crate::voxel::{VoxelLevelOfDetail, Zoom, COARSE_HYSTERESIS};
 /// A chunk of the scene at level 0, or a section of a level.
 pub(crate) type Piece = (u32, [i64; 3]);
 
+/// What a seam bridges: two LOD levels (`VoxelCollisionScene::level_seam`), or
+/// a level-0 chunk with relief beside a level-0 chunk without.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SeamKind {
+    Level,
+    Relief,
+}
+
+/// A retained seam mesh together with its origin.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct DrawnSeam {
+    pub kind: SeamKind,
+    pub mesh: VoxelMeshChunk,
+}
+
 /// How far the viewer goes before pieces are chosen again, in widths of a
 /// chunk: well within what the hysteresis leaves between two choices.
 const CHOOSE_AGAIN_AFTER: f64 = 0.25;
@@ -71,7 +86,7 @@ pub(crate) struct DrawnPieces {
     relief: Reliefs,
     /// The seams on the finer piece's sides, and on that of a chunk with
     /// relief beside one without.
-    seams: BTreeMap<(Piece, Direction6), VoxelMeshChunk>,
+    seams: BTreeMap<(Piece, Direction6), DrawnSeam>,
     /// What they were chosen by; `None` before anything was.
     chosen: Option<Chosen>,
     /// Some are still finer or wider than they should be ([`SPLITS`]).
@@ -142,7 +157,7 @@ struct Next {
     /// The sides that may have another seam than now.
     sides: Vec<(Piece, Direction6)>,
     /// The seams of the first of them.
-    seams: Vec<Option<VoxelMeshChunk>>,
+    seams: Vec<Option<DrawnSeam>>,
 }
 
 /// What an update changed: pieces and seams to draw anew, move or remove.
@@ -239,9 +254,19 @@ impl Next {
             let beside = (self.pieces.contains_key(piece))
                 .then(|| wider_beside(&self.pieces, *piece, *side))
                 .flatten();
-            let seam = beside.and_then(|beside| scene.level_seam(*piece, *side, beside));
-            self.seams
-                .push(seam.or_else(|| self.relief_seam(*piece, *side)));
+            let seam = beside
+                .and_then(|beside| scene.level_seam(*piece, *side, beside))
+                .map(|mesh| DrawnSeam {
+                    kind: SeamKind::Level,
+                    mesh,
+                })
+                .or_else(|| {
+                    self.relief_seam(*piece, *side).map(|mesh| DrawnSeam {
+                        kind: SeamKind::Relief,
+                        mesh,
+                    })
+                });
+            self.seams.push(seam);
         }
         self.seams.len() == self.sides.len()
     }
@@ -264,7 +289,7 @@ impl DrawnPieces {
         self.pieces.get(&piece)?.as_deref()
     }
 
-    pub fn seam(&self, seam: (Piece, Direction6)) -> Option<&VoxelMeshChunk> {
+    pub fn seam_entry(&self, seam: (Piece, Direction6)) -> Option<&DrawnSeam> {
         self.seams.get(&seam)
     }
 
@@ -803,7 +828,15 @@ mod tests {
                 if let [(wider, _)] = covering(beyond)[..] {
                     if wider > level {
                         let seam = scene.level_seam(*piece, side, wider);
-                        seams.extend(seam.map(|seam| ((*piece, side), seam)));
+                        seams.extend(seam.map(|mesh| {
+                            (
+                                (*piece, side),
+                                DrawnSeam {
+                                    kind: SeamKind::Level,
+                                    mesh,
+                                },
+                            )
+                        }));
                     }
                 }
             }
@@ -970,10 +1003,20 @@ mod tests {
                         if drawn.pieces.contains_key(&(0, chunk)) && (ends || relief.is_none()) {
                             let wider = wider_beside(&drawn.pieces, (0, chunk), side);
                             let seam = match wider {
-                                Some(wider) => scene.level_seam((0, chunk), side, wider),
-                                None => seam.filter(|_| ends).cloned(),
+                                Some(wider) => {
+                                    scene.level_seam((0, chunk), side, wider).map(|mesh| {
+                                        DrawnSeam {
+                                            kind: SeamKind::Level,
+                                            mesh,
+                                        }
+                                    })
+                                }
+                                None => seam.filter(|_| ends).cloned().map(|mesh| DrawnSeam {
+                                    kind: SeamKind::Relief,
+                                    mesh,
+                                }),
                             };
-                            assert_eq!(drawn.seam(((0, chunk), side)), seam.as_ref());
+                            assert_eq!(drawn.seam_entry(((0, chunk), side)), seam.as_ref());
                         }
                     }
                 }
