@@ -88,6 +88,7 @@ fn mesh() -> RenderDiff {
                 }),
                 product_data: Some(floats(24, 6).into()),
                 water_bed: Some(floats(12, 7).into()),
+                closed_solid: Some(vec![0]),
             },
             material_slots: vec![MeshMaterialSlot {
                 slot: 0,
