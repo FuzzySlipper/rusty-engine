@@ -1338,3 +1338,77 @@ fn idle_settlements_visit_zero_sleeping_bodies_and_changes_reconcile_incremental
         "after watched body returns to sleep, idle settlements visit 0 bodies again"
     );
 }
+
+#[test]
+fn destroying_a_stationary_body_during_a_world_origin_rebase_clears_its_cast() {
+    let mut house = House::new();
+    let whole = house.read();
+    // Replace the divider wall with a stationary voxel body.
+    let wall_cells: Vec<_> = (1..11)
+        .flat_map(|y| (-7..7).map(move |z| address(0, y, z)))
+        .collect();
+    house.call(|house, api| house.edit(api, &wall_cells, 0));
+    let open = house.read();
+    assert_ne!(open.pockets, whole.pockets);
+
+    let wall = house.body(at(0.0, 0.25, -1.75), [1, 10, 14], true);
+    let shut = house.read();
+    assert_eq!(
+        (shut.pockets, shut.openings),
+        (whole.pockets, whole.openings),
+        "stationary body must separate the two rooms before rebase"
+    );
+
+    // Destroy the body AND rebase the session origin in one call before the
+    // next due place reading so the changed corner routes through `look_all`.
+    let session = house.session;
+    house.call(|_, api| {
+        assert_eq!(
+            unsafe {
+                (api.voxel_bodies.destroy)(api.voxel_bodies.context, wall, std::ptr::null_mut())
+            },
+            ABI_OK
+        );
+        let req = NativeWorldOriginPrepareRequest {
+            session,
+            target_cell_x: 16,
+            target_cell_y: 0,
+            target_cell_z: 0,
+            entities: std::ptr::null(),
+            entities_len: 0,
+            exclude_outside_envelope: false,
+        };
+        let mut prepared = NativeWorldOriginPreparedHandle::default();
+        assert_eq!(
+            unsafe {
+                (api.world_origin.prepare)(
+                    api.world_origin.context,
+                    &req,
+                    &mut prepared,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        let mut receipt = NativeWorldOriginCommitReceipt::default();
+        assert_eq!(
+            unsafe {
+                (api.world_origin.commit)(
+                    api.world_origin.context,
+                    NativeWorldOriginCommitRequest { prepared },
+                    &mut receipt,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+    });
+
+    // Next due reading must reconcile the missing body ID and clear its old
+    // solid cast so the two rooms merge back into one pocket.
+    let cleared = house.read();
+    assert_eq!(
+        cleared.pockets, open.pockets,
+        "destroyed body must not remain solid in the place after a world-origin rebase"
+    );
+}

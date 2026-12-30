@@ -184,7 +184,9 @@ fn reconcile_one(
     }
 }
 
-/// Initial full scan of all still bodies when a place is first looked over.
+/// Full scan of all still bodies when a place is first looked over or when its
+/// world-origin corner shifts, reconciling any previously seen bodies that are
+/// now absent so destroyed or moving bodies never stay blocking the place.
 pub(super) fn look_all<'a>(
     seen: &mut BTreeMap<VoxelBodyId, Seen>,
     area: &Area,
@@ -195,8 +197,10 @@ pub(super) fn look_all<'a>(
 ) -> (BTreeMap<u64, Option<Block>>, usize) {
     let mut changed = BTreeMap::new();
     let size = area.cells().map(|cells| (cells * area.side) as f64);
+    let mut unseen: std::collections::BTreeSet<VoxelBodyId> = seen.keys().copied().collect();
     let mut visited = 0usize;
     for (id, held, body) in still {
+        unseen.remove(&id);
         visited += 1;
         reconcile_one(
             seen,
@@ -206,6 +210,20 @@ pub(super) fn look_all<'a>(
             corner,
             id,
             Some((held, body)),
+            flowed,
+            &floats,
+        );
+    }
+    for id in unseen {
+        visited += 1;
+        reconcile_one(
+            seen,
+            &mut changed,
+            size,
+            area,
+            corner,
+            id,
+            None,
             flowed,
             &floats,
         );
@@ -254,42 +272,7 @@ pub(super) fn look(
     flowed: bool,
     floats: impl Fn([[f64; 3]; 2]) -> bool,
 ) -> BTreeMap<u64, Option<Block>> {
-    let present: std::collections::BTreeSet<VoxelBodyId> =
-        still.iter().map(|&(id, _, _)| id).collect();
-    let gone: Vec<VoxelBodyId> = seen
-        .keys()
-        .copied()
-        .filter(|id| !present.contains(id))
-        .collect();
-    let mut changed = BTreeMap::new();
-    let size = area.cells().map(|cells| (cells * area.side) as f64);
-    for id in gone {
-        reconcile_one(
-            seen,
-            &mut changed,
-            size,
-            area,
-            corner,
-            id,
-            None,
-            flowed,
-            &floats,
-        );
-    }
-    for &(id, held, body) in still {
-        reconcile_one(
-            seen,
-            &mut changed,
-            size,
-            area,
-            corner,
-            id,
-            Some((held, body)),
-            flowed,
-            &floats,
-        );
-    }
-    changed
+    look_all(seen, area, corner, still.iter().copied(), flowed, floats).0
 }
 
 /// Points round the foot of a box, a voxel off and half a voxel up: where water
