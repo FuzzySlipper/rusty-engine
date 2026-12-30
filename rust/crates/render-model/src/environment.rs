@@ -221,8 +221,12 @@ scene_environment! {
         /// The sea; None is without.
         ocean: Option<OceanDescriptor> = SetOcean { ocean },
         /// The bed and shelter around the sea's shores, in the sea's own
-        /// coordinates; None is open water of the sea's depth.
+        /// coordinates; None is open water of the sea's depth (or
+        /// `ocean_outer_coast` if set).
         ocean_coast: Option<Arc<svc_ocean::Coast>> = SetOceanCoast { coast },
+        /// The coarse outer coast used beyond `ocean_coast`'s margin, in the
+        /// sea's own coordinates; None is open water past `ocean_coast`.
+        ocean_outer_coast: Option<Arc<svc_ocean::Coast>> = SetOceanOuterCoast { coast },
         /// The soft grounds and the grid of the marks in them; None is
         /// without.
         ground_marks: Option<GroundMarksDescriptor> = SetGroundMarks { marks },

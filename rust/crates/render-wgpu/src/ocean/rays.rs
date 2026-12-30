@@ -41,7 +41,7 @@ pub(crate) const REFERENCE: Closeness = Closeness {
 };
 
 /// Rows of `RaySea` in `ray_sea.wgsl`: its own, and four a dry volume.
-const OWN: usize = 6;
+const OWN: usize = 8;
 const ROWS: usize = OWN + 4 * DRY_VOLUMES;
 
 /// What a ray group binds.
@@ -95,11 +95,14 @@ pub(super) struct Told {
     pub deviation: f64,
     pub look: render_model::OceanLook,
     pub dry: Vec<[[f32; 4]; 4]>,
-    /// `Ocean.level.x`, `Ocean.coast` and the coast's samples each way, as the
-    /// drawn sea has them.
+    /// `Ocean.level.x`, `Ocean.coast`, `Ocean.outer_coast`, their sample counts
+    /// each way, and whether each clamps its edges, as the drawn sea has them.
     pub from_eye: f32,
     pub coast: [f32; 4],
     pub samples: [f32; 2],
+    pub outer_coast: [f32; 4],
+    pub outer_samples: [f32; 2],
+    pub clamp: [bool; 2],
 }
 
 pub(super) struct Rays {
@@ -194,6 +197,14 @@ impl Rays {
         let [wide, long] = told.samples;
         rows[4] = [look.foam_color[2], wide, long, told.from_eye];
         rows[5] = told.coast;
+        rows[6] = told.outer_coast;
+        let [outer_wide, outer_long] = told.outer_samples;
+        rows[7] = [
+            outer_wide,
+            outer_long,
+            f32::from(told.clamp[0]),
+            f32::from(told.clamp[1]),
+        ];
         for (into, volume) in rows[OWN..].as_chunks_mut::<4>().0.iter_mut().zip(&told.dry) {
             *into = *volume;
         }

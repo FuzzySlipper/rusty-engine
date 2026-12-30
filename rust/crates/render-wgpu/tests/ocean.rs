@@ -10,7 +10,7 @@ use render_host_contracts::{RendererCameraProjection, RendererCompositionCamera}
 use render_model::*;
 use render_wgpu::{Renderer, RendererOptions};
 use support::*;
-use svc_ocean::{Coast, Sea, SeaConditions, SeaState};
+use svc_ocean::{Coast, CoastBeyond, Sea, SeaConditions, SeaState};
 
 const HULL: u64 = 5;
 const DEPTH: f64 = 40.0;
@@ -539,4 +539,182 @@ fn a_river_meets_the_sea_without_a_shore() {
         .filter(|&(x, y)| pixel(&met, x, y) != pixel(&alone, x, y))
         .count();
     assert_eq!(differs, 0, "the river shows through the sea");
+}
+
+/// Beyond a local fine coast window, an outer coast (or `ClampEdge`) keeps open
+/// sea from drawing over distant inland backdrop/background while distant sea
+/// still draws, and omitting both preserves the open-sea default.
+#[test]
+fn outer_coast_and_clamp_edge_keep_sea_off_distant_inland_beyond_the_local_window() {
+    // Local fine coast [-40, 40] x [-40, 40] at 4 m: sea on x <= 0, inland (share = 0) on x > 0.
+    const FINE: usize = 21;
+    let fine = Coast {
+        share: (0..FINE * FINE)
+            .map(|at| if at % FINE <= FINE / 2 { 1.0 } else { 0.0 })
+            .collect(),
+        ..Coast::new(
+            [-40.0; 2],
+            4.0,
+            [FINE; 2],
+            vec![-10.0; FINE * FINE],
+            vec![0.0; FINE * FINE],
+        )
+    };
+    // Coarse outer coast [-2000, 2000] x [-2000, 2000] at 200 m:
+    // sea on x <= 0, inland (share = 0) on x > 0 (clamped at outer border so horizon stays dry).
+    const OUTER: usize = 21;
+    let outer = Coast {
+        share: (0..OUTER * OUTER)
+            .map(|at| if at % OUTER <= OUTER / 2 { 1.0 } else { 0.0 })
+            .collect(),
+        beyond: CoastBeyond::ClampEdge,
+        ..Coast::new(
+            [-2000.0; 2],
+            200.0,
+            [OUTER; 2],
+            vec![-20.0; OUTER * OUTER],
+            vec![0.0; OUTER * OUTER],
+        )
+    };
+
+    let mut harness = voyage(SeaConditions::sheltered_bay());
+    // Distinct red background with no world depth (like a backdrop layer).
+    harness.apply(vec![
+        environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.9, 0.08, 0.08, 1.0],
+        }),
+        environment(EnvironmentOp::SetOceanCoast {
+            coast: Some(Arc::new(fine.clone())),
+        }),
+    ]);
+    harness.at(3.0);
+
+    // Camera over x = 150 (past fine's x = 40 inland edge) looking straight down at y = 0,
+    // and camera over x = -150 (past fine's x = -40 seaward edge) looking straight down.
+    let inland_view = camera([150.0, 20.0, 0.0], 0.0, -90.0);
+    let sea_view = camera([-150.0, 20.0, 0.0], 0.0, -90.0);
+    let is_red = |[r, g, b]: [u8; 3]| r > 2 * g && r > 2 * b;
+
+    // Default (no outer coast, OpenSea): past x = 40 reverts to open sea, covering the red background.
+    let default_inland = pixel(&harness.render(&inland_view).1, WIDTH / 2, HEIGHT / 2);
+    assert!(
+        !is_red(default_inland),
+        "default OpenSea draws open ocean past fine inland edge: {default_inland:?}"
+    );
+
+    // With outer coast: x = 150 stays dry (red background shows), while x = -150 still draws sea.
+    harness.apply(vec![environment(EnvironmentOp::SetOceanOuterCoast {
+        coast: Some(Arc::new(outer)),
+    })]);
+    let outer_inland = pixel(&harness.render(&inland_view).1, WIDTH / 2, HEIGHT / 2);
+    let outer_sea = pixel(&harness.render(&sea_view).1, WIDTH / 2, HEIGHT / 2);
+    assert!(
+        is_red(outer_inland),
+        "outer coast keeps sea off distant inland: {outer_inland:?}"
+    );
+    assert!(
+        !is_red(outer_sea),
+        "outer coast draws sea past seaward edge: {outer_sea:?}"
+    );
+    // Also verify high coastal hill looking far inland toward the horizon (no ocean over backdrop).
+    let high_inland_horizon = camera([20.0, 80.0, 0.0], -90.0, -8.0);
+    let horizon_mid = pixel(
+        &harness.render(&high_inland_horizon).1,
+        WIDTH / 2,
+        HEIGHT / 2,
+    );
+    assert!(
+        is_red(horizon_mid),
+        "looking far inland from a coastal hill shows backdrop, not open sea: {horizon_mid:?}"
+    );
+    // Underwater pass (`Ocean::wets` / `ocean_under`): eye below sea level at x = 150 is dry.
+    let under_inland = camera([150.0, -2.0, 0.0], 0.0, 0.0);
+    let under_mid = pixel(&harness.render(&under_inland).1, WIDTH / 2, HEIGHT / 2);
+    assert!(
+        is_red(under_mid),
+        "underwater pass stays dry under inland outer coast: {under_mid:?}"
+    );
+
+    // Clear outer coast and switch fine coast itself to ClampEdge: same protection without outer map.
+    harness.apply(vec![
+        environment(EnvironmentOp::SetOceanOuterCoast { coast: None }),
+        environment(EnvironmentOp::SetOceanCoast {
+            coast: Some(Arc::new(Coast {
+                beyond: CoastBeyond::ClampEdge,
+                ..fine
+            })),
+        }),
+    ]);
+    let clamped_inland = pixel(&harness.render(&inland_view).1, WIDTH / 2, HEIGHT / 2);
+    let clamped_sea = pixel(&harness.render(&sea_view).1, WIDTH / 2, HEIGHT / 2);
+    assert!(
+        is_red(clamped_inland),
+        "ClampEdge keeps sea off distant inland: {clamped_inland:?}"
+    );
+    assert!(
+        !is_red(clamped_sea),
+        "ClampEdge keeps sea past seaward edge: {clamped_sea:?}"
+    );
+}
+
+/// Ocean surface and underwater passes bind both fine and outer coasts within
+/// WebGPU's guaranteed 16 sampled textures per shader stage.
+#[test]
+fn ocean_with_outer_coast_renders_on_a_sixteen_texture_device() {
+    let gpu =
+        render_wgpu::Gpu::headless_with_sampled_texture_limit(16).expect("a 16-texture device");
+    let mut harness = Harness::on(
+        gpu,
+        RendererOptions {
+            default_world_lights: false,
+            ..RendererOptions::default()
+        },
+    );
+    let fine = Arc::new(Coast::new(
+        [-20.0; 2],
+        10.0,
+        [5; 2],
+        vec![-10.0; 25],
+        vec![0.0; 25],
+    ));
+    let outer = Arc::new(Coast {
+        share: (0..25)
+            .map(|at| if at % 5 <= 2 { 1.0 } else { 0.0 })
+            .collect(),
+        beyond: CoastBeyond::ClampEdge,
+        ..Coast::new([-200.0; 2], 100.0, [5; 2], vec![-20.0; 25], vec![0.0; 25])
+    });
+    harness.apply(vec![
+        environment(EnvironmentOp::SetBackgroundColor {
+            color: [0.9, 0.08, 0.08, 1.0],
+        }),
+        environment(EnvironmentOp::SetSkyLight {
+            sky_light: Some(SkyLightDescriptor { intensity: 1.0 }),
+        }),
+        directional([-0.4, -0.8, 0.3], false),
+        sea_at([0.0; 3], SeaConditions::sheltered_bay()),
+        environment(EnvironmentOp::SetOceanCoast { coast: Some(fine) }),
+        environment(EnvironmentOp::SetOceanOuterCoast { coast: Some(outer) }),
+    ]);
+    harness.at(3.0);
+    // Above water looking down past the fine inland edge (surface pass).
+    let inland = pixel(
+        &harness.render(&camera([120.0, 20.0, 0.0], 0.0, -90.0)).1,
+        WIDTH / 2,
+        HEIGHT / 2,
+    );
+    assert!(
+        inland[0] > 2 * inland[1] && inland[0] > 2 * inland[2],
+        "{inland:?}"
+    );
+    // Underwater in the sea (exercises `ocean_under` pass at 16 textures).
+    let underwater = pixel(
+        &harness.render(&camera([-120.0, -2.0, 0.0], 0.0, 0.0)).1,
+        WIDTH / 2,
+        HEIGHT / 2,
+    );
+    assert!(
+        !(underwater[0] > 2 * underwater[1] && underwater[0] > 2 * underwater[2]),
+        "{underwater:?}"
+    );
 }

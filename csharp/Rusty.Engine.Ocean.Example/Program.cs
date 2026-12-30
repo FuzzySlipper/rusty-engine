@@ -4,6 +4,7 @@ using Rusty.Engine.Testing;
 using EngineTestHost host = EngineTestHost.Create();
 host.Call(Shore.Swim);
 host.Call(Shore.Storm);
+host.Call(Shore.Continent);
 host.Call(Vessel.Voyage);
 Console.WriteLine("A cove was swum in, a storm came up over it, and a coaster rode one out.");
 

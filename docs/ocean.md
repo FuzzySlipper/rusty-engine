@@ -68,17 +68,41 @@ them a change or two behind.
 
 `SetCoast` gives an ocean a grid of ground heights and, optionally, shelter
 from 0 (open) to 1 (behind complete shelter). Waves shrink as the water gets
-shallow and behind shelter, long ones first. Past the grid the sea is open.
+shallow and behind shelter, long ones first. By default (`OceanCoastBeyond.OpenSea`),
+past the grid's margin (one spacing beyond its outermost samples) the sea gives
+way to an outer coast if one is set, or open water of the sea's depth.
 
-Where a river or a lake has the surface, give the grid the sea's `Share` of the
-water: 1 at sea, 0 above a river's mouth or in a lake, and between them where
-the two mingle. The sea's waves die out toward 0, so it meets the other water
-level, and it has no water at 0. A sample reports its place's `Share`.
+Where a river or a lake has the surface — or over dry inland beyond drawn
+world terrain, such as under a [backdrop](skies.md#the-backdrop) — give the
+grid the sea's `Share` of the water: 1 at sea, 0 where there is no sea, and
+between them where waters mingle. The sea's waves die out toward 0, so it meets
+another water level, and it has no water and draws nothing at 0. A sample
+reports its place's `Share`.
 
 Low ground is the sea's only where the sea can get to it. Water spreads in
 from the grid's edge over the lowest ground, so a marsh behind a bank stays
 dry until the mean level rises over the lowest gap in the bank. The mean
 level decides, not a passing wave.
+
+For a continent or large world where `SetCoast` streams a local fine window
+around the player, two options control the sea past that window's edge in both
+gameplay (`Sample`, `CastRay`, floating) and drawing (surface, underwater and
+traced rays):
+
+- **`SetOuterCoast`** sets a second, coarse grid (for example covering a whole
+  continent or horizon) using the same `OceanCoastRequest`. Inside the fine
+  window the fine grid wins; across its one-cell margin it blends smoothly into
+  the outer grid; beyond the fine window the outer grid governs depth, shelter,
+  sills and `Share` (so distant bays and peninsulas remain accurate while
+  inland `Share = 0` keeps open sea from drawing over distant inland terrain or
+  backdrop valleys). Updating `SetCoast` leaves the outer grid resident on the
+  GPU. Pass a width or length of 0 to clear it.
+- **`OceanCoastRequest.Beyond = OceanCoastBeyond.ClampEdge`** clamps coordinates
+  outside a coast grid to its nearest border sample instead of fading to open
+  sea, extending an inland border (`Share = 0`) or seaward border (`Share = 1`)
+  out to the horizon. This works on `SetCoast` alone for simple coastlines, or
+  on `SetOuterCoast` to keep continental borders from reverting to open sea past
+  the outer grid's far edge.
 
 ## Time
 

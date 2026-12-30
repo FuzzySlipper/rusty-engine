@@ -417,3 +417,66 @@ fn a_cut_or_a_canal_narrower_than_the_map_is_met_as_the_coast_has_it() {
         "a canal: {canal:?}, the sea: {open:?}"
     );
 }
+
+/// Rays read the outer coast (and `ClampEdge`) past the fine coast's edge, so
+/// inland ground outside the local coast window is not met as sea.
+#[test]
+fn rays_respect_outer_coast_beyond_the_fine_coast_window() {
+    let (_turn, gpu) = ray_gpu();
+    let Some(mut harness) = tracing(&gpu) else {
+        return;
+    };
+    harness.apply(vec![even_light(), sea(calm())]);
+    harness.apply(coloured_mesh(
+        "bed",
+        box_mesh([-80.0, -5.0, -40.0], [80.0, -4.0, 40.0], |_| 0),
+        [0.9, 0.1, 0.1, 1.0],
+    ));
+    let fine = Coast {
+        share: (0..25).map(|at| f32::from(at % 5 < 2)).collect(),
+        ..Coast::new([-10.0; 2], 5.0, [5; 2], vec![-40.0; 25], vec![0.0; 25])
+    };
+    const OUTER: usize = 9;
+    let outer = Coast {
+        share: (0..OUTER * OUTER)
+            .map(|at| f32::from(at % OUTER < OUTER / 2))
+            .collect(),
+        beyond: svc_ocean::CoastBeyond::ClampEdge,
+        ..Coast::new(
+            [-100.0; 2],
+            25.0,
+            [OUTER; 2],
+            vec![-40.0; OUTER * OUTER],
+            vec![0.0; OUTER * OUTER],
+        )
+    };
+    harness.apply(vec![
+        instance(3, None, "mesh/bed", Transform::IDENTITY),
+        environment(EnvironmentOp::SetOceanCoast {
+            coast: Some(Arc::new(fine.clone())),
+        }),
+        environment(EnvironmentOp::SetOceanOuterCoast {
+            coast: Some(Arc::new(outer)),
+        }),
+    ]);
+    let red = |[r, g, _]: [f32; 3]| r > 4.0 * g;
+    // Both x = -40 and x = 40 lie outside the fine [-10, 10] window: outer governs.
+    for (x, is_sea) in [(-40.0, true), (40.0, false)] {
+        let seen = middle(&mut harness, &camera([x, 3.0, 0.0], 0.0, -90.0));
+        assert_eq!(!red(seen), is_sea, "outer at {x}: {seen:?}");
+    }
+    // Clear outer and clamp fine's edges instead.
+    harness.apply(vec![
+        environment(EnvironmentOp::SetOceanOuterCoast { coast: None }),
+        environment(EnvironmentOp::SetOceanCoast {
+            coast: Some(Arc::new(Coast {
+                beyond: svc_ocean::CoastBeyond::ClampEdge,
+                ..fine
+            })),
+        }),
+    ]);
+    for (x, is_sea) in [(-40.0, true), (40.0, false)] {
+        let seen = middle(&mut harness, &camera([x, 3.0, 0.0], 0.0, -90.0));
+        assert_eq!(!red(seen), is_sea, "clamped at {x}: {seen:?}");
+    }
+}

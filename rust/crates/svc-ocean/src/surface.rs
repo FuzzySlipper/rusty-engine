@@ -11,6 +11,7 @@
 use std::sync::Arc;
 
 use crate::{
+    coast,
     waves::{texel_at, Keyframe, GRID, KEYFRAMES_READ, KEYFRAME_SECONDS},
     Coast, Motion, SeaState, BANDS, PATCH,
 };
@@ -51,6 +52,7 @@ pub struct Moment {
     chop: f64,
     depth: f64,
     coast: Option<Arc<Coast>>,
+    outer_coast: Option<Arc<Coast>>,
     frames: [Arc<Keyframe>; KEYFRAMES_READ as usize],
     /// How far `time` lies between the middle two keyframes.
     between: f32,
@@ -138,9 +140,16 @@ impl Moment {
             chop: state.chop(time),
             depth: state.sea.depth,
             coast,
+            outer_coast: None,
             frames,
             between: (at - at.floor()) as f32,
         }
+    }
+
+    /// Attaches a coarse outer coast used beyond the fine coast's margin.
+    pub fn with_outer_coast(mut self, outer_coast: Option<Arc<Coast>>) -> Self {
+        self.outer_coast = outer_coast;
+        self
     }
 
     /// One band's motion at `q`, before the shore calms it.
@@ -196,10 +205,14 @@ impl Moment {
     /// Water over the bed at `q` with no waves, and what the shore leaves of
     /// each band there.
     fn calm(&self, q: [f64; 2]) -> (f64, [f64; BANDS]) {
-        match &self.coast {
-            None => (self.depth, [1.0; BANDS]),
-            Some(coast) => coast.calm(q, self.level, self.depth),
-        }
+        let shore = coast::resolve(
+            self.coast.as_deref(),
+            self.outer_coast.as_deref(),
+            q,
+            self.level,
+            self.depth,
+        );
+        (shore.water, shore.calm)
     }
 
     /// The motion of the water that rests at `q`, from every band.
@@ -290,24 +303,31 @@ impl Moment {
         } else {
             motion.velocity
         };
-        let shore = self.coast.as_ref().and_then(|coast| coast.at(place));
-        let share = shore
-            .as_ref()
-            .map_or(1.0, |shore| 1.0 + (shore.share - 1.0) * shore.mapped);
+        let shore = coast::resolve(
+            self.coast.as_deref(),
+            self.outer_coast.as_deref(),
+            place,
+            self.level,
+            self.depth,
+        );
         Sample {
             surface,
             normal,
             velocity,
             surface_speed,
-            depth: match &shore {
-                Some(shore) if shore.mapped >= 1.0 && share <= 0.0 => 0.0,
-                // Past the map's margin the bed is the open sea's.
-                Some(shore) if shore.mapped >= 1.0 && shore.sea(self.level) => surface - shore.bed,
-                Some(shore) if shore.mapped >= 1.0 => 0.0,
-                _ => self.calm(place).0 + surface - self.level,
+            depth: if shore.sea <= 0.0 {
+                0.0
+            } else if let Some(bed) = shore.bed {
+                if shore.reached {
+                    surface - bed
+                } else {
+                    shore.water + surface - self.level
+                }
+            } else {
+                shore.water + surface - self.level
             },
-            share,
-            bed: shore.filter(|shore| shore.mapped >= 1.0).map(|s| s.bed),
+            share: shore.share,
+            bed: shore.bed,
             compression: motion.compression(),
             residual,
             rest,

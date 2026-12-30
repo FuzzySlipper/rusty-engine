@@ -6,7 +6,7 @@
 // with their distance from it. A ray going up, or one that starts in the
 // water, meets none.
 
-#import rusty::ocean::{OceanDryVolume, ocean_dry_holds, OCEAN_DRY_VOLUMES, coast_samples, coast_sea}
+#import rusty::ocean::{OceanDryVolume, ocean_dry_holds, OCEAN_DRY_VOLUMES, coast_sea_layered}
 #import rusty::ray_sea_map::{sea_cell, SEA_LEVELS, SEA_NEAREST}
 #import rusty::view::sky_sampler
 
@@ -25,6 +25,10 @@ struct RaySea {
     foam: vec4<f32>,
     // `Ocean.coast`.
     coast: vec4<f32>,
+    // `Ocean.outer_coast`.
+    outer_coast: vec4<f32>,
+    // `Ocean.outer_detail`.
+    outer_detail: vec4<f32>,
     dry: array<OceanDryVolume, OCEAN_DRY_VOLUMES>,
 };
 
@@ -32,6 +36,8 @@ struct RaySea {
 @group(4) @binding(22) var ray_sea_map: texture_2d_array<f32>;
 // `ocean_coast`.
 @group(4) @binding(23) var ray_sea_coast: texture_2d<f32>;
+// `ocean_outer_coast`.
+@group(4) @binding(35) var ray_sea_outer_coast: texture_2d<f32>;
 
 // Water nearer than this to a dry volume's sides is its hull's, metres.
 const SEA_PLANKS: f32 = 0.02;
@@ -62,8 +68,19 @@ fn over_sea(start: vec3<f32>) -> f32 {
 // Whether the water at `start`, a place from the camera, is the sea's: no
 // other's by the coast, and in no hull.
 fn is_sea(start: vec3<f32>) -> bool {
-    let shore = coast_samples(ray_sea_coast, ray_sea.coast, ray_sea.foam.yz, start.xz);
-    if coast_sea(shore, ray_sea.foam.w - ray_sea.coast.w) < SEA_SHARE {
+    let sea = coast_sea_layered(
+        ray_sea_coast,
+        ray_sea.coast,
+        ray_sea.foam.yz,
+        ray_sea.outer_detail.z > 0.5,
+        ray_sea_outer_coast,
+        ray_sea.outer_coast,
+        ray_sea.outer_detail.xy,
+        ray_sea.outer_detail.w > 0.5,
+        ray_sea.foam.w,
+        start.xz,
+    );
+    if sea < SEA_SHARE {
         return false;
     }
     for (var index = 0u; index < u32(ray_sea.level.w); index++) {

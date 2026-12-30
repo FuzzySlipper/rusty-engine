@@ -79,6 +79,19 @@ pub struct NativeOceanConditionsRequest {
     pub seconds: f32,
 }
 
+/// What lies beyond a coast grid's outermost samples.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeOceanCoastBeyond {
+    /// Over one spacing past the outermost samples the map gives way to an
+    /// outer coast if set, otherwise open water of the ocean's depth.
+    #[default]
+    OpenSea = 0,
+    /// Past the outermost samples, coordinates clamp to the nearest border
+    /// sample, extending the edge's bed, shelter and share outward.
+    ClampEdge = 1,
+}
+
 /// Gives an ocean the ground under it and the shelter around it: a grid of
 /// `width` by `length` samples, `spacing` metres apart, x fastest, the first
 /// at `corner` (x and z from the ocean's anchor). `bed` is each sample's
@@ -86,8 +99,9 @@ pub struct NativeOceanConditionsRequest {
 /// complete shelter (empty: open everywhere). Waves shrink over shallow
 /// ground and behind shelter, long ones first. Low ground behind higher
 /// ground stays dry until the mean level rises over the lowest way in from
-/// the grid's edge. Past the samples the sea is open. A width or length of 0
-/// takes the coast away.
+/// the grid's edge. Past the samples, `beyond` decides whether the coast gives
+/// way over one spacing (to the outer coast if set, else open sea) or clamps
+/// to its border samples. A width or length of 0 takes the coast away.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeOceanCoastRequest {
@@ -101,12 +115,15 @@ pub struct NativeOceanCoastRequest {
     pub shelter: *const f32,
     pub shelter_len: usize,
     /// The sea's share of the water at each sample: 1 where it is the sea's,
-    /// 0 where a river above its mouth or a lake has the surface, and between
+    /// 0 where a river above its mouth or a lake has the surface, or dry
+    /// inland where no sea is drawn (such as under a backdrop), and between
     /// them where the two mingle. The sea's waves die out toward 0, so it
     /// meets the other water level, and there is no sea at 0. Empty gives the
     /// sea all of it.
     pub share: *const f32,
     pub share_len: usize,
+    /// What lies past the grid's outermost samples (`OpenSea` by default).
+    pub beyond: NativeOceanCoastBeyond,
 }
 
 /// Asks for the water at scene points, at the time this call commits, or
@@ -252,6 +269,13 @@ pub type NativeSetOceanCoast = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeSetOceanOuterCoast = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeOceanCoastRequest,
+    readout: *mut NativeOceanReadout,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeSampleOcean = unsafe extern "C" fn(
     context: *mut c_void,
     request: *const NativeOceanSampleRequest,
@@ -320,6 +344,11 @@ pub struct NativeOceanApi {
     pub destroy: NativeDestroyOcean,
     pub set_conditions: NativeSetOceanConditions,
     pub set_coast: NativeSetOceanCoast,
+    /// Sets a coarse outer coast used beyond the fine `set_coast` grid's
+    /// margin (or everywhere when no fine coast is set). Blended smoothly over
+    /// one fine cell at the fine grid's edge. A width or length of 0 takes the
+    /// outer coast away.
+    pub set_outer_coast: NativeSetOceanOuterCoast,
     pub sample: NativeSampleOcean,
     pub cast_ray: NativeCastOceanRay,
     pub set_dry_volumes: NativeSetOceanDryVolumes,

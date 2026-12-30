@@ -80,6 +80,86 @@ internal static class Shore
             $"the bay is still calm as the storm sets in: {now.SignificantHeight} m");
     }
 
+    /// <summary>
+    /// A local streaming coast window on a continent keeps inland ground dry past its edge with a coarse
+    /// outer coast, or by clamping its own border samples.
+    /// </summary>
+    public static void Continent(IEngineContext engine)
+    {
+        using Ocean ocean = engine.Ocean.Create(new OceanCreateRequest(
+            Seed, OpenDepth, engine.Ocean.PresetConditions(OceanPreset.ShelteredBay), new Vector3(0, SeaLevel, 0)));
+
+        // Fine local window [0, 100] x [-50, 50]: sea on x <= 50, inland (Share = 0) on x > 50.
+        const uint FineSide = 11;
+        const float FineSpacing = 10;
+        float[] fineBed = new float[FineSide * FineSide];
+        float[] fineShare = new float[FineSide * FineSide];
+        for (uint z = 0; z < FineSide; z++)
+        {
+            for (uint x = 0; x < FineSide; x++)
+            {
+                bool inland = x > 5;
+                fineBed[z * FineSide + x] = inland ? 12 : -20;
+                fineShare[z * FineSide + x] = inland ? 0 : 1;
+            }
+        }
+        OceanCoastRequest fine = new(ocean, new Vector2(0, -50), FineSpacing, FineSide, FineSide,
+            fineBed, ReadOnlyMemory<float>.Empty, fineShare);
+        engine.Ocean.SetCoast(fine);
+
+        // Coarse outer coast [-1000, 2000] x [-1000, 1000] at 200 m: inland on x in (0, 800], distant bay at x >= 1000.
+        const uint OuterW = 16;
+        const uint OuterL = 11;
+        const float OuterSpacing = 200;
+        float[] outerBed = new float[OuterW * OuterL];
+        float[] outerShare = new float[OuterW * OuterL];
+        for (uint z = 0; z < OuterL; z++)
+        {
+            for (uint x = 0; x < OuterW; x++)
+            {
+                float wx = -1000 + x * OuterSpacing;
+                bool inland = wx is > 0 and <= 800;
+                outerBed[z * OuterW + x] = inland ? 25 : -15;
+                outerShare[z * OuterW + x] = inland ? 0 : 1;
+            }
+        }
+        engine.Ocean.SetOuterCoast(new OceanCoastRequest(ocean, new Vector2(-1000, -1000), OuterSpacing,
+            OuterW, OuterL, outerBed, ReadOnlyMemory<float>.Empty, outerShare));
+
+        // Past the fine window's inland edge (x = 400): outer coast keeps inland dry.
+        OceanSample inlandFar = engine.Ocean.Sample(ocean, new Vector3(400, SeaLevel - 1, 0));
+        Check.That(inlandFar is { Wet: false, Submerged: false, Depth: 0, Share: 0, BedKnown: true },
+            "outer coast keeps distant inland dry past the fine window");
+        Check.That(!engine.Ocean.CastRay(ocean, new Vector3(400, SeaLevel + 50, 0), -Vector3.UnitY, 200).Hit,
+            "no ray hits distant inland under the outer coast");
+
+        // Distant bay (x = 1200) past the fine window: outer coast restores sea.
+        OceanSample bayFar = engine.Ocean.Sample(ocean, new Vector3(1200, SeaLevel - 1, 0));
+        Check.That(bayFar is { Wet: true, Submerged: true, Share: 1, BedKnown: true },
+            "outer coast keeps a distant bay wet");
+        Check.That(engine.Ocean.CastRay(ocean, new Vector3(1200, SeaLevel + 50, 0), -Vector3.UnitY, 200).Hit,
+            "a ray meets the distant bay");
+
+        // Beyond the outer coast (x = 3000): default OpenSea reverts to open sea.
+        OceanSample beyond = engine.Ocean.Sample(ocean, new Vector3(3000, SeaLevel - 1, 0));
+        Check.That(beyond is { Wet: true, Share: 1, BedKnown: false },
+            "past an OpenSea outer coast the sea is open again");
+
+        // Clear outer coast and clamp the fine window's own edges instead.
+        engine.Ocean.SetOuterCoast(new OceanCoastRequest(ocean, Vector2.Zero, 1, 0, 0, ReadOnlyMemory<float>.Empty));
+        engine.Ocean.SetCoast(fine with { Beyond = OceanCoastBeyond.ClampEdge });
+
+        OceanSample clampedInland = engine.Ocean.Sample(ocean, new Vector3(5000, SeaLevel - 1, 0));
+        Check.That(clampedInland is { Wet: false, Depth: 0, Share: 0 },
+            "ClampEdge extends the inland border far past the fine window");
+        Check.That(!engine.Ocean.CastRay(ocean, new Vector3(5000, SeaLevel + 50, 0), -Vector3.UnitY, 200).Hit,
+            "no ray hits past a clamped inland border");
+
+        OceanSample clampedSea = engine.Ocean.Sample(ocean, new Vector3(-5000, SeaLevel - 1, 0));
+        Check.That(clampedSea is { Wet: true, Submerged: true, Share: 1 },
+            "ClampEdge extends the seaward border far past the fine window");
+    }
+
     /// <summary>One sample of an ocean that is then disposed.</summary>
     private static OceanSample UsingSample(this Ocean ocean, IOceanService oceans, Vector3 point)
     {

@@ -286,3 +286,99 @@ fn a_bay_is_calm_and_its_beach_is_dry() {
         .ray([300.0, 30.0, 200.0], [0.0, -1.0, 0.0], 100.0)
         .is_some());
 }
+
+#[test]
+fn outer_coast_and_clamp_edge_control_samples_and_rays_beyond_the_local_window() {
+    use svc_ocean::CoastBeyond;
+    let waves = SeaWaves::new(&SeaState::new(
+        Sea {
+            seed: 7,
+            depth: 40.0,
+        },
+        SeaConditions::sheltered_bay(),
+    ));
+    // Local window [0, 100] x [-50, 50]: sea on x <= 50, inland (share = 0) on x > 50.
+    let fine = Arc::new(Coast {
+        share: (0..11 * 11)
+            .map(|at| if at % 11 <= 5 { 1.0 } else { 0.0 })
+            .collect(),
+        ..Coast::new(
+            [0.0, -50.0],
+            10.0,
+            [11, 11],
+            (0..11 * 11)
+                .map(|at| if at % 11 <= 5 { -15.0 } else { 10.0 })
+                .collect(),
+            vec![0.0; 11 * 11],
+        )
+    });
+    // Coarse outer coast [-500, 1500] x [-500, 500] at 200 m: inland on 0 < x <= 700, bay at x >= 900.
+    let outer = Arc::new(Coast {
+        share: (0..11 * 6)
+            .map(|at| {
+                let x = -500.0 + (at % 11) as f64 * 200.0;
+                if x > 0.0 && x <= 700.0 {
+                    0.0
+                } else {
+                    1.0
+                }
+            })
+            .collect(),
+        ..Coast::new(
+            [-500.0, -500.0],
+            200.0,
+            [11, 6],
+            (0..11 * 6)
+                .map(|at| {
+                    let x = -500.0 + (at % 11) as f64 * 200.0;
+                    if x > 0.0 && x <= 700.0 {
+                        20.0
+                    } else {
+                        -12.0
+                    }
+                })
+                .collect(),
+            vec![0.0; 11 * 6],
+        )
+    });
+
+    // Without outer coast, past the fine inland edge (x = 400) reverts to open sea.
+    let fine_only = moment(&waves, Some(Arc::clone(&fine)), 20.0);
+    let default_far = fine_only.sample([400.0, 0.0, 0.0]);
+    assert!(default_far.depth > 30.0 && default_far.share == 1.0 && default_far.bed.is_none());
+    assert!(fine_only
+        .ray([400.0, 30.0, 0.0], [0.0, -1.0, 0.0], 100.0)
+        .is_some());
+
+    // With outer coast, x = 400 is inland (no water, no ray hit), while x = 1100 is a bay.
+    let layered = moment(&waves, Some(Arc::clone(&fine)), 20.0).with_outer_coast(Some(outer));
+    let inland = layered.sample([400.0, 0.0, 0.0]);
+    assert_eq!(
+        (inland.depth, inland.share, inland.bed),
+        (0.0, 0.0, Some(20.0))
+    );
+    assert!(layered
+        .ray([400.0, 30.0, 0.0], [0.0, -1.0, 0.0], 100.0)
+        .is_none());
+
+    let distant_bay = layered.sample([1100.0, 0.0, 0.0]);
+    assert!(distant_bay.depth > 10.0 && distant_bay.share == 1.0 && distant_bay.bed == Some(-12.0));
+    assert!(layered
+        .ray([1100.0, 30.0, 0.0], [0.0, -1.0, 0.0], 100.0)
+        .is_some());
+
+    // With ClampEdge on fine alone, far inland stays dry and far seaward stays wet.
+    let clamped = Arc::new(Coast {
+        beyond: CoastBeyond::ClampEdge,
+        ..(*fine).clone()
+    });
+    let clamped_moment = moment(&waves, Some(clamped), 20.0);
+    let clamped_inland = clamped_moment.sample([50_000.0, 0.0, 0.0]);
+    assert_eq!((clamped_inland.depth, clamped_inland.share), (0.0, 0.0));
+    assert!(clamped_moment
+        .ray([50_000.0, 30.0, 0.0], [0.0, -1.0, 0.0], 100.0)
+        .is_none());
+    assert!(clamped_moment
+        .ray([-50_000.0, 30.0, 0.0], [0.0, -1.0, 0.0], 100.0)
+        .is_some());
+}

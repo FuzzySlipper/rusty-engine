@@ -31,6 +31,13 @@ public readonly partial record struct OceanCoastRequest
         : this(Ocean, Corner, Spacing, Width, Length, Bed, Shelter, ReadOnlyMemory<float>.Empty)
     {
     }
+
+    /// <summary>Ground under the sea, shelter and the sea's share of the water, giving way past the grid's edge.</summary>
+    public OceanCoastRequest(Ocean Ocean, Vector2 Corner, float Spacing, uint Width, uint Length, ReadOnlyMemory<float> Bed,
+        ReadOnlyMemory<float> Shelter, ReadOnlyMemory<float> Share)
+        : this(Ocean, Corner, Spacing, Width, Length, Bed, Shelter, Share, OceanCoastBeyond.OpenSea)
+    {
+    }
 }
 
 public readonly partial record struct OceanSample

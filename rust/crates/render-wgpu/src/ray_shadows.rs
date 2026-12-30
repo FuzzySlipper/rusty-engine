@@ -70,6 +70,8 @@ const DIRECT_BINDING: u32 = VOLUMES_BINDING + 8;
 /// Where it binds the per-slot tinted sun transmittance for `RAY_DIRECT`
 /// (`ray_direct.rs`, `ray.wgsl` `ray_direct_tint`), after `PAGES_BINDINGS`.
 const DIRECT_TINT_BINDING: u32 = 34;
+/// Where it binds the sea's outer coast (`ray_sea.wgsl` `ray_sea_outer_coast`).
+const SEA_OUTER_COAST_BINDING: u32 = 35;
 /// Where it binds the sea's rows, its map and its coast (`ray_sea.wgsl`).
 const SEA_BINDING: u32 = DIRECT_BINDING + 2;
 /// Where it binds the pool's buffers past the first of each: the vertices',
@@ -950,6 +952,16 @@ pub(crate) fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: SEA_OUTER_COAST_BINDING,
+                visibility: fragment,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ])
         .chain((POOL_BINDING..POOL_BINDING + POOL_LATER).map(storage))
         .collect::<Vec<_>>(),
@@ -1629,11 +1641,12 @@ impl Renderer {
         let (white_view, white_sampler) = self.white.material_binding();
         views.resize(RAY_TEXTURES as usize, white_view);
         samplers.resize(RAY_TEXTURES as usize, white_sampler);
-        let (sea, coast) = (self.ocean.as_ref())
+        let (sea, coast, outer_coast) = (self.ocean.as_ref())
             .and_then(crate::ocean::Ocean::ray_map)
-            .map_or((&shadows.unbound_sea, white_view), |(_, map, coast)| {
-                (map, coast)
-            });
+            .map_or(
+                (&shadows.unbound_sea, white_view, white_view),
+                |(_, map, coast, outer_coast)| (map, coast, outer_coast),
+            );
         fn entry(binding: u32, buffer: &wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
             wgpu::BindGroupEntry {
                 binding,
@@ -1694,6 +1707,10 @@ impl Renderer {
                         wgpu::BindGroupEntry {
                             binding: SEA_BINDING + 2,
                             resource: wgpu::BindingResource::TextureView(coast),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: SEA_OUTER_COAST_BINDING,
+                            resource: wgpu::BindingResource::TextureView(outer_coast),
                         },
                     ])
                     .chain(

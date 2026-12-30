@@ -16,7 +16,7 @@ use std::sync::Arc;
 use glam::{DMat4, DQuat, DVec3, Mat4, Vec3};
 use render_model::{OceanDescriptor, OceanDryVolumeDescriptor, OceanLook};
 use render_shaders::{Entry, Features};
-use svc_ocean::{Coast, SeaConditions, SeaState, BANDS, PATCH};
+use svc_ocean::{Coast, CoastBeyond, SeaConditions, SeaState, BANDS, PATCH};
 
 use crate::beside::{beside, Beside};
 use crate::frame::PixelRect;
@@ -44,7 +44,7 @@ use waves::{Amplitudes, Memory, Spread, Waves};
 /// Rows of `Ocean` in `ocean.wgsl`: its own, two a band and four a dry
 /// volume.
 const DRY_VOLUMES: usize = 8;
-const OWN: usize = 10;
+const OWN: usize = 12;
 const ROWS: usize = OWN + 2 * BANDS + 4 * DRY_VOLUMES;
 /// The transform's side on a real GPU, and on a software adapter.
 const SIZE: u32 = 256;
@@ -283,6 +283,7 @@ pub(crate) struct Ocean {
     /// No coast: one sample no shader reads.
     open: wgpu::TextureView,
     coast: Option<CoastMap>,
+    outer_coast: Option<CoastMap>,
     bind_group: Option<((usize, usize), wgpu::BindGroup)>,
 
     /// The sea drawn now, and the one it becomes.
@@ -362,6 +363,7 @@ impl Ocean {
                 sampler(7, fragment),
                 texture(8, both | rays, loaded, plain),
                 texture(9, fragment, filtered, plain),
+                texture(10, both | rays, loaded, plain),
             ],
         });
         let scene_layout = crate::water::sea_layout(device);
@@ -458,6 +460,7 @@ impl Ocean {
             pattern,
             open,
             coast: None,
+            outer_coast: None,
             bind_group: None,
             sea: None,
             coming: None,
@@ -474,12 +477,13 @@ impl Ocean {
     }
 
     /// Before an output frame's or a reading's views at a presentation time:
-    /// the scene's sea and coast.
+    /// the scene's sea and coasts.
     pub fn prepare(
         &mut self,
         gpu: &Gpu,
         sea: Option<&OceanDescriptor>,
         coast: Option<&Arc<Coast>>,
+        outer_coast: Option<&Arc<Coast>>,
         presentation: f64,
         reading: bool,
     ) {
@@ -510,19 +514,28 @@ impl Ocean {
             }
             None => {}
         }
-        let same = match (&self.coast, coast) {
-            (None, None) => true,
-            (Some(had), Some(coast)) => Arc::ptr_eq(&had.coast, coast),
-            _ => false,
+        let update_coast = |slot: &mut Option<CoastMap>, next: Option<&Arc<Coast>>| {
+            let same = match (&*slot, next) {
+                (None, None) => true,
+                (Some(had), Some(next)) => Arc::ptr_eq(&had.coast, next),
+                _ => false,
+            };
+            if !same {
+                *slot = next.map(|coast| CoastMap {
+                    view: coast_map(gpu, coast),
+                    bytes: 16 * (coast.width * coast.length) as u64,
+                    coast: Arc::clone(coast),
+                });
+                true
+            } else {
+                false
+            }
         };
-        if !same {
+        let changed =
+            update_coast(&mut self.coast, coast) | update_coast(&mut self.outer_coast, outer_coast);
+        if changed {
             self.bind_group = None;
             self.rays_made += 1;
-            self.coast = coast.map(|coast| CoastMap {
-                view: coast_map(gpu, coast),
-                bytes: 16 * (coast.width * coast.length) as u64,
-                coast: Arc::clone(coast),
-            });
         }
     }
 
@@ -607,17 +620,16 @@ impl Ocean {
         }
         let depth = state.sea.depth;
         let over = [place.x, place.z];
-        let coast = self.coast.as_ref().map(|map| &map.coast);
-        if coast
-            .and_then(|coast| coast.at(over))
-            .is_some_and(|shore| !shore.sea(level) || shore.share < 0.5)
-        {
+        let fine = self.coast.as_ref().map(|map| map.coast.as_ref());
+        let outer = self.outer_coast.as_ref().map(|map| map.coast.as_ref());
+        let shore = svc_ocean::coast::resolve(fine, outer, over, level, depth);
+        if shore.sea < 0.5 {
             return false;
         }
         if height < -highest {
             return true;
         }
-        let calm = coast.map_or([1.0; BANDS], |coast| coast.calm(over, level, depth).1);
+        let calm = shore.calm;
         let chop = state.chop(time);
         let displacement = |q: [f64; 2]| {
             // The shortest band is ripples to an eye.
@@ -747,6 +759,13 @@ impl Ocean {
             rows[2] = coast_row(coast, place);
             rows[3][0] = coast.width as f32;
             rows[3][1] = coast.length as f32;
+            rows[11][2] = f32::from(coast.beyond == CoastBeyond::ClampEdge);
+        }
+        if let Some(CoastMap { coast, .. }) = &self.outer_coast {
+            rows[10] = coast_row(coast, place);
+            rows[11][0] = coast.width as f32;
+            rows[11][1] = coast.length as f32;
+            rows[11][3] = f32::from(coast.beyond == CoastBeyond::ClampEdge);
         }
         // The ripples no band carries: what the sea's whole slope variance
         // (Cox and Munk's measured line, by wind) has over the bands'.
@@ -804,6 +823,10 @@ impl Ocean {
             .is_none_or(|(key, _)| *key != surface.key)
         {
             let coast = self.coast.as_ref().map_or(&self.open, |coast| &coast.view);
+            let outer_coast = self
+                .outer_coast
+                .as_ref()
+                .map_or(&self.open, |coast| &coast.view);
             let views = [
                 surface.displacement,
                 surface.previous,
@@ -830,12 +853,12 @@ impl Ocean {
                     resource: wgpu::BindingResource::Sampler(sampler),
                 }
             }));
-            entries.extend([(8, coast), (9, &self.pattern)].map(|(binding, view)| {
-                wgpu::BindGroupEntry {
+            entries.extend([(8, coast), (9, &self.pattern), (10, outer_coast)].map(
+                |(binding, view)| wgpu::BindGroupEntry {
                     binding,
                     resource: wgpu::BindingResource::TextureView(view),
-                }
-            }));
+                },
+            ));
             let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("render-wgpu ocean"),
                 layout: &self.layout,
@@ -858,11 +881,15 @@ impl Ocean {
         }
     }
 
-    /// What rays read of the sea and of its coast, and which making of them
+    /// What rays read of the sea and of its coasts, and which making of them
     /// this is.
-    pub fn ray_map(&self) -> Option<(u64, &SeaMap, &wgpu::TextureView)> {
+    pub fn ray_map(&self) -> Option<(u64, &SeaMap, &wgpu::TextureView, &wgpu::TextureView)> {
         let coast = self.coast.as_ref().map_or(&self.open, |coast| &coast.view);
-        Some((self.rays_made, &self.rays.as_ref()?.map, coast))
+        let outer_coast = self
+            .outer_coast
+            .as_ref()
+            .map_or(&self.open, |coast| &coast.view);
+        Some((self.rays_made, &self.rays.as_ref()?.map, coast, outer_coast))
     }
 
     /// The map the rays of `view` read, after `encode_view`.
@@ -881,6 +908,7 @@ impl Ocean {
         let eye = view.eye.as_dvec3();
         let place = eye - DVec3::from_array(sea.anchor);
         let coast = self.coast.as_ref().map(|map| &map.coast);
+        let outer_coast = self.outer_coast.as_ref().map(|map| &map.coast);
         let told = Told {
             eye: view.eye.to_array(),
             level: (sea.anchor[1] + state.level(view.time)) as f32,
@@ -893,6 +921,13 @@ impl Ocean {
             from_eye: (state.level(view.time) - place.y) as f32,
             coast: coast.map_or([0.0; 4], |coast| coast_row(coast, place)),
             samples: coast.map_or([0.0; 2], |coast| [coast.width as f32, coast.length as f32]),
+            outer_coast: outer_coast.map_or([0.0; 4], |coast| coast_row(coast, place)),
+            outer_samples: outer_coast
+                .map_or([0.0; 2], |coast| [coast.width as f32, coast.length as f32]),
+            clamp: [
+                coast.is_some_and(|coast| coast.beyond == CoastBeyond::ClampEdge),
+                outer_coast.is_some_and(|coast| coast.beyond == CoastBeyond::ClampEdge),
+            ],
         };
         rays.encode(gpu, encoder, group, &told);
     }
@@ -1064,7 +1099,8 @@ impl Ocean {
                 + pattern
                 + self.patches.size()
                 + self.indices.size()
-                + self.coast.as_ref().map_or(0, |coast| coast.bytes),
+                + self.coast.as_ref().map_or(0, |coast| coast.bytes)
+                + self.outer_coast.as_ref().map_or(0, |coast| coast.bytes),
         })
     }
 }

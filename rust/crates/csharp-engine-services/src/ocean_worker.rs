@@ -147,7 +147,12 @@ impl Evaluation {
     }
 
     /// The sea at `time`, evaluating here what the worker has not.
-    pub(super) fn moment(&self, coast: Option<Arc<Coast>>, time: f64) -> Moment {
+    pub(super) fn moment(
+        &self,
+        coast: Option<Arc<Coast>>,
+        outer_coast: Option<Arc<Coast>>,
+        time: f64,
+    ) -> Moment {
         let first = first_keyframe(time);
         let mut work = None;
         let frames = std::array::from_fn(|i| {
@@ -164,7 +169,7 @@ impl Evaluation {
                 .fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
             frame
         });
-        Moment::new(&self.at(time).state, coast, time, frames)
+        Moment::new(&self.at(time).state, coast, time, frames).with_outer_coast(outer_coast)
     }
 
     /// Keeps the keyframes from the one before `from` to `ahead` seconds past

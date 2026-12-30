@@ -64,6 +64,13 @@ struct Ocean {
     ripples: vec4<f32>,
     // Where each of their layers has drifted, in its own repeats and turn.
     ripple_drift: vec4<f32>,
+    // xy: the camera's place in the outer coast's samples; z: samples per
+    // metre (0: no outer coast); w: the bed's height from the camera at bed 0.
+    outer_coast: vec4<f32>,
+    // xy: the outer coast's samples each way; z: 1 when the fine coast clamps
+    // its edges instead of fading out; w: 1 when the outer coast clamps its
+    // edges.
+    outer_detail: vec4<f32>,
     bands: array<OceanBand, OCEAN_BANDS>,
     dry: array<OceanDryVolume, OCEAN_DRY_VOLUMES>,
 };
@@ -82,6 +89,8 @@ struct Ocean {
 @group(1) @binding(8) var ocean_coast: texture_2d<f32>;
 // Foam's lace (`ocean_pattern.wgsl`): its rank from 0 to 1, evenly spread.
 @group(1) @binding(9) var ocean_pattern: texture_2d<f32>;
+// The coarse outer coast's samples, read where the fine coast gives way.
+@group(1) @binding(10) var ocean_outer_coast: texture_2d<f32>;
 
 // What the shore does to the sea at a place.
 struct OceanShore {
@@ -101,19 +110,29 @@ struct CoastSamples {
     mapped: f32,
 };
 
-// `samples` (as `ocean_coast`) at `flat`: `placed` is `Ocean.coast`, and
-// `counts` how many there are each way.
-fn coast_samples(samples: texture_2d<f32>, placed: vec4<f32>, counts: vec2<f32>, flat: vec2<f32>) -> CoastSamples {
+// `samples` (as `ocean_coast`) at `flat`: `placed` is `Ocean.coast`, `counts`
+// how many there are each way, and `clamp_edge` whether coordinates past the
+// grid clamp to the border instead of fading over one spacing.
+fn coast_samples(
+    samples: texture_2d<f32>,
+    placed: vec4<f32>,
+    counts: vec2<f32>,
+    clamp_edge: bool,
+    flat: vec2<f32>,
+) -> CoastSamples {
     if placed.z <= 0.0 {
         return CoastSamples(vec4<f32>(0.0), 0.0);
     }
     let at = placed.xy + flat * placed.z;
     let last = counts - 1.0;
     let inside = clamp(at, vec2<f32>(0.0), last);
-    let out = abs(at - inside);
-    let mapped = max(1.0 - out.x, 0.0) * max(1.0 - out.y, 0.0);
-    if mapped <= 0.0 {
-        return CoastSamples(vec4<f32>(0.0), 0.0);
+    var mapped = 1.0;
+    if !clamp_edge {
+        let out = abs(at - inside);
+        mapped = max(1.0 - out.x, 0.0) * max(1.0 - out.y, 0.0);
+        if mapped <= 0.0 {
+            return CoastSamples(vec4<f32>(0.0), 0.0);
+        }
     }
     let low = min(floor(inside), max(last - 1.0, vec2<f32>(0.0)));
     let t = inside - low;
@@ -127,37 +146,110 @@ fn coast_samples(samples: texture_2d<f32>, placed: vec4<f32>, counts: vec2<f32>,
     return CoastSamples(here, mapped);
 }
 
+// Whether the sea reaches a coast sample whose mean surface stands `level`
+// over the samples' height 0 (`Shore::sea`, `svc-ocean`).
+fn coast_reached(here: vec4<f32>, level: f32) -> bool {
+    return level >= here.w || here.w - here.x < 0.001;
+}
+
 // The share of the place that is the sea's, whose mean surface stands `level`
 // over the samples' height 0.
 fn coast_sea(found: CoastSamples, level: f32) -> f32 {
-    // A hollow the sea has not reached over its lowest pass has no sea
-    // (`Shore::sea`, `svc-ocean`).
-    let reached = level >= found.here.w || found.here.w - found.here.x < 0.001;
+    let reached = coast_reached(found.here, level);
     return mix(1.0, select(0.0, found.here.z, reached), found.mapped);
 }
 
-// `svc_ocean::Coast::calm` at `flat`.
+// The share of the place that is the sea's, from a fine coast layered over an
+// optional outer coast (and open sea past both). `from_eye` is `Ocean.level.x`.
+fn coast_sea_layered(
+    fine_samples: texture_2d<f32>,
+    fine_placed: vec4<f32>,
+    fine_counts: vec2<f32>,
+    fine_clamp: bool,
+    outer_samples: texture_2d<f32>,
+    outer_placed: vec4<f32>,
+    outer_counts: vec2<f32>,
+    outer_clamp: bool,
+    from_eye: f32,
+    flat: vec2<f32>,
+) -> f32 {
+    let fine = coast_samples(fine_samples, fine_placed, fine_counts, fine_clamp, flat);
+    if fine.mapped >= 1.0 {
+        let level = from_eye - fine_placed.w;
+        return select(0.0, fine.here.z, coast_reached(fine.here, level));
+    }
+    var bg = 1.0;
+    let outer = coast_samples(outer_samples, outer_placed, outer_counts, outer_clamp, flat);
+    if outer.mapped > 0.0 {
+        bg = coast_sea(outer, from_eye - outer_placed.w);
+    }
+    if fine.mapped <= 0.0 {
+        return bg;
+    }
+    let level = from_eye - fine_placed.w;
+    return mix(bg, select(0.0, fine.here.z, coast_reached(fine.here, level)), fine.mapped);
+}
+
+// `svc_ocean::coast::resolve` at `flat`.
 fn ocean_shore(flat: vec2<f32>) -> OceanShore {
     var shore: OceanShore;
     shore.calm = vec4<f32>(1.0);
-    shore.depth = ocean.level.z;
+    let open = ocean.level.z;
+    shore.depth = open;
     shore.sea = 1.0;
     shore.open = 1.0;
-    let found = coast_samples(ocean_coast, ocean.coast, ocean.detail.xy, flat);
-    if found.mapped <= 0.0 {
+
+    let fine = coast_samples(
+        ocean_coast,
+        ocean.coast,
+        ocean.detail.xy,
+        ocean.outer_detail.z > 0.5,
+        flat,
+    );
+    var depth = open;
+    var shelter = 0.0;
+    var sea = 1.0;
+    var touched = false;
+
+    if fine.mapped < 1.0 {
+        let outer = coast_samples(
+            ocean_outer_coast,
+            ocean.outer_coast,
+            ocean.outer_detail.xy,
+            ocean.outer_detail.w > 0.5,
+            flat,
+        );
+        if outer.mapped > 0.0 {
+            touched = true;
+            let level = ocean.level.x - ocean.outer_coast.w;
+            let reached = coast_reached(outer.here, level);
+            let outer_depth = select(0.0, max(level - outer.here.x, 0.0), reached);
+            let outer_sea = select(0.0, outer.here.z, reached);
+            depth = mix(open, outer_depth, outer.mapped);
+            shelter = clamp(outer.here.y, 0.0, 1.0) * outer.mapped;
+            sea = mix(1.0, outer_sea, outer.mapped);
+        }
+    }
+    if fine.mapped > 0.0 {
+        touched = true;
+        let level = ocean.level.x - ocean.coast.w;
+        let reached = coast_reached(fine.here, level);
+        let fine_depth = select(0.0, max(level - fine.here.x, 0.0), reached);
+        let fine_sea = select(0.0, fine.here.z, reached);
+        depth = mix(depth, fine_depth, fine.mapped);
+        shelter = mix(shelter, clamp(fine.here.y, 0.0, 1.0), fine.mapped);
+        sea = mix(sea, fine_sea, fine.mapped);
+    }
+    if !touched {
         return shore;
     }
-    let here = found.here;
-    let mapped = found.mapped;
-    let open = ocean.level.z;
-    shore.depth = mix(open, max(ocean.level.x - ocean.coast.w - here.x, 0.0), mapped);
-    shore.sea = coast_sea(found, ocean.level.x - ocean.coast.w);
-    let shelter = clamp(here.y, 0.0, 1.0) * mapped;
-    shore.open = (1.0 - shelter * (1.0 - ocean.bands[1].foam.w)) * shore.sea;
+    shore.depth = depth;
+    shore.sea = sea;
+    shore.open = (1.0 - shelter * (1.0 - ocean.bands[1].foam.w)) * sea;
     for (var band = 0u; band < OCEAN_BANDS; band++) {
         let k = ocean.bands[band].foam.z;
-        let shoal = min(tanh(min(k * shore.depth, 20.0)) / tanh(min(k * open, 20.0)), 1.0);
-        shore.calm[band] = shoal * (1.0 - shelter * (1.0 - ocean.bands[band].foam.w)) * shore.sea;
+        let shoal = min(tanh(min(k * depth, 20.0)) / tanh(min(k * open, 20.0)), 1.0);
+        shore.calm[band] = shoal * (1.0 - shelter * (1.0 - ocean.bands[band].foam.w)) * sea;
     }
     return shore;
 }

@@ -400,6 +400,117 @@ fn the_sea_stays_out_of_a_hollow_until_it_rises_over_the_ground_around_it() {
     assert!(close(coast.calm([80.0, 40.0], 1.1, 40.0).0, 3.1, 1e-9));
 }
 
+#[test]
+fn an_outer_coast_and_edge_clamping_govern_the_sea_beyond_a_local_window() {
+    use svc_ocean::CoastBeyond;
+    let depth = 40.0;
+    // Fine local window [0, 100] x [-50, 50]: sea on x <= 50, dry inland (share = 0) on x > 50.
+    let fine = Coast {
+        share: (0..11 * 11)
+            .map(|at| if at % 11 <= 5 { 1.0 } else { 0.0 })
+            .collect(),
+        ..Coast::new(
+            [0.0, -50.0],
+            10.0,
+            [11, 11],
+            (0..11 * 11)
+                .map(|at| if at % 11 <= 5 { -12.0 } else { 15.0 })
+                .collect(),
+            vec![0.4; 11 * 11],
+        )
+    };
+    // Coarse outer coast [-500, 1000] x [-500, 500] at 100 m:
+    // sea (share = 1, bed = -30) on x <= 0, inland (share = 0, bed = 30) on 100 <= x <= 600,
+    // distant bay (share = 1, bed = -6) on x >= 700.
+    let outer = Coast {
+        share: (0..16 * 11)
+            .map(|at| {
+                let x = -500.0 + (at % 16) as f64 * 100.0;
+                if (100.0..=600.0).contains(&x) {
+                    0.0
+                } else {
+                    1.0
+                }
+            })
+            .collect(),
+        ..Coast::new(
+            [-500.0, -500.0],
+            100.0,
+            [16, 11],
+            (0..16 * 11)
+                .map(|at| {
+                    let x = -500.0 + (at % 16) as f64 * 100.0;
+                    if (100.0..=600.0).contains(&x) {
+                        30.0
+                    } else if x >= 700.0 {
+                        -6.0
+                    } else {
+                        -30.0
+                    }
+                })
+                .collect(),
+            vec![0.2; 16 * 11],
+        )
+    };
+
+    // Inside fine window: fine wins completely over outer.
+    let inside = coast::resolve(Some(&fine), Some(&outer), [20.0, 0.0], 0.0, depth);
+    assert!(close(inside.water, 12.0, 1e-9) && close(inside.sea, 1.0, 1e-9));
+    assert_eq!(inside.bed, Some(-12.0));
+
+    // Across the inland 1-cell border of fine (x = 105, fine.mapped = 0.5): both fine and outer
+    // have share = 0, so there is zero sea leak at the border.
+    let inland_border = coast::resolve(Some(&fine), Some(&outer), [105.0, 0.0], 0.0, depth);
+    assert_eq!(inland_border.sea, 0.0);
+    assert_eq!(inland_border.share, 0.0);
+    assert_eq!(inland_border.water, 0.0);
+    assert_eq!(inland_border.calm, [0.0; BANDS]);
+    assert!(inland_border.bed.is_some());
+
+    // Across the seaward 1-cell border of fine (x = -5, fine.mapped = 0.5): depth blends smoothly
+    // between fine (-12 -> 12 m) and outer (-30 -> 30 m) -> 21 m.
+    let sea_border = coast::resolve(Some(&fine), Some(&outer), [-5.0, 0.0], 0.0, depth);
+    assert!(close(sea_border.sea, 1.0, 1e-9));
+    assert!(close(sea_border.water, 21.0, 1e-9), "{}", sea_border.water);
+    assert!(close(sea_border.bed.unwrap(), -21.0, 1e-9));
+
+    // Far past fine's inland edge (x = 400): outer keeps inland completely dry.
+    let inland_outer = coast::resolve(Some(&fine), Some(&outer), [400.0, 0.0], 0.0, depth);
+    assert_eq!(inland_outer.sea, 0.0);
+    assert_eq!(inland_outer.water, 0.0);
+    assert_eq!(inland_outer.calm, [0.0; BANDS]);
+    assert_eq!(inland_outer.bed, Some(30.0));
+
+    // Distant outer bay (x = 900): outer restores sea with outer's shallow 6 m depth.
+    let bay_outer = coast::resolve(Some(&fine), Some(&outer), [900.0, 0.0], 0.0, depth);
+    assert!(close(bay_outer.sea, 1.0, 1e-9));
+    assert!(close(bay_outer.water, 6.0, 1e-9));
+    assert!(bay_outer.calm[0] < bay_outer.calm[3]);
+
+    // Beyond an OpenSea outer coast (x = 1500): reverts to open sea.
+    let open = coast::resolve(Some(&fine), Some(&outer), [1500.0, 0.0], 0.0, depth);
+    assert_eq!((open.water, open.sea, open.bed), (depth, 1.0, None));
+    assert_eq!(open.calm, [1.0; BANDS]);
+
+    // Outer without fine governs directly.
+    let outer_only = coast::resolve(None, Some(&outer), [400.0, 0.0], 0.0, depth);
+    assert_eq!(outer_only, inland_outer);
+
+    // ClampEdge on fine alone extends inland share = 0 and seaward share = 1 indefinitely.
+    let clamped = Coast {
+        beyond: CoastBeyond::ClampEdge,
+        ..fine
+    };
+    let far_inland = coast::resolve(Some(&clamped), None, [500_000.0, 0.0], 0.0, depth);
+    assert_eq!(far_inland.sea, 0.0);
+    assert_eq!(far_inland.water, 0.0);
+    assert_eq!(far_inland.calm, [0.0; BANDS]);
+
+    let far_sea = coast::resolve(Some(&clamped), None, [-500_000.0, 0.0], 0.0, depth);
+    assert!(close(far_sea.sea, 1.0, 1e-9));
+    assert!(close(far_sea.water, 12.0, 1e-9));
+}
+
 /// Prints the shared sea's surface at the reference places and times:
 /// `cargo test -p svc-ocean --test definition -- --nocapture --ignored`.
 #[test]

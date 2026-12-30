@@ -129,7 +129,7 @@ pub mod surface;
 pub mod table;
 pub mod waves;
 
-pub use coast::Coast;
+pub use coast::{Coast, CoastBeyond};
 pub use direct::Motion;
 pub use spectrum::{SeaConditions, Spectrum};
 pub use state::SeaState;

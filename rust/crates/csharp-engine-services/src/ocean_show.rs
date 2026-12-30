@@ -21,6 +21,7 @@ pub(super) struct Shown {
     ocean: Option<(u64, OceanLook)>,
     sent: Option<OceanDescriptor>,
     sent_coast: Option<Arc<Coast>>,
+    sent_outer_coast: Option<Arc<Coast>>,
     /// The dry volumes the renderer holds, by the object each moves with and
     /// its place among that object's.
     sent_dry: BTreeMap<(Option<u64>, usize), (u32, OceanDryVolumeDescriptor)>,
@@ -46,12 +47,15 @@ impl RuntimeOceanBridge {
             .ocean
             .and_then(|(handle, look)| Some((self.oceans.get(&handle)?, look)));
         let mut ops = Vec::new();
-        let coast = shown.and_then(|(ocean, _)| ocean.coast.clone());
-        let same = match (&self.shown.sent_coast, &coast) {
+        let same_coast = |sent: &Option<Arc<Coast>>, next: &Option<Arc<Coast>>| match (sent, next) {
             (None, None) => true,
-            (Some(sent), Some(coast)) => Arc::ptr_eq(sent, coast),
+            (Some(sent), Some(next)) => Arc::ptr_eq(sent, next),
             _ => false,
         };
+        let coast = shown.and_then(|(ocean, _)| ocean.coast.clone());
+        let same = same_coast(&self.shown.sent_coast, &coast);
+        let outer_coast = shown.and_then(|(ocean, _)| ocean.outer_coast.clone());
+        let same_outer = same_coast(&self.shown.sent_outer_coast, &outer_coast);
         let sea = shown.map(|(ocean, look)| {
             let (sea, coming) = ocean.evaluation.course();
             OceanDescriptor {
@@ -67,6 +71,12 @@ impl RuntimeOceanBridge {
                 coast: coast.clone(),
             });
             self.shown.sent_coast = coast;
+        }
+        if !same_outer {
+            ops.push(EnvironmentOp::SetOceanOuterCoast {
+                coast: outer_coast.clone(),
+            });
+            self.shown.sent_outer_coast = outer_coast;
         }
         if self.shown.sent != sea {
             ops.push(EnvironmentOp::SetOcean { ocean: sea.clone() });
@@ -300,6 +310,7 @@ mod tests {
                 shelter_len: 0,
                 share: std::ptr::null(),
                 share_len: 0,
+                beyond: NativeOceanCoastBeyond::OpenSea,
             };
             let mut readout = NativeOceanReadout::default();
             assert_eq!(
@@ -512,5 +523,95 @@ mod tests {
             sail(Some(&[]), Some(6.0)).as_slice(),
             [EnvironmentOp::RemoveOceanDryVolume { .. }]
         ));
+    }
+
+    /// Streaming the fine coast does not resend the outer coast, and
+    /// destroying the ocean clears both.
+    #[test]
+    fn outer_coast_is_sent_independently_and_cleared_on_destroy() {
+        let null = std::ptr::null_mut();
+        let mut services = services();
+        let mut ocean = NativeOceanHandle::default();
+        let look = preset(NativeOceanWater::Temperate);
+        told(&mut services, 1, |api| unsafe {
+            let mut conditions = std::mem::zeroed();
+            assert_eq!(
+                (api.preset_conditions)(
+                    api.context,
+                    NativeOceanPreset::ShelteredBay,
+                    &mut conditions,
+                    null
+                ),
+                ABI_OK
+            );
+            let request = create_request(conditions);
+            assert_eq!(
+                (api.create)(api.context, &request, &mut ocean, null),
+                ABI_OK
+            );
+            let show_req = NativeOceanShowRequest { ocean, look };
+            assert_eq!((api.show)(api.context, &show_req, null), ABI_OK);
+        });
+        let bed = [-5.0f32; 4];
+        let coast_req = |corner_x: f32, spacing: f32| NativeOceanCoastRequest {
+            ocean,
+            corner: NativeVec2 {
+                x: corner_x,
+                y: 0.0,
+            },
+            spacing,
+            width: 2,
+            length: 2,
+            bed: bed.as_ptr(),
+            bed_len: bed.len(),
+            shelter: std::ptr::null(),
+            shelter_len: 0,
+            share: std::ptr::null(),
+            share_len: 0,
+            beyond: NativeOceanCoastBeyond::OpenSea,
+        };
+        let ops = told(&mut services, 2, |api| unsafe {
+            let mut readout = NativeOceanReadout::default();
+            let req = coast_req(-1000.0, 500.0);
+            assert_eq!(
+                (api.set_outer_coast)(api.context, &req, &mut readout, null),
+                ABI_OK
+            );
+        });
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [EnvironmentOp::SetOceanOuterCoast { coast: Some(_) }]
+            ),
+            "{ops:?}"
+        );
+        // Streaming the fine coast sends only SetOceanCoast, leaving the outer coast untouched.
+        let ops = told(&mut services, 3, |api| unsafe {
+            let mut readout = NativeOceanReadout::default();
+            let req = coast_req(0.0, 8.0);
+            assert_eq!(
+                (api.set_coast)(api.context, &req, &mut readout, null),
+                ABI_OK
+            );
+        });
+        assert!(
+            matches!(
+                ops.as_slice(),
+                [EnvironmentOp::SetOceanCoast { coast: Some(_) }]
+            ),
+            "{ops:?}"
+        );
+        // Destroying clears both coasts and the sea.
+        let ops = told(&mut services, 4, |api| unsafe {
+            assert_eq!((api.destroy)(api.context, ocean, null), ABI_OK);
+        });
+        assert_eq!(
+            ops,
+            [
+                EnvironmentOp::SetOceanCoast { coast: None },
+                EnvironmentOp::SetOceanOuterCoast { coast: None },
+                EnvironmentOp::SetOcean { ocean: None },
+            ]
+        );
     }
 }

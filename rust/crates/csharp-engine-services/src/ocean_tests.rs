@@ -411,6 +411,7 @@ fn a_coast_gives_the_bed_and_dry_land() {
         shelter_len: 0,
         share: std::ptr::null(),
         share_len: 0,
+        beyond: NativeOceanCoastBeyond::OpenSea,
     };
     let places = [
         NativeVec3 {
@@ -488,6 +489,7 @@ fn the_sea_has_no_water_where_a_lake_does() {
         shelter_len: 0,
         share: share.as_ptr(),
         share_len: share.len(),
+        beyond: NativeOceanCoastBeyond::OpenSea,
     };
     let at = |x: f32| NativeVec3 {
         x: 100.0 + x,
@@ -547,4 +549,169 @@ fn a_nan_is_refused_and_other_values_are_brought_in() {
         ABI_OK
     );
     services.finish_call().expect("call");
+}
+
+#[test]
+fn outer_coast_and_clamp_edge_control_samples_and_rays_via_abi() {
+    let mut sailing = Sailing::new(preset(NativeOceanPreset::ShelteredBay));
+    let ocean = sailing.ocean;
+    // Fine local coast [0, 100] x [-50, 50]: sea on x <= 50, inland (share = 0) on x > 50.
+    let fine_bed: Vec<f32> = (0..11 * 11)
+        .map(|i| if i % 11 <= 5 { -15.0 } else { 10.0 })
+        .collect();
+    let fine_share: Vec<f32> = (0..11 * 11)
+        .map(|i| if i % 11 <= 5 { 1.0 } else { 0.0 })
+        .collect();
+    let fine_req = NativeOceanCoastRequest {
+        ocean,
+        corner: NativeVec2 { x: 0.0, y: -50.0 },
+        spacing: 10.0,
+        width: 11,
+        length: 11,
+        bed: fine_bed.as_ptr(),
+        bed_len: fine_bed.len(),
+        shelter: std::ptr::null(),
+        shelter_len: 0,
+        share: fine_share.as_ptr(),
+        share_len: fine_share.len(),
+        beyond: NativeOceanCoastBeyond::OpenSea,
+    };
+    // Coarse outer coast [-500, 1500] x [-500, 500]: inland on 0 < x <= 700, bay at x >= 900.
+    let outer_bed: Vec<f32> = (0..11 * 6)
+        .map(|i| {
+            let x = -500.0 + (i % 11) as f32 * 200.0;
+            if x > 0.0 && x <= 700.0 {
+                20.0
+            } else {
+                -12.0
+            }
+        })
+        .collect();
+    let outer_share: Vec<f32> = (0..11 * 6)
+        .map(|i| {
+            let x = -500.0 + (i % 11) as f32 * 200.0;
+            if x > 0.0 && x <= 700.0 {
+                0.0
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let outer_req = NativeOceanCoastRequest {
+        ocean,
+        corner: NativeVec2 {
+            x: -500.0,
+            y: -500.0,
+        },
+        spacing: 200.0,
+        width: 11,
+        length: 6,
+        bed: outer_bed.as_ptr(),
+        bed_len: outer_bed.len(),
+        shelter: std::ptr::null(),
+        shelter_len: 0,
+        share: outer_share.as_ptr(),
+        share_len: outer_share.len(),
+        beyond: NativeOceanCoastBeyond::OpenSea,
+    };
+    let at = |x: f32| NativeVec3 {
+        x: 100.0 + x,
+        y: 4.0,
+        z: -40.0,
+    };
+    let ray_down = |api: &NativeOceanApi, x: f32| {
+        let mut hit = NativeOceanRayHit::default();
+        let req = NativeOceanRayRequest {
+            ocean,
+            origin: NativeVec3 {
+                x: 100.0 + x,
+                y: 50.0,
+                z: -40.0,
+            },
+            direction: NativeVec3 {
+                x: 0.0,
+                y: -1.0,
+                z: 0.0,
+            },
+            distance: 100.0,
+            ahead: 0.0,
+        };
+        assert_eq!(
+            unsafe { (api.cast_ray)(api.context, req, &mut hit, std::ptr::null_mut()) },
+            ABI_OK
+        );
+        hit.hit
+    };
+
+    let (before_bytes, with_outer_bytes, samples, hits) = sailing.update(1, |api| {
+        let mut r_fine = NativeOceanReadout::default();
+        let mut r_outer = NativeOceanReadout::default();
+        assert_eq!(
+            unsafe { (api.set_coast)(api.context, &fine_req, &mut r_fine, std::ptr::null_mut()) },
+            ABI_OK
+        );
+        assert_eq!(
+            unsafe {
+                (api.set_outer_coast)(api.context, &outer_req, &mut r_outer, std::ptr::null_mut())
+            },
+            ABI_OK
+        );
+        let samples = sample(api, ocean, &[at(400.0), at(1100.0), at(2500.0)], 0.0);
+        let hits = [ray_down(api, 400.0), ray_down(api, 1100.0)];
+        (r_fine.resident_bytes, r_outer.resident_bytes, samples, hits)
+    });
+    let expected_outer_bytes = (4 * outer_bed.len() * std::mem::size_of::<f32>()) as u64;
+    assert_eq!(with_outer_bytes - before_bytes, expected_outer_bytes);
+    let [inland, bay, beyond] = samples[..] else {
+        panic!("three samples")
+    };
+    assert!(!inland.wet && inland.depth == 0.0 && inland.share == 0.0 && inland.bed_known);
+    assert!(bay.wet && bay.share == 1.0 && bay.bed_known);
+    assert!(beyond.wet && beyond.share == 1.0 && !beyond.bed_known);
+    assert_eq!(hits, [false, true]);
+
+    // Clear outer coast and switch fine coast to ClampEdge.
+    let (before_clear_bytes, cleared_bytes, clamped_samples, clamped_hits) =
+        sailing.update(1, |api| {
+            let before_clear = read(api, ocean).resident_bytes;
+            let clear = NativeOceanCoastRequest {
+                width: 0,
+                length: 0,
+                bed: std::ptr::null(),
+                bed_len: 0,
+                share: std::ptr::null(),
+                share_len: 0,
+                ..outer_req
+            };
+            let mut r_clear = NativeOceanReadout::default();
+            assert_eq!(
+                unsafe {
+                    (api.set_outer_coast)(api.context, &clear, &mut r_clear, std::ptr::null_mut())
+                },
+                ABI_OK
+            );
+            let clamped_req = NativeOceanCoastRequest {
+                beyond: NativeOceanCoastBeyond::ClampEdge,
+                ..fine_req
+            };
+            let mut r_clamp = NativeOceanReadout::default();
+            assert_eq!(
+                unsafe {
+                    (api.set_coast)(
+                        api.context,
+                        &clamped_req,
+                        &mut r_clamp,
+                        std::ptr::null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+            let samples = sample(api, ocean, &[at(5000.0), at(-5000.0)], 0.0);
+            let hits = [ray_down(api, 5000.0), ray_down(api, -5000.0)];
+            (before_clear, r_clear.resident_bytes, samples, hits)
+        });
+    assert_eq!(before_clear_bytes - cleared_bytes, expected_outer_bytes);
+    assert!(!clamped_samples[0].wet && clamped_samples[0].share == 0.0);
+    assert!(clamped_samples[1].wet && clamped_samples[1].share == 1.0);
+    assert_eq!(clamped_hits, [false, true]);
 }

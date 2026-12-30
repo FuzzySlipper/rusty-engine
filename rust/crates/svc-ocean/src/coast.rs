@@ -12,11 +12,25 @@ pub const MIDDLE: f64 = 14.0;
 /// stops the long waves, and the wind still ruffles the water behind it.
 pub const SHELTERED: [f64; BANDS] = [0.0, 0.05, 0.25, 0.7];
 
+/// What lies beyond a coast grid's outermost samples.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum CoastBeyond {
+    /// Beyond the outermost samples the map gives way over one spacing to what
+    /// lies outside it (an outer coast if set, otherwise open water of the
+    /// sea's depth).
+    #[default]
+    OpenSea,
+    /// Beyond the outermost samples, coordinates clamp to the nearest border
+    /// sample, extending the edge's bed, shelter, sill and share outward.
+    ClampEdge,
+}
+
 /// An authored map of the ground under the sea and the shelter around it. A
 /// regular grid of samples; sample `(i, j)` stands at sea coordinate
 /// `origin + (i, j) · spacing`, at index `j * width + i`. Between samples both
-/// values are bilinear. Beyond the outermost samples the map gives way over
-/// one spacing to open water of the sea's depth.
+/// values are bilinear. Beyond the outermost samples, [`Coast::beyond`] decides
+/// whether the map gives way over one spacing to what lies outside it or clamps
+/// to its border samples.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Coast {
     pub origin: [f64; 2],
@@ -32,11 +46,36 @@ pub struct Coast {
     /// height of the lowest pass in a hollow behind higher ground.
     pub sill: Vec<f32>,
     /// The sea's share of the water: 1 where it is the sea's, 0 where another
-    /// water owns the surface, a river above its mouth or a lake. The sea's
-    /// waves die out toward it, so the two meet level; the other water's
-    /// surface runs on under the sea's to where the share is 1. Empty is the
-    /// sea's everywhere, as [`Coast::new`] makes it.
+    /// water owns the surface, a river above its mouth or a lake, or dry inland
+    /// where no sea is drawn. The sea's waves die out toward it, so the two
+    /// meet level; the other water's surface runs on under the sea's to where
+    /// the share is 1. Empty is the sea's everywhere, as [`Coast::new`] makes
+    /// it.
     pub share: Vec<f32>,
+    /// What lies past the outermost samples ([`CoastBeyond::OpenSea`] by
+    /// default).
+    #[serde(default)]
+    pub beyond: CoastBeyond,
+}
+
+/// The combined effect of an optional fine coast over an optional outer coast
+/// (and open water past both) at one sea coordinate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResolvedShore {
+    /// Still water over the bed (0 where the sea has none), blended to the open
+    /// sea's depth past the maps.
+    pub water: f64,
+    /// What is left of each band's waves.
+    pub calm: [f64; BANDS],
+    /// The sea's share of the water: 1 in open sea, 0 in another water or an
+    /// unreached hollow.
+    pub sea: f64,
+    /// The blended [`Coast::share`] (1 in open sea).
+    pub share: f64,
+    /// Ground height above the anchor where the maps fully cover the place.
+    pub bed: Option<f64>,
+    /// Whether the sea reaches the place through the mapped coasts.
+    pub reached: bool,
 }
 
 /// What a coast says about one place.
@@ -86,11 +125,13 @@ impl Coast {
             shelter,
             sill,
             share: Vec::new(),
+            beyond: CoastBeyond::OpenSea,
         }
     }
 
     /// The bed and shelter at sea coordinate `q`, or `None` past the map's
-    /// margin.
+    /// margin (never `None` when [`Coast::beyond`] is
+    /// [`CoastBeyond::ClampEdge`]).
     pub fn at(&self, q: [f64; 2]) -> Option<Shore> {
         let place = |axis: usize, count: usize| {
             let at = (q[axis] - self.origin[axis]) / self.spacing;
@@ -101,7 +142,10 @@ impl Coast {
         };
         let (i, u, out_x) = place(0, self.width);
         let (j, v, out_z) = place(1, self.length);
-        let mapped = (1.0 - out_x).max(0.0) * (1.0 - out_z).max(0.0);
+        let mapped = match self.beyond {
+            CoastBeyond::OpenSea => (1.0 - out_x).max(0.0) * (1.0 - out_z).max(0.0),
+            CoastBeyond::ClampEdge => 1.0,
+        };
         if mapped <= 0.0 {
             return None;
         }
@@ -129,25 +173,103 @@ impl Coast {
     /// each band's waves there. `level` is the mean surface now and `depth`
     /// the sea's.
     pub fn calm(&self, q: [f64; 2], level: f64, depth: f64) -> (f64, [f64; BANDS]) {
-        match self.at(q) {
-            None => (depth, [1.0; BANDS]),
-            Some(shore) => {
-                let here = if shore.sea(level) {
-                    (level - shore.bed).max(0.0)
-                } else {
-                    0.0
-                };
-                let water = depth + (here - depth) * shore.mapped;
-                let shelter = shore.shelter * shore.mapped;
-                (
-                    water,
-                    std::array::from_fn(|band| {
-                        attenuation(band, water, shelter, depth)
-                            * (1.0 + (shore.share - 1.0) * shore.mapped)
-                    }),
-                )
-            }
+        let resolved = resolve(Some(self), None, q, level, depth);
+        (resolved.water, resolved.calm)
+    }
+}
+
+/// Evaluates an optional fine coast layered over an optional coarse outer coast
+/// (and open water of `depth` past both) at sea coordinate `q` and mean surface
+/// height `level`. Matches `ocean.wgsl` (`ocean_shore`, `coast_sea_layered`).
+pub fn resolve(
+    fine: Option<&Coast>,
+    outer: Option<&Coast>,
+    q: [f64; 2],
+    level: f64,
+    depth: f64,
+) -> ResolvedShore {
+    let fine_shore = fine.and_then(|coast| coast.at(q));
+    if let Some(shore) = fine_shore.filter(|shore| shore.mapped >= 1.0) {
+        let reached = shore.sea(level);
+        let water = if reached {
+            (level - shore.bed).max(0.0)
+        } else {
+            0.0
+        };
+        let sea = if reached { shore.share } else { 0.0 };
+        let shelter = shore.shelter.clamp(0.0, 1.0);
+        return ResolvedShore {
+            water,
+            calm: std::array::from_fn(|band| attenuation(band, water, shelter, depth) * sea),
+            sea,
+            share: shore.share,
+            bed: Some(shore.bed),
+            reached,
+        };
+    }
+
+    let mut water = depth;
+    let mut shelter = 0.0;
+    let mut sea = 1.0;
+    let mut share = 1.0;
+    let mut bed = None;
+    let mut reached = true;
+    let mut touched = false;
+
+    if let Some(shore) = outer.and_then(|coast| coast.at(q)) {
+        touched = true;
+        let outer_reached = shore.sea(level);
+        let outer_water = if outer_reached {
+            (level - shore.bed).max(0.0)
+        } else {
+            0.0
+        };
+        let outer_sea = if outer_reached { shore.share } else { 0.0 };
+        water = depth + (outer_water - depth) * shore.mapped;
+        shelter = shore.shelter.clamp(0.0, 1.0) * shore.mapped;
+        sea = 1.0 + (outer_sea - 1.0) * shore.mapped;
+        share = 1.0 + (shore.share - 1.0) * shore.mapped;
+        if shore.mapped >= 1.0 {
+            bed = Some(shore.bed);
+            reached = outer_reached;
         }
+    }
+
+    if let Some(shore) = fine_shore {
+        touched = true;
+        let fine_reached = shore.sea(level);
+        let fine_water = if fine_reached {
+            (level - shore.bed).max(0.0)
+        } else {
+            0.0
+        };
+        let fine_sea = if fine_reached { shore.share } else { 0.0 };
+        water += (fine_water - water) * shore.mapped;
+        shelter += (shore.shelter.clamp(0.0, 1.0) - shelter) * shore.mapped;
+        sea += (fine_sea - sea) * shore.mapped;
+        share += (shore.share - share) * shore.mapped;
+        bed = bed.map(|outer_bed| outer_bed + (shore.bed - outer_bed) * shore.mapped);
+        reached &= fine_reached;
+    }
+
+    if !touched {
+        return ResolvedShore {
+            water: depth,
+            calm: [1.0; BANDS],
+            sea: 1.0,
+            share: 1.0,
+            bed: None,
+            reached: true,
+        };
+    }
+
+    ResolvedShore {
+        water,
+        calm: std::array::from_fn(|band| attenuation(band, water, shelter, depth) * sea),
+        sea,
+        share,
+        bed,
+        reached,
     }
 }
 

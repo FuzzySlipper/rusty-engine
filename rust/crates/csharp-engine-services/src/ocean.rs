@@ -17,7 +17,7 @@ use std::{
 use csharp_engine_abi::*;
 use engine_spatial::DynamicsWave;
 use runtime_diagnostics::RuntimeDiagnosticsSink;
-use svc_ocean::{Coast, Moment, Sample, Sea, SeaConditions, SeaState};
+use svc_ocean::{Coast, CoastBeyond, Moment, Sample, Sea, SeaConditions, SeaState};
 
 use crate::{
     appearance::RuntimeAppearanceBridge,
@@ -62,6 +62,7 @@ struct Ocean {
     /// (`follow`).
     waiting: Option<(SeaConditions, f64)>,
     coast: Option<Arc<Coast>>,
+    outer_coast: Option<Arc<Coast>>,
     costs: Arc<Costs>,
 }
 
@@ -217,9 +218,11 @@ impl RuntimeOceanBridge {
     pub(crate) fn at(&self, ocean: u64, world_time: f64) -> Option<OceanMoment> {
         let ocean = self.oceans.get(&ocean)?;
         Some(OceanMoment {
-            moment: ocean
-                .evaluation
-                .moment(ocean.coast.clone(), world_time + ocean.epoch),
+            moment: ocean.evaluation.moment(
+                ocean.coast.clone(),
+                ocean.outer_coast.clone(),
+                world_time + ocean.epoch,
+            ),
             placement: ocean.placement(&self.spatial),
         })
     }
@@ -343,6 +346,7 @@ impl RuntimeOceanBridge {
             )),
             waiting: None,
             coast: None,
+            outer_coast: None,
             costs,
         };
         let value = self.next;
@@ -390,57 +394,76 @@ impl RuntimeOceanBridge {
         self.readout(request.ocean)
     }
 
-    fn set_coast(
-        &mut self,
+    fn build_coast(
         request: &NativeOceanCoastRequest,
-    ) -> Result<NativeOceanReadout, CsharpEngineServicesError> {
+    ) -> Result<Option<Arc<Coast>>, CsharpEngineServicesError> {
         let bed = unsafe { borrowed_slice(request.bed, request.bed_len, "ocean bed")? };
         let shelter =
             unsafe { borrowed_slice(request.shelter, request.shelter_len, "ocean shelter")? };
         let share = unsafe { borrowed_slice(request.share, request.share_len, "ocean share")? };
         let (width, length) = (request.width as usize, request.length as usize);
         let samples = width * length;
-        let coast = if samples == 0 {
-            None
+        if samples == 0 {
+            return Ok(None);
+        }
+        let fits = |values: &[f32]| values.is_empty() || values.len() == samples;
+        if bed.len() != samples || !fits(shelter) || !fits(share) {
+            return Err(refused(format!(
+                "a coast of {width} by {length} samples has {samples} bed heights, and as many shelters and shares or none, not {}, {} and {}",
+                bed.len(),
+                shelter.len(),
+                share.len()
+            )));
+        }
+        let place = [request.corner.x, request.corner.y, request.spacing];
+        if !(place.iter().all(|value| value.is_finite()) && request.spacing > 0.0)
+            || !bed
+                .iter()
+                .chain(shelter)
+                .chain(share)
+                .all(|value| value.is_finite())
+        {
+            return Err(refused(
+                "a coast's corner, bed, shelter and share are finite and its spacing above 0",
+            ));
+        }
+        let shelter = if shelter.is_empty() {
+            vec![0.0; samples]
         } else {
-            let fits = |values: &[f32]| values.is_empty() || values.len() == samples;
-            if bed.len() != samples || !fits(shelter) || !fits(share) {
-                return Err(refused(format!(
-                    "a coast of {width} by {length} samples has {samples} bed heights, and as many shelters and shares or none, not {}, {} and {}",
-                    bed.len(),
-                    shelter.len(),
-                    share.len()
-                )));
-            }
-            let place = [request.corner.x, request.corner.y, request.spacing];
-            if !(place.iter().all(|value| value.is_finite()) && request.spacing > 0.0)
-                || !bed
-                    .iter()
-                    .chain(shelter)
-                    .chain(share)
-                    .all(|value| value.is_finite())
-            {
-                return Err(refused(
-                    "a coast's corner, bed, shelter and share are finite and its spacing above 0",
-                ));
-            }
-            let shelter = if shelter.is_empty() {
-                vec![0.0; samples]
-            } else {
-                shelter.to_vec()
-            };
-            Some(Arc::new(Coast {
-                share: share.iter().map(|share| share.clamp(0.0, 1.0)).collect(),
-                ..Coast::new(
-                    [f64::from(request.corner.x), f64::from(request.corner.y)],
-                    f64::from(request.spacing),
-                    [width, length],
-                    bed.to_vec(),
-                    shelter,
-                )
-            }))
+            shelter.to_vec()
         };
+        let beyond = match request.beyond {
+            NativeOceanCoastBeyond::OpenSea => CoastBeyond::OpenSea,
+            NativeOceanCoastBeyond::ClampEdge => CoastBeyond::ClampEdge,
+        };
+        Ok(Some(Arc::new(Coast {
+            share: share.iter().map(|share| share.clamp(0.0, 1.0)).collect(),
+            beyond,
+            ..Coast::new(
+                [f64::from(request.corner.x), f64::from(request.corner.y)],
+                f64::from(request.spacing),
+                [width, length],
+                bed.to_vec(),
+                shelter,
+            )
+        })))
+    }
+
+    fn set_coast(
+        &mut self,
+        request: &NativeOceanCoastRequest,
+    ) -> Result<NativeOceanReadout, CsharpEngineServicesError> {
+        let coast = Self::build_coast(request)?;
         self.live_mut(request.ocean)?.coast = coast;
+        self.readout(request.ocean)
+    }
+
+    fn set_outer_coast(
+        &mut self,
+        request: &NativeOceanCoastRequest,
+    ) -> Result<NativeOceanReadout, CsharpEngineServicesError> {
+        let coast = Self::build_coast(request)?;
+        self.live_mut(request.ocean)?.outer_coast = coast;
         self.readout(request.ocean)
     }
 
@@ -561,10 +584,13 @@ impl RuntimeOceanBridge {
         let time = self.commits + ocean.epoch;
         let now = ocean.evaluation.at(time);
         let count = |value: &std::sync::atomic::AtomicU64| value.load(Ordering::Relaxed);
-        let coast = ocean
-            .coast
-            .as_ref()
-            .map_or(0, |coast| 3 * coast.bed.len() * std::mem::size_of::<f32>());
+        let coast_bytes = |coast: &Option<Arc<Coast>>| {
+            coast.as_ref().map_or(0, |coast| {
+                (coast.bed.len() + coast.shelter.len() + coast.sill.len() + coast.share.len())
+                    * std::mem::size_of::<f32>()
+            })
+        };
+        let coast = coast_bytes(&ocean.coast) + coast_bytes(&ocean.outer_coast);
         Ok(NativeOceanReadout {
             origin: vec3(placement),
             time,
@@ -677,6 +703,7 @@ pub(crate) fn api(bridge: &mut RuntimeOceanBridge) -> NativeOceanApi {
         destroy,
         set_conditions,
         set_coast,
+        set_outer_coast,
         sample,
         cast_ray,
         set_dry_volumes,
@@ -747,6 +774,20 @@ unsafe extern "C" fn set_coast(
         readout,
         error,
         |bridge: &mut RuntimeOceanBridge| bridge.set_coast(&*request),
+    )
+}
+
+unsafe extern "C" fn set_outer_coast(
+    context: *mut c_void,
+    request: *const NativeOceanCoastRequest,
+    readout: *mut NativeOceanReadout,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        readout,
+        error,
+        |bridge: &mut RuntimeOceanBridge| bridge.set_outer_coast(&*request),
     )
 }
 
