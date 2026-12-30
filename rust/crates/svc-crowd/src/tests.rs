@@ -2082,7 +2082,7 @@ fn danger_surcharges_and_water_hysteresis_follow_each_views_applicable_areas() {
     for &cell in &zone_cells {
         default_cost[cell as usize] = 8.0;
     }
-    let dearer = smoke.apply(&mut default_cost, |_| 1.0);
+    let dearer = smoke.apply(&mut default_cost, |_| (1.0, false));
     assert_eq!(dearer as usize, zone_cells.len());
     assert_eq!(default_cost[zone_cells[0] as usize], 16.0);
 
@@ -2110,7 +2110,7 @@ fn danger_surcharges_and_water_hysteresis_follow_each_views_applicable_areas() {
 
     // Area-free reference crowd with the exact same smoke surcharge.
     let mut area_free_cost = base_cost.clone();
-    smoke.apply(&mut area_free_cost, |_| 1.0);
+    smoke.apply(&mut area_free_cost, |_| (1.0, false));
     assert_eq!(area_free_cost[zone_cells[0] as usize], 8.0);
     let mut area_free_ground = base_ground.clone();
     area_free_ground.set_costs(area_free_cost, Shut::default());
@@ -2188,7 +2188,7 @@ fn danger_surcharges_and_water_hysteresis_follow_each_views_applicable_areas() {
 
     // Area-free reference at 1.1 m water: open (1.1 <= 1.2).
     let mut ref_cost = corridor_base.clone();
-    water_dangers(1.1).apply(&mut ref_cost, |_| 1.0);
+    water_dangers(1.1).apply(&mut ref_cost, |_| (1.0, false));
     assert!(ref_cost[mid_cells[0] as usize].is_finite());
     let mut ref_ground = corridor.clone();
     ref_ground.set_costs(ref_cost, Shut::default());
@@ -2243,4 +2243,79 @@ fn danger_surcharges_and_water_hysteresis_follow_each_views_applicable_areas() {
     assert_eq!(all[0].state, State::Stands, "{:?}", all[0]);
     assert!(off(&all[0], 14.0, 1.5) < 0.5, "{:?}", all[0]);
     assert_eq!(all[1].state, State::NoWay, "{:?}", all[1]);
+
+    // Part C (R13088-3): Flood an open crossing to 1.3 m, then recede to 1.1 m
+    // (stays closed until <= 1.02 m). Have the waiting walker ignore a Dear area
+    // elsewhere on the grid for the first time: creating that new view must keep
+    // the unrelated crossing closed at 1.1 m, and open it once water drops to 0.9 m.
+    const ELSEWHERE: u64 = 32;
+    let dear_elsewhere_cells: Vec<u32> = (0..corridor.len() as u32)
+        .filter(|&cell| corridor.cells()[cell as usize][0] < 4)
+        .collect();
+    let dear_elsewhere = Area {
+        id: ELSEWHERE,
+        cost: 8.0,
+        cells: dear_elsewhere_cells.clone(),
+    };
+    let default_cost_at = |depth: f32, was_flooded: bool| {
+        let mut cost = corridor_base.clone();
+        for &cell in &dear_elsewhere_cells {
+            cost[cell as usize] = 8.0;
+        }
+        water_dangers(depth).apply(&mut cost, |_| (1.0, was_flooded));
+        cost
+    };
+    let mut flooded_ground = corridor.clone();
+    flooded_ground.set_costs(default_cost_at(1.3, false), Shut::default());
+    let mut switch_crowd = Crowd::new();
+    switch_crowd.set_ground(
+        0,
+        Plan::new(flooded_ground)
+            .with_areas(corridor_base.clone(), vec![dear_elsewhere.clone()])
+            .with_dangers(water_dangers(1.3)),
+    );
+    switch_crowd.set(1, Body::default(), [2.0, 0.0, 1.5], 0.0);
+    switch_crowd.set_goal(1, go(14.0, 1.5));
+    for _ in 0..2 * 60 {
+        switch_crowd.step(DT, &Alone);
+    }
+    assert_eq!(first(&switch_crowd).state, State::NoWay);
+
+    // Recede to 1.1 m (> 1.02 m): crossing stays closed.
+    let current = (**switch_crowd.ground(0).unwrap()).clone();
+    switch_crowd.set_ground(
+        0,
+        Plan::with_costs(current, default_cost_at(1.1, true), Shut::default())
+            .with_areas(corridor_base.clone(), vec![dear_elsewhere.clone()])
+            .with_dangers(water_dangers(1.1)),
+    );
+    for _ in 0..2 * 60 {
+        switch_crowd.step(DT, &Alone);
+    }
+    assert_eq!(first(&switch_crowd).state, State::NoWay);
+
+    // Ignore the unrelated Dear area for the first time while water is 1.1 m:
+    // the flooded crossing must remain closed.
+    switch_crowd.set_ignored_areas(1, &[ELSEWHERE]);
+    for _ in 0..5 * 60 {
+        switch_crowd.step(DT, &Alone);
+    }
+    let waiting = first(&switch_crowd);
+    assert_eq!(waiting.state, State::NoWay, "{waiting:?}");
+    assert!(waiting.at[0] < 6.0, "{waiting:?}");
+
+    // Drop water below 1.02 m (0.9 m): now the walker crosses to its goal.
+    let current = (**switch_crowd.ground(0).unwrap()).clone();
+    switch_crowd.set_ground(
+        0,
+        Plan::with_costs(current, default_cost_at(0.9, true), Shut::default())
+            .with_areas(corridor_base, vec![dear_elsewhere])
+            .with_dangers(water_dangers(0.9)),
+    );
+    for _ in 0..15 * 60 {
+        switch_crowd.step(DT, &Alone);
+    }
+    let crossed = first(&switch_crowd);
+    assert_eq!(crossed.state, State::Stands, "{crossed:?}");
+    assert!(off(&crossed, 14.0, 1.5) < 0.5, "{crossed:?}");
 }

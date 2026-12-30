@@ -563,27 +563,45 @@ impl DangerCosts {
     /// The dearest a danger makes a metre; a way takes none for more.
     pub const DEAREST: f32 = 64.0;
 
-    /// Applies these danger readings to `cost`, using `was(cell)` as that view's
-    /// previous cost for reopening hysteresis and cost-step smoothing. Returns
+    /// Applies these danger readings to `cost`. For each cell with danger,
+    /// `prev(cell)` returns `(previous_cost, previously_closed_by_water)` for
+    /// cost-step smoothing and the `OPENS` water reopening threshold. Returns
     /// how many open cells were made dearer or closed.
-    pub fn apply(&self, cost: &mut [f32], was: impl Fn(u32) -> f32) -> u32 {
+    pub fn apply(&self, cost: &mut [f32], prev: impl Fn(u32) -> (f32, bool)) -> u32 {
         let mut dearer = 0;
         for cell in &self.cells {
             let slot = &mut cost[cell.cell as usize];
             if slot.is_infinite() {
                 continue;
             }
-            let prev = was(cell.cell);
-            let least = if prev.is_infinite() { Self::OPENS } else { 1.0 };
+            let (was, was_flooded) = prev(cell.cell);
+            let least = if was_flooded { Self::OPENS } else { 1.0 };
             if cell.water > self.wades * least {
                 *slot = f32::INFINITY;
                 dearer += 1;
             } else if cell.more > Self::NOTHING {
-                *slot = dearer_by(*slot, cell.more, prev);
+                *slot = dearer_by(*slot, cell.more, was);
                 dearer += 1;
             }
         }
         dearer
+    }
+
+    /// Sorted cell indices closed by water under these danger readings, given
+    /// whether each cell was previously closed by water.
+    fn water_closed(&self, was_flooded: impl Fn(u32) -> bool) -> Vec<u32> {
+        let mut closed = Vec::new();
+        for cell in &self.cells {
+            let least = if was_flooded(cell.cell) {
+                Self::OPENS
+            } else {
+                1.0
+            };
+            if cell.water > self.wades * least {
+                closed.push(cell.cell);
+            }
+        }
+        closed
     }
 }
 
@@ -608,6 +626,8 @@ struct Floor {
     base_cost: Option<Vec<f32>>,
     areas: Vec<Area>,
     dangers: Option<DangerCosts>,
+    /// Sorted cell indices currently closed by water, independent of areas.
+    water_closed: Vec<u32>,
     variants: Vec<Variant>,
     next_view: u32,
 }
@@ -624,23 +644,19 @@ struct FloorView<'a> {
 impl Floor {
     fn new(
         id: u64,
-        ground: Arc<Ground>,
-        passages: Passages,
-        faces: Faces,
+        default: View,
         base_cost: Option<Vec<f32>>,
         areas: Vec<Area>,
         dangers: Option<DangerCosts>,
+        water_closed: Vec<u32>,
     ) -> Self {
         Self {
             id,
-            default: View {
-                ground,
-                passages,
-                faces,
-            },
+            default,
             base_cost,
             areas,
             dangers,
+            water_closed,
             variants: Vec::new(),
             next_view: 0,
         }
@@ -725,8 +741,18 @@ impl Floor {
             .as_ref()
             .expect("base cost with areas")
             .clone();
+        let mut affected = if prior.is_none() && self.dangers.is_some() {
+            vec![false; cost.len()]
+        } else {
+            Vec::new()
+        };
         for area in &self.areas {
             if effective.binary_search(&area.id).is_ok() {
+                if !affected.is_empty() {
+                    for &cell in &area.cells {
+                        affected[cell as usize] = true;
+                    }
+                }
                 continue;
             }
             for &cell in &area.cells {
@@ -736,7 +762,13 @@ impl Floor {
         }
         if let Some(dangers) = &self.dangers {
             dangers.apply(&mut cost, |cell| {
-                prior.map_or(1.0, |ground| ground.cost(cell))
+                let was = match prior {
+                    Some(ground) => ground.cost(cell),
+                    None if affected[cell as usize] => 1.0,
+                    None => self.default.ground.cost(cell),
+                };
+                let was_flooded = self.water_closed.binary_search(&cell).is_ok();
+                (was, was_flooded)
             });
         }
         cost
@@ -1182,21 +1214,56 @@ impl Crowd {
                 } else {
                     faces = Faces::default();
                 }
+                let old_water_closed = std::mem::take(&mut floor.water_closed);
+                let had_dangers = floor.dangers.is_some();
+                let old_areas_empty = floor.areas.is_empty();
+                let old_default = floor.default.ground.clone();
+                let water_closed = match &dangers {
+                    Some(dangers) if same => dangers.water_closed(|cell| {
+                        if had_dangers {
+                            old_water_closed.binary_search(&cell).is_ok()
+                        } else if old_areas_empty {
+                            old_default.cost(cell).is_infinite()
+                        } else {
+                            false
+                        }
+                    }),
+                    Some(dangers) => dangers.water_closed(|_| false),
+                    None => Vec::new(),
+                };
                 let old_variants = std::mem::take(&mut floor.variants);
                 let next_view = floor.next_view;
-                *floor = Floor::new(id, ground, passages, faces, base_cost, areas, dangers);
+                *floor = Floor::new(
+                    id,
+                    View {
+                        ground,
+                        passages,
+                        faces,
+                    },
+                    base_cost,
+                    areas,
+                    dangers,
+                    water_closed,
+                );
                 floor.next_view = next_view;
                 (same, old_variants)
             }
             None => {
+                let water_closed = match &dangers {
+                    Some(dangers) => dangers.water_closed(|_| false),
+                    None => Vec::new(),
+                };
                 self.floors.push(Floor::new(
                     id,
-                    ground,
-                    passages,
-                    Faces::default(),
+                    View {
+                        ground,
+                        passages,
+                        faces: Faces::default(),
+                    },
                     base_cost,
                     areas,
                     dangers,
+                    water_closed,
                 ));
                 (false, Vec::new())
             }
@@ -1249,6 +1316,22 @@ impl Crowd {
     ) {
         let Some(floor) = self.floors.iter_mut().find(|floor| floor.id == id) else {
             return;
+        };
+        let old_water_closed = std::mem::take(&mut floor.water_closed);
+        let had_dangers = floor.dangers.is_some();
+        let old_areas_empty = floor.areas.is_empty();
+        let old_default = floor.default.ground.clone();
+        floor.water_closed = match &dangers {
+            Some(dangers) => dangers.water_closed(|cell| {
+                if had_dangers {
+                    old_water_closed.binary_search(&cell).is_ok()
+                } else if old_areas_empty {
+                    old_default.cost(cell).is_infinite()
+                } else {
+                    false
+                }
+            }),
+            None => Vec::new(),
         };
         floor.default.ground = ground;
         floor.base_cost = base_cost;
@@ -1545,6 +1628,11 @@ impl Crowd {
     /// Danger readings carried by a ground for omitted-area views.
     pub fn dangers(&self, id: u64) -> Option<&DangerCosts> {
         self.floor(id).and_then(|floor| floor.dangers.as_ref())
+    }
+
+    /// Sorted cell indices currently closed by water on a ground.
+    pub fn water_closed(&self, id: u64) -> &[u32] {
+        self.floor(id).map_or(&[], |floor| &floor.water_closed)
     }
 
     /// Moves everybody and every ground by a vector: positions are measured

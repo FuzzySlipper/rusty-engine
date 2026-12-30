@@ -167,6 +167,7 @@ struct Making {
     had_areas: Vec<svc_crowd::Area>,
     had_base: Option<Vec<f32>>,
     had_dangers: Option<svc_crowd::DangerCosts>,
+    had_water_closed: Vec<u32>,
     corner: [f64; 3],
     dangers: Option<Arc<Dangers>>,
 }
@@ -187,6 +188,7 @@ impl Making {
             had_areas,
             had_base,
             had_dangers,
+            had_water_closed,
             corner,
             dangers,
         } = self;
@@ -222,7 +224,17 @@ impl Making {
             }
             let (cell_dangers, dearer) = if let Some(dangers) = &dangers {
                 let sampled = dangers.sample(&ground, &base, threads_for(true));
-                let dearer = sampled.apply(&mut cost, |cell| ground.cost(cell));
+                let dearer = sampled.apply(&mut cost, |cell| {
+                    let was = ground.cost(cell);
+                    let was_flooded = if had_dangers.is_some() {
+                        had_water_closed.binary_search(&cell).is_ok()
+                    } else if had_areas.is_empty() {
+                        was.is_infinite()
+                    } else {
+                        false
+                    };
+                    (was, was_flooded)
+                });
                 ((!sampled.cells.is_empty()).then_some(sampled), dearer)
             } else {
                 (None, 0)
@@ -506,6 +518,11 @@ impl Walkers {
             } else {
                 None
             };
+            let had_water_closed = if same {
+                crowd.water_closed(id).to_vec()
+            } else {
+                Vec::new()
+            };
             // The first is taken in at once: nobody walks without it. What is
             // dangerous there comes after.
             let dangers = dangers.clone().filter(|_| had);
@@ -515,6 +532,7 @@ impl Walkers {
                 had_areas,
                 had_base,
                 had_dangers,
+                had_water_closed,
                 corner,
                 dangers: dangers.clone(),
             };
