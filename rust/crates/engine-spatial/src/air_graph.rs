@@ -266,6 +266,16 @@ impl AirChunk {
         let solids: Vec<TurnedBox> = (walls.solids.iter().copied())
             .filter(|solid| reaches(&solid.bounds(), key))
             .collect();
+        let half_cell = AIR_CELL_METRES * 0.5;
+        let span_extent = AIR_CELL_METRES * N as f64;
+        let scan_min = min.map(|edge| edge - half_cell);
+        let scan_max = min.map(|edge| edge + span_extent + half_cell);
+        if solids.is_empty()
+            && walls.scene.static_mesh_projection().instance_count() == 0
+            && !walls.scene.has_collidable_voxels_in_box(scan_min, scan_max)
+        {
+            return Self { body: Body::Open };
+        }
         // Cells some scanline through their centre finds in solid.
         let mut solid_cells = vec![0_u64; WORDS].into_boxed_slice();
         let mut links = [(); 3].map(|_| vec![0_u64; WORDS].into_boxed_slice());
