@@ -152,6 +152,7 @@ fn cs_cull_occluded(@builtin(global_invocation_id) id: vec3<u32>) {
 // not serialize on one thread.
 var<workgroup> compact_prefix: array<u32, 64>;
 var<workgroup> compact_running: u32;
+var<workgroup> compact_range: vec3<u32>;
 
 @compute @workgroup_size(64)
 fn cs_compact(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {
@@ -160,17 +161,20 @@ fn cs_compact(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     if batch >= batches {
         return;
     }
-    let base = draws[0].first_instance;
-    let first = draws[batch].first_instance;
-    let start = first - base;
-    var end = params.counts.x;
-    if batch + 1u < batches {
-        end = draws[batch + 1u].first_instance - base;
-    }
     if lane == 0u {
+        let base = draws[0].first_instance;
+        let first = draws[batch].first_instance;
+        var end = params.counts.x;
+        if batch + 1u < batches {
+            end = draws[batch + 1u].first_instance - base;
+        }
+        compact_range = vec3<u32>(first, first - base, end);
         compact_running = 0u;
     }
-    workgroupBarrier();
+    let range = workgroupUniformLoad(&compact_range);
+    let first = range.x;
+    let start = range.y;
+    let end = range.z;
     for (var chunk = start; chunk < end; chunk += WORKGROUP) {
         let candidate = chunk + lane;
         var keep = 0u;
