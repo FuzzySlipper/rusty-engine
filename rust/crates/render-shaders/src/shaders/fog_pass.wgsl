@@ -12,6 +12,7 @@
 // adds its own light.
 
 #import rusty::depth::depth_empty
+#import rusty::sample_turns::turn_of
 #import rusty::view::frame
 #import rusty::fog_reach::{distance_at, fog_to}
 #import rusty::eye_water::{in_eye_water, eye_water_before, Through}
@@ -57,51 +58,14 @@ fn fs_fog(in: Cover) -> @location(0) vec4<f32> {
     return fog_over(in.position.xy, textureLoad(scene_depth, vec2<i32>(in.position.xy), 0));
 }
 
-// The most depths of a pixel's samples that are fogged apart: the last turn
-// takes every sample left.
-const TURNS: u32 = 3u;
-// Samples whose depths differ by a smaller share stand as far off: less than
-// a cell apart.
-const ALIKE: f32 = 0.02;
-
 struct Samples {
     @location(0) color: vec4<f32>,
     @builtin(sample_mask) mask: u32,
 };
 
-struct Turn {
-    z: f32,
-    // None: no sample is left for it.
-    mask: u32,
-};
-
-// Each turn takes the samples of a pixel at one depth: inside a surface the
-// first takes them all, and the others nothing.
-fn turn_of(in: Cover) -> Turn {
-    let pixel = vec2<i32>(in.position.xy);
-    let samples = textureNumSamples(scene_depth_multisampled);
-    var left = (1u << samples) - 1u;
-    var out = Turn(0.0, 0u);
-    for (var turn = 0u; turn <= in.turn; turn++) {
-        if left == 0u {
-            return Turn(0.0, 0u);
-        }
-        out.z = textureLoad(scene_depth_multisampled, pixel, i32(countTrailingZeros(left)));
-        out.mask = 0u;
-        for (var sample = 0u; sample < samples; sample++) {
-            let own = textureLoad(scene_depth_multisampled, pixel, i32(sample));
-            if (left & (1u << sample)) != 0u && (turn + 1u == TURNS || abs(own - out.z) <= ALIKE * max(own, out.z)) {
-                out.mask |= 1u << sample;
-            }
-        }
-        left &= ~out.mask;
-    }
-    return out;
-}
-
 @fragment
 fn fs_fog_multisampled(in: Cover) -> Samples {
-    let turn = turn_of(in);
+    let turn = turn_of(scene_depth_multisampled, vec2<i32>(in.position.xy), in.turn);
     if turn.mask == 0u {
         discard;
     }
@@ -141,7 +105,7 @@ fn fs_water_added(in: Cover) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_water_kept_multisampled(in: Cover) -> Samples {
-    let turn = turn_of(in);
+    let turn = turn_of(scene_depth_multisampled, vec2<i32>(in.position.xy), in.turn);
     if turn.mask == 0u || !in_eye_water(across(in.position.xy)) {
         discard;
     }
@@ -150,7 +114,7 @@ fn fs_water_kept_multisampled(in: Cover) -> Samples {
 
 @fragment
 fn fs_water_added_multisampled(in: Cover) -> Samples {
-    let turn = turn_of(in);
+    let turn = turn_of(scene_depth_multisampled, vec2<i32>(in.position.xy), in.turn);
     if turn.mask == 0u || !in_eye_water(across(in.position.xy)) {
         discard;
     }

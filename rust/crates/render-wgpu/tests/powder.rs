@@ -271,3 +271,73 @@ fn it_dims_the_sparks_behind_it() {
         assert!((least..=most).contains(&share), "at {z}: {share}");
     }
 }
+
+/// Dark things before thick dark smoke before a wall that shines: at their
+/// edges it is as dark as further off, though they or the smoke move.
+#[test]
+fn what_stands_before_it_has_no_edge_of_what_is_behind_it() {
+    const POST: f32 = -3.0;
+    let (across, down) = (WIDTH / 2, HEIGHT / 2);
+    // Where the post is at last, how far it goes in a frame, and the wind.
+    // Metres; a pixel there is 2 cm wide.
+    for (stands, walks, wind) in [
+        (0.0, 0.0, 0.0),
+        (0.004, 0.0, 0.0),
+        (0.009, 0.0, 0.0),
+        (0.014, 0.0, 0.0),
+        (0.0, 0.0, 1.0),
+        (0.0, 0.0, -1.0),
+        (0.0, 0.01, 0.0),
+        (0.0, -0.01, 0.0),
+    ] {
+        let mut harness = scene();
+        let mut paint = material("material/post", [0.0, 0.0, 0.0, 1.0], None);
+        paint.unlit = true;
+        harness.apply(vec![
+            smoke(&bank(40, 6.0), 0.0, 0.0),
+            RenderDiff::Environment(EnvironmentOp::SetWind {
+                wind: Some(WindDescriptor {
+                    direction: [wind, 0.0],
+                    strength: 0.3,
+                    gust: 0.0,
+                }),
+            }),
+            RenderDiff::DefineMaterial { material: paint },
+            static_mesh("mesh/post", cube(), "material/post"),
+        ]);
+        let mut frame = Vec::new();
+        for at in 0..40 {
+            let post = transform(
+                [stands + walks * (at - 39) as f32, 1.5, POST],
+                0.0,
+                [0.3, 4.0, 0.1],
+            );
+            harness.apply(vec![if at == 0 {
+                instance(21, None, "mesh/post", post)
+            } else {
+                RenderDiff::Update {
+                    handle: RenderHandle::new(21),
+                    transform: Some(post),
+                    material: None,
+                    visible: None,
+                    metadata: None,
+                }
+            }]);
+            harness.renderer.set_animation_time(f64::from(at) / 60.0);
+            frame = harness.render(&ahead()).1;
+        }
+        if !draws(&harness) {
+            return;
+        }
+        let light = |x: u32| srgb_linear(mean(&frame, x..x + 1, down - 10..down + 10)[1] as u8);
+        let row: Vec<f32> = (across - 14..across + 14).map(light).collect();
+        println!("at {stands}, {walks} a frame, wind {wind}: {row:.2?}");
+        assert!(row[14] < 0.005, "the post is not there");
+        let further = light(across - 40).max(light(across + 40));
+        let most = row.iter().copied().fold(0.0, f32::max);
+        assert!(
+            most < further + 0.02,
+            "{most} beside it, {further} further off"
+        );
+    }
+}

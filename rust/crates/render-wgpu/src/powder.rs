@@ -35,6 +35,7 @@ use crate::pipelines::standard;
 use crate::shaders::Shaders;
 use crate::target::ColorTarget;
 use crate::timing::{GpuPassTiming, PassTimer};
+use crate::volumetric_fog::PASS_TURNS;
 use crate::Gpu;
 
 /// As in `powder_common.wgsl`.
@@ -799,7 +800,8 @@ impl Powder {
         };
         pass.set_pipeline(pipeline);
         pass.set_bind_group(1, over, &[]);
-        pass.draw(0..3, 0..1);
+        let turns = if format.samples > 1 { PASS_TURNS } else { 1 };
+        pass.draw(0..3, 0..turns);
     }
 
     fn ready_over(&mut self, device: &wgpu::Device, format: ColorTarget) {
@@ -817,7 +819,7 @@ impl Powder {
             layout: Some(&self.layouts.over_pipeline[kind]),
             vertex: wgpu::VertexState {
                 module: shader,
-                entry_point: Some("vs_whole"),
+                entry_point: Some(["vs_whole", "vs_turned"][kind]),
                 compilation_options: Default::default(),
                 buffers: &[],
             },

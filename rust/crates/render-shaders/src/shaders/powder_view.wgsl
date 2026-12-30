@@ -13,6 +13,7 @@
 #import rusty::ray::{ray_sun_transmittance, ray_lift, RAY_FAR}
 #endif
 #import rusty::depth::depth_empty
+#import rusty::sample_turns::turn_of
 #import rusty::fog_reach::fogged_premultiplied_at
 #ifdef FOG_APART
 #import rusty::distance_fog::{apart, hidden_along}
@@ -38,7 +39,22 @@
 
 @vertex
 fn vs_whole(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+    return whole(index);
+}
+
+fn whole(index: u32) -> vec4<f32> {
     return vec4<f32>(vec2<f32>(vec2<u32>((index << 1u) & 2u, index & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+
+struct Turned {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) turn: u32,
+};
+
+// The whole view, `turn` times over (`rusty::sample_turns`).
+@vertex
+fn vs_turned(@builtin(vertex_index) index: u32, @builtin(instance_index) turn: u32) -> Turned {
+    return Turned(whole(index), turn);
 }
 
 struct Marched {
@@ -323,6 +339,11 @@ fn fs_march_multisampled(@builtin(position) position: vec4<f32>) -> Marched {
     return march(position, share, world_far(share, textureLoad(scene_depth_multisampled, world_pixel(share), 0)));
 }
 
+// Whether the world of two pixels lies equally far off, from 1 down to 0.
+fn alike(far: f32, own: f32) -> f32 {
+    return exp2(-24.0 * abs(far - own) / (min(own, far) + 0.5));
+}
+
 @fragment
 fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<i32>(position.xy);
@@ -331,18 +352,23 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let last = vec2<i32>(powder.size.xy) - 1;
     var low = now;
     var high = now;
-    var sum = now;
-    var stands = textureLoad(distances, pixel, 0).x;
+    let own = textureLoad(distances, pixel, 0).xy;
+    var stands = own.x;
     for (var index = 0; index < 9; index += 1) {
         if index == 4 {
             continue;
         }
         let beside = clamp(pixel + vec2<i32>(index % 3, index / 3) - 1, vec2<i32>(0), last);
+        let far = textureLoad(distances, beside, 0).xy;
+        // What was seen before something that stood here a frame ago, or
+        // stands beside it, says nothing of the smoke behind that.
+        if alike(far.y, own.y) < 0.05 {
+            continue;
+        }
         let value = textureLoad(picture, beside, 0);
         low = min(low, value);
         high = max(high, value);
-        sum += value;
-        stands = min(stands, textureLoad(distances, beside, 0).x);
+        stands = min(stands, far.x);
     }
     if weight >= 1.0 || stands >= NOWHERE {
         return now;
@@ -362,6 +388,7 @@ fn fs_gather(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
 }
 
 struct Over {
+    @builtin(sample_mask) mask: u32,
     @location(0) color: vec4<f32>,
 #ifdef MOTION
     @location(1) motion: vec4<f32>,
@@ -374,7 +401,7 @@ struct Over {
 #endif
 };
 
-fn over(position: vec4<f32>, depth: f32) -> Over {
+fn over(position: vec4<f32>, depth: f32, mask: u32) -> Over {
     let share = (position.xy - powder.viewport.xy) / powder.viewport.zw;
     let own = world_far(share, depth);
     let at = share * powder.size.xy - 0.5;
@@ -390,8 +417,7 @@ fn over(position: vec4<f32>, depth: f32) -> Over {
         let far = textureLoad(distances, pixel, 0).xy;
         let near = mix(1.0 - part, part, corner);
         // As far off as this pixel's world, by its own distance.
-        let alike = exp2(-24.0 * abs(far.y - own) / (min(own, far.y) + 0.5));
-        let weight = (near.x * near.y + 0.002) * (alike + 1e-4);
+        let weight = (near.x * near.y + 0.002) * (alike(far.y, own) + 1e-4);
         color += textureLoad(picture, pixel, 0) * weight;
         stands += min(far.x, 8000.0) * weight;
         weights += weight;
@@ -401,6 +427,7 @@ fn over(position: vec4<f32>, depth: f32) -> Over {
         discard;
     }
     var out: Over;
+    out.mask = mask;
     // Its shade alone lies on the world.
     let off = min(stands / weights, own);
     out.color = fogged_premultiplied_at(color, position.xy, off);
@@ -426,10 +453,14 @@ fn over(position: vec4<f32>, depth: f32) -> Over {
 
 @fragment
 fn fs_over(@builtin(position) position: vec4<f32>) -> Over {
-    return over(position, textureLoad(scene_depth, vec2<i32>(position.xy), 0));
+    return over(position, textureLoad(scene_depth, vec2<i32>(position.xy), 0), 0xffffffffu);
 }
 
 @fragment
-fn fs_over_multisampled(@builtin(position) position: vec4<f32>) -> Over {
-    return over(position, textureLoad(scene_depth_multisampled, vec2<i32>(position.xy), 0));
+fn fs_over_multisampled(in: Turned) -> Over {
+    let turn = turn_of(scene_depth_multisampled, vec2<i32>(in.position.xy), in.turn);
+    if turn.mask == 0u {
+        discard;
+    }
+    return over(in.position, turn.z, turn.mask);
 }
