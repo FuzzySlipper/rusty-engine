@@ -573,6 +573,24 @@ impl RuntimeVoxelBodiesBridge {
         })
     }
 
+    fn read_cell(
+        &mut self,
+        request: NativeVoxelBodyCellReadRequest,
+    ) -> Result<NativeVoxelBodyCellValue, CsharpEngineServicesError> {
+        let Some(body) = self
+            .named(request.body.value)?
+            .and_then(|id| self.bodies.get(id))
+        else {
+            return Ok(NativeVoxelBodyCellValue::default());
+        };
+        let dims = body.dims();
+        let cell = LocalVoxelCoord::new(request.cell.x, request.cell.y, request.cell.z);
+        if cell.x >= dims.x() || cell.y >= dims.y() || cell.z >= dims.z() {
+            return Ok(NativeVoxelBodyCellValue::default());
+        }
+        Ok(native_value(body.value(cell)))
+    }
+
     fn read_cells(
         &mut self,
         body: NativeVoxelBodyReference,
@@ -1275,6 +1293,7 @@ pub(crate) fn api(bridge: &mut RuntimeVoxelBodiesBridge) -> NativeVoxelBodiesApi
         read_blows: blows::read_blows,
         read_rests: blows::read_rests,
         read,
+        read_cell,
         read_cells,
         read_support,
         read_surface,
@@ -1418,6 +1437,20 @@ unsafe extern "C" fn read(
         readout,
         error,
         |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read(body),
+    )
+}
+
+unsafe extern "C" fn read_cell(
+    context: *mut c_void,
+    request: NativeVoxelBodyCellReadRequest,
+    result: *mut NativeVoxelBodyCellValue,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeVoxelBodiesBridge| bridge.read_cell(request),
     )
 }
 

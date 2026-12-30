@@ -9,6 +9,9 @@
 //! is covered at the same density whatever the triangles' sizes, and a ledge
 //! over the ground has points of its own.
 
+use core_space::Direction6;
+use svc_cube_faces::{CubeFace, CubeShape, PackedFace, FACE_INDICES};
+
 /// A spot on a chunk's surface.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SurfacePoint {
@@ -102,6 +105,79 @@ pub fn surface_points(surface: &ChunkSurface<'_>, sampling: &SurfaceSampling) ->
                     });
                     if points.len() >= MAX_SURFACE_POINTS {
                         return points;
+                    }
+                }
+            }
+        }
+    }
+    points
+}
+
+/// The spots `sampling` finds on a packed cube mesh (`VoxelSurface::Cubes`),
+/// reading only upward (`+Y`) faces directly without expanding the full mesh
+/// into triangle vertex/index streams.
+pub fn surface_points_on_cubes(
+    faces: &[PackedFace],
+    shape: CubeShape,
+    groups: &[(u16, u32, u32)],
+    origin: [f64; 3],
+    band: f64,
+    sampling: &SurfaceSampling,
+) -> Vec<SurfacePoint> {
+    let mut points = Vec::new();
+    if !(sampling.density > 0.0 && sampling.density.is_finite()) || 1.0 < sampling.minimum_normal_y
+    {
+        return points;
+    }
+    let spacing = 1.0 / sampling.density.sqrt();
+    let normal = [0.0f32, 1.0, 0.0];
+    for &(slot, start, count) in groups {
+        let first = start as usize / FACE_INDICES;
+        let end = (start + count) as usize / FACE_INDICES;
+        for &packed in &faces[first..end] {
+            if CubeFace::unpack(packed).direction != Direction6::PosY {
+                continue;
+            }
+            let corners = shape.positions(packed).map(|p| {
+                [
+                    origin[0] + f64::from(p[0]),
+                    origin[1] + f64::from(p[1]),
+                    origin[2] + f64::from(p[2]),
+                ]
+            });
+            let tris = shape.triangles(packed);
+            for &[i0, i1, i2] in tris.as_chunks::<3>().0 {
+                let [a, b, c] = [
+                    corners[i0 as usize],
+                    corners[i1 as usize],
+                    corners[i2 as usize],
+                ];
+                let low =
+                    |axis: usize| (a[axis].min(b[axis]).min(c[axis]) / spacing).floor() as i64;
+                let high =
+                    |axis: usize| (a[axis].max(b[axis]).max(c[axis]) / spacing).floor() as i64;
+                for cell_x in low(0)..=high(0) {
+                    for cell_z in low(2)..=high(2) {
+                        let cell = hash(sampling.seed, cell_x, cell_z, 0);
+                        let x = (cell_x as f64 + unit(cell)) * spacing;
+                        let z = (cell_z as f64 + unit(cell >> 32)) * spacing;
+                        let Some(y) = height_within(a, b, c, x, z) else {
+                            continue;
+                        };
+                        let band_key = (y / band).floor() as i64;
+                        points.push(SurfacePoint {
+                            position: [
+                                (x - origin[0]) as f32,
+                                (y - origin[1]) as f32,
+                                (z - origin[2]) as f32,
+                            ],
+                            normal,
+                            slot,
+                            key: hash(sampling.seed ^ 0x5ca7_7e7a, cell_x, cell_z, band_key),
+                        });
+                        if points.len() >= MAX_SURFACE_POINTS {
+                            return points;
+                        }
                     }
                 }
             }
@@ -283,5 +359,80 @@ mod tests {
             &sampling(16.0),
         );
         assert!(points.is_empty(), "{points:?}");
+    }
+
+    #[test]
+    fn surface_points_on_cubes_matches_expanded_triangles_bit_for_bit() {
+        use svc_cube_faces::{CubeFace, CubeMesh, CubeShape, FACE_INDICES};
+
+        let faces = vec![
+            // Upward (+Y) face with default diagonal
+            CubeFace {
+                cell: [0, 3, 0],
+                sides: [8, 6],
+                direction: Direction6::PosY,
+                turns: 0,
+                levels: [3, 3, 3, 3],
+            }
+            .pack(),
+            // Upward (+Y) face with brighter alternate diagonal
+            CubeFace {
+                cell: [8, 3, 2],
+                sides: [6, 5],
+                direction: Direction6::PosY,
+                turns: 1,
+                levels: [1, 3, 1, 3],
+            }
+            .pack(),
+            // Side (+X) and underside (-Y) faces that must be skipped
+            CubeFace {
+                cell: [8, 0, 0],
+                sides: [3, 6],
+                direction: Direction6::PosX,
+                turns: 0,
+                levels: [3; 4],
+            }
+            .pack(),
+            CubeFace {
+                cell: [0, 0, 0],
+                sides: [8, 6],
+                direction: Direction6::NegY,
+                turns: 0,
+                levels: [3; 4],
+            }
+            .pack(),
+        ];
+        let shape = CubeShape {
+            cell_size: 0.25,
+            base: [0, 0, 0],
+            tile_scale: 0.25,
+            corner_light: Some([0.4, 0.6, 0.8, 1.0]),
+            brighter_diagonal: true,
+        };
+        let groups = [
+            (1u16, 0u32, (2 * FACE_INDICES) as u32),
+            (2u16, (2 * FACE_INDICES) as u32, (2 * FACE_INDICES) as u32),
+        ];
+        let origin = [12.0, -4.0, 8.0];
+        let sampling = sampling(9.0);
+
+        let streams = CubeMesh {
+            faces: &faces,
+            shape,
+        }
+        .streams();
+        let expected = surface_points(
+            &ChunkSurface {
+                positions: &streams.positions,
+                indices: &streams.indices,
+                groups: &groups,
+                origin,
+                band: 0.25,
+            },
+            &sampling,
+        );
+        let direct = surface_points_on_cubes(&faces, shape, &groups, origin, 0.25, &sampling);
+        assert!(!direct.is_empty());
+        assert_eq!(direct, expected);
     }
 }

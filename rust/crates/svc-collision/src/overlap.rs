@@ -124,6 +124,11 @@ pub(crate) fn capsule_in_shape(
     shape_pose: &Pose,
     shape: &dyn Shape,
 ) -> Result<Option<Contact>, Unsupported> {
+    if let Some(voxels) = shape.as_voxels() {
+        return Ok(crate::voxel_sweep::capsule_in_voxels(
+            pose, capsule, shape_pose, voxels,
+        ));
+    }
     let Some(mesh) = shape.as_trimesh() else {
         return contact(pose, capsule, shape_pose, shape, 0.0);
     };

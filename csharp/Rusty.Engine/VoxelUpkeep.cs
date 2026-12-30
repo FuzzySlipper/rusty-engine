@@ -29,6 +29,28 @@ public sealed record VoxelUpkeepRules
     public uint SmallestBody { get; init; } = 10;
 
     /// <summary>
+    /// Returns these rules with <see cref="MostVoxels"/> and <see cref="SmallestBody"/> derived from
+    /// physical cubic-metre volumes for <paramref name="voxelSize"/> (in metres), so fine 3–4 cm
+    /// voxels neither leave large detached wall pieces frozen nor spawn pebble swarms.
+    /// </summary>
+    public VoxelUpkeepRules ScaledForVoxelSize(
+        double voxelSize,
+        double mostCubicMetres = 15.0,
+        double smallestCubicMetres = 0.008)
+    {
+        if (!double.IsFinite(voxelSize) || voxelSize <= 0)
+            throw new ArgumentOutOfRangeException(nameof(voxelSize), "Voxel size must be positive and finite.");
+        double cellVolume = voxelSize * voxelSize * voxelSize;
+        uint most = mostCubicMetres <= 0
+            ? 0u
+            : (uint)Math.Clamp(Math.Round(mostCubicMetres / cellVolume), 1.0, uint.MaxValue);
+        uint smallest = smallestCubicMetres <= 0
+            ? 0u
+            : (uint)Math.Clamp(Math.Round(smallestCubicMetres / cellVolume), 1.0, uint.MaxValue);
+        return this with { MostVoxels = most, SmallestBody = smallest };
+    }
+
+    /// <summary>
     /// Has what goes fly off as the cubes it was, up to so many in a change: what a shot or a dig took, what a blast or the
     /// water broke, what a knock bit off, what cracked or burnt, and crumbs. <c>new(400)</c> is a good deal of it. As it is by default, it is gone.
     /// </summary>
@@ -389,8 +411,7 @@ public sealed class VoxelUpkeep : IDisposable
         if (!_loose.TryGetValue(hit.VoxelBody, out LooseVoxelBody? struck)) return [];
         Begin();
         VoxelBodyImpulse[] push = [new(hit.Point, impulse)];
-        VoxelBodyCell size = _engine.VoxelBodies.Read(hit.VoxelBody).Size;
-        uint slot = _engine.VoxelBodies.ReadCells(hit.VoxelBody).Span[(int)(hit.Cell.X + size.X * (hit.Cell.Y + size.Y * hit.Cell.Z))].MaterialSlot;
+        uint slot = _engine.VoxelBodies.ReadCell(hit.VoxelBody, hit.Cell).MaterialSlot;
         float hard = impulse.Length(), speed = hard > 0 ? MathF.Min(2 * energy / hard, MostSpeed) : MostSpeed;
         float moves = MathF.Min(hard / _engine.Dynamics.Read(new DynamicsReadRequest(struck.Moving)).MassProperties.Mass, MostSpeed);
         Vector3 along = hard > 0 ? impulse / hard : -hit.Normal;

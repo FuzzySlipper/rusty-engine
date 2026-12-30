@@ -15,12 +15,14 @@ use std::sync::Arc;
 use crate::voxel::VoxelRenderKey;
 use crate::StableHandleRegistry;
 use core_space::WorldPos;
-use engine_spatial::{VoxelCollisionScene, VoxelMeshChunk};
+use engine_spatial::{VoxelCollisionScene, VoxelMeshChunk, VoxelSurface};
 use render_model::{
     MeshMaterialSlot, RenderDiff, RenderHandle, ScatterFade, ScatterInstance,
     ScatterPatchDescriptor, ShadowCasting, MAX_SCATTER_PATCH_INSTANCES,
 };
-use svc_mesh::scatter::{hash, surface_points, unit, ChunkSurface, SurfaceSampling};
+use svc_mesh::scatter::{
+    hash, surface_points, surface_points_on_cubes, unit, ChunkSurface, SurfaceSampling,
+};
 
 /// One kind of thing that grows. Distances are metres in the scene's space.
 #[derive(Debug, Clone, PartialEq)]
@@ -235,6 +237,10 @@ pub(crate) struct ScatterSnapshot {
     /// with the mesh they were counted on and their copies: counted once,
     /// they are not placed again until they remesh.
     pub over_budget: BTreeMap<([i64; 3], usize), (u64, u32)>,
+    /// The `(viewer_bits, scene.mesh_state())` at which this snapshot was last
+    /// projected for `Some(field)`. Lets `scatter_changed` return `false` in
+    /// O(1) while idle instead of scanning every chunk in the scene.
+    pub projected_at: Option<([u64; 3], u64)>,
 }
 
 impl ScatterSnapshot {
@@ -398,6 +404,9 @@ pub(crate) fn scatter_changed(
     {
         return true;
     }
+    if snapshot.projected_at == Some((field.viewer.map(f64::to_bits), scene.mesh_state())) {
+        return false;
+    }
     (0..field.scatters.len()).any(|scatter| {
         let held = |coord: &[i64; 3]| snapshot.holds(*coord, scatter);
         let Some(selection) = select(scene, field, scatter, coarse, &held, |chunk| {
@@ -405,18 +414,31 @@ pub(crate) fn scatter_changed(
         }) else {
             return true;
         };
-        let grown: BTreeSet<[i64; 3]> = selection.grown.iter().map(|chunk| chunk.chunk).collect();
-        let bare: BTreeSet<[i64; 3]> = selection
+        if selection
+            .grown
+            .iter()
+            .any(|chunk| !snapshot.patches.contains_key(&(chunk.chunk, scatter)))
+        {
+            return true;
+        }
+        if selection
             .bare
             .iter()
-            .map(|(chunk, _)| chunk.chunk)
-            .collect();
-        let had = |keys: &mut dyn Iterator<Item = &([i64; 3], usize)>| -> BTreeSet<[i64; 3]> {
-            keys.filter(|(_, index)| *index == scatter)
-                .map(|(coord, _)| *coord)
-                .collect()
-        };
-        grown != had(&mut snapshot.patches.keys()) || bare != had(&mut snapshot.over_budget.keys())
+            .any(|(chunk, _)| !snapshot.over_budget.contains_key(&(chunk.chunk, scatter)))
+        {
+            return true;
+        }
+        let had_grown = snapshot
+            .patches
+            .keys()
+            .filter(|(_, index)| *index == scatter)
+            .count();
+        let had_bare = snapshot
+            .over_budget
+            .keys()
+            .filter(|(_, index)| *index == scatter)
+            .count();
+        selection.grown.len() != had_grown || selection.bare.len() != had_bare
     })
 }
 
@@ -563,6 +585,8 @@ impl ScatterProjection<'_> {
                 },
             });
         }
+        self.snapshot.projected_at =
+            field.map(|field| (field.viewer.map(f64::to_bits), scene.mesh_state()));
     }
 
     fn key(&self, chunk: [i64; 3], scatter: usize) -> VoxelRenderKey {
@@ -610,21 +634,26 @@ pub(crate) fn place(
         .iter()
         .filter(|exclusion| exclusion.overlaps(bounds))
         .collect();
-    let triangles = chunk.triangles();
-    let points = surface_points(
-        &ChunkSurface {
-            positions: &triangles.positions,
-            indices: &triangles.indices,
-            groups: &groups,
-            origin,
-            band: size,
-        },
-        &SurfaceSampling {
-            density: f64::from(scatter.density),
-            seed: scatter.seed,
-            minimum_normal_y: f64::from(scatter.slope_limit_degrees).to_radians().cos(),
-        },
-    );
+    let sampling = SurfaceSampling {
+        density: f64::from(scatter.density),
+        seed: scatter.seed,
+        minimum_normal_y: f64::from(scatter.slope_limit_degrees).to_radians().cos(),
+    };
+    let points = match &chunk.surface {
+        VoxelSurface::Cubes { faces, shape } => {
+            surface_points_on_cubes(faces, *shape, &groups, origin, size, &sampling)
+        }
+        VoxelSurface::Triangles(triangles) => surface_points(
+            &ChunkSurface {
+                positions: &triangles.positions,
+                indices: &triangles.indices,
+                groups: &groups,
+                origin,
+                band: size,
+            },
+            &sampling,
+        ),
+    };
     points
         .iter()
         .filter(|point| {

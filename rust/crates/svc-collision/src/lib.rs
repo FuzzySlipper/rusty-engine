@@ -221,12 +221,26 @@ impl ChunkCubes {
                     let half = shape.voxel_size() * 0.5;
                     let runtime_offset = pose.translation + shift;
                     for vox in shape.voxels_intersecting_local_aabb(&local_query) {
-                        visit(vox.center + runtime_offset, half)?;
+                        if !vox.state.free_faces().is_empty() {
+                            visit(vox.center + runtime_offset, half)?;
+                        }
                     }
                 }
             }
         }
         std::ops::ControlFlow::Continue(())
+    }
+
+    pub(crate) fn as_voxels_at(&self, shift: Vector) -> Option<(Aabb, Vector, Arc<Voxels>)> {
+        match self {
+            Self::Compound(_) => None,
+            Self::Voxels { shape, pose, .. } => {
+                let offset = pose.translation + shift;
+                let local = shape.compute_local_aabb();
+                let bounds = Aabb::new(local.mins + offset, local.maxs + offset);
+                Some((bounds, offset, Arc::clone(shape)))
+            }
+        }
     }
 
     fn local_aabb_shifted(&self, shift: Vector) -> Aabb {

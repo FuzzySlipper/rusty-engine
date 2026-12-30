@@ -197,3 +197,62 @@ fn a_body_made_again_is_held_by_the_cells_that_held_it() {
         assert_eq!(held.support, saved.support);
     });
 }
+
+/// Reading one cell returns its exact slot/state and returns slot 0 when out of
+/// bounds or for an absent body, without copying the full cell grid.
+#[test]
+fn read_cell_matches_read_cells_and_handles_missing_and_out_of_bounds() {
+    let mut game = Game::new();
+    game.call(|game| {
+        let (session, scene, _) = game.post(NativeVoxelSurfaceMode::GreedyCubes);
+        let at = |x, y, z| NativeVoxelAddress { x, y, z };
+        let body = game.detach(session, scene, at(0, 0, 0), at(4, 1, 4)).value;
+        let saved = Saved::of(game, body);
+        let bodies = game.bodies();
+        let read_one = |id, x, y, z| {
+            let mut out = NativeVoxelBodyCellValue::default();
+            let req = NativeVoxelBodyCellReadRequest {
+                body: NativeVoxelBodyReference { value: id },
+                cell: NativeVoxelBodyCell { x, y, z },
+            };
+            let code = unsafe { (bodies.read_cell)(bodies.context, req, &mut out, null_mut()) };
+            assert_eq!(code, ABI_OK);
+            out
+        };
+        let size = saved.stands.size;
+        for z in 0..size.z {
+            for y in 0..size.y {
+                for x in 0..size.x {
+                    let idx = (x + size.x * (y + size.y * z)) as usize;
+                    let cell = read_one(body, x, y, z);
+                    assert_eq!(cell.material_slot, saved.slots[idx]);
+                    assert_eq!(cell.state, saved.states[idx]);
+                }
+            }
+        }
+        assert_eq!(
+            read_one(body, size.x, 0, 0),
+            NativeVoxelBodyCellValue::default()
+        );
+        // Never-issued handle is refused just like `read` / `read_cells`.
+        let mut ignored = NativeVoxelBodyCellValue::default();
+        let bad = NativeVoxelBodyCellReadRequest {
+            body: NativeVoxelBodyReference { value: 999_999 },
+            cell: NativeVoxelBodyCell { x: 0, y: 0, z: 0 },
+        };
+        assert_ne!(
+            unsafe { (bodies.read_cell)(bodies.context, bad, &mut ignored, null_mut()) },
+            ABI_OK
+        );
+        // Destroyed (formerly issued) handle reads as absent/empty.
+        let destroy = unsafe {
+            (bodies.destroy)(
+                bodies.context,
+                NativeVoxelBodyHandle { value: body },
+                null_mut(),
+            )
+        };
+        assert_eq!(destroy, ABI_OK);
+        assert_eq!(read_one(body, 0, 0, 0), NativeVoxelBodyCellValue::default());
+    });
+}

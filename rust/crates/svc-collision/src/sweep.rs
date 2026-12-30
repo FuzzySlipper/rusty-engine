@@ -30,6 +30,19 @@ pub(crate) fn cast_capsule(
     until: Real,
     options: ShapeCastOptions,
 ) -> Result<Option<ShapeCastHit>, Unsupported> {
+    if let Some(voxels) = shape.as_voxels() {
+        if options.stop_at_penetration {
+            return Ok(crate::voxel_sweep::cast_capsule_at_voxels(
+                pose,
+                motion,
+                capsule,
+                shape_pose,
+                voxels,
+                options.target_distance,
+                options.max_time_of_impact.min(until),
+            ));
+        }
+    }
     let Some(mesh) = shape.as_trimesh() else {
         return cast_shapes(
             pose,

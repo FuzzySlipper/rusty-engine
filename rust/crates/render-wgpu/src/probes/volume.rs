@@ -13,7 +13,7 @@ use render_model::IndirectLightDescriptor;
 
 use super::bake::{cells, Lattice, Report, PROBES};
 use super::mend::Changes;
-use super::{is_lamp, BRICK, LIGHT_ROW, RAYS};
+use super::{is_lamp, LIGHT_ROW, RAYS};
 use crate::tables::Aabb;
 
 /// The most bricks the volume keeps: 48 MB of texture. A town of Dagger's
@@ -304,7 +304,7 @@ impl Volume {
     /// touches: the bricks there and those one around, or those within its
     /// reach, and the columns where it shelters something or lays it open.
     fn within(&self, min: Vec3, max: Vec3, beyond: f32) -> (Vec<IVec3>, Vec<IVec2>) {
-        let around = Vec3::splat(BRICK.max(beyond));
+        let around = Vec3::splat(self.lattice.side().max(beyond));
         let bricks = self.touching(min - around, max + around);
         let edge = self.window + WINDOW - 1;
         let low = self.lattice.brick(min).max(self.window);
@@ -363,7 +363,7 @@ impl Volume {
     /// `rough` that it may have sheltered what is open, or let in light where
     /// there is a roof, the columns are looked at again.
     pub fn mark_refined(&mut self, min: Vec3, max: Vec3, since: u64, rough: bool) -> bool {
-        let around = Vec3::splat(BRICK);
+        let around = Vec3::splat(self.lattice.side());
         let mut bricks = self.touching(min - around, max + around);
         bricks.retain(|brick| self.bricks.get(brick).is_some_and(|kept| kept.read > since));
         if rough {
@@ -380,7 +380,7 @@ impl Volume {
         let range = row[7];
         if is_lamp(row) && range > 0.0 {
             let position = Vec3::new(row[4], row[5], row[6]);
-            let reach = Vec3::splat(range + BRICK);
+            let reach = Vec3::splat(range + self.lattice.side());
             self.touching(position - reach, position + reach)
         } else {
             self.bricks.keys().copied().collect()
@@ -882,5 +882,31 @@ pub(super) mod tests {
             assert!(volume.arrived(baked, &report));
         }
         assert_eq!(volume.take_work(1, None).expect("work").bake, [brick]);
+    }
+
+    #[test]
+    fn mark_bounds_uses_volume_spacing_brick_size_instead_of_fixed_16m() {
+        // Fine spacing = 0.5 m => 1 brick = 4 m. A point edit at origin should
+        // reach one brick around (4 m), not 16 m (4 bricks away).
+        let mut fine = Volume::new(IndirectLightDescriptor {
+            spacing: 0.5,
+            ..descriptor([0.0, 2.0, 0.0], [16.0, 4.0, 16.0])
+        });
+        finish(&mut fine, |_| Vec::new());
+        let near_brick = IVec3::new(1, 0, 0); // [4..8 m]
+        let far_brick = IVec3::new(3, 0, 0); // [12..16 m]
+        assert!(fine.is_shown(near_brick) && fine.is_shown(far_brick));
+
+        fine.mark_bounds(Vec3::splat(0.1), Vec3::splat(0.2), 0.0);
+        fine.release(true);
+        let work = fine.take_work(1, None).expect("work");
+        assert!(
+            work.bake.contains(&near_brick),
+            "adjacent 4 m brick must rebake"
+        );
+        assert!(
+            !work.bake.contains(&far_brick),
+            "brick 12 m away (3 bricks at spacing 0.5) should not rebake"
+        );
     }
 }

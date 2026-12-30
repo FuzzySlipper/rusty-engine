@@ -945,6 +945,21 @@ pub type NativeReadVoxelBody = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+/// Reads one cell of a voxel body without copying its full grid.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeVoxelBodyCellReadRequest {
+    pub body: NativeVoxelBodyReference,
+    pub cell: NativeVoxelBodyCell,
+}
+
+pub type NativeReadVoxelBodyCell = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: NativeVoxelBodyCellReadRequest,
+    result: *mut NativeVoxelBodyCellValue,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadVoxelBodyCells = unsafe extern "C" fn(
     context: *mut c_void,
     body: NativeVoxelBodyReference,
@@ -1008,6 +1023,8 @@ pub struct NativeVoxelBodiesApi {
     /// costs by what is awake.
     pub read_rests: NativeReadVoxelBodyRests,
     pub read: NativeReadVoxelBody,
+    /// One cell of a body, or slot 0 when absent or outside the grid.
+    pub read_cell: NativeReadVoxelBodyCell,
     pub read_cells: NativeReadVoxelBodyCells,
     /// What cuts and `let_go` have left of the cells that hold a body.
     pub read_support: NativeReadVoxelBodySupport,

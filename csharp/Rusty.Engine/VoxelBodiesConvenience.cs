@@ -3,6 +3,13 @@ using System.Numerics;
 
 namespace Rusty.Engine;
 
+public static class VoxelBodiesExtensions
+{
+    /// <summary>Reads one cell of <paramref name="body"/> without copying its full grid.</summary>
+    public static VoxelBodyCellValue ReadCell(this IVoxelBodiesService bodies, VoxelBodyReference body, VoxelBodyCell cell) =>
+        bodies.ReadCell(new VoxelBodyCellReadRequest(body, cell));
+}
+
 public readonly partial record struct VoxelBodyReference
 {
     public VoxelBodyReference(VoxelBody body) : this(body.Handle.Value) { }

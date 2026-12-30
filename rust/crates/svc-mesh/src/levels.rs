@@ -83,6 +83,28 @@ pub fn coarser_chunk(
     let grid = finer.grid();
     let size = grid.chunk_dims().to_array().map(|edge| edge as usize);
     let half = size.map(|edge| edge / 2);
+    // Check which of the eight child chunks (and their 26 neighbours) actually
+    // changed before unpacking `held` into scratch or repacking it.
+    let mut part_changed = [[held.is_none(); 27]; 8];
+    if held.is_some() {
+        let mut any_changed = false;
+        for (part, are_changed) in part_changed.iter_mut().enumerate() {
+            let offset: [usize; 3] = std::array::from_fn(|axis| part >> axis & 1);
+            let child = ChunkCoord::new(
+                coord.x * 2 + offset[0] as i64,
+                coord.y * 2 + offset[1] as i64,
+                coord.z * 2 + offset[2] as i64,
+            );
+            for (is_changed, around) in are_changed.iter_mut().zip(chunks_around(child)) {
+                let hit = changed(around);
+                *is_changed = hit;
+                any_changed |= hit;
+            }
+        }
+        if !any_changed {
+            return held.cloned();
+        }
+    }
     COARSER_SCRATCH.with(|scratch| {
         let mut scratch = scratch.borrow_mut();
         let CoarserScratch {
@@ -106,23 +128,16 @@ pub fn coarser_chunk(
             }
         }
         let mut stands = held.is_some();
-        for part in 0..8 {
+        for (part, are_changed) in part_changed.iter().enumerate() {
+            if held.is_some() && *are_changed == [false; 27] {
+                continue;
+            }
             let offset: [usize; 3] = std::array::from_fn(|axis| part >> axis & 1);
             let child = ChunkCoord::new(
                 coord.x * 2 + offset[0] as i64,
                 coord.y * 2 + offset[1] as i64,
                 coord.z * 2 + offset[2] as i64,
             );
-            // Of the chunk and those around it, in the order of `chunks_around`.
-            let mut are_changed = [held.is_none(); 27];
-            if held.is_some() {
-                for (is_changed, around) in are_changed.iter_mut().zip(chunks_around(child)) {
-                    *is_changed = changed(around);
-                }
-                if are_changed == [false; 27] {
-                    continue;
-                }
-            }
             // The chunks a cube is made from along an axis: 0 the one before, 1
             // its own and 2 the next, where it lies within `ahead` of that.
             let reads = |at: usize, edge: usize, ahead: usize| {

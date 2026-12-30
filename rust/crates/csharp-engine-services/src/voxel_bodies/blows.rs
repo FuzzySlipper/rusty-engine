@@ -122,12 +122,7 @@ fn nearest_cell(
 ) -> Option<(LocalVoxelCoord, VoxelMaterialId, [f32; 3])> {
     let [x, y, z] = touch.point.map(f64::from);
     let to = pose.to_local(WorldPos::new(x, y, z));
-    let away = |cell: &LocalVoxelCoord| {
-        let middle = body.cell_center(*cell);
-        (0..3).map(|axis| (middle[axis] - to[axis]).powi(2)).sum()
-    };
-    let cell =
-        (body.solid().iter()).min_by(|one, other| f64::total_cmp(&away(one), &away(other)))?;
+    let (cell, _) = body.nearest_cell(to)?;
     let NativeVec3 { x, y, z } = point(pose.to_world(body.cell_center(cell)));
     Some((cell, body.value(cell).material()?, [x, y, z]))
 }

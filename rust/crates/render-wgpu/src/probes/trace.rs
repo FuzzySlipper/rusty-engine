@@ -481,58 +481,82 @@ impl Part {
     /// An order by what the parts are. Those it calls equal are alike in all
     /// a ray can meet.
     fn cmp(&self, other: &Self) -> Ordering {
-        let placed = |part: &Self| {
-            let Placed { model, two_sided } = part.placed;
-            let light = |look: &Look| {
-                let (albedo, emission) = (look.albedo.to_array(), look.emission.to_array());
-                albedo.into_iter().chain(emission)
-            };
-            let looks: Vec<f32> = match &part.solid {
-                Solid::Mesh(_, look) => light(look).collect(),
-                Solid::TintedMesh(_, tint) => tint.to_array().into_iter().collect(),
-                Solid::Cubes(_, looks) | Solid::Cells(_, looks) => (looks.iter())
-                    .flat_map(|cell| {
-                        let shows = [cell.blended, cell.two_sided];
-                        light(&cell.look)
-                            .chain(cell.shadow_transmission.to_array())
-                            .chain(shows.map(|on| f32::from(u8::from(on))))
-                    })
-                    .collect(),
-            };
-            (model.to_cols_array().into_iter())
-                .chain([f32::from(u8::from(two_sided)), looks.len() as f32])
-                .chain(looks)
+        let cmp_look = |a: &Look, b: &Look| {
+            by_value(
+                a.albedo.to_array().into_iter().chain(a.emission.to_array()),
+                b.albedo.to_array().into_iter().chain(b.emission.to_array()),
+            )
         };
-        by_value(placed(self), placed(other)).then_with(|| match (&self.solid, &other.solid) {
-            (Solid::Mesh(own, _), Solid::Mesh(others, _))
-            | (Solid::TintedMesh(own, _), Solid::TintedMesh(others, _)) => {
+        let cmp_cells = |a: &[CellLook], b: &[CellLook]| {
+            a.len().cmp(&b.len()).then_with(|| {
+                for (a, b) in a.iter().zip(b.iter()) {
+                    let order = cmp_look(&a.look, &b.look)
+                        .then_with(|| {
+                            by_value(
+                                a.shadow_transmission.to_array().into_iter(),
+                                b.shadow_transmission.to_array().into_iter(),
+                            )
+                        })
+                        .then_with(|| a.blended.cmp(&b.blended))
+                        .then_with(|| a.two_sided.cmp(&b.two_sided));
+                    if order.is_ne() {
+                        return order;
+                    }
+                }
+                Ordering::Equal
+            })
+        };
+        let rank = |s: &Solid| match s {
+            Solid::Mesh(..) => 0u8,
+            Solid::TintedMesh(..) => 1,
+            Solid::Cubes(..) => 2,
+            Solid::Cells(..) => 3,
+        };
+        by_value(
+            self.placed.model.to_cols_array().into_iter(),
+            other.placed.model.to_cols_array().into_iter(),
+        )
+        .then_with(|| self.placed.two_sided.cmp(&other.placed.two_sided))
+        .then_with(|| rank(&self.solid).cmp(&rank(&other.solid)))
+        .then_with(|| match (&self.solid, &other.solid) {
+            (Solid::Mesh(own, own_look), Solid::Mesh(others, other_look)) => {
+                cmp_look(own_look, other_look).then_with(|| {
+                    if Arc::ptr_eq(own, others) {
+                        return Ordering::Equal;
+                    }
+                    let (own, others) = (&own.triangles, &others.triangles);
+                    (own.len().cmp(&others.len()))
+                        .then_with(|| by_value(numbers(own), numbers(others)))
+                })
+            }
+            (Solid::TintedMesh(own, own_tint), Solid::TintedMesh(others, other_tint)) => by_value(
+                own_tint.to_array().into_iter(),
+                other_tint.to_array().into_iter(),
+            )
+            .then_with(|| {
                 if Arc::ptr_eq(own, others) {
                     return Ordering::Equal;
                 }
                 let (own, others) = (&own.triangles, &others.triangles);
                 (own.len().cmp(&others.len())).then_with(|| by_value(numbers(own), numbers(others)))
+            }),
+            (Solid::Cubes(own, own_looks), Solid::Cubes(others, other_looks)) => {
+                cmp_cells(own_looks, other_looks).then_with(|| {
+                    if Arc::ptr_eq(own, others) {
+                        return Ordering::Equal;
+                    }
+                    own.cmp(others)
+                })
             }
-            (Solid::Cubes(own, _), Solid::Cubes(others, _)) => {
-                if Arc::ptr_eq(own, others) {
-                    return Ordering::Equal;
-                }
-                own.cmp(others)
+            (Solid::Cells(own, own_looks), Solid::Cells(others, other_looks)) => {
+                cmp_cells(own_looks, other_looks).then_with(|| {
+                    if Arc::ptr_eq(own, others) {
+                        return Ordering::Equal;
+                    }
+                    own.cmp(others)
+                })
             }
-            (Solid::Cells(own, _), Solid::Cells(others, _)) => {
-                if Arc::ptr_eq(own, others) {
-                    return Ordering::Equal;
-                }
-                own.cmp(others)
-            }
-            (a, b) => {
-                let rank = |s: &Solid| match s {
-                    Solid::Mesh(..) => 0u8,
-                    Solid::TintedMesh(..) => 1,
-                    Solid::Cubes(..) => 2,
-                    Solid::Cells(..) => 3,
-                };
-                rank(a).cmp(&rank(b))
-            }
+            _ => unreachable!("variants already ordered by rank"),
         })
     }
 

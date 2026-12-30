@@ -273,8 +273,13 @@ internal static class Keeping
         VoxelUpkeep kept = gate.Kept;
         List<VoxelEditTransaction> edits = [];
         List<VoxelBodyEditRequest> cuts = [];
+        int cellReads = 0;
         gate.Told.Voxel = Heard<IVoxelService>.Of(real.Voxel, asked => { if (asked is VoxelEditTransaction edit) edits.Add(edit); });
-        gate.Told.VoxelBodies = Heard<IVoxelBodiesService>.Of(real.VoxelBodies, asked => { if (asked is VoxelBodyEditRequest cut) cuts.Add(cut); });
+        gate.Told.VoxelBodies = Heard<IVoxelBodiesService>.Of(real.VoxelBodies, asked =>
+        {
+            if (asked is VoxelBodyEditRequest cut) cuts.Add(cut);
+            else if (asked is VoxelBodyCellReadRequest) cellReads++;
+        });
         VoxelAddress burns = new(8, 9, 0), cracks = new(9, 9, 0), breaks = new(8, 7, 0), shot = new(-10, 8, 0);
         void Tell()
         {
@@ -325,11 +330,16 @@ internal static class Keeping
 
         // So does what a blow bites off, the way the blow went.
         cuts.Clear();
+        cellReads = 0;
         gate.Told.Broken = [];
         kept.Rules = kept.Rules with { Knocks = matters.Knocks };
         LooseVoxelBody struck = Plank(5);
         kept.Strike(default(DynamicsRayHit) with { Hit = true, VoxelBody = struck.Body, Point = new(VoxelSize / 2, VoxelSize / 2, 5), Normal = -Vector3.UnitZ }, Vector3.UnitZ * 10, 350);
         Check.That(cuts is [{ Debris.Most: Most, DebrisHits: { Length: 1 } bitten }] && bitten.Span[0].Push is { X: 0, Z: > 0 }, "what a blow bites off flies the way it went");
+        Check.That(cellReads == 1, "Strike reads the struck cell directly via ReadCell instead of copying all cells");
+
+        VoxelUpkeepRules fine = new VoxelUpkeepRules().ScaledForVoxelSize(0.03125);
+        Check.That(fine.MostVoxels > 400_000 && fine.SmallestBody > 200, "ScaledForVoxelSize scales MostVoxels and SmallestBody for 3 cm voxels");
     }
 
     /// <summary>A service of the Engine, and what it is asked.</summary>

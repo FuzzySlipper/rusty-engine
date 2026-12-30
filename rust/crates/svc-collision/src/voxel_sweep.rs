@@ -84,12 +84,19 @@ impl Axis {
             state.is_some_and(|state| !state.is_empty())
         };
         // Two places in each cell it goes through.
-        let steps = (self.along.length() / self.half_cell.min_element()).ceil();
-        let inside: Vec<_> = (0..=steps as u32)
-            .map(|step| self.start + self.along * (Real::from(step) / steps.max(1.0)))
-            .map(|point| (point, voxels.voxel_at_point(point)))
-            .filter(|&(_, at)| filled(at))
-            .collect();
+        let steps = (self.along.length() / self.half_cell.min_element()).ceil() as u32;
+        let denom = Real::from(steps.max(1));
+        let mut inside = Vec::new();
+        for step in 0..=steps {
+            let point = self.start + self.along * (Real::from(step) / denom);
+            let at = voxels.voxel_at_point(point);
+            if filled(at) {
+                inside.push((point, at));
+            }
+        }
+        if inside.is_empty() {
+            return None;
+        }
         let mut shortest: Option<WayOut> = None;
         for normal in [Vector::X, Vector::Y, Vector::Z]
             .into_iter()
@@ -197,7 +204,19 @@ pub(crate) fn cast_capsule_at_voxels(
             (None, first) => first,
         };
     }
-    let (time, width, point, gap) = first?;
+    let Some((time, width, point, gap)) = first else {
+        let way = axis.way_out(voxels)?;
+        return Some(ShapeCastHit {
+            time_of_impact: 0.0,
+            witness1: Vector::ZERO,
+            witness2: way.to,
+            normal1: -way.normal,
+            normal2: way.normal,
+            status: ShapeCastStatus::PenetratingOrWithinTargetDist,
+            subshape1: 0,
+            subshape2: 0,
+        });
+    };
     let normal = match axis.way_out(voxels) {
         Some(way) if time == 0.0 => way.normal,
         _ if width > NEARLY => gap * (-1.0 / width),
@@ -229,18 +248,26 @@ pub(crate) fn capsule_in_voxels(
     let place = voxels_at.inv_mul(place);
     let axis = Axis::new(capsule, &place, voxels);
     let near = capsule.radius + axis.half_cell.length();
-    let (point, gap) = surface(voxels, &capsule.compute_aabb(&place))
+    let closest = surface(voxels, &capsule.compute_aabb(&place))
         .filter(|&center| axis.distance_squared(center) < near * near)
         .map(|center| axis.gap(Vector::ZERO, center))
-        .min_by(|a, b| Real::total_cmp(&a.1.length_squared(), &b.1.length_squared()))?;
-    let width = gap.length();
-    if width >= capsule.radius {
-        return None;
-    }
-    let (normal, depth, point) = match axis.way_out(voxels) {
-        Some(way) => (way.normal, way.length + capsule.radius, way.to),
-        None if width > NEARLY => (gap * (-1.0 / width), capsule.radius - width, point),
-        None => (Vector::Y, capsule.radius, point),
+        .min_by(|a, b| Real::total_cmp(&a.1.length_squared(), &b.1.length_squared()));
+    let (normal, depth, point) = match closest {
+        Some((point, gap)) => {
+            let width = gap.length();
+            if width >= capsule.radius {
+                return None;
+            }
+            match axis.way_out(voxels) {
+                Some(way) => (way.normal, way.length + capsule.radius, way.to),
+                None if width > NEARLY => (gap * (-1.0 / width), capsule.radius - width, point),
+                None => (Vector::Y, capsule.radius, point),
+            }
+        }
+        None => {
+            let way = axis.way_out(voxels)?;
+            (way.normal, way.length + capsule.radius, way.to)
+        }
     };
     let point = voxels_at.transform_point(point);
     let normal = voxels_at.transform_vector(normal);

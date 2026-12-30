@@ -7,6 +7,7 @@
 //! for drawing alone. They follow changes on a worker thread
 //! ([`CubeLevelsRebuild`]), and until it is done they show what was there.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -91,9 +92,9 @@ impl CubeLevels {
 
     /// What the levels are once `changed` chunks of the scene are as `world`
     /// has them.
-    fn rebuild(
-        &self,
-        world: &VoxelWorld,
+    fn rebuild<'a>(
+        &'a self,
+        world: &'a VoxelWorld,
         mut changed: BTreeSet<ChunkCoord>,
         options: &SurfaceMeshOptions,
     ) -> Rebuilt {
@@ -108,8 +109,11 @@ impl CubeLevels {
                 )
             })
             .collect();
-        let mut finer = world.clone();
+        let mut finer: Cow<'a, VoxelWorld> = Cow::Borrowed(world);
         for (index, level) in self.levels.iter().enumerate() {
+            if changed.is_empty() && there.is_empty() {
+                break;
+            }
             let is_there = |chunk: ChunkCoord| {
                 there.get(&chunk).copied().unwrap_or_else(|| match index {
                     0 => world.get(chunk).is_some_and(|held| !held.is_empty()),
@@ -129,6 +133,10 @@ impl CubeLevels {
             let made = in_parallel(&over, |section| {
                 let stands = sections_within(section).any(is_there);
                 let held = level.world.get(section);
+                let child_reached = sections_within(section).any(|child| reached.contains(&child));
+                if !child_reached {
+                    return (stands, None, None);
+                }
                 let cells = svc_mesh::coarser_chunk(
                     &finer,
                     section,
@@ -140,20 +148,22 @@ impl CubeLevels {
                 let borders = differs.then(|| borders_changed(held, cells.as_ref()));
                 (stands, cells.filter(|_| differs).map(Arc::new), borders)
             });
-            let mut wide = level.world.clone();
+            let mut wide: Cow<'a, VoxelWorld> = Cow::Borrowed(&level.world);
             let mut cells = Vec::new();
             let mut meshed = BTreeSet::new();
             changed.clear();
             let mut now_there = BTreeMap::new();
             for (section, (stands, made, borders)) in over.into_iter().zip(made) {
-                now_there.insert(section, stands);
+                if stands != level.sections.contains_key(&section) {
+                    now_there.insert(section, stands);
+                }
                 let Some(borders) = borders else { continue };
                 match &made {
                     Some(chunk) => {
-                        wide.insert_shared(section, chunk.clone());
+                        wide.to_mut().insert_shared(section, chunk.clone());
                     }
                     None => {
-                        wide.remove_shared(section);
+                        wide.to_mut().remove_shared(section);
                     }
                 }
                 cells.push((section, made));
@@ -176,7 +186,8 @@ impl CubeLevels {
                     let held = || level.sections.get(section).cloned().flatten();
                     (*section, stands.then(|| mesh.unwrap_or_else(held)))
                 })
-                // Meshed for what stands beside them.
+                // Meshed for what stands beside them (or whose own cells changed
+                // while presence stayed true).
                 .chain(meshes.iter().filter_map(|(section, mesh)| {
                     let beside =
                         !now_there.contains_key(section) && level.sections.contains_key(section);
@@ -185,6 +196,9 @@ impl CubeLevels {
                 .collect();
             rebuilt.push(RebuiltLevel { cells, sections });
             there = now_there;
+            if changed.is_empty() && there.is_empty() {
+                break;
+            }
             finer = wide;
         }
         Rebuilt(rebuilt)
@@ -295,13 +309,48 @@ fn borders_changed(was: Option<&VoxelChunk>, is: Option<&VoxelChunk>) -> [[bool;
     let (Some(was), Some(is)) = (was, is) else {
         return [[true; 2]; 3];
     };
-    let last = is.dims().to_array().map(|edge| edge - 1);
+    let [_, height, depth] = is.dims().to_array();
+    let [last_y, last_z] = [height - 1, depth - 1];
     let mut borders = [[false; 2]; 3];
-    for ((at, is), (_, was)) in is.iter().zip(was.iter()) {
-        if is != was {
-            for (axis, at) in at.to_array().into_iter().enumerate() {
-                borders[axis][0] |= at == 0;
-                borders[axis][1] |= at == last[axis];
+    let rows_differ = |y: u32, z: u32| !is.row(y, z).runs().eq(was.row(y, z).runs());
+    for z in 0..depth {
+        if !borders[1][0] && rows_differ(0, z) {
+            borders[1][0] = true;
+        }
+        if !borders[1][1] && rows_differ(last_y, z) {
+            borders[1][1] = true;
+        }
+        if borders[1][0] && borders[1][1] {
+            break;
+        }
+    }
+    for y in 0..height {
+        if !borders[2][0] && rows_differ(y, 0) {
+            borders[2][0] = true;
+        }
+        if !borders[2][1] && rows_differ(y, last_z) {
+            borders[2][1] = true;
+        }
+        if borders[2][0] && borders[2][1] {
+            break;
+        }
+    }
+    'x_faces: for z in 0..depth {
+        for y in 0..height {
+            if !borders[0][0]
+                && is.row(y, z).runs().next().map(|(v, _)| v)
+                    != was.row(y, z).runs().next().map(|(v, _)| v)
+            {
+                borders[0][0] = true;
+            }
+            if !borders[0][1]
+                && is.row(y, z).runs().last().map(|(v, _)| v)
+                    != was.row(y, z).runs().last().map(|(v, _)| v)
+            {
+                borders[0][1] = true;
+            }
+            if borders[0][0] && borders[0][1] {
+                break 'x_faces;
             }
         }
     }
@@ -701,5 +750,67 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn single_voxel_edit_that_vanishes_at_level_1_stops_cascading_higher_levels() {
+        let mut scene = scene();
+        assert_current(&scene);
+
+        // Place a single isolated voxel inside an already-resident non-empty
+        // chunk (y = 14 in chunk [0, 1, 0]): fewer than STANDS_FROM (4) voxels
+        // in its 2×2×2 coarse block, so level 1's coarser chunk does not change
+        // and presence does not flip.
+        VoxelEditService::apply(
+            &mut scene,
+            &[VoxelEdit::Set {
+                address: [4, 14, 4],
+                material_slot: 1,
+            }],
+        )
+        .unwrap();
+        let levels = scene.cube_levels().unwrap();
+        let changed: BTreeSet<ChunkCoord> = scene
+            .chunks_ahead_of_levels()
+            .map(|[x, y, z]| ChunkCoord::new(x, y, z))
+            .collect();
+        let rebuilt = levels.rebuild(&scene.voxel_world, changed, scene.mesh_options());
+        assert_eq!(
+            rebuilt.0.len(),
+            1,
+            "unchanged level 1 should short-circuit instead of cascading all {CUBE_LEVELS} levels"
+        );
+        assert!(rebuilt.0[0].cells.is_empty());
+        assert!(rebuilt.0[0].sections.is_empty());
+        settle(&mut scene);
+        assert_current(&scene);
+
+        // Verify `borders_changed` detects interior-only vs individual faces.
+        let grid = scene.voxel_world.grid();
+        let empty = VoxelChunk::new(grid.id(), grid.chunk_dims());
+        let mut interior = empty.clone();
+        interior
+            .set(
+                core_space::LocalVoxelCoord::new(2, 2, 2),
+                core_voxel::VoxelValue::solid(core_voxel::VoxelMaterialId::new(1)),
+            )
+            .unwrap();
+        assert_eq!(
+            borders_changed(Some(&empty), Some(&interior)),
+            [[false; 2]; 3]
+        );
+
+        let last = EDGE - 1;
+        let mut corner = empty.clone();
+        corner
+            .set(
+                core_space::LocalVoxelCoord::new(0, last, 0),
+                core_voxel::VoxelValue::solid(core_voxel::VoxelMaterialId::new(1)),
+            )
+            .unwrap();
+        assert_eq!(
+            borders_changed(Some(&empty), Some(&corner)),
+            [[true, false], [false, true], [true, false]]
+        );
     }
 }

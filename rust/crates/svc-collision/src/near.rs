@@ -10,9 +10,9 @@
 use core_space::{WorldPos, WorldVec};
 use parry3d_f64::bounding_volume::{Aabb, BoundingVolume};
 use parry3d_f64::math::{Pose, Real, Vector};
-use parry3d_f64::shape::{Capsule, Triangle};
+use parry3d_f64::shape::{Capsule, Triangle, Voxels};
 use std::ops::ControlFlow;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use crate::sweep::cast_at_triangles;
 use crate::{
@@ -22,10 +22,16 @@ use crate::{
 };
 
 /// What a scene's collision is made of.
-#[derive(Clone, Copy)]
 enum Piece {
     /// An axis-aligned box of voxels, solid within.
     Box(Aabb),
+    /// A chunk stored as a dense voxel grid, kept compact instead of expanding
+    /// into one box per cell.
+    Voxels {
+        bounds: Aabb,
+        offset: Vector,
+        shape: Arc<Voxels>,
+    },
     Triangle(Triangle),
 }
 
@@ -33,6 +39,7 @@ enum Piece {
 pub struct NearCollision {
     within: Aabb,
     boxes: Vec<Aabb>,
+    voxels: Vec<(Aabb, Vector, Arc<Voxels>)>,
     /// Each with the number of what it is part of.
     triangles: Vec<(Aabb, Triangle, u32)>,
     sources: Vec<CharacterCollisionSource>,
@@ -66,12 +73,18 @@ impl CollisionProjection {
         let mut near = NearCollision {
             within: Aabb::new(world_to_point(min), world_to_point(max)),
             boxes: Vec::new(),
+            voxels: Vec::new(),
             triangles: Vec::new(),
             sources: Vec::new(),
         };
         let _ = self.each_near(Some(WorldAabb { min, max }), |source, piece| {
             match piece {
                 Piece::Box(piece) => near.boxes.push(piece),
+                Piece::Voxels {
+                    bounds,
+                    offset,
+                    shape,
+                } => near.voxels.push((bounds, offset, shape)),
                 Piece::Triangle(piece) => {
                     if near.sources.last() != Some(&source) {
                         near.sources.push(source);
@@ -99,11 +112,16 @@ impl CollisionProjection {
         let mut told = true;
         let met = self.each_near(bounds, |_, piece| {
             let meets = match piece {
-                Piece::Box(_) if !sweep.is_level() => {
+                Piece::Box(_) | Piece::Voxels { .. } if !sweep.is_level() => {
                     told = false;
                     return ControlFlow::Break(());
                 }
                 Piece::Box(piece) => sweep.meets_box(&piece),
+                Piece::Voxels {
+                    bounds: chunk_bounds,
+                    offset,
+                    shape,
+                } => sweep.meets_voxels(&chunk_bounds, offset, &shape),
                 Piece::Triangle(piece) => sweep.meets_triangle(&piece),
             };
             match meets {
@@ -134,9 +152,23 @@ impl CollisionProjection {
         for (coord, collider) in self.character_candidates(bounds) {
             let source = CharacterCollisionSource::VoxelChunk(*coord);
             if let Some(cubes) = &collider.cubes {
-                cubes.visit_boxes(&query, shift, |middle, half| {
-                    visit(source, Piece::Box(Aabb::from_half_extents(middle, half)))
-                })?;
+                if let Some((voxels_bounds, offset, shape)) = cubes.as_voxels_at(shift) {
+                    let query_runtime = Aabb::new(query.mins + shift, query.maxs + shift);
+                    if overlap(&voxels_bounds, &query_runtime) {
+                        visit(
+                            source,
+                            Piece::Voxels {
+                                bounds: voxels_bounds,
+                                offset,
+                                shape,
+                            },
+                        )?;
+                    }
+                } else {
+                    cubes.visit_boxes(&query, shift, |middle, half| {
+                        visit(source, Piece::Box(Aabb::from_half_extents(middle, half)))
+                    })?;
+                }
             }
             for part in collider.surfaces() {
                 for triangle in part.shape.bvh().intersect_aabb(&query) {
@@ -171,6 +203,40 @@ impl NearCollision {
                     ([piece.mins.x, piece.mins.z], [piece.maxs.x, piece.maxs.z]);
                 let corners = [[ax, az], [bx, az], [bx, bz], [ax, bz]];
                 (0..4).for_each(|at| visit([corners[at], corners[(at + 1) % 4]]));
+            }
+        }
+        for (bounds, offset, shape) in &self.voxels {
+            let clamped_min = Vector::new(
+                self.within.mins.x.max(bounds.mins.x),
+                self.within.mins.y.max(bounds.mins.y).max(low),
+                self.within.mins.z.max(bounds.mins.z),
+            );
+            let clamped_max = Vector::new(
+                self.within.maxs.x.min(bounds.maxs.x),
+                self.within.maxs.y.min(bounds.maxs.y).min(high),
+                self.within.maxs.z.min(bounds.maxs.z),
+            );
+            if clamped_min.x > clamped_max.x
+                || clamped_min.y >= clamped_max.y
+                || clamped_min.z > clamped_max.z
+            {
+                continue;
+            }
+            let local = Aabb::new(clamped_min - *offset, clamped_max - *offset);
+            let half = shape.voxel_size() * 0.5;
+            for vox in shape.voxels_intersecting_local_aabb(&local) {
+                if vox.state.free_faces().is_empty() {
+                    continue;
+                }
+                let center = vox.center + *offset;
+                if center.y + half.y > low && center.y - half.y < high {
+                    let ([ax, az], [bx, bz]) = (
+                        [center.x - half.x, center.z - half.z],
+                        [center.x + half.x, center.z + half.z],
+                    );
+                    let corners = [[ax, az], [bx, az], [bx, bz], [ax, bz]];
+                    (0..4).for_each(|at| visit([corners[at], corners[(at + 1) % 4]]));
+                }
             }
         }
         for (around, Triangle { a, b, c }, _) in &self.triangles {
@@ -212,10 +278,13 @@ impl NearCollision {
     pub fn meets(&self, capsule: CharacterCapsule, translation: WorldVec) -> Option<bool> {
         let sweep = Sweep::new(capsule, translation);
         let bounds = sweep.bounds();
-        let level = sweep.is_level() || self.boxes.is_empty();
+        let level = sweep.is_level() || (self.boxes.is_empty() && self.voxels.is_empty());
         (level && self.within.contains(&bounds)).then(|| {
             let mut triangles = self.triangles.iter();
             self.boxes.iter().any(|piece| sweep.meets_box(piece))
+                || self.voxels.iter().any(|(chunk_bounds, offset, shape)| {
+                    sweep.meets_voxels(chunk_bounds, *offset, shape)
+                })
                 || triangles.any(|(around, piece, _)| {
                     overlap(around, &bounds) && sweep.meets_triangle(piece)
                 })
@@ -237,7 +306,13 @@ impl NearCollision {
         };
         let sweep = Sweep::new(wide, translation);
         let bounds = sweep.bounds();
-        let by_boxes = || self.boxes.iter().any(|piece| overlap(piece, &bounds));
+        let by_boxes = || {
+            self.boxes.iter().any(|piece| overlap(piece, &bounds))
+                || self
+                    .voxels
+                    .iter()
+                    .any(|(chunk_bounds, _, _)| overlap(chunk_bounds, &bounds))
+        };
         if !self.within.contains(&bounds) || by_boxes() {
             return None;
         }
@@ -355,6 +430,39 @@ impl Sweep {
         };
         any_near(corners, heights, reach * area, over)
             || edges(ends).any(|end| edges(corners).any(|edge| apart(edge, end) < reach))
+    }
+
+    /// The same of a chunk stored as `Voxels`, checking start containment (for
+    /// capsules wholly inside solid interior cells) plus only surface cells.
+    fn meets_voxels(&self, chunk_bounds: &Aabb, offset: Vector, shape: &Voxels) -> bool {
+        let sweep_bounds = self.bounds();
+        let clamped_min = sweep_bounds.mins.max(chunk_bounds.mins);
+        let clamped_max = sweep_bounds.maxs.min(chunk_bounds.maxs);
+        if clamped_min.x > clamped_max.x
+            || clamped_min.y > clamped_max.y
+            || clamped_min.z > clamped_max.z
+        {
+            return false;
+        }
+        // A capsule whose axis starts strictly buried inside solid interior cells
+        // might not overlap any surface cell's AABB, so check its axis point.
+        let local_start = self.from - offset;
+        let at = shape.voxel_at_point(local_start);
+        if shape.voxel_state(at).is_some_and(|state| !state.is_empty()) {
+            return true;
+        }
+        let local_query = Aabb::new(clamped_min - offset, clamped_max - offset);
+        let half = shape.voxel_size() * 0.5;
+        for vox in shape.voxels_intersecting_local_aabb(&local_query) {
+            if vox.state.free_faces().is_empty() {
+                continue;
+            }
+            let piece = Aabb::from_half_extents(vox.center + offset, half);
+            if self.meets_box(&piece) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The same of a box, which is solid, for a sweep that is level.
@@ -599,6 +707,7 @@ mod tests {
         let near = NearCollision {
             within: Aabb::new(Vector::splat(-1.0), Vector::splat(1.0)),
             boxes: vec![Aabb::new(Vector::splat(0.5), Vector::splat(0.9))],
+            voxels: Vec::new(),
             triangles: Vec::new(),
             sources: Vec::new(),
         };
@@ -685,6 +794,106 @@ mod tests {
         assert!(
             hits > 1_000 && starts > 1_000 && outside > 1_000,
             "{hits} {starts} {outside}"
+        );
+    }
+
+    /// A cratered 3.125 cm chunk that switches to `ChunkCubes::Voxels` (>512
+    /// boxes) stays compact in `NearCollision`, uses `voxel_sweep` for casts
+    /// and overlaps (including wholly buried capsules), and omits buried cells
+    /// from `walls()`.
+    #[test]
+    fn static_voxels_chunk_uses_voxel_sweep_and_stays_compact_in_near_collision() {
+        let cell = 0.03125;
+        let grid = VoxelGridSpec::new(GridId::new(0), cell, ChunkDims::cubic(32).unwrap()).unwrap();
+        let mut world = VoxelWorld::new(grid);
+        let mut chunk = svc_volume::VoxelChunk::new(grid.id(), grid.chunk_dims());
+        // Solid 32×16×32 floor with checkerboard pits on top so greedy box
+        // merging produces >512 boxes and chooses `ChunkCubes::Voxels`.
+        for z in 0..32u32 {
+            for x in 0..32u32 {
+                let top = if (x + z) % 2 == 0 { 16 } else { 15 };
+                for y in 0..top {
+                    chunk
+                        .set(
+                            core_space::LocalVoxelCoord::new(x, y, z),
+                            core_voxel::VoxelValue::solid(core_voxel::VoxelMaterialId::new(1)),
+                        )
+                        .unwrap();
+                }
+            }
+        }
+        world.insert(core_space::ChunkCoord::ORIGIN, chunk);
+        let projection = CollisionProjection::build(&world);
+        assert!(
+            matches!(
+                projection.chunks[&core_space::ChunkCoord::ORIGIN].cubes,
+                Some(crate::ChunkCubes::Voxels { .. })
+            ),
+            "expected >512-box chunk to store ChunkCubes::Voxels"
+        );
+
+        let near = projection.near_collision(
+            WorldPos::new(-1.0, -1.0, -1.0),
+            WorldPos::new(2.0, 2.0, 2.0),
+        );
+        assert!(
+            near.boxes.is_empty(),
+            "Voxels chunk should not flatten into boxes"
+        );
+        assert_eq!(near.voxels.len(), 1);
+
+        // Capsule dropping from above onto the cratered 3.125 cm floor.
+        let above = CharacterCapsule {
+            center: WorldPos::new(0.5, 0.9, 0.5),
+            half_height: 0.2,
+            radius: 0.15,
+        };
+        let (hit, _) = projection
+            .cast_character_capsule_with_stats(above, WorldVec::new(0.0, -0.5, 0.0), 0.005)
+            .unwrap();
+        let hit = hit.expect("should hit cratered Voxels floor");
+        // Top of floor is at y = 16 * 0.03125 = 0.50 m; capsule bottom starts
+        // at 0.9 - 0.35 = 0.55 m; gap minus skin is ~0.045 m => toi ≈ 0.09.
+        assert!(
+            hit.time_of_impact > 0.05 && hit.time_of_impact < 0.15,
+            "unexpected toi: {hit:?}"
+        );
+        assert_eq!(near.meets(above, WorldVec::new(0.0, -0.5, 0.0)), Some(true));
+        assert_eq!(near.meets(above, WorldVec::new(0.0, 0.5, 0.0)), Some(false));
+
+        // Capsule strictly buried inside solid interior cells (no surface voxel
+        // within its AABB) must still report overlap, cast penetration, and meets.
+        let buried = CharacterCapsule {
+            center: WorldPos::new(0.5, 0.25, 0.5),
+            half_height: 0.02,
+            radius: 0.04,
+        };
+        let overlap = projection.character_capsule_overlap(buried).unwrap();
+        assert!(overlap.is_some(), "buried capsule must report overlap");
+        let (buried_hit, _) = projection
+            .cast_character_capsule_with_stats(buried, WorldVec::new(0.1, 0.0, 0.0), 0.005)
+            .unwrap();
+        assert_eq!(
+            buried_hit.map(|h| h.time_of_impact),
+            Some(0.0),
+            "buried capsule cast must report immediate penetration"
+        );
+        assert_eq!(near.meets(buried, WorldVec::ZERO), Some(true));
+        assert_eq!(
+            projection
+                .character_capsule_meets(buried, WorldVec::ZERO)
+                .unwrap(),
+            Some(true)
+        );
+
+        // `walls()` must skip interior buried voxels (total solid cells in
+        // y = 4..12 is 32*32*8 = 8192, but only outer perimeter cells have
+        // free faces: 4*31*8 = 992 cells -> 3968 wall segments, not 32768).
+        let mut segments = 0usize;
+        near.walls([4.0 * cell, 12.0 * cell], |_| segments += 1);
+        assert!(
+            segments > 0 && segments < 8_000,
+            "expected surface-only wall segments, got {segments}"
         );
     }
 }
