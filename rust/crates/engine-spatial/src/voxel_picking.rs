@@ -1,4 +1,38 @@
+use core_space::{WorldPos, WorldVec};
+use svc_collision::Ray;
+
 use crate::{CollisionRayHit, VoxelCollisionScene};
+
+impl VoxelCollisionScene {
+    /// Whether a ray meets any voxel collider within `max_distance`, stopping
+    /// at the first hit without computing the nearest impact or normal.
+    pub fn raycast_any(&self, origin: [f64; 3], direction: [f64; 3], max_distance: f64) -> bool {
+        self.projection.raycast_any(
+            Ray::new(
+                WorldPos::new(origin[0], origin[1], origin[2]),
+                WorldVec::new(direction[0], direction[1], direction[2]),
+            ),
+            max_distance,
+        )
+    }
+
+    /// Whether a ray meets any voxel or static-mesh collider within
+    /// `max_distance`, stopping at the first hit.
+    pub fn raycast_world_any(
+        &self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+        max_distance: f64,
+    ) -> bool {
+        self.projection.raycast_world_any(
+            Ray::new(
+                WorldPos::new(origin[0], origin[1], origin[2]),
+                WorldVec::new(direction[0], direction[1], direction[2]),
+            ),
+            max_distance,
+        )
+    }
+}
 
 /// A ray to pick a voxel with, cast against the scene's current collision
 /// projection.

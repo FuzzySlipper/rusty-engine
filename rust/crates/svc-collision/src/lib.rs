@@ -1706,13 +1706,266 @@ impl CollisionProjection {
         }
     }
 
+    /// Visit resident chunk colliders whose padded box
+    /// `[c * span - pad, (c + 1) * span + pad]` intersects the ray
+    /// `ray_origin + t * ray_dir` for `t in [0, max_t]`.
+    ///
+    /// When the projection has no unbounded colliders and the ray stays within
+    /// safe integer chunk coordinates with a bounded step count, traverses only
+    /// pierced chunks in non-decreasing padded-box entry order via a 3D
+    /// Amanatides-Woo active-box DDA with zero heap allocation. The visitor may
+    /// tighten `*reach` (causing the DDA to exit early once the next chunk's
+    /// entry exceeds `*reach`) or return `true` to stop immediately.
+    ///
+    /// `scan_multiplier` bounds how many estimated DDA chunk lookups are
+    /// allowed relative to `self.chunks.len()` before falling back to scanning
+    /// resident chunks (higher for early-exiting rays, `1.0` when all pierced
+    /// chunks must be collected).
+    fn visit_ray_chunks<'a>(
+        &'a self,
+        ray_origin: WorldPos,
+        ray_dir: [f64; 3],
+        max_t: f64,
+        pad: [f64; 3],
+        scan_multiplier: f64,
+        mut visit: impl FnMut(&'a ChunkCoord, &'a ChunkCollider, &mut f64) -> bool,
+    ) {
+        if self.chunks.is_empty() {
+            return;
+        }
+        let mut reach = max_t;
+        // Safe chunk-coordinate envelope where `coord * span ± pad` retains
+        // comfortable precision above `APPROACH_SLACK` and never overflows `i64`.
+        const SAFE_CHUNK_ABS: f64 = 1.0e8;
+
+        let dims = self.grid.chunk_dims().to_array();
+        let voxel = self.grid.voxel_size();
+        let span = [
+            f64::from(dims[0]) * voxel,
+            f64::from(dims[1]) * voxel,
+            f64::from(dims[2]) * voxel,
+        ];
+        let origin_world = self.grid.origin_world() + self.world_offset;
+        let grid_origin = [origin_world.x, origin_world.y, origin_world.z];
+        let ray_start = [ray_origin.x, ray_origin.y, ray_origin.z];
+
+        let can_dda = self.unbounded.is_empty()
+            && (0..3).all(|a| {
+                let end_world = ray_start[a] + ray_dir[a] * max_t;
+                let start_c = (ray_start[a] - grid_origin[a]) / span[a];
+                let end_c = (end_world - grid_origin[a]) / span[a];
+                let pad_c = pad[a] / span[a];
+                start_c.is_finite()
+                    && end_c.is_finite()
+                    && pad_c.is_finite()
+                    && ray_start[a].abs() + pad[a] < SAFE_CHUNK_ABS
+                    && end_world.abs() + pad[a] < SAFE_CHUNK_ABS
+                    && start_c.abs() + pad_c < SAFE_CHUNK_ABS
+                    && end_c.abs() + pad_c < SAFE_CHUNK_ABS
+            });
+
+        if can_dda {
+            let mut lo = [0_i64; 3];
+            let mut hi = [0_i64; 3];
+            let mut slab_width = [1.0_f64; 3];
+            let mut crossings = [0.0_f64; 3];
+            for a in 0..3 {
+                lo[a] = ((ray_start[a] - grid_origin[a] - pad[a]) / span[a]).floor() as i64;
+                hi[a] = ((ray_start[a] - grid_origin[a] + pad[a]) / span[a]).floor() as i64;
+                slab_width[a] = ((2.0 * pad[a]) / span[a]).ceil() + 2.0;
+                crossings[a] = (max_t * ray_dir[a].abs() / span[a]).ceil() + 1.0;
+            }
+            let init_cells = ((hi[0] - lo[0] + 1) as f64)
+                * ((hi[1] - lo[1] + 1) as f64)
+                * ((hi[2] - lo[2] + 1) as f64);
+            let est_lookups = init_cells
+                + crossings[0] * slab_width[1] * slab_width[2]
+                + crossings[1] * slab_width[0] * slab_width[2]
+                + crossings[2] * slab_width[0] * slab_width[1];
+            let limit = (self.chunks.len() as f64 * scan_multiplier)
+                .max(if scan_multiplier > 1.0 { 256.0 } else { 0.0 });
+
+            if est_lookups.is_finite() && est_lookups <= limit {
+                // `ChunkCoord` is ordered by `(x, y, z)`, so first/last give
+                // exact resident X bounds in O(log N) for cheap out-of-world culling.
+                let min_x = self.chunks.first_key_value().expect("non-empty chunks").0.x;
+                let max_x = self.chunks.last_key_value().expect("non-empty chunks").0.x;
+                if ray_dir[0] == 0.0 && (hi[0] < min_x || lo[0] > max_x) {
+                    return;
+                }
+                if (ray_dir[0] > 0.0 && lo[0] > max_x) || (ray_dir[0] < 0.0 && hi[0] < min_x) {
+                    return;
+                }
+
+                // Test the initial active chunk box at `t = 0`.
+                let x_lo = lo[0].max(min_x);
+                let x_hi = hi[0].min(max_x);
+                for x in x_lo..=x_hi {
+                    for y in lo[1]..=hi[1] {
+                        for z in lo[2]..=hi[2] {
+                            let coord = ChunkCoord::new(x, y, z);
+                            if let Some((coord, collider)) = self.chunks.get_key_value(&coord) {
+                                if visit(coord, collider, &mut reach) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let enter_time = |a: usize, lo: &[i64; 3], hi: &[i64; 3]| -> f64 {
+                    if ray_dir[a] > 0.0 {
+                        let plane = grid_origin[a] + (hi[a] + 1) as f64 * span[a] - pad[a];
+                        (plane - ray_start[a]) / ray_dir[a]
+                    } else if ray_dir[a] < 0.0 {
+                        let plane = grid_origin[a] + lo[a] as f64 * span[a] + pad[a];
+                        (plane - ray_start[a]) / ray_dir[a]
+                    } else {
+                        f64::INFINITY
+                    }
+                };
+                let exit_time = |a: usize, lo: &[i64; 3], hi: &[i64; 3]| -> f64 {
+                    if ray_dir[a] > 0.0 {
+                        let plane = grid_origin[a] + (lo[a] + 1) as f64 * span[a] + pad[a];
+                        (plane - ray_start[a]) / ray_dir[a]
+                    } else if ray_dir[a] < 0.0 {
+                        let plane = grid_origin[a] + hi[a] as f64 * span[a] - pad[a];
+                        (plane - ray_start[a]) / ray_dir[a]
+                    } else {
+                        f64::INFINITY
+                    }
+                };
+
+                let mut t_enter = [
+                    enter_time(0, &lo, &hi),
+                    enter_time(1, &lo, &hi),
+                    enter_time(2, &lo, &hi),
+                ];
+                let mut t_exit = [
+                    exit_time(0, &lo, &hi),
+                    exit_time(1, &lo, &hi),
+                    exit_time(2, &lo, &hi),
+                ];
+
+                loop {
+                    let enter_axis = if t_enter[0] <= t_enter[1] && t_enter[0] <= t_enter[2] {
+                        0
+                    } else if t_enter[1] <= t_enter[2] {
+                        1
+                    } else {
+                        2
+                    };
+                    let exit_axis = if t_exit[0] <= t_exit[1] && t_exit[0] <= t_exit[2] {
+                        0
+                    } else if t_exit[1] <= t_exit[2] {
+                        1
+                    } else {
+                        2
+                    };
+                    let next_enter = t_enter[enter_axis];
+                    let next_exit = t_exit[exit_axis];
+                    if next_enter > reach {
+                        break;
+                    }
+                    // Process strictly earlier exits before enters; on ties
+                    // process enters first so corner-touching chunks are never
+                    // dropped.
+                    if next_exit < next_enter {
+                        let a = exit_axis;
+                        if ray_dir[a] > 0.0 {
+                            lo[a] += 1;
+                            if a == 0 && lo[0] > max_x {
+                                break;
+                            }
+                        } else {
+                            hi[a] -= 1;
+                            if a == 0 && hi[0] < min_x {
+                                break;
+                            }
+                        }
+                        t_exit[a] = exit_time(a, &lo, &hi);
+                        continue;
+                    }
+
+                    let a = enter_axis;
+                    let new_coord = if ray_dir[a] > 0.0 {
+                        hi[a] += 1;
+                        hi[a]
+                    } else {
+                        lo[a] -= 1;
+                        lo[a]
+                    };
+                    t_enter[a] = enter_time(a, &lo, &hi);
+
+                    match a {
+                        0 => {
+                            if (min_x..=max_x).contains(&new_coord) {
+                                for y in lo[1]..=hi[1] {
+                                    for z in lo[2]..=hi[2] {
+                                        let coord = ChunkCoord::new(new_coord, y, z);
+                                        if let Some((coord, collider)) =
+                                            self.chunks.get_key_value(&coord)
+                                        {
+                                            if visit(coord, collider, &mut reach) {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        1 => {
+                            let x_lo = lo[0].max(min_x);
+                            let x_hi = hi[0].min(max_x);
+                            for x in x_lo..=x_hi {
+                                for z in lo[2]..=hi[2] {
+                                    let coord = ChunkCoord::new(x, new_coord, z);
+                                    if let Some((coord, collider)) =
+                                        self.chunks.get_key_value(&coord)
+                                    {
+                                        if visit(coord, collider, &mut reach) {
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            let x_lo = lo[0].max(min_x);
+                            let x_hi = hi[0].min(max_x);
+                            for x in x_lo..=x_hi {
+                                for y in lo[1]..=hi[1] {
+                                    let coord = ChunkCoord::new(x, y, new_coord);
+                                    if let Some((coord, collider)) =
+                                        self.chunks.get_key_value(&coord)
+                                    {
+                                        if visit(coord, collider, &mut reach) {
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return;
+            }
+        }
+
+        for (coord, collider) in &self.chunks {
+            if visit(coord, collider, &mut reach) {
+                return;
+            }
+        }
+    }
+
     /// The chunk shapes a box of half extents `around` can meet moving along
     /// `ray` (where the shapes were built) no further than `reach`, soonest
     /// first, and how many chunks they are of. `bounds` holds the whole
     /// movement.
     fn approached(
         &self,
-        bounds: Option<WorldAabb>,
+        _bounds: Option<WorldAabb>,
         ray: &ParryRay,
         reach: Real,
         around: Vector,
@@ -1727,31 +1980,56 @@ impl CollisionProjection {
             .cast_local_ray(ray, reach, true),
             None => Some(0.0),
         };
+        let surface_pad = if self.has_surfaces {
+            self.grid.voxel_size()
+        } else {
+            0.0
+        };
+        let pad = [
+            around.x + surface_pad,
+            around.y + surface_pad,
+            around.z + surface_pad,
+        ];
+        let runtime_origin = WorldPos::new(
+            ray.origin.x + self.shape_shift.x,
+            ray.origin.y + self.shape_shift.y,
+            ray.origin.z + self.shape_shift.z,
+        );
         let mut chunks = 0;
         let mut approached = Vec::new();
-        for (coord, collider) in self.character_candidates(bounds) {
-            let Some(chunk_entry) = entry(collider.bounds) else {
-                continue;
-            };
-            chunks += 1;
-            let cubes = collider.cubes.as_ref().map(|_| (chunk_entry, None));
-            let parts = collider
-                .surfaces()
-                .iter()
-                .filter_map(|part| Some((entry(part.bounds)?, Some(part))));
-            for (entry, part) in cubes.into_iter().chain(parts) {
-                approached.push(Approached {
-                    entry,
-                    order: approached.len(),
-                    coord,
-                    collider,
-                    part,
-                });
-            }
-        }
+        self.visit_ray_chunks(
+            runtime_origin,
+            [ray.dir.x, ray.dir.y, ray.dir.z],
+            reach,
+            pad,
+            1.0,
+            |coord, collider, _| {
+                let Some(chunk_entry) = entry(collider.bounds) else {
+                    return false;
+                };
+                chunks += 1;
+                let cubes = collider.cubes.as_ref().map(|_| (chunk_entry, None));
+                let parts = collider
+                    .surfaces()
+                    .iter()
+                    .filter_map(|part| Some((entry(part.bounds)?, Some(part))));
+                for (entry, part) in cubes.into_iter().chain(parts) {
+                    approached.push(Approached {
+                        entry,
+                        order: approached.len(),
+                        coord,
+                        collider,
+                        part,
+                    });
+                }
+                false
+            },
+        );
         approached.sort_unstable_by(|a, b| {
             a.entry
                 .total_cmp(&b.entry)
+                .then_with(|| a.coord.cmp(b.coord))
+                .then_with(|| a.part.map(|p| p.part).cmp(&b.part.map(|p| p.part)))
                 .then_with(|| a.order.cmp(&b.order))
         });
         (chunks, approached)
@@ -1878,88 +2156,96 @@ impl CollisionProjection {
             self.shape_point(ray.origin),
             Vector::new(dir.x, dir.y, dir.z),
         );
-        let end = WorldPos::new(
-            ray.origin.x + dir.x * max_distance,
-            ray.origin.y + dir.y * max_distance,
-            ray.origin.z + dir.z * max_distance,
-        );
-        let segment = Some(WorldAabb {
-            min: WorldPos::new(
-                ray.origin.x.min(end.x),
-                ray.origin.y.min(end.y),
-                ray.origin.z.min(end.z),
-            ),
-            max: WorldPos::new(
-                ray.origin.x.max(end.x),
-                ray.origin.y.max(end.y),
-                ray.origin.z.max(end.z),
-            ),
-        });
-        let (_, approached) = self.approached(segment, &parry_ray, max_distance, Vector::ZERO);
-        // The nearest hit, and where its shape stands in chunk order: that
-        // decides between equal distances.
-        let mut best: Option<(Real, usize, Vector, VoxelCoord)> = None;
-        for Approached {
-            entry,
-            order,
-            coord,
-            collider,
-            part,
-        } in approached
-        {
-            let reach = best.as_ref().map_or(max_distance, |best| best.0);
-            if entry > reach {
-                break;
-            }
-            let (hit, voxel) = match part {
-                None => match collider.cubes.as_ref() {
-                    Some(ChunkCubes::Compound(cubes)) => {
-                        let Some((primitive, hit)) = CompositeShapeRef(&**cubes)
-                            .cast_local_ray_and_get_normal(&parry_ray, reach, true)
-                        else {
-                            continue;
-                        };
-                        let Some(&cells) = collider.boxes.get(primitive as usize) else {
-                            debug_assert!(false, "a ray's primitive must retain a voxel owner");
-                            continue;
-                        };
-                        (hit, self.voxel_at_impact(cells, ray, dir, &hit))
-                    }
-                    Some(ChunkCubes::Voxels { shape, pose, .. }) => {
-                        let local_ray =
-                            ParryRay::new(parry_ray.origin - pose.translation, parry_ray.dir);
-                        let Some(hit) =
-                            shape.cast_local_ray_and_get_normal(&local_ray, reach, true)
-                        else {
-                            continue;
-                        };
-                        let origin = self.grid.chunk_origin_voxel(*coord);
-                        let voxel = match shape.voxel_at_flat_id(hit.subshape) {
-                            Some(local) => VoxelCoord::new(
-                                origin.x + local.x,
-                                origin.y + local.y,
-                                origin.z + local.z,
-                            ),
-                            None => {
-                                let dims = self.grid.chunk_dims().to_array();
-                                let cells = VoxelBox {
-                                    min: origin,
-                                    max: VoxelCoord::new(
-                                        origin.x + i64::from(dims[0]) - 1,
-                                        origin.y + i64::from(dims[1]) - 1,
-                                        origin.z + i64::from(dims[2]) - 1,
-                                    ),
+        let slack = Vector::splat(APPROACH_SLACK);
+        let entry = |bounds: Option<WorldAabb>, reach: Real| match bounds {
+            Some(WorldAabb { min, max }) => Aabb::new(
+                Vector::new(min.x, min.y, min.z) - slack,
+                Vector::new(max.x, max.y, max.z) + slack,
+            )
+            .cast_local_ray(&parry_ray, reach, true),
+            None => Some(0.0),
+        };
+        let overhang = APPROACH_SLACK
+            + if self.has_surfaces {
+                self.grid.voxel_size()
+            } else {
+                0.0
+            };
+        // The nearest hit, with `(chunk, surface_part)` as deterministic
+        // tie-breaker for equal distances (cubes before surfaces, matching
+        // chunk order).
+        let mut best: Option<(Real, ChunkCoord, Option<u32>, Vector, VoxelCoord)> = None;
+        self.visit_ray_chunks(
+            ray.origin,
+            [dir.x, dir.y, dir.z],
+            max_distance,
+            [overhang; 3],
+            4.0,
+            |coord, collider, reach| {
+                if entry(collider.bounds, *reach).is_none() {
+                    return false;
+                }
+                if let Some(cubes) = collider.cubes.as_ref() {
+                    let hit = match cubes {
+                        ChunkCubes::Compound(cubes) => CompositeShapeRef(&**cubes)
+                            .cast_local_ray_and_get_normal(&parry_ray, *reach, true)
+                            .and_then(|(primitive, hit)| {
+                                let Some(&cells) = collider.boxes.get(primitive as usize) else {
+                                    debug_assert!(
+                                        false,
+                                        "a ray's primitive must retain a voxel owner"
+                                    );
+                                    return None;
                                 };
-                                self.voxel_at_impact(cells, ray, dir, &hit)
-                            }
-                        };
-                        (hit, voxel)
+                                Some((hit, self.voxel_at_impact(cells, ray, dir, &hit)))
+                            }),
+                        ChunkCubes::Voxels { shape, pose, .. } => {
+                            let local_ray =
+                                ParryRay::new(parry_ray.origin - pose.translation, parry_ray.dir);
+                            shape
+                                .cast_local_ray_and_get_normal(&local_ray, *reach, true)
+                                .map(|hit| {
+                                    let origin = self.grid.chunk_origin_voxel(*coord);
+                                    let voxel = match shape.voxel_at_flat_id(hit.subshape) {
+                                        Some(local) => VoxelCoord::new(
+                                            origin.x + local.x,
+                                            origin.y + local.y,
+                                            origin.z + local.z,
+                                        ),
+                                        None => {
+                                            let dims = self.grid.chunk_dims().to_array();
+                                            let cells = VoxelBox {
+                                                min: origin,
+                                                max: VoxelCoord::new(
+                                                    origin.x + i64::from(dims[0]) - 1,
+                                                    origin.y + i64::from(dims[1]) - 1,
+                                                    origin.z + i64::from(dims[2]) - 1,
+                                                ),
+                                            };
+                                            self.voxel_at_impact(cells, ray, dir, &hit)
+                                        }
+                                    };
+                                    (hit, voxel)
+                                })
+                        }
+                    };
+                    if let Some((hit, voxel)) = hit {
+                        let key = (*coord, None);
+                        if best.is_none_or(|(distance, best_coord, best_part, _, _)| {
+                            hit.time_of_impact < distance
+                                || hit.time_of_impact == distance && key < (best_coord, best_part)
+                        }) {
+                            *reach = hit.time_of_impact;
+                            best = Some((hit.time_of_impact, *coord, None, hit.normal, voxel));
+                        }
                     }
-                    None => continue,
-                },
-                Some(part) => {
+                }
+                for part in collider.surfaces() {
+                    if entry(part.bounds, *reach).is_none() {
+                        continue;
+                    }
                     let Some((primitive, hit)) = CompositeShapeRef(&*part.shape)
-                        .cast_local_ray_and_get_normal(&parry_ray, reach, true)
+                        .cast_local_ray_and_get_normal(&parry_ray, *reach, true)
                     else {
                         continue;
                     };
@@ -1967,17 +2253,27 @@ impl CollisionProjection {
                         debug_assert!(false, "a ray's primitive must retain a voxel owner");
                         continue;
                     };
-                    (hit, self.voxel_at_impact(cells, ray, dir, &hit))
+                    let voxel = self.voxel_at_impact(cells, ray, dir, &hit);
+                    let key = (*coord, Some(part.part));
+                    if best.is_none_or(|(distance, best_coord, best_part, _, _)| {
+                        hit.time_of_impact < distance
+                            || hit.time_of_impact == distance && key < (best_coord, best_part)
+                    }) {
+                        *reach = hit.time_of_impact;
+                        best = Some((
+                            hit.time_of_impact,
+                            *coord,
+                            Some(part.part),
+                            hit.normal,
+                            voxel,
+                        ));
+                    }
                 }
-            };
-            if best.is_none_or(|(distance, first, _, _)| {
-                hit.time_of_impact < distance || hit.time_of_impact == distance && order < first
-            }) {
-                best = Some((hit.time_of_impact, order, hit.normal, voxel));
-            }
-        }
+                false
+            },
+        );
 
-        let (toi, _, normal, voxel) = best?;
+        let (toi, _, _, normal, voxel) = best?;
         let point = WorldPos::new(
             ray.origin.x + dir.x * toi,
             ray.origin.y + dir.y * toi,
@@ -1993,14 +2289,101 @@ impl CollisionProjection {
         })
     }
 
+    /// Whether a ray meets any voxel collider within `max_distance`, returning
+    /// on the first intersecting shape without finding the nearest hit or
+    /// computing surface normals.
+    pub fn raycast_any(&self, ray: Ray, max_distance: f64) -> bool {
+        let len = ray.dir.length();
+        if !len.is_finite() || len <= 0.0 || !max_distance.is_finite() || max_distance <= 0.0 {
+            return false;
+        }
+        let inv = 1.0 / len;
+        let dir = WorldVec::new(ray.dir.x * inv, ray.dir.y * inv, ray.dir.z * inv);
+        let parry_ray = ParryRay::new(
+            self.shape_point(ray.origin),
+            Vector::new(dir.x, dir.y, dir.z),
+        );
+        let slack = Vector::splat(APPROACH_SLACK);
+        let meets_bounds = |bounds: Option<WorldAabb>| match bounds {
+            Some(WorldAabb { min, max }) => Aabb::new(
+                Vector::new(min.x, min.y, min.z) - slack,
+                Vector::new(max.x, max.y, max.z) + slack,
+            )
+            .intersects_local_ray(&parry_ray, max_distance),
+            None => true,
+        };
+        let overhang = APPROACH_SLACK
+            + if self.has_surfaces {
+                self.grid.voxel_size()
+            } else {
+                0.0
+            };
+        let mut hit = false;
+        self.visit_ray_chunks(
+            ray.origin,
+            [dir.x, dir.y, dir.z],
+            max_distance,
+            [overhang; 3],
+            4.0,
+            |_, collider, _| {
+                if !meets_bounds(collider.bounds) {
+                    return false;
+                }
+                if let Some(cubes) = collider.cubes.as_ref() {
+                    let cubes_hit = match cubes {
+                        ChunkCubes::Compound(cubes) => cubes
+                            .bvh()
+                            .leaves(|node| node.cast_ray(&parry_ray, max_distance) <= max_distance)
+                            .any(|part| {
+                                let (pose, shape) = &cubes.shapes()[part as usize];
+                                shape.intersects_ray(pose, &parry_ray, max_distance)
+                            }),
+                        ChunkCubes::Voxels { shape, pose, .. } => {
+                            let local_ray =
+                                ParryRay::new(parry_ray.origin - pose.translation, parry_ray.dir);
+                            shape
+                                .cast_local_ray(&local_ray, max_distance, true)
+                                .is_some()
+                        }
+                    };
+                    if cubes_hit {
+                        hit = true;
+                        return true;
+                    }
+                }
+                for part in collider.surfaces() {
+                    if !meets_bounds(part.bounds) {
+                        continue;
+                    }
+                    let surface_hit = part
+                        .shape
+                        .bvh()
+                        .leaves(|node| node.cast_ray(&parry_ray, max_distance) <= max_distance)
+                        .any(|tri| {
+                            part.shape
+                                .triangle(tri)
+                                .intersects_local_ray(&parry_ray, max_distance)
+                        });
+                    if surface_hit {
+                        hit = true;
+                        return true;
+                    }
+                }
+                false
+            },
+        );
+        hit
+    }
+
     /// Cast against voxel and external static-mesh colliders and return the
     /// nearest hit. Exact-distance ties prefer voxel authority so existing voxel
     /// edit anchors remain deterministic.
     pub fn raycast_world(&self, ray: Ray, max_distance: f64) -> Option<CollisionHit> {
         let voxel = self.raycast(ray, max_distance).map(CollisionHit::Voxel);
+        let mesh_reach = voxel.map_or(max_distance, CollisionHit::distance);
         let static_mesh = self
             .static_meshes
-            .raycast(ray, max_distance)
+            .raycast(ray, mesh_reach)
             .map(CollisionHit::StaticMesh);
         match (voxel, static_mesh) {
             (Some(voxel), Some(static_mesh)) => {
@@ -2015,6 +2398,400 @@ impl CollisionProjection {
         }
     }
 
+    /// Whether a ray meets any voxel or external static-mesh collider within
+    /// `max_distance`, returning immediately on the first hit.
+    pub fn raycast_world_any(&self, ray: Ray, max_distance: f64) -> bool {
+        self.raycast_any(ray, max_distance)
+            || self.static_meshes.raycast(ray, max_distance).is_some()
+    }
+}
+
+#[cfg(test)]
+mod raycast_dda_tests {
+    use super::*;
+    use core_space::{ChunkDims, GridId, LocalVoxelCoord};
+
+    fn brute_force_raycast(
+        proj: &CollisionProjection,
+        ray: Ray,
+        max_distance: f64,
+    ) -> Option<VoxelHit> {
+        let len = ray.dir.length();
+        if !len.is_finite() || len <= 0.0 || !max_distance.is_finite() || max_distance <= 0.0 {
+            return None;
+        }
+        let inv = 1.0 / len;
+        let dir = WorldVec::new(ray.dir.x * inv, ray.dir.y * inv, ray.dir.z * inv);
+        let parry_ray = ParryRay::new(
+            proj.shape_point(ray.origin),
+            Vector::new(dir.x, dir.y, dir.z),
+        );
+        let mut best: Option<(Real, ChunkCoord, Option<u32>, Vector, VoxelCoord)> = None;
+        for (coord, collider) in &proj.chunks {
+            if let Some(cubes) = collider.cubes.as_ref() {
+                let hit = match cubes {
+                    ChunkCubes::Compound(cubes) => CompositeShapeRef(&**cubes)
+                        .cast_local_ray_and_get_normal(&parry_ray, max_distance, true)
+                        .and_then(|(primitive, hit)| {
+                            let cells = *collider.boxes.get(primitive as usize)?;
+                            Some((hit, proj.voxel_at_impact(cells, ray, dir, &hit)))
+                        }),
+                    ChunkCubes::Voxels { shape, pose, .. } => {
+                        let local_ray =
+                            ParryRay::new(parry_ray.origin - pose.translation, parry_ray.dir);
+                        shape
+                            .cast_local_ray_and_get_normal(&local_ray, max_distance, true)
+                            .map(|hit| {
+                                let origin = proj.grid.chunk_origin_voxel(*coord);
+                                let voxel = match shape.voxel_at_flat_id(hit.subshape) {
+                                    Some(local) => VoxelCoord::new(
+                                        origin.x + local.x,
+                                        origin.y + local.y,
+                                        origin.z + local.z,
+                                    ),
+                                    None => {
+                                        let dims = proj.grid.chunk_dims().to_array();
+                                        let cells = VoxelBox {
+                                            min: origin,
+                                            max: VoxelCoord::new(
+                                                origin.x + i64::from(dims[0]) - 1,
+                                                origin.y + i64::from(dims[1]) - 1,
+                                                origin.z + i64::from(dims[2]) - 1,
+                                            ),
+                                        };
+                                        proj.voxel_at_impact(cells, ray, dir, &hit)
+                                    }
+                                };
+                                (hit, voxel)
+                            })
+                    }
+                };
+                if let Some((hit, voxel)) = hit {
+                    let key = (*coord, None);
+                    if best.is_none_or(|(distance, bc, bp, _, _)| {
+                        hit.time_of_impact < distance
+                            || hit.time_of_impact == distance && key < (bc, bp)
+                    }) {
+                        best = Some((hit.time_of_impact, *coord, None, hit.normal, voxel));
+                    }
+                }
+            }
+            for part in collider.surfaces() {
+                if let Some((primitive, hit)) = CompositeShapeRef(&*part.shape)
+                    .cast_local_ray_and_get_normal(&parry_ray, max_distance, true)
+                {
+                    let cells = part.owners[primitive as usize];
+                    let voxel = proj.voxel_at_impact(cells, ray, dir, &hit);
+                    let key = (*coord, Some(part.part));
+                    if best.is_none_or(|(distance, bc, bp, _, _)| {
+                        hit.time_of_impact < distance
+                            || hit.time_of_impact == distance && key < (bc, bp)
+                    }) {
+                        best = Some((
+                            hit.time_of_impact,
+                            *coord,
+                            Some(part.part),
+                            hit.normal,
+                            voxel,
+                        ));
+                    }
+                }
+            }
+        }
+        let (toi, _, _, normal, voxel) = best?;
+        Some(VoxelHit {
+            voxel,
+            chunk: proj.grid.voxel_to_chunk(voxel),
+            face: normal_to_face(normal),
+            point: WorldPos::new(
+                ray.origin.x + dir.x * toi,
+                ray.origin.y + dir.y * toi,
+                ray.origin.z + dir.z * toi,
+            ),
+            normal: WorldVec::new(normal.x, normal.y, normal.z),
+            distance: toi,
+        })
+    }
+
+    #[test]
+    fn chunk_grid_dda_matches_brute_force_at_3cm_across_all_ray_shapes() {
+        let grid =
+            VoxelGridSpec::new(GridId::new(1), 0.03125, ChunkDims::cubic(32).unwrap()).unwrap();
+        let mut world = VoxelWorld::new(grid);
+        // Scatter solid features across positive and negative chunks (including
+        // boundary faces and a checkerboard chunk that promotes to `ChunkCubes::Voxels`).
+        for &(cx, cy, cz) in &[
+            (-3, 0, -2),
+            (-1, 0, 0),
+            (0, 0, 0),
+            (1, 0, 1),
+            (4, 2, 3),
+            (8, 5, 7),
+            (12, 0, 12),
+            (-4, -1, 5),
+        ] {
+            let mut chunk = VoxelChunk::from_spec(&grid);
+            for a in 0..16_u32 {
+                for b in 0..16_u32 {
+                    chunk
+                        .set(LocalVoxelCoord::new(a, b, 0), VoxelValue::solid_raw(1))
+                        .unwrap();
+                }
+            }
+            for i in 0..4_u32 {
+                chunk
+                    .set(
+                        LocalVoxelCoord::new(31, 16 + i, 31),
+                        VoxelValue::solid_raw(1),
+                    )
+                    .unwrap();
+            }
+            world.insert(ChunkCoord::new(cx, cy, cz), chunk);
+        }
+        // Dense checkerboard chunk -> `ChunkCubes::Voxels`.
+        let mut checker = VoxelChunk::from_spec(&grid);
+        for z in 0..16_u32 {
+            for y in 0..16_u32 {
+                for x in 0..16_u32 {
+                    if (x + y + z).is_multiple_of(2) {
+                        checker
+                            .set(LocalVoxelCoord::new(x, y, z), VoxelValue::solid_raw(2))
+                            .unwrap();
+                    }
+                }
+            }
+        }
+        world.insert(ChunkCoord::new(2, 1, 2), checker);
+        let proj = CollisionProjection::build(&world);
+        assert!(matches!(
+            proj.chunks[&ChunkCoord::new(2, 1, 2)].cubes,
+            Some(ChunkCubes::Voxels { .. })
+        ));
+
+        let mut rays = vec![
+            // Long diagonal rays across many 1 m chunks (positive & negative).
+            (
+                WorldPos::new(-5.2, -1.3, -4.1),
+                WorldVec::new(1.0, 0.4, 0.9),
+                30.0,
+            ),
+            (
+                WorldPos::new(15.5, 6.2, 14.8),
+                WorldVec::new(-1.0, -0.35, -0.95),
+                35.0,
+            ),
+            // Axis-aligned rays along every axis (positive & negative).
+            (
+                WorldPos::new(-4.0, 0.05, 0.01),
+                WorldVec::new(1.0, 0.0, 0.0),
+                25.0,
+            ),
+            (
+                WorldPos::new(14.0, 0.55, 0.98),
+                WorldVec::new(-1.0, 0.0, 0.0),
+                25.0,
+            ),
+            (
+                WorldPos::new(0.98, -2.0, 0.98),
+                WorldVec::new(0.0, 1.0, 0.0),
+                10.0,
+            ),
+            (
+                WorldPos::new(0.98, 4.0, 0.98),
+                WorldVec::new(0.0, -1.0, 0.0),
+                10.0,
+            ),
+            (
+                WorldPos::new(2.1, 1.1, -3.0),
+                WorldVec::new(0.0, 0.0, 1.0),
+                15.0,
+            ),
+            (
+                WorldPos::new(2.1, 1.1, 8.0),
+                WorldVec::new(0.0, 0.0, -1.0),
+                15.0,
+            ),
+            // Boundary-grazing rays sitting right on exact chunk planes (x = 1.0, z = 1.0).
+            (
+                WorldPos::new(1.0, 2.5, 1.0),
+                WorldVec::new(0.0, -1.0, 0.0),
+                6.0,
+            ),
+            (
+                WorldPos::new(1.0, 0.55, -2.0),
+                WorldVec::new(0.0, 0.0, 1.0),
+                10.0,
+            ),
+            (
+                WorldPos::new(0.0, 0.0, 0.0),
+                WorldVec::new(1.0, 1.0, 1.0),
+                25.0,
+            ),
+            // Inside-chunk rays: origin inside solid voxel and inside empty pocket.
+            (
+                WorldPos::new(0.01, 0.01, 0.01),
+                WorldVec::new(1.0, 0.2, 0.3),
+                10.0,
+            ),
+            (
+                WorldPos::new(2.05, 1.05, 2.05),
+                WorldVec::new(0.6, 0.5, 0.4),
+                10.0,
+            ),
+            (
+                WorldPos::new(0.5, 0.5, 0.5),
+                WorldVec::new(1.0, 0.0, 0.0),
+                10.0,
+            ),
+            // Far miss & short max_distance.
+            (
+                WorldPos::new(-5.0, 20.0, -5.0),
+                WorldVec::new(1.0, 0.0, 1.0),
+                50.0,
+            ),
+            (
+                WorldPos::new(-5.2, -1.3, -4.1),
+                WorldVec::new(1.0, 0.4, 0.9),
+                0.5,
+            ),
+        ];
+        // Add deterministic pseudo-random rays, aiming half at the populated
+        // chunks so we get heavy hit + miss coverage across Compound & Voxels.
+        let targets = [
+            [-3.0, 0.0, -2.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 1.0],
+            [2.0, 1.0, 2.0],
+            [4.0, 2.0, 3.0],
+            [8.0, 5.0, 7.0],
+            [12.0, 0.0, 12.0],
+            [-4.0, -1.0, 5.0],
+        ];
+        let mut seed = 0x517c_c1b7_2722_0a95_u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        for i in 0..200_usize {
+            let origin =
+                WorldPos::new(next() * 18.0 - 5.0, next() * 8.0 - 2.0, next() * 18.0 - 4.0);
+            let dir = if i.is_multiple_of(2) {
+                let target = targets[i % targets.len()];
+                WorldVec::new(
+                    target[0] + next() * 0.5 - origin.x,
+                    target[1] + next() * 0.5 - origin.y,
+                    target[2] + next() * 0.5 - origin.z,
+                )
+            } else {
+                WorldVec::new(next() * 2.0 - 1.0, next() * 2.0 - 1.0, next() * 2.0 - 1.0)
+            };
+            let max_d = 5.0 + next() * 25.0;
+            rays.push((origin, dir, max_d));
+        }
+
+        let mut hits = 0;
+        for (origin, dir, max_distance) in rays {
+            let ray = Ray::new(origin, dir);
+            let actual = proj.raycast(ray, max_distance);
+            let expected = brute_force_raycast(&proj, ray, max_distance);
+            assert_eq!(actual, expected, "ray={ray:?} max_distance={max_distance}");
+            assert_eq!(
+                proj.raycast_any(ray, max_distance),
+                expected.is_some(),
+                "raycast_any mismatch for ray={ray:?} max_distance={max_distance}"
+            );
+            hits += usize::from(actual.is_some());
+        }
+        assert!(hits > 30, "expected substantial hit coverage, got {hits}");
+
+        // Rebased projection must still match brute force identically.
+        let mut rebased = proj.clone();
+        let delta = WorldVec::new(-4.0, 2.0, 3.0);
+        rebased
+            .rebase(grid.with_origin(grid.origin_world() + delta), delta)
+            .unwrap();
+        let ray = Ray::new(
+            WorldPos::new(-5.2, -1.3, -4.1) + delta,
+            WorldVec::new(1.0, 0.4, 0.9),
+        );
+        assert_eq!(
+            rebased.raycast(ray, 30.0),
+            brute_force_raycast(&rebased, ray, 30.0)
+        );
+        assert_eq!(
+            rebased.raycast_any(ray, 30.0),
+            rebased.raycast(ray, 30.0).is_some()
+        );
+    }
+
+    #[test]
+    fn chunk_grid_dda_handles_overhanging_surfaces_and_early_exits_on_any_hit() {
+        let grid =
+            VoxelGridSpec::new(GridId::new(1), 0.03125, ChunkDims::cubic(32).unwrap()).unwrap();
+        let mut proj = CollisionProjection::build(&VoxelWorld::new(grid));
+        // Install a reconstructed surface in chunk (0,0,0) whose triangle faces
+        // -Z at z = 0.5 and overhangs up to one voxel past x = 1.0 into chunk (1,0,0).
+        let prepared = proj.prepare_chunk_parts(ChunkCoord::new(0, 0, 0), &[], 1, |_| {
+            ChunkSurfaceParts::Whole(vec![(
+                0,
+                ChunkSurfaceCollider {
+                    positions: vec![[0.95, 0.0, 0.5], [1.03, 0.0, 0.5], [1.03, 1.0, 0.5]],
+                    triangles: vec![[0, 1, 2]],
+                    owners: vec![VoxelBox::single(VoxelCoord::new(31, 4, 16))],
+                },
+            )])
+        });
+        proj.install_chunk_parts(ChunkCoord::new(0, 0, 0), prepared);
+        // Add a line of 30 solid chunks along +X for early-exit verification.
+        for cx in 1..=30 {
+            let coord = ChunkCoord::new(cx, 0, 0);
+            let prepared = proj.prepare_chunk_parts(
+                coord,
+                &[VoxelCoord::new(cx * 32 + 16, 16, 16)],
+                0,
+                |_| ChunkSurfaceParts::Whole(Vec::new()),
+            );
+            proj.install_chunk_parts(coord, prepared);
+        }
+        proj.touch();
+
+        // Ray along +Z at x = 1.02 (inside chunk 1, within 1 voxel of chunk 0).
+        let overhang_ray = Ray::new(WorldPos::new(1.02, 0.2, -0.5), WorldVec::new(0.0, 0.0, 1.0));
+        assert_eq!(
+            proj.raycast(overhang_ray, 5.0),
+            brute_force_raycast(&proj, overhang_ray, 5.0)
+        );
+        assert!(proj.raycast(overhang_ray, 5.0).is_some());
+        assert!(proj.raycast_any(overhang_ray, 5.0));
+
+        // Verify `visit_ray_chunks` stops on the very first solid chunk when
+        // the visitor returns `true` (as `raycast_any` does).
+        let mut visited = 0_usize;
+        let corridor = Ray::new(
+            WorldPos::new(1.05, 0.515, 0.515),
+            WorldVec::new(1.0, 0.0, 0.0),
+        );
+        proj.visit_ray_chunks(
+            corridor.origin,
+            [1.0, 0.0, 0.0],
+            40.0,
+            [APPROACH_SLACK + grid.voxel_size(); 3],
+            4.0,
+            |coord, _, _| {
+                visited += 1;
+                coord.x == 1
+            },
+        );
+        assert!(
+            visited <= 2,
+            "early exit should stop at chunk 1 without visiting all 30 chunks, visited {visited}"
+        );
+        assert!(proj.raycast_world_any(corridor, 40.0));
+    }
+}
+
+impl CollisionProjection {
     /// Whether another projection has the same collision in the same place,
     /// built in the same frame: every query answers alike in both. What both
     /// share is not read.

@@ -99,7 +99,7 @@ impl RuntimeSpatialBridge {
                         std::slice::from_ref(light),
                         |direction, distance| {
                             (near.iter()).any(|shut| shut.meets(position, direction, distance))
-                                || (scene.raycast_world(position, direction, distance)).is_some()
+                                || scene.raycast_world_any(position, direction, distance)
                         },
                     );
                     for (sum, value) in irradiance.iter_mut().zip(from.irradiance) {
