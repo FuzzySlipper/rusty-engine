@@ -565,7 +565,7 @@ mod tests {
             order: vec![0, 1, 2],
             skins: Vec::new(),
             clips: Vec::new(),
-            morph_targets: Vec::new(),
+            morphs: Default::default(),
             cut_parents: Vec::new(),
         }
     }
@@ -591,6 +591,7 @@ mod tests {
             layers: Vec::new(),
             cuts: Vec::new(),
             morph_weights: Vec::new(),
+            morph_shares: Vec::new(),
         }
     }
 
@@ -1113,7 +1114,7 @@ mod tests {
             order: vec![0, 1, 3, 2, 4, 5],
             skins: Vec::new(),
             clips: Vec::new(),
-            morph_targets: Vec::new(),
+            morphs: Default::default(),
             cut_parents: Vec::new(),
         }
     }
@@ -1191,7 +1192,7 @@ mod tests {
             order: vec![0, 1, 2, 3, 4],
             skins: Vec::new(),
             clips: Vec::new(),
-            morph_targets: Vec::new(),
+            morphs: Default::default(),
             cut_parents: Vec::new(),
         };
         let rig = [0, 1, 2, 3, 4].map(Some);

@@ -740,9 +740,10 @@ pub(crate) enum MeshRef {
     /// The patch every heightfield page of one shape draws
     /// (`TerrainPage::shape`): a batch's mesh, never a part's own.
     TerrainPatch(u32),
-    /// An animated asset's unskinned primitive: (asset, mesh, primitive).
+    /// An animated asset's primitive as uploaded: (asset, mesh, primitive).
     AnimatedRigid(u32, u32, u32),
-    /// An instance's CPU-skinned primitive: (instance, GLB node, primitive).
+    /// An instance's own skinned or morphed primitive: (instance, GLB node,
+    /// primitive).
     AnimatedSkinned(RenderHandle, u32, u32),
 }
 

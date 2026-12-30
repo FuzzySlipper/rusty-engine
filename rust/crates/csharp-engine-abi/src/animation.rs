@@ -968,8 +968,8 @@ pub type NativeSampleAnimationModelJointPose = unsafe extern "C" fn(
 ) -> i32;
 /// One morph target of an animated mesh: its name (the mesh's
 /// `extras.targetNames`, or its position in its mesh). Its position in
-/// `ReadMorphTargets` is its place in `SetMorphWeights`'s weights; targets
-/// of several meshes with one name share a weight. The name borrows the
+/// `ReadMorphTargets` is its place in `SetMorphWeights`'s weights; that
+/// weight goes to the target of this name in every mesh. The name borrows the
 /// morph-target result; the safe SDK copies it.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -991,18 +991,24 @@ pub type NativeReadAnimationMorphTargets = unsafe extern "C" fn(
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 
-/// An instance's morph target weights, in `ReadMorphTargets` order: 0 is
-/// at rest and 1 the target's whole delta, and any finite weight is taken
-/// as given, negative or past 1 as glTF allows; a NaN or infinite weight is
-/// refused. A target past the end stays at rest. They replace the
-/// instance's last weights and move its skinned vertices before they are
-/// skinned. `weights` is borrowed for the call.
+/// An instance's own morph target weights, in `ReadMorphTargets` order, over
+/// what its clips and clip layers give: 0 is the mesh as modelled and 1 the
+/// target's whole delta, and any finite weight is taken as given, negative or
+/// past 1 as glTF allows. A target past the end keeps the clips' weight, or
+/// without one the weight the mesh was authored at. `shares` is how much of
+/// each target the weight takes: the target is drawn at
+/// `clip + (weight - clip) * share`, so 0 leaves it to the clips and 1, which
+/// a target past the end of `shares` has, takes it whole. A NaN or infinite
+/// weight or share is refused. They replace the instance's last ones and move
+/// its vertices before they are skinned. Both lists are borrowed for the call.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeAnimationMorphWeightsRequest {
     pub instance: NativeAnimationInstanceHandle,
     pub weights: *const f32,
     pub weights_len: usize,
+    pub shares: *const f32,
+    pub shares_len: usize,
 }
 
 pub type NativeSetAnimationMorphWeights = unsafe extern "C" fn(

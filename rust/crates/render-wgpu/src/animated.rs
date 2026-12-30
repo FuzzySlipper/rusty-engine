@@ -14,6 +14,12 @@
 //! into the instance's own vertex buffer. A held pose costs nothing per
 //! frame.
 //!
+//! **Morph targets.** A pose weighs each node's targets
+//! (`animation_pose::MorphLayout`), and they move the node's vertices before
+//! its skin does. A morphed primitive on a node without a skin has vertices
+//! of the instance's own as a skinned one has, moved in the node's space, and
+//! is drawn in the node's place as a rigid one is (`GlbPrimitive::deforms`).
+//!
 //! **Motion.** While frames draw motion (`motion.rs`), a new pose is skinned
 //! into a second buffer, so the one the last frame drew stays as it was and
 //! the motion reads each vertex's previous position from it
@@ -61,12 +67,14 @@ pub(crate) struct AnimatedAssetRow {
     /// Each node at rest, in the instance's space: what an instance without
     /// a fitting evaluated pose draws.
     rest: Vec<Mat4>,
-    /// Uploaded unskinned primitives, by (mesh, primitive).
+    /// Uploaded primitives that no pose deforms, by (mesh, primitive).
     rigid: HashMap<(u32, u32), GpuMesh>,
-    /// Skinned primitives at rest for the GPU to pose, by (mesh, primitive).
+    /// Skinned and morphed primitives at rest for the GPU to pose, by (mesh,
+    /// primitive).
     skin_sources: HashMap<(u32, u32), std::sync::Arc<crate::skin::SkinSource>>,
-    /// The nodes that draw a skinned mesh, in the model's order.
-    skinned_nodes: Vec<usize>,
+    /// The nodes that draw a skinned or morphed primitive, in the model's
+    /// order.
+    deformed_nodes: Vec<usize>,
     /// Retained material id per GLB material.
     materials: Vec<String>,
     textures: Vec<String>,
@@ -241,6 +249,8 @@ enum Skinned {
     Gpu {
         source: std::sync::Arc<crate::skin::SkinSource>,
         sets: crate::skin::PaletteSets,
+        /// Its node's morph target weights.
+        weights: Vec<f32>,
         bounds: Aabb,
     },
 }
@@ -377,10 +387,13 @@ pub fn decode_animated_asset(
     let model = glb::decode(&bytes, true)?;
     // A clip pack's repairs are reported where its clips pose the asset (the
     // pose model's `repairs`); this reads the clips as they were posed.
-    let (clips, _pack_repairs) =
-        animation_pose::asset_clips(asset, &model, model.clips.clone(), |identity| {
-            resources.bytes(identity)
-        })?;
+    let (clips, _pack_repairs) = animation_pose::asset_clips(
+        asset,
+        &model,
+        &model.morphs,
+        model.clips.clone(),
+        |identity| resources.bytes(identity),
+    )?;
     Ok((model, clips))
 }
 
@@ -639,10 +652,18 @@ impl Renderer {
         }
         let linear_textures = linear_textures.into_values().collect();
 
+        let skin_draws: HashSet<usize> = (model.nodes.iter())
+            .filter(|node| node.skin.is_some())
+            .filter_map(|node| node.mesh)
+            .collect();
         let mut rigid = HashMap::new();
         for (mesh_index, primitives) in model.meshes.iter().enumerate() {
             for (primitive_index, primitive) in primitives.iter().enumerate() {
-                if primitive.joints.is_some() {
+                // A morphed one is drawn as uploaded only where a skin that
+                // does not name its joints draws it.
+                if primitive.joints.is_some()
+                    || primitive.morphs.is_some() && !skin_draws.contains(&mesh_index)
+                {
                     continue;
                 }
                 let vertices = interleave(
@@ -693,12 +714,16 @@ impl Renderer {
                 }
             }
         }
-        // Skinned primitives at rest, which the GPU poses every instance of
-        // from (`skin.rs`).
+        // Skinned and morphed primitives at rest, which the GPU poses every
+        // instance of from (`skin.rs`).
         let mut skin_sources = HashMap::new();
         for (mesh_index, primitives) in model.meshes.iter().enumerate() {
             for (primitive_index, primitive) in primitives.iter().enumerate() {
-                if primitive.joints.is_none() || primitive.weights.is_none() {
+                let poses = match (&primitive.joints, &primitive.weights) {
+                    (None, None) => primitive.morphs.is_some(),
+                    (joints, weights) => joints.is_some() && weights.is_some(),
+                };
+                if !poses {
                     continue;
                 }
                 let at_rest = |colors| {
@@ -737,9 +762,9 @@ impl Renderer {
                 }
             }
         }
-        // A product shader's material drawn with the second stream or
-        // skinned needs its own pipelines: ask for them now rather than at
-        // its first draw.
+        // A product shader's material drawn with the second stream, or
+        // skinned or morphed, needs its own pipelines: ask for them now
+        // rather than at its first draw.
         let streamed: BTreeSet<(usize, crate::shaders::Features)> = model
             .meshes
             .iter()
@@ -750,7 +775,7 @@ impl Renderer {
                     .with(crate::shaders::Features::VERTEX_TANGENTS, tangents)
                     .with(
                         crate::shaders::Features::SKINNED,
-                        primitive.joints.is_some(),
+                        primitive.joints.is_some() || primitive.morphs.is_some(),
                     );
                 (streams != Default::default()).then_some((primitive.material?, streams))
             })
@@ -845,11 +870,12 @@ impl Renderer {
             .iter()
             .map(|slot| (slot.slot, usize::from(slot.source_material_slot)))
             .collect();
-        let skinned = |node: &usize| {
+        let deformed = |node: &usize| {
             let node = &model.nodes[*node];
-            node.mesh.is_some() && node.skin.is_some()
+            let mut primitives = node.mesh.iter().flat_map(|mesh| &model.meshes[*mesh]);
+            primitives.any(|primitive| primitive.deforms(node))
         };
-        let skinned_nodes = model.order.iter().copied().filter(skinned).collect();
+        let deformed_nodes = model.order.iter().copied().filter(deformed).collect();
         // Uploaded: the model is kept for its nodes, meshes and clips.
         model.textures = Vec::new();
         let slot = self.tables.names.id(&asset.asset);
@@ -860,7 +886,7 @@ impl Renderer {
                 rest,
                 rigid,
                 skin_sources,
-                skinned_nodes,
+                deformed_nodes,
                 materials,
                 textures,
                 linear_textures,
@@ -1287,11 +1313,11 @@ impl Renderer {
         self.skinning.available() && !self.options.cpu_skinning
     }
 
-    /// Skin every skinned primitive into the instance's vertex buffers, with
-    /// its severed pieces' triangles skinned where each piece is: queued for
-    /// the GPU (`skin.rs`), or on the CPU without it. Returns whether the
-    /// cuts changed which triangles each draws: the buffers are then made
-    /// again and the parts must be.
+    /// Skin every skinned primitive, and move every morphed one, into the
+    /// instance's vertex buffers, with its severed pieces' triangles skinned
+    /// where each piece is: queued for the GPU (`skin.rs`), or on the CPU
+    /// without it. Returns whether the cuts changed which triangles each
+    /// draws: the buffers are then made again and the parts must be.
     fn skin_animated_instance(&mut self, handle: RenderHandle) -> bool {
         // While frames draw motion, vertices a frame has drawn stay as they
         // were for the next frame's motion, and the new pose goes into the
@@ -1410,33 +1436,29 @@ impl Renderer {
 
         let instance = &self.tables.animated[&handle];
         let core_lit = core_look(&self.tables, handle) == Some(true);
-        let morph_weights: std::sync::Arc<[f32]> = instance
-            .pose
-            .as_ref()
-            .map_or_else(Default::default, |pose| pose.morph_weights.clone());
-        // How far the weights can move a vertex, in deltas. A non-finite
-        // weight moves its vertices to no place, and they are not drawn.
-        let morph_reach = morph_weights
-            .iter()
-            .filter(|weight| weight.is_finite())
-            .fold(0.0f32, |reach, weight| reach.max(weight.abs()));
         // What its loose cloth may reach past its pose.
         let loose = self.garment_reach(handle);
         let mut updates = Vec::new();
-        for &node_index in &asset.skinned_nodes {
+        for &node_index in &asset.deformed_nodes {
             let node = &asset.model.nodes[node_index];
-            let (Some(mesh), Some(skin)) = (node.mesh, node.skin) else {
+            let Some(mesh) = node.mesh else {
                 continue;
             };
-            let skin = &asset.model.skins[skin];
-            let (palette, piece_palettes) = skin_palettes(instance.pose.as_ref(), asset, skin);
+            let (palette, piece_palettes) = palettes(instance.pose.as_ref(), asset, node);
+            let morph_weights = morph_weights(instance.pose.as_ref(), &asset.model, node_index);
+            // How far the weights can move a vertex, in deltas. A non-finite
+            // weight moves its vertices to no place, and they are not drawn.
+            let morph_reach = morph_weights
+                .iter()
+                .filter(|weight| weight.is_finite())
+                .fold(0.0f32, |reach, weight| reach.max(weight.abs()));
             // The palette sets a GPU pose reads: the instance's, then each
             // piece's.
             let mut sets = None;
             for (primitive_index, primitive) in asset.model.meshes[mesh].iter().enumerate() {
-                let (Some(_), Some(_)) = (&primitive.joints, &primitive.weights) else {
+                if !primitive.deforms(node) {
                     continue;
-                };
+                }
                 let key = (node_index as u32, primitive_index as u32);
                 if instance.refused.contains(&key) {
                     continue;
@@ -1473,6 +1495,7 @@ impl Renderer {
                         Skinned::Gpu {
                             source,
                             sets,
+                            weights: morph_weights.to_vec(),
                             bounds,
                         },
                     ));
@@ -1493,7 +1516,7 @@ impl Renderer {
                     &palette,
                     &piece_palettes,
                     copies,
-                    &morph_weights,
+                    morph_weights,
                 );
                 updates.push((key, Skinned::Cpu { vertices, extra }));
             }
@@ -1513,6 +1536,7 @@ impl Renderer {
                     Skinned::Gpu {
                         source,
                         sets,
+                        weights,
                         bounds,
                     } => {
                         let Some(target) = target else {
@@ -1527,7 +1551,7 @@ impl Renderer {
                             &source,
                             core_lit,
                             sets,
-                            &morph_weights,
+                            &weights,
                             source.cpu.vertex_count(),
                             mesh,
                             target,
@@ -1610,7 +1634,16 @@ impl Renderer {
                             .map(|(vertex, cut)| (*vertex, split.joints[*cut]))
                             .collect()
                     });
-                if let (Skinned::Gpu { source, sets, .. }, Some(target)) = (&skinned, &mut target) {
+                if let (
+                    Skinned::Gpu {
+                        source,
+                        sets,
+                        weights,
+                        ..
+                    },
+                    Some(target),
+                ) = (&skinned, &mut target)
+                {
                     // Its copies' source vertices and palette sets.
                     let table = |copies: Vec<u32>| {
                         (!copies.is_empty()).then(|| std::sync::Arc::from(copies))
@@ -1630,11 +1663,9 @@ impl Renderer {
                     // the body's.
                     let posed_before = before
                         .filter(|before| matches!(before.drawn, Drawn::Posed))
-                        .zip(drawn_pose.as_ref())
-                        .zip(node.skin);
-                    if let Some(((before, pose), skin)) = posed_before {
-                        let skin = &asset.model.skins[skin];
-                        let (palette, pieces) = skin_palettes(pose.as_ref(), asset, skin);
+                        .zip(drawn_pose.as_ref());
+                    if let Some((before, pose)) = posed_before {
+                        let (palette, pieces) = palettes(pose.as_ref(), asset, node);
                         let sets = std::iter::once(&palette).chain(&pieces);
                         let sets = (self.skinning).palettes(palette.len(), sets.map(Vec::as_slice));
                         let set = |copy| (before.copies.get(copy)).map_or(0, |(_, cut)| cut + 1);
@@ -1643,14 +1674,13 @@ impl Renderer {
                                 .flat_map(|copy| [copy.0, set(copy) as u32])
                                 .collect(),
                         );
-                        let weights = pose
-                            .as_ref()
-                            .map_or(&[][..], |pose| &pose.morph_weights[..]);
+                        let weights_before =
+                            morph_weights(pose.as_ref(), &asset.model, key.0 as usize);
                         self.skinning.queue(
                             source,
                             core_lit,
                             sets,
-                            weights,
+                            weights_before,
                             own,
                             &mesh,
                             target,
@@ -1662,16 +1692,8 @@ impl Renderer {
                         (true, None) => Write::Fresh,
                         _ => Write::Pose,
                     };
-                    self.skinning.queue(
-                        source,
-                        core_lit,
-                        *sets,
-                        &morph_weights,
-                        own,
-                        &mesh,
-                        target,
-                        write,
-                    );
+                    self.skinning
+                        .queue(source, core_lit, *sets, weights, own, &mesh, target, write);
                 }
                 if let (Some((Drawn::Positions(drawn), placed)), None) = (
                     before.map(|before| (&before.drawn, &before.copies)),
@@ -1871,17 +1893,14 @@ impl Renderer {
         debug_assert_eq!(node.parts.len(), instance.part_nodes.len());
         let asset = self.tables.animated_assets.get(instance.slot);
         for (part, glb_node) in node.parts.iter().zip(&instance.part_nodes) {
-            let skinned = asset.is_some_and(|asset| asset.model.nodes[*glb_node].skin.is_some());
-            let local = match asset {
-                Some(asset) if !skinned => placed_node(instance, asset, *glb_node),
-                _ => Mat4::IDENTITY,
-            };
-            let bounds = self
-                .tables
-                .parts
-                .meta
-                .get(*part as usize)
-                .and_then(Option::as_ref)
+            let local = asset.map_or(Mat4::IDENTITY, |asset| {
+                placed_mesh(instance, asset, *glb_node)
+            });
+            let meta = (self.tables.parts.meta.get(*part as usize)).and_then(Option::as_ref);
+            let deformed = meta.is_some_and(|part| {
+                matches!(part.mesh, crate::tables::MeshRef::AnimatedSkinned(..))
+            });
+            let bounds = meta
                 .and_then(|part| self.part_mesh(part))
                 .map(|mesh| mesh.bounds);
             let state = &mut self.tables.parts.state[*part as usize];
@@ -1889,7 +1908,7 @@ impl Renderer {
             if let Some(bounds) = bounds {
                 state.local_bounds = bounds;
             }
-            if skinned && posed {
+            if deformed && posed {
                 self.tables.parts.pose(*part);
             }
             self.tables.parts.write(
@@ -1961,7 +1980,8 @@ impl Renderer {
                     } else {
                         skinned.bounds
                     };
-                    let skinned = local.transformed(&world);
+                    let placed = world * placed_mesh(instance, asset, node_index);
+                    let skinned = local.transformed(&placed);
                     if !skinned.is_empty() {
                         bounds.include(skinned.min);
                         bounds.include(skinned.max);
@@ -2552,7 +2572,7 @@ impl Renderer {
                     (Some(_), None) => continue,
                     (Some(core), Some(lit)) => Some(lit && core.albedo.is_some()),
                 };
-                let mesh_ref = if primitive.joints.is_some() && node.skin.is_some() {
+                let mesh_ref = if primitive.deforms(node) {
                     crate::tables::MeshRef::AnimatedSkinned(
                         handle,
                         node_index as u32,
@@ -2740,10 +2760,7 @@ impl Renderer {
         }
         let asset = self.tables.animated_assets.get(instance.slot)?;
         let glb_node = asset.model.nodes.get(*node as usize)?;
-        let skin = asset.model.skins.get(glb_node.skin?)?;
-        let glb_primitive = (asset.model.meshes.get(glb_node.mesh?)?).get(*primitive as usize)?;
-        (glb_primitive.joints.as_ref()).zip(glb_primitive.weights.as_ref())?;
-        let (palette, pieces) = skin_palettes(instance.pose.as_ref(), asset, skin);
+        let (palette, pieces) = palettes(instance.pose.as_ref(), asset, glb_node);
         let split = instance.split.as_ref();
         Some(SkinnedPose {
             model: asset.model.clone(),
@@ -2753,8 +2770,8 @@ impl Renderer {
             copies: split
                 .and_then(|split| split.primitives.get(&(*node, *primitive)))
                 .map_or_else(Vec::new, |split| split.copies.clone()),
-            morph_weights: (instance.pose.as_ref())
-                .map_or_else(Vec::new, |pose| pose.morph_weights.to_vec()),
+            morph_weights: morph_weights(instance.pose.as_ref(), &asset.model, *node as usize)
+                .to_vec(),
         })
     }
 
@@ -2858,7 +2875,7 @@ impl SkinnedPose {
                 clips: Vec::new(),
                 materials: Vec::new(),
                 textures: Vec::new(),
-                morph_targets: Vec::new(),
+                morphs: Default::default(),
                 cut_parents: Vec::new(),
                 garments: Vec::new(),
             }),
@@ -2873,9 +2890,6 @@ impl SkinnedPose {
     /// The primitive's own vertices, then the copies.
     pub fn positions(&self) -> Vec<Vec3> {
         let primitive = &self.model.meshes[self.primitive.0][self.primitive.1];
-        if primitive.joints.is_none() || primitive.weights.is_none() {
-            return Vec::new();
-        }
         let own = (0..primitive.positions.len()).map(|vertex| (vertex, &self.palette));
         let copies =
             (self.copies.iter()).map(|(vertex, piece)| (*vertex as usize, &self.pieces[*piece]));
@@ -2888,6 +2902,31 @@ impl SkinnedPose {
                 )))
             })
             .collect()
+    }
+}
+
+/// The weights of `node`'s morph targets in `pose`, by their place in its
+/// mesh: at rest without a pose laid out for the mesh.
+fn morph_weights<'a>(
+    pose: Option<&'a EvaluatedPose>,
+    model: &'a GlbModel,
+    node: usize,
+) -> &'a [f32] {
+    let weights = pose.map_or(&[][..], |pose| &pose.morph_weights);
+    model.morphs.weights_of(node, weights)
+}
+
+/// What poses the vertices of a node's deformed primitives
+/// (`GlbPrimitive::influences`): its skin's palettes, or the identity for a
+/// node without a skin, whose vertices stay in its own space.
+fn palettes(
+    pose: Option<&EvaluatedPose>,
+    asset: &AnimatedAssetRow,
+    node: &glb::GlbNode,
+) -> (Vec<Mat4>, Vec<Vec<Mat4>>) {
+    match node.skin.and_then(|skin| asset.model.skins.get(skin)) {
+        Some(skin) => skin_palettes(pose, asset, skin),
+        None => (vec![Mat4::IDENTITY], Vec::new()),
     }
 }
 
@@ -2951,9 +2990,6 @@ fn skin_on_cpu(
     copies: &[(u32, usize)],
     morph_weights: &[f32],
 ) -> (Vec<f32>, Option<Vec<f32>>) {
-    if primitive.joints.is_none() || primitive.weights.is_none() {
-        return (Vec::new(), None);
-    }
     let own = primitive.positions.len();
     let count = own + copies.len();
     let mut positions = Vec::with_capacity(count);
@@ -3038,6 +3074,15 @@ fn own_vertex_buffer(gpu: &crate::Gpu, size: u64) -> Option<crate::arena::Buffer
     })
     .ok()
     .map(crate::arena::BufferRange::own)
+}
+
+/// Where a node's mesh is drawn, in the instance's space: a skin has placed
+/// its vertices there already, any other is in its node's place.
+fn placed_mesh(instance: &AnimatedInstance, asset: &AnimatedAssetRow, node: usize) -> Mat4 {
+    match asset.model.nodes[node].skin {
+        Some(_) => Mat4::IDENTITY,
+        None => placed_node(instance, asset, node),
+    }
 }
 
 /// A node as drawn: placed by the severed piece that owns it, if any.
@@ -3152,7 +3197,7 @@ fn layer_meshes(
             } {
                 continue;
             }
-            let skinned = primitive.joints.is_some() && node.skin.is_some();
+            let skinned = primitive.deforms(node);
             meshes.push(crate::splats::BaseMesh {
                 skinned,
                 key: if skinned {
@@ -3165,11 +3210,7 @@ fn layer_meshes(
                     .filter(|_| !cores)
                     .map(|glb_material| material_of(asset, &overrides, glb_material)),
                 multiplier,
-                model: if skinned {
-                    world
-                } else {
-                    world * placed_node(instance, asset, node_index)
-                },
+                model: world * placed_mesh(instance, asset, node_index),
             });
         }
     }

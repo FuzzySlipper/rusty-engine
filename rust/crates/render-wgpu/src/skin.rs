@@ -24,9 +24,10 @@
 //! buffer into each mesh's own cost about 2 µs a mesh on the 3080.
 //!
 //! **Morph targets.** A primitive's nonzero morph deltas follow its skin
-//! words in the skin buffer, by vertex; a pose's weights follow its
-//! palettes, and move each vertex before it is skinned. Weights all zero
-//! skip them.
+//! words in the skin buffer, by vertex; its node's weights in a pose follow
+//! the palettes, and move each vertex before it is skinned. Weights all zero
+//! skip them. One without a skin is moved here too, under an identity
+//! palette, and drawn in its node's place (`GlbPrimitive::deforms`).
 //!
 //! **What stays on the CPU.** Per pose: each joint's palette matrix, the
 //! posed bounds from each joint's box at rest (`SkinSource::joints`), and
@@ -60,8 +61,8 @@ const EXTRA_BYTES: u64 = (EXTRA_VERTEX_FLOATS * 4) as u64;
 /// `skin.wgsl` `SkinParams`.
 const PARAMS_BYTES: u64 = 32;
 
-/// A skinned primitive at rest, uploaded once per asset into the rest
-/// arenas and read by every instance's dispatch.
+/// A skinned or morphed primitive at rest, uploaded once per asset into the
+/// rest arenas and read by every instance's dispatch.
 pub(crate) struct SkinSource {
     /// The primitive in the renderer's vertex layout, its `COLOR_0` colours.
     pub vertices: BufferRange,
@@ -458,16 +459,16 @@ impl Skinning {
         extra: Option<&[f32]>,
     ) -> Option<SkinSource> {
         self.kernel.as_ref()?;
-        let (joints, weights) = (primitive.joints.as_ref()?, primitive.weights.as_ref()?);
-        let second = primitive.second.as_ref();
-        let sets = 1 + usize::from(second.is_some());
-        let mut skin = Vec::with_capacity(joints.len() * sets * SKIN_WORDS);
-        for (vertex, first) in joints.iter().zip(weights).enumerate() {
-            let second = second.map(|second| (&second.joints[vertex], &second.weights[vertex]));
-            for (joints, weights) in std::iter::once(first).chain(second) {
-                skin.push(u32::from(joints[0]) | u32::from(joints[1]) << 16);
-                skin.push(u32::from(joints[2]) | u32::from(joints[3]) << 16);
-                skin.extend(weights.map(f32::to_bits));
+        let vertices = primitive.positions.len();
+        let sets = 1 + usize::from(primitive.second.is_some());
+        let mut skin = Vec::with_capacity(vertices * sets * SKIN_WORDS);
+        for vertex in 0..vertices {
+            let mut influences = primitive.influences(vertex);
+            for _ in 0..sets {
+                let [a, b, c, d] = std::array::from_fn(|_| influences.next().unwrap_or_default());
+                skin.push(u32::from(a.0) | u32::from(b.0) << 16);
+                skin.push(u32::from(c.0) | u32::from(d.0) << 16);
+                skin.extend([a, b, c, d].map(|(_, weight)| weight.to_bits()));
             }
         }
         let morphs = primitive.morphs.as_ref().map(|morphs| {
@@ -520,7 +521,7 @@ impl Skinning {
                 None => None,
             },
             tangents: primitive.tangents.is_some(),
-            eight: second.is_some(),
+            eight: primitive.second.is_some(),
             joints: joint_boxes(primitive),
             morphs,
         })
@@ -546,8 +547,8 @@ impl Skinning {
 
     /// Queue `mesh` to be posed from `source`, with its lit colours when
     /// `lit`: its own `own` vertices by the first of `sets`, each copy by the
-    /// set `target` names, all moved by the morph targets first as `weights`
-    /// say; and its previous positions as `write` says, which it then has.
+    /// set `target` names, all moved by the morph targets first as `weights`,
+    /// its node's, say; and its previous positions as `write` says, which it then has.
     #[allow(clippy::too_many_arguments)]
     pub fn queue(
         &mut self,
@@ -837,13 +838,9 @@ fn shared_indices(gpu: &Gpu, indices: &[u32]) -> Option<SharedIndices> {
 /// and their largest morph reach, by skin joint index
 /// (`SkinSource::joints`).
 fn joint_boxes(primitive: &GlbPrimitive) -> Vec<(Aabb, Vec3)> {
-    let (Some(joints), Some(_)) = (&primitive.joints, &primitive.weights) else {
-        return Vec::new();
-    };
-    let second = primitive.second.iter().flat_map(|second| &second.joints);
-    let count = (joints.iter().chain(second))
-        .flatten()
-        .map(|joint| usize::from(*joint) + 1)
+    let count = (0..primitive.positions.len())
+        .flat_map(|vertex| primitive.influences(vertex))
+        .map(|(joint, _)| usize::from(joint) + 1)
         .max()
         .unwrap_or(0);
     let mut boxes = vec![(Aabb::EMPTY, Vec3::ZERO); count];

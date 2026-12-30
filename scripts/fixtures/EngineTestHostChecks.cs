@@ -1023,7 +1023,9 @@ internal static class EngineTestHostChecks
         Appearance body = engine.Animation.CreateAnimatedMeshAppearance(new(resource));
         AnimationInstance instance = engine.Animation.CreateInstance(new(body, ObjectId));
         engine.Animation.SetMorphWeights(new(instance, new[] { .5f, 2f, -1f }));
+        engine.Animation.SetMorphWeights(new(instance, new[] { .5f, 1f }, new[] { .25f }));
         ExpectRefusal(() => engine.Animation.SetMorphWeights(new(instance, new[] { float.NaN })), "CSHARP_ANIMATION_POSE");
+        ExpectRefusal(() => engine.Animation.SetMorphWeights(new(instance, new[] { .5f }, new[] { float.NaN })), "CSHARP_ANIMATION_POSE");
         ExpectRefusal(() => engine.Characters.SetPortrait(new(instance, CharacterMood.Happy, default, .5f, true)),
             "CSHARP_CHARACTERS_PORTRAIT");
         ExpectRefusal(() => engine.Characters.ReadBody(resource), "CSHARP_CHARACTERS_BODY");

@@ -31,10 +31,16 @@ pub struct AnimatedMeshPose {
     /// severed piece. The skeleton is evaluated as without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cuts: Vec<JointCut>,
-    /// Each morph target's weight, in the mesh's target order, any finite
-    /// value; a target past the end is at rest.
+    /// The product's weight for each morph target, by its merged name
+    /// (`animation_pose::MorphLayout::names`), any finite value. It goes to
+    /// every node's target of that name in place of what the clips and layers
+    /// give it; a target past the end keeps theirs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub morph_weights: Vec<f32>,
+    /// How much of each target `morph_weights` takes: 0 leaves the clips'
+    /// weight, 1 takes it whole, as one past the end does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub morph_shares: Vec<f32>,
 }
 
 /// A joint's subtree cut off its instance: the triangles weighted to the
@@ -187,8 +193,10 @@ pub struct EvaluatedPose {
     /// Each two-bone IK chain as its solve saw it, in the controls' order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ik: Vec<EvaluatedIkChain>,
-    /// The controls' morph target weights, in the mesh's target order: its
-    /// skinned vertices are moved by them before they are skinned.
+    /// Every morph target's weight, node by node: a range for each node that
+    /// has targets (`animation_pose::MorphLayout`). They move the node's
+    /// vertices before those are skinned. A list of another length was not
+    /// laid out for the mesh, which rests at its authored weights.
     #[serde(default, skip_serializing_if = "<[f32]>::is_empty")]
     pub morph_weights: std::sync::Arc<[f32]>,
 }
@@ -419,6 +427,7 @@ mod tests {
             layers: Vec::new(),
             cuts: Vec::new(),
             morph_weights: Default::default(),
+            morph_shares: Default::default(),
         };
         assert_eq!(
             pose(vec![joint(PoseSpace::Local, true)], vec![]).validate(),

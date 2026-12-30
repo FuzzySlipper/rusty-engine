@@ -36,6 +36,13 @@ public readonly partial record struct AnimationPoseRequest
         : this(instance, twoBoneIk, overrides, ReadOnlyMemory<JointTwist>.Empty) { }
 }
 
+public readonly partial record struct AnimationMorphWeightsRequest
+{
+    /// <summary>Each listed target takes its weight whole, whatever the clips give it.</summary>
+    public AnimationMorphWeightsRequest(AnimationInstance instance, ReadOnlyMemory<float> weights)
+        : this(instance, weights, ReadOnlyMemory<float>.Empty) { }
+}
+
 public static class AnimationJoints
 {
     /// <summary>The index pose controls use for the rig joint named <paramref name="id"/>, from <see cref="IAnimationService.ReadJoints"/>.</summary>

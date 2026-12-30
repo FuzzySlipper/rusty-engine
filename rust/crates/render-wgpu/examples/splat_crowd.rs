@@ -382,7 +382,7 @@ fn main() {
     let (asset, bytes, pack_hash, pack_bytes) = figure(&arguments);
     let targets = if arguments.morph {
         let glb = gltf::Gltf::from_slice(&bytes).expect("the figure is a GLB");
-        animation_pose::morph_targets(&glb.document).0.len()
+        animation_pose::MorphLayout::of(&glb.document).names.len()
     } else {
         0
     };

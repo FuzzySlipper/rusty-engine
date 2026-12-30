@@ -2214,14 +2214,19 @@ impl Portrait {
         self.look
     }
 
-    /// Its expressions' weights in place of `weights`' own.
-    pub(crate) fn weigh(&self, weights: &mut Vec<f32>) {
+    /// Its expressions' weights, taken whole, in place of `pose`'s own; every
+    /// other target keeps the weight and share it has there, or none.
+    pub(crate) fn weigh(&self, pose: &mut AnimatedMeshPose) {
+        let (weights, shares) = (&mut pose.morph_weights, &mut pose.morph_shares);
+        shares.resize(weights.len(), 1.0);
         for (place, weight) in self.places.iter().zip(self.weights) {
             if let Some(place) = *place {
                 if weights.len() <= place {
                     weights.resize(place + 1, 0.0);
+                    shares.resize(place + 1, 0.0);
                 }
                 weights[place] = weight;
+                shares[place] = 1.0;
             }
         }
     }
@@ -3964,24 +3969,32 @@ pub(super) mod tests {
             .unwrap();
         let fact = super::super::tests::appearance_fact(shown);
         unsafe { bridge.stage_snapshot(&fact, 1) }.unwrap();
-        let weigh = |bridge: &mut RuntimeAppearanceBridge, weights: &[f32]| {
+        let weigh = |bridge: &mut RuntimeAppearanceBridge, weights: &[f32], shares: &[f32]| {
             bridge.set_animation_morph_weights(&NativeAnimationMorphWeightsRequest {
                 instance,
                 weights: weights.as_ptr(),
                 weights_len: weights.len(),
+                shares: shares.as_ptr(),
+                shares_len: shares.len(),
             })
         };
         // glTF weights may be negative or past 1: they pass as given.
         let own = [0.5, 2.0, -1.0, 0.0];
-        weigh(&mut bridge, &own).unwrap();
+        weigh(&mut bridge, &own, &[0.5]).unwrap();
         // A snapshot cannot carry a NaN, so it is refused and the last
-        // weights stand.
+        // weights and shares stand.
         for refused in [f32::NAN, f32::INFINITY] {
-            let error = weigh(&mut bridge, &[0.5, refused]).unwrap_err();
-            assert_eq!(error.code(), "CSHARP_ANIMATION_POSE");
+            for (weights, shares) in [([0.5, refused], [1.0, 1.0]), ([0.5, 0.5], [1.0, refused])] {
+                let error = weigh(&mut bridge, &weights, &shares).unwrap_err();
+                assert_eq!(error.code(), "CSHARP_ANIMATION_POSE");
+            }
         }
         bridge.settle_call();
         assert_eq!(weights(&bridge.call), own);
+        let shares = |bridge: &RuntimeAppearanceBridge| {
+            super::super::controls_for_test(&bridge.call).morph_shares
+        };
+        assert_eq!(shares(&bridge), [0.5]);
         super::super::animation_pose::settle_call_posed(&mut bridge, &mut world, 0.0);
 
         let portrait = |speech_level| NativeCharacterPortraitRequest {
@@ -4016,6 +4029,7 @@ pub(super) mod tests {
             let weights = weights(&bridge.call);
             assert_eq!(weights.len(), 8);
             assert_eq!((weights[smile], weights[furrow]), (0.85, 0.25));
+            assert_eq!(shares(&bridge), [1.0; 8], "a portrait takes them whole");
             blinked |= weights[blink] > 0.9;
             mouth.push(weights[open]);
             super::super::animation_pose::settle_call_posed(&mut bridge, &mut world, 0.0);

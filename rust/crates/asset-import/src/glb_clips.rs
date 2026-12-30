@@ -111,7 +111,10 @@ pub(crate) fn read_clips(
                     "TRS animation of a matrix-authored node is not supported",
                 ))?;
             }
-            if morphs && node.morph_weights.is_empty() {
+            // A clip pack's node without a mesh, as a skeleton exported with
+            // its clips has, weighs the targets of the mesh it plays on.
+            let borrowed = required && node.node.mesh().is_none();
+            if morphs && node.morph_weights.is_empty() && !borrowed {
                 // ... and leaves out weights for no targets.
                 mode.perceived(fault(
                     ImportCode::InvalidAnimation,
@@ -132,14 +135,17 @@ pub(crate) fn read_clips(
                 continue;
             }
             let cubic = sampler.interpolation() == Interpolation::CubicSpline;
+            let parts = keys.saturating_mul(if cubic { 3 } else { 1 });
             let (per_key, width) = match property {
                 Property::Translation | Property::Scale => (1, 3),
                 Property::Rotation => (1, 4),
+                // Its values say how many targets it weighs.
+                Property::MorphTargetWeights if borrowed => {
+                    ((sampler.output().count() / parts).max(1), 1)
+                }
                 Property::MorphTargetWeights => (node.morph_weights.len(), 1),
             };
-            let outputs = keys
-                .saturating_mul(if cubic { 3 } else { 1 })
-                .saturating_mul(per_key);
+            let outputs = parts.saturating_mul(per_key);
             keyframes = keyframes.saturating_add(keys);
             if keyframes > MAX_KEYFRAMES {
                 mode.perceived(fault(

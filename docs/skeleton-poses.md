@@ -59,7 +59,9 @@ exception: one primitive indexes at most 256
 A pose is evaluated in this order:
 
 1. **Clips.** Playback or a controller samples the clips and blends them over
-   the rest pose; then the clip layers apply in order.
+   the rest pose; then the clip layers apply in order. [Morph
+   weights](#morph-targets) follow the same steps, and the product's then lie
+   over them.
 2. **Two-bone IK**, in list order.
 3. **Joint overrides.** Parents are applied before children; one joint's
    overrides apply in list order.
@@ -171,36 +173,68 @@ twists sends none.
 
 ## Morph targets
 
-An animated GLB's skinned primitives may carry glTF morph targets
-(`targets[i].POSITION`). `ReadMorphTargets` names them in the order
-`SetMorphWeights` weighs them: each mesh's `extras.targetNames`, or a
-target's index in its mesh where it has none. Targets of different meshes
-with the same name share one weight.
+An animated GLB's primitives may carry glTF morph targets
+(`targets[i].POSITION`), with a skin or without one. Each node that draws
+such a mesh has weights of its own: two nodes that share a mesh, or two
+meshes whose targets have the same names, move apart. A target's weight comes
+from, in order:
+
+1. **Rest.** The weight it was authored at: the node's `weights`, or else its
+   mesh's, or else 0.
+2. **Clips.** A clip's `weights` channels play on the same clock as its joints
+   do, through playback, scrubbing, loops, cross-fades and controllers, by
+   their own interpolation (step, linear or cubic spline). A clip with no
+   other channels plays for as long as they last.
+3. **Clip layers.** An override moves the weights its clip has channels for
+   toward them, and an additive layer adds their change since its reference
+   time. A layer limited to joints weighs a node's targets by that node's
+   joint weight, so the targets of a node that is no joint, as a skinned mesh's
+   own node is, stay as they are.
+4. **The product's weights**, by `SetMorphWeights`.
+
+A [clip pack](portable-assets.md#animation-clips-and-clip-packs)'s weight
+channel plays on the node of its name, and on the targets that both name
+alike; from a pack that has the node without the mesh, it plays on the targets
+in their order. Targets the mesh lacks are left out.
+
+`ReadMorphTargets` names the targets in the order `SetMorphWeights` weighs
+them: each mesh's `extras.targetNames`, or a target's index in its mesh where
+it has none. A name is listed once, and its weight goes to every node's target
+of that name.
 
 ```csharp
 ReadOnlySpan<AnimationMorphTarget> targets = engine.Animation.ReadMorphTargets(bodyResource).Span;
 float[] weights = new float[targets.Length];
+float[] shares = new float[targets.Length];
 for (int i = 0; i < targets.Length; i++)
 {
-    if (targets[i].Name == "mouth_open") weights[i] = .6f;
+    if (targets[i].Name == "mouth_open") (weights[i], shares[i]) = (.6f, 1);
 }
-engine.Animation.SetMorphWeights(new(instance, weights));
+engine.Animation.SetMorphWeights(new(instance, weights, shares));
 ```
 
-A weight of 0 is at rest and 1 the target's whole delta. Any finite weight
-is taken as given, negative or past 1 as glTF allows; a NaN or infinite
-weight is refused with `CSHARP_ANIMATION_POSE`, since a snapshot could not
-carry it. A target past the end of the list stays at rest. The weights replace the instance's previous ones
+A weight of 0 is the mesh as modelled and 1 the target's whole delta. A share
+is how much of the target the product takes: it is drawn at
+`clip + (weight - clip) * share`, where `clip` is what steps 1 to 3 give. At 0
+the target is left to the clips, and at 1 it takes the product's weight whole.
+A target without a share has 1, so weights alone (`new(instance, weights)`)
+override the clips for every target they list. A target past the end of the
+weights is left to the clips. Any finite number is taken as given, negative or
+past 1 as glTF allows; a NaN or infinite weight or share is refused with
+`CSHARP_ANIMATION_POSE`, since a snapshot could not carry it.
+
+The weights and shares replace the instance's previous ones
 and are retained: like `SetPose`, they pose again only when they change, they
 are part of the pose the Engine evaluates, so snapshots and captures draw
-them, and a replaced instance starts at rest. The targets move each vertex
+them, and a replaced instance starts without any. The targets move each vertex
 before it is skinned, on the GPU skinning pass or the CPU fallback, and
 the joints' culling bounds grow by each vertex's reach times the largest
-weight, so a moved vertex is never culled.
+weight, so a moved vertex is never culled. A primitive without a skin goes
+through the same pass and is drawn in its node's place, so each instance has
+vertices of its own for it.
 
 Morph targets move positions only: normals keep their rest direction, which
-suits small expressions. A primitive without a skin draws at rest, and a
-clip's weight channels are not played.
+suits small expressions.
 
 ## Writing and reading
 

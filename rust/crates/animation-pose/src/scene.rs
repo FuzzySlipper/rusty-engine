@@ -424,7 +424,7 @@ impl AnimatedScene {
             nodes: nodes.into(),
             pieces,
             ik,
-            morph_weights: instance.controls.morph_weights.as_slice().into(),
+            morph_weights: model.morph_weights(&actions, &instance.controls).into(),
         })
     }
 
@@ -684,6 +684,7 @@ impl Instance {
                 .map(|controller| controller.actions(posed, &duration)),
         );
         let (nodes, pieces, ik, unlayered) = evaluated(&model, &actions, &self.controls, world);
+        let morph_weights = model.morph_weights(&actions, &self.controls);
         self.owners = if self.controls.cuts.is_empty() {
             Vec::new()
         } else {
@@ -706,7 +707,7 @@ impl Instance {
             *latest.pose.nodes == *nodes
                 && latest.pose.pieces == pieces
                 && latest.pose.ik == ik
-                && *latest.pose.morph_weights == *self.controls.morph_weights
+                && *latest.pose.morph_weights == *morph_weights
         });
         let pose = match (&self.latest, unchanged) {
             // An unchanged pose keeps its first evaluation's time and
@@ -717,7 +718,7 @@ impl Instance {
                 nodes: nodes.into(),
                 pieces,
                 ik,
-                morph_weights: self.controls.morph_weights.as_slice().into(),
+                morph_weights: morph_weights.into(),
             },
         };
         self.record(Evaluation {

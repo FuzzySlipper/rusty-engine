@@ -66,20 +66,34 @@ pub struct SecondInfluences {
 
 impl GlbPrimitive {
     /// The skin joints that move vertex `vertex` and their weights, four or
-    /// eight; none without a skin.
+    /// eight. Without a skin, morph targets move it in its node's space: it
+    /// follows the one joint of a palette that holds the identity
+    /// ([`Self::deforms`]).
     pub fn influences(&self, vertex: usize) -> impl Iterator<Item = (u16, f32)> + '_ {
-        let first = (self.joints.as_ref().zip(self.weights.as_ref()))
-            .map(|(joints, weights)| (joints[vertex], weights[vertex]));
+        let first = match (&self.joints, &self.weights) {
+            (Some(joints), Some(weights)) => Some((joints[vertex], weights[vertex])),
+            (None, None) => Some(([0; 4], [1.0, 0.0, 0.0, 0.0])),
+            _ => None,
+        };
         let second =
             (self.second.as_ref()).map(|second| (second.joints[vertex], second.weights[vertex]));
         (first.into_iter().chain(second))
             .flat_map(|(joints, weights)| joints.into_iter().zip(weights))
     }
+
+    /// Whether an instance draws vertices of its own for it at `node`: posed
+    /// by the node's skin, or, without a skin, moved by its morph targets
+    /// and drawn in the node's place. Any other is drawn as uploaded.
+    pub fn deforms(&self, node: &GlbNode) -> bool {
+        match node.skin {
+            Some(_) => self.joints.is_some() && self.weights.is_some(),
+            None => self.joints.is_none() && self.morphs.is_some(),
+        }
+    }
 }
 
 /// A primitive's morph targets as the vertices they move: each vertex's
-/// nonzero deltas, by the target's place in the model's weights
-/// ([`GlbModel::morph_targets`]).
+/// nonzero deltas, by the target's place in its mesh.
 pub struct GlbMorphs {
     /// Vertex `v`'s deltas are `deltas[starts[v]..starts[v + 1]]`.
     pub starts: Vec<u32>,
@@ -307,9 +321,8 @@ pub struct GlbModel {
     pub clips: Vec<GlbClip>,
     pub materials: Vec<GlbMaterial>,
     pub textures: Vec<GlbTexture>,
-    /// The morph targets an instance's weights name, in weight order
-    /// (`animation_pose::morph_targets`).
-    pub morph_targets: Vec<String>,
+    /// Its morph targets, and how a pose's weights for them lie.
+    pub morphs: animation_pose::MorphLayout,
     /// The primitives that are garments, in the order they are drawn.
     pub garments: Vec<GlbGarment>,
     /// The nodes whose parent link closed a cycle and was cut as the
@@ -375,11 +388,10 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         })
         .collect();
 
-    let (morph_targets, mesh_targets) = animation_pose::morph_targets(document);
+    let morphs = animation_pose::MorphLayout::of(document);
     let mut meshes = Vec::new();
     let mut splats = Vec::new();
     for mesh in document.meshes() {
-        let targets = &mesh_targets[mesh.index()];
         let mut primitives = Vec::new();
         let mut mesh_splats = Vec::new();
         for primitive in mesh.primitives() {
@@ -490,7 +502,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
                 base: extras(&primitive).is_some_and(|extras| {
                     extras.get("splatBaseMesh").and_then(|base| base.as_bool()) == Some(true)
                 }),
-                morphs: decode_morphs(&reader, targets, positions_len),
+                morphs: decode_morphs(&reader, positions_len),
                 held: vertex_values(&primitive, data, "HELD", positions_len),
                 outside: vertex_values(&primitive, data, "OUTSIDE", positions_len),
             });
@@ -515,7 +527,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         .collect();
 
     let clips = if with_clips {
-        animation_pose::decode_clips(document, data)
+        animation_pose::decode_clips(document, &morphs, data)
     } else {
         Vec::new()
     };
@@ -666,7 +678,7 @@ fn decode_trusted(bytes: &[u8], with_clips: bool) -> Result<GlbModel, String> {
         clips,
         materials,
         textures,
-        morph_targets,
+        morphs,
         cut_parents,
         garments,
     })
@@ -998,18 +1010,16 @@ fn decode_core<'a, 's>(
 }
 
 /// A primitive's morph targets' nonzero position deltas, each by its
-/// place in the model's weights (`targets`, by the mesh's target order);
-/// `None` without targets or deltas.
+/// target's place in the mesh; `None` without targets or deltas.
 fn decode_morphs<'a, 's, F>(
     reader: &gltf::mesh::Reader<'a, 's, F>,
-    targets: &[u32],
     vertices: usize,
 ) -> Option<GlbMorphs>
 where
     F: Clone + Fn(gltf::Buffer<'a>) -> Option<&'s [u8]>,
 {
     let mut per_vertex: Vec<Vec<(u32, [f32; 3])>> = vec![Vec::new(); vertices];
-    for ((positions, _, _), &target) in reader.read_morph_targets().zip(targets) {
+    for ((positions, _, _), target) in reader.read_morph_targets().zip(0u32..) {
         for (vertex, delta) in positions.into_iter().flatten().enumerate().take(vertices) {
             if delta != [0.0; 3] {
                 per_vertex[vertex].push((target, delta));

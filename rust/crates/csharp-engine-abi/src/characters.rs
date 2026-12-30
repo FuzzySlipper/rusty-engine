@@ -265,7 +265,8 @@ pub struct NativeCharacterExpression {
 /// added (each weight up to 1), blinks when `auto_blink`, and its mouth
 /// moving with `speech_level` (0 silent to 1 loud, as from a voice's level
 /// or a typewriter). Setting it again changes these and keeps its blink
-/// timing; its weights replace the instance's own for those eight targets.
+/// timing; its weights replace the instance's own and its clips' for those
+/// eight targets.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeCharacterPortraitRequest {
@@ -282,7 +283,7 @@ pub type NativeSetCharacterPortrait = unsafe extern "C" fn(
     *mut NativeOperationErrorReceipt,
 ) -> i32;
 /// Stops an instance's portrait; its expressions return to its own morph
-/// weights.
+/// weights and its clips'.
 pub type NativeClearCharacterPortrait = unsafe extern "C" fn(
     *mut c_void,
     NativeAnimationInstanceHandle,

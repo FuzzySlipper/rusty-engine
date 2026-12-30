@@ -353,8 +353,8 @@ twice. On a body with eyes its eyes dart now and then, added to the
 instance's gaze and clamped with it. `SpeechLevel`, from 0 (silent) to 1,
 opens and rounds its mouth in syllables, as from a voice's level or a typewriter; the product sets it
 again as the level changes. Setting a portrait again keeps its blink
-timing. Its weights replace the instance's own for the eight expressions,
-and `ClearPortrait` hands them back. An instance whose mesh has none of
+timing. Its weights replace the instance's own and its clips' for the eight
+expressions, and `ClearPortrait` hands them back. An instance whose mesh has none of
 the expressions is refused with `CSHARP_CHARACTERS_PORTRAIT`.
 
 ## Cost

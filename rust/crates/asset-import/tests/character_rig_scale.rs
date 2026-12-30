@@ -218,6 +218,27 @@ fn a_clip_pack_carries_only_its_skeleton_and_clips() {
     );
 }
 
+/// A clip pack without the mesh its weights move, as a skeleton exported
+/// with its clips is, keeps its weight channels: they play on the targets of
+/// the mesh it joins. A mesh that has no targets for them is refused.
+#[test]
+fn a_clip_packs_weight_channel_needs_no_mesh_of_its_own() {
+    let weighed = |mesh| {
+        admit(&with_json(&character_glb(54, 1, 30, mesh), |json| {
+            // The first joint's channel weighs one target, by the key times.
+            let mut json: serde_json::Value = serde_json::from_str(json).unwrap();
+            let clip = &mut json["animations"][0];
+            clip["samplers"][0]["output"] = clip["samplers"][0]["input"].clone();
+            clip["channels"][0]["target"]["path"] = "weights".into();
+            json.to_string()
+        }))
+    };
+    let pack = weighed(false);
+    assert!(pack.diagnostics.is_empty(), "{:?}", pack.diagnostics);
+    assert_eq!(pack.mesh.expect("the pack is admitted").clips.len(), 1);
+    assert!(weighed(true).mesh.is_none());
+}
+
 /// A running product's clip pack is decoded once and named by the identity
 /// it was opened with: a document only validation refuses is admitted, and
 /// the pack is not hashed for its name.

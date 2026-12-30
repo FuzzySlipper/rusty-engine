@@ -271,6 +271,7 @@ dependencies = [
  "gltf",
  "render-model",
  "render-presentation",
+ "serde_json",
 ]
 
 [[package]]

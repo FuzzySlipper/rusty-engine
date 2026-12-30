@@ -61,8 +61,88 @@ pub struct Channel {
 #[derive(Clone, Debug)]
 pub struct Clip {
     pub name: Option<String>,
+    /// To the last key of any channel.
     pub duration: f32,
     pub channels: Vec<Channel>,
+    pub weights: Vec<WeightChannel>,
+}
+
+/// A node's morph target weights, keyed.
+#[derive(Clone, Debug)]
+pub struct WeightChannel {
+    pub node: usize,
+    /// The node's targets it weighs, by their place in the node's mesh.
+    pub targets: Vec<usize>,
+    pub interpolation: Interp,
+    pub times: Vec<f32>,
+    /// One value a target per key, times 3 for cubic splines (every
+    /// target's in-tangent, then every value, then every out-tangent).
+    pub values: Vec<f32>,
+}
+
+impl WeightChannel {
+    /// Each target it weighs and its weight at `time`.
+    pub fn sample(&self, time: f32) -> impl Iterator<Item = (usize, f32)> + '_ {
+        let (left, right, t, span) = segment(&self.times, time);
+        let cubic = self.interpolation == Interp::CubicSpline;
+        let (parts, own) = if cubic { (3, 1) } else { (1, 0) };
+        let width = self.targets.len();
+        let value = move |key: usize, part: usize, at: usize| {
+            self.values[(key * parts + part) * width + at]
+        };
+        self.targets.iter().enumerate().map(move |(at, &target)| {
+            let from = value(left, own, at);
+            let weight = match self.interpolation {
+                _ if left == right => from,
+                Interp::Step => from,
+                Interp::Linear => from + (value(right, own, at) - from) * t,
+                Interp::CubicSpline => hermite(
+                    [
+                        from,
+                        value(left, 2, at),
+                        value(right, 1, at),
+                        value(right, 0, at),
+                    ],
+                    t,
+                    span,
+                ),
+            };
+            (target, weight)
+        })
+    }
+}
+
+/// The key segment of `times` for `time` (clamped to the end keys) and the
+/// fraction into it. Total for any time and any keys, without reading each
+/// key: key times are taken as authored (trusted content is not checked key
+/// by key), so a NaN time or key, unsorted keys or a zero span still give a
+/// segment inside the keys and a finite fraction.
+fn segment(times: &[f32], time: f32) -> (usize, usize, f32, f32) {
+    let last = times.len().saturating_sub(1);
+    let right = times.partition_point(|key| *key <= time);
+    if right == 0 {
+        return (0, 0, 0.0, 0.0);
+    }
+    if right > last {
+        return (last, last, 0.0, 0.0);
+    }
+    let left = right - 1;
+    let span = times[right] - times[left];
+    let t = (time - times[left]) / span;
+    if !t.is_finite() {
+        return (left, left, 0.0, 0.0);
+    }
+    (left, right, t.clamp(0.0, 1.0), span)
+}
+
+/// Cubic Hermite with glTF tangents (scaled by the segment span): a value
+/// and its out-tangent, then the next value and its in-tangent.
+fn hermite([p0, m0, p1, m1]: [f32; 4], t: f32, span: f32) -> f32 {
+    let (t2, t3) = (t * t, t * t * t);
+    (2.0 * t3 - 3.0 * t2 + 1.0) * p0
+        + (t3 - 2.0 * t2 + t) * span * m0
+        + (-2.0 * t3 + 3.0 * t2) * p1
+        + (t3 - t2) * span * m1
 }
 
 impl Channel {
@@ -73,29 +153,6 @@ impl Channel {
         }
     }
 
-    /// The key segment for `time` (clamped to the end keys) and the fraction
-    /// into it. Total for any time and any keys, without reading each key:
-    /// key times are taken as authored (trusted content is not checked key by
-    /// key), so a NaN time or key, unsorted keys or a zero span still give a
-    /// segment inside the keys and a finite fraction.
-    fn segment(&self, time: f32) -> (usize, usize, f32, f32) {
-        let last = self.times.len().saturating_sub(1);
-        let right = self.times.partition_point(|key| *key <= time);
-        if right == 0 {
-            return (0, 0, 0.0, 0.0);
-        }
-        if right > last {
-            return (last, last, 0.0, 0.0);
-        }
-        let left = right - 1;
-        let span = self.times[right] - self.times[left];
-        let t = (time - self.times[left]) / span;
-        if !t.is_finite() {
-            return (left, left, 0.0, 0.0);
-        }
-        (left, right, t.clamp(0.0, 1.0), span)
-    }
-
     fn key(&self, index: usize) -> &[f32] {
         let width = self.width();
         match self.interpolation {
@@ -104,7 +161,6 @@ impl Channel {
         }
     }
 
-    /// Cubic Hermite with glTF tangents (scaled by the segment span).
     fn cubic(&self, left: usize, right: usize, t: f32, span: f32) -> Vec<f32> {
         let width = self.width();
         let value = |key: usize, part: usize| {
@@ -116,19 +172,13 @@ impl Channel {
             value(right, 1),
             value(right, 0),
         );
-        let (t2, t3) = (t * t, t * t * t);
         (0..width)
-            .map(|i| {
-                (2.0 * t3 - 3.0 * t2 + 1.0) * p0[i]
-                    + (t3 - 2.0 * t2 + t) * span * m0[i]
-                    + (-2.0 * t3 + 3.0 * t2) * p1[i]
-                    + (t3 - t2) * span * m1[i]
-            })
+            .map(|i| hermite([p0[i], m0[i], p1[i], m1[i]], t, span))
             .collect()
     }
 
     pub fn sample_vec3(&self, time: f32) -> Vec3 {
-        let (left, right, t, span) = self.segment(time);
+        let (left, right, t, span) = segment(&self.times, time);
         let a = Vec3::from_slice(self.key(left));
         if left == right {
             return a;
@@ -141,7 +191,7 @@ impl Channel {
     }
 
     pub fn sample_quat(&self, time: f32) -> Quat {
-        let (left, right, t, span) = self.segment(time);
+        let (left, right, t, span) = segment(&self.times, time);
         let a = Quat::from_slice(self.key(left)).normalize();
         if left == right {
             return a;
@@ -250,6 +300,18 @@ pub fn sample_locals<H: Hierarchy + ?Sized>(
         .collect()
 }
 
+/// `layer`'s time and reference time in `clip`, in seconds.
+pub(crate) fn layer_times(layer: &ClipLayer, clip: &Clip) -> (f32, f32) {
+    let at = |time: f32| {
+        if layer.normalized {
+            clip.duration * time
+        } else {
+            time
+        }
+    };
+    (at(layer.time), at(layer.reference_time))
+}
+
 /// `layers` laid over `locals` in order. Each layer's clip is found by
 /// `index` (a layer naming no clip changes nothing) and its joint weights
 /// name rig joints, found through `rig`. Only the nodes and properties the
@@ -268,14 +330,7 @@ pub fn layer_clips<H: Hierarchy + ?Sized>(
         let Some(clip) = index(&layer.clip).and_then(|clip| clips.get(clip)) else {
             continue;
         };
-        let at = |time: f32| {
-            if layer.normalized {
-                clip.duration * time
-            } else {
-                time
-            }
-        };
-        let (time, reference) = (at(layer.time), at(layer.reference_time));
+        let (time, reference) = layer_times(layer, clip);
         let weighted = !layer.joint_weights.is_empty();
         if weighted {
             mask.fill(0.0);
@@ -369,7 +424,7 @@ mod tests {
                     f32::INFINITY,
                     f32::NEG_INFINITY,
                 ] {
-                    let (left, right, t, _) = channel.segment(time);
+                    let (left, right, t, _) = segment(&channel.times, time);
                     assert!(
                         left < keys.len() && right < keys.len(),
                         "{keys:?} at {time}"
@@ -415,6 +470,7 @@ mod tests {
         Clip {
             name: Some("wave".to_owned()),
             duration: 2.0,
+            weights: Vec::new(),
             channels: vec![
                 Channel {
                     node: 0,

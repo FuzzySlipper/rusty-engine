@@ -229,6 +229,7 @@ impl RuntimeAppearanceBridge {
             layers: Vec::new(),
             cuts: Vec::new(),
             morph_weights: Default::default(),
+            morph_shares: Default::default(),
         };
         let perceived = pose
             .validate()
@@ -437,15 +438,16 @@ impl RuntimeAppearanceBridge {
         Ok(result)
     }
 
-    /// Replaces an instance's morph target weights as given (glTF weights
-    /// may be negative or past 1). A NaN or infinite weight is refused: it
-    /// would stay in the retained pose and its scene snapshot.
+    /// Replaces an instance's morph target weights and their shares as given
+    /// (glTF weights may be negative or past 1). A NaN or infinite one is
+    /// refused: it would stay in the retained pose and its scene snapshot.
     pub(super) fn set_animation_morph_weights(
         &mut self,
         request: &NativeAnimationMorphWeightsRequest,
     ) -> Result<(), CsharpEngineServicesError> {
         let weights =
             unsafe { borrowed_slice(request.weights, request.weights_len, "morph weights")? };
+        let shares = unsafe { borrowed_slice(request.shares, request.shares_len, "morph shares")? };
         let state = &mut self.call.state;
         let instance = state
             .animation_instances
@@ -456,13 +458,16 @@ impl RuntimeAppearanceBridge {
                     "animation instance is not live",
                 )
             })?;
-        if let Some(index) = weights.iter().position(|weight| !weight.is_finite()) {
-            return Err(pose_error(format!(
-                "morph weight {index} is {}: a weight must be finite",
-                weights[index]
-            )));
+        for (name, values) in [("weight", weights), ("share", shares)] {
+            if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+                return Err(pose_error(format!(
+                    "morph {name} {index} is {}: a {name} must be finite",
+                    values[index]
+                )));
+            }
         }
         instance.morph_weights = weights.to_vec();
+        instance.morph_shares = shares.to_vec();
         Ok(())
     }
 
@@ -823,9 +828,10 @@ fn instance_pose(
     pose.layers.extend(instance.ragdoll.iter().cloned());
     pose.cuts.extend(instance.cuts.values().cloned());
     pose.morph_weights.clone_from(&instance.morph_weights);
+    pose.morph_shares.clone_from(&instance.morph_shares);
     let mut look = instance.gaze;
     if let Some(portrait) = &instance.portrait {
-        portrait.weigh(&mut pose.morph_weights);
+        portrait.weigh(&mut pose);
         look.yaw_deg += portrait.look().yaw_deg;
         look.pitch_deg += portrait.look().pitch_deg;
     }

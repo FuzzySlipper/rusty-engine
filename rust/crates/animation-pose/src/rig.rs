@@ -5,12 +5,12 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{Mat4, Quat, Vec3};
 use gltf::animation::util::ReadOutputs;
-use gltf::animation::{Interpolation, Property};
+use gltf::animation::Interpolation;
 use render_model::{
     AnimatedMeshAsset, AnimationClipPackBinding, AnimationClipTranslationFit, PosedJoint, Transform,
 };
 
-use crate::{Channel, Clip, Hierarchy, Interp, Path, Trs};
+use crate::{Channel, Clip, Hierarchy, Interp, MorphLayout, Path, Trs, WeightChannel};
 
 /// One GLB node as pose evaluation reads it.
 #[derive(Clone, Debug)]
@@ -103,15 +103,17 @@ pub fn decode_nodes(
     Ok((nodes, order, cut))
 }
 
-/// A document's clips, in document order. Morph target weights are not
-/// realized.
+/// A document's clips, in document order. `morphs` is the document's
+/// ([`MorphLayout::of`]).
 pub fn decode_clips<'a>(
     document: &'a gltf::Document,
+    morphs: &MorphLayout,
     data: impl Clone + Fn(gltf::Buffer<'a>) -> Option<&'a [u8]>,
 ) -> Vec<Clip> {
     let mut clips = Vec::new();
     for animation in document.animations() {
         let mut channels = Vec::new();
+        let mut weights = Vec::new();
         let mut duration = 0.0f32;
         for channel in animation.channels() {
             let reader = channel.reader(data.clone());
@@ -124,6 +126,12 @@ pub fn decode_clips<'a>(
                 Interpolation::Linear => Interp::Linear,
                 Interpolation::CubicSpline => Interp::CubicSpline,
             };
+            let parts = if interpolation == Interp::CubicSpline {
+                3
+            } else {
+                1
+            };
+            let node = channel.target().node().index();
             let (path, values): (Path, Vec<f32>) = match reader.read_outputs() {
                 Some(ReadOutputs::Translations(values)) => {
                     (Path::Translation, values.flatten().collect())
@@ -132,26 +140,40 @@ pub fn decode_clips<'a>(
                     (Path::Rotation, values.into_f32().flatten().collect())
                 }
                 Some(ReadOutputs::Scales(values)) => (Path::Scale, values.flatten().collect()),
-                Some(ReadOutputs::MorphTargetWeights(_)) | None => continue,
+                Some(ReadOutputs::MorphTargetWeights(values)) => {
+                    let values: Vec<f32> = values.into_f32().collect();
+                    let keys = times.len() * parts;
+                    // A skeleton exported with its clips has no mesh on the
+                    // node to say how many targets it has: its values do.
+                    let targets = match morphs.node(node) {
+                        Some(morph) => morph.targets.len(),
+                        None => values.len().checked_div(keys).unwrap_or(0),
+                    };
+                    if keys == 0 || targets == 0 || values.len() < keys * targets {
+                        continue;
+                    }
+                    duration = duration.max(times.last().copied().unwrap_or(0.0));
+                    weights.push(WeightChannel {
+                        node,
+                        targets: (0..targets).collect(),
+                        interpolation,
+                        times,
+                        values,
+                    });
+                    continue;
+                }
+                None => continue,
             };
-            if channel.target().property() == Property::MorphTargetWeights {
-                continue;
-            }
             // Sampling reads each key's values, so a channel with no keys or
             // fewer values than its keys need is left out: two compares, not
             // a check of each key (a trusted import only warns of these).
             let width = if path == Path::Rotation { 4 } else { 3 };
-            let parts = if interpolation == Interp::CubicSpline {
-                3
-            } else {
-                1
-            };
             if times.is_empty() || values.len() < times.len() * width * parts {
                 continue;
             }
             duration = duration.max(times.last().copied().unwrap_or(0.0));
             channels.push(Channel {
-                node: channel.target().node().index(),
+                node,
                 path,
                 interpolation,
                 times,
@@ -162,13 +184,14 @@ pub fn decode_clips<'a>(
             name: animation.name().map(str::to_owned),
             duration,
             channels,
+            weights,
         });
     }
     clips
 }
 
-/// A GLB's hierarchy, skin joints, clips and morph target names, without
-/// its meshes.
+/// A GLB's hierarchy, skin joints, clips and morph targets, without its
+/// meshes.
 #[derive(Clone, Debug)]
 pub struct Rig {
     pub nodes: Vec<RigNode>,
@@ -176,62 +199,10 @@ pub struct Rig {
     /// Each skin's joint nodes.
     pub skins: Vec<Vec<usize>>,
     pub clips: Vec<Clip>,
-    /// The morph targets an instance's weights name ([`morph_targets`]).
-    pub morph_targets: Vec<String>,
+    pub morphs: MorphLayout,
     /// The nodes whose parent link closed a cycle and was cut as the rig
     /// decoded ([`decode_nodes`]): the hierarchy is not the document's.
     pub cut_parents: Vec<usize>,
-}
-
-/// A document's morph targets as an instance's weights name them, and
-/// each mesh's targets' places among them. A target is named by its mesh's
-/// `extras.targetNames`, or by its position in the mesh (`"0"`, `"1"`, …);
-/// targets of several meshes with one name take one weight. Names come in
-/// the order meshes first give them.
-pub fn morph_targets(document: &gltf::Document) -> (Vec<String>, Vec<Vec<u32>>) {
-    let mut names: Vec<String> = Vec::new();
-    let meshes = document
-        .meshes()
-        .map(|mesh| {
-            let count = mesh
-                .primitives()
-                .next()
-                .map_or(0, |primitive| primitive.morph_targets().count());
-            let given: Vec<String> = mesh
-                .extras()
-                .as_ref()
-                .and_then(|extras| {
-                    gltf::json::deserialize::from_str::<gltf::json::Value>(extras.get()).ok()
-                })
-                .and_then(|extras| {
-                    let names = extras.get("targetNames")?.as_array()?;
-                    Some(
-                        names
-                            .iter()
-                            .map(|name| name.as_str().unwrap_or_default().to_owned())
-                            .collect(),
-                    )
-                })
-                .unwrap_or_default();
-            (0..count)
-                .map(|target| {
-                    let name = given
-                        .get(target)
-                        .filter(|name| !name.is_empty())
-                        .cloned()
-                        .unwrap_or_else(|| target.to_string());
-                    match names.iter().position(|known| *known == name) {
-                        Some(place) => place as u32,
-                        None => {
-                            names.push(name);
-                            (names.len() - 1) as u32
-                        }
-                    }
-                })
-                .collect()
-        })
-        .collect();
-    (names, meshes)
 }
 
 impl Rig {
@@ -256,14 +227,14 @@ impl Rig {
             .skins()
             .map(|skin| skin.joints().map(|joint| joint.index()).collect())
             .collect();
-        let clips = decode_clips(document, data);
-        let (morph_targets, _) = morph_targets(document);
+        let morphs = MorphLayout::of(document);
+        let clips = decode_clips(document, &morphs, data);
         Ok(Self {
             nodes,
             order,
             skins,
             clips,
-            morph_targets,
+            morphs,
             cut_parents,
         })
     }
@@ -397,14 +368,16 @@ pub fn cut_parent_repairs(label: &str, cut: &[usize]) -> Vec<String> {
 
 /// The clips `asset` plays, by descriptor id: `primary`'s own clips (from
 /// `own`, in document order) by name, then its clip packs', whose channels
-/// bind to the primary by node name. `pack_bytes` gives a clip pack's GLB by
-/// resource identity (`clip-pack-resource/<hex>`). Beside the clips come the
-/// repairs made decoding the packs ([`cut_parent_repairs`]), for the caller
-/// to report.
+/// bind to the primary by node name, a weight channel's targets to the
+/// node's (among `morphs`, the primary's) by target name. `pack_bytes` gives
+/// a clip pack's GLB by resource identity (`clip-pack-resource/<hex>`).
+/// Beside the clips come the repairs made decoding the packs
+/// ([`cut_parent_repairs`]), for the caller to report.
 #[allow(clippy::type_complexity)]
 pub fn asset_clips<H: Hierarchy + ?Sized, B: AsRef<[u8]>>(
     asset: &AnimatedMeshAsset,
     primary: &H,
+    morphs: &MorphLayout,
     own: Vec<Clip>,
     mut pack_bytes: impl FnMut(&str) -> Option<B>,
 ) -> Result<(HashMap<String, Clip>, Vec<String>), String> {
@@ -478,10 +451,52 @@ pub fn asset_clips<H: Hierarchy + ?Sized, B: AsRef<[u8]>>(
                 channel.node = *node;
                 true
             });
+            clip.weights = (clip.weights.iter())
+                .filter_map(|channel| bind_weights(channel, &pack_rig, primary, morphs))
+                .collect();
             clips.insert(descriptor.id.clone(), clip);
         }
     }
     Ok((clips, repairs))
+}
+
+/// A clip pack's weight channel on the primary's node of the same name that
+/// has morph targets, weighing the targets both nodes name alike; `None` when
+/// there are none. A pack node without targets of its own, as a skeleton
+/// exported with its clips has, weighs the primary's by their place.
+fn bind_weights<H: Hierarchy + ?Sized>(
+    channel: &WeightChannel,
+    pack: &Rig,
+    primary: &H,
+    morphs: &MorphLayout,
+) -> Option<WeightChannel> {
+    let name = pack.nodes[channel.node].name.as_deref()?;
+    let bound = (morphs.nodes.iter()).rfind(|morph| primary.name(morph.node) == Some(name))?;
+    let own = pack.morphs.node(channel.node);
+    // Each value the primary's node takes: its place in the channel's keys,
+    // and the target it weighs.
+    let kept: Vec<(usize, usize)> = (0..channel.targets.len())
+        .filter_map(|at| {
+            let target = match own {
+                Some(own) => {
+                    let name = &pack.morphs.names[own.targets[at] as usize];
+                    let named = |place: &u32| morphs.names[*place as usize] == *name;
+                    bound.targets.iter().position(named)?
+                }
+                None => (at < bound.targets.len()).then_some(at)?,
+            };
+            Some((at, target))
+        })
+        .collect();
+    (!kept.is_empty()).then(|| WeightChannel {
+        node: bound.node,
+        targets: kept.iter().map(|(_, target)| *target).collect(),
+        interpolation: channel.interpolation,
+        times: channel.times.clone(),
+        values: (channel.values.chunks_exact(channel.targets.len()))
+            .flat_map(|values| kept.iter().map(|(at, _)| values[*at]))
+            .collect(),
+    })
 }
 
 /// For a top joint (one whose parent is not a joint) the static placement of
@@ -849,7 +864,7 @@ mod tests {
             order: vec![0, 1, 2],
             skins: vec![vec![0, 2]],
             clips: Vec::new(),
-            morph_targets: Vec::new(),
+            morphs: MorphLayout::default(),
             cut_parents: Vec::new(),
         };
         let targets = channel_targets(&model);

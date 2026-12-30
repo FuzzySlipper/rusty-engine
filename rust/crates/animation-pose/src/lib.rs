@@ -1,6 +1,7 @@
 //! CPU pose evaluation for animated GLB meshes: clip sampling and blending,
-//! pose controls (two-bone IK, joint overrides, placed layers) and
-//! composition into instance-space node transforms.
+//! pose controls (two-bone IK, joint overrides, placed layers),
+//! composition into instance-space node transforms, and morph target
+//! weights.
 //!
 //! This is the one pose evaluator. [`AnimatedScene`] keeps what each
 //! animated instance of the committed scene plays and evaluates its pose
@@ -12,6 +13,7 @@
 //! the renderer read Engine transforms and arrays.
 
 mod clip;
+mod morph;
 mod playback;
 mod pose;
 mod rig;
@@ -22,14 +24,15 @@ use std::collections::HashMap;
 use glam::Mat4;
 use render_model::{AnimatedMeshAsset, AnimatedMeshPose, PosedJoint, Transform};
 
-pub use clip::{layer_clips, sample_locals, Channel, Clip, Interp, Path, Trs};
+pub use clip::{layer_clips, sample_locals, Channel, Clip, Interp, Path, Trs, WeightChannel};
+pub use morph::{MorphLayout, MorphNode};
 pub use playback::ControllerPlayback;
 pub use pose::{compose, controlled, IkSolve};
 pub use render_model::{wrap, ClipAction, DirectPlayback, PlaybackFade, PlaybackState};
 pub use rig::{
     asset_clips, cut_parent_repairs, decode_clips, decode_glb, decode_nodes, joint_nodes,
-    morph_targets, posed_joints, resource_identity, rig_nodes, transform_matrix, transform_of,
-    RestJoint, Rig, RigNode,
+    posed_joints, resource_identity, rig_nodes, transform_matrix, transform_of, RestJoint, Rig,
+    RigNode,
 };
 pub use scene::{node_cuts, AnimatedScene, Completion, JointReading, PosedJoints, Settled};
 
@@ -79,7 +82,7 @@ impl PoseModel {
     ) -> Result<Self, String> {
         let mut rig = Rig::decode(bytes)?;
         let own = std::mem::take(&mut rig.clips);
-        let (by_id, pack_repairs) = asset_clips(asset, &rig, own, pack_bytes)?;
+        let (by_id, pack_repairs) = asset_clips(asset, &rig, &rig.morphs, own, pack_bytes)?;
         let mut repairs = cut_parent_repairs(&asset.asset, &rig.cut_parents);
         repairs.extend(pack_repairs);
         let joints = rig_nodes(asset, &rig);
@@ -112,9 +115,24 @@ impl PoseModel {
     }
 
     /// The morph targets an instance's weights name, in weight order
-    /// ([`morph_targets`]).
+    /// ([`MorphLayout::names`]).
     pub fn morph_targets(&self) -> &[String] {
-        &self.rig.morph_targets
+        &self.rig.morphs.names
+    }
+
+    /// Every morph target's weight under clip actions, then the clip layers
+    /// and weights of `controls`, as [`EvaluatedPose::morph_weights`] lays
+    /// them out.
+    ///
+    /// [`EvaluatedPose::morph_weights`]: render_model::EvaluatedPose::morph_weights
+    pub(crate) fn morph_weights(
+        &self,
+        actions: &[ClipAction],
+        controls: &AnimatedMeshPose,
+    ) -> Vec<f32> {
+        (self.rig.morphs).evaluate(&self.clips, actions, controls, &self.joints, &|clip| {
+            self.clip_index(clip)
+        })
     }
 
     /// A clip's index in this model's clip table, by descriptor id.

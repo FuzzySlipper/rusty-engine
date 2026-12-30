@@ -84,8 +84,10 @@ pub(super) struct AnimationInstance {
     /// Its product shader value (`SetInstanceParameter`).
     pub(super) instance_parameter: [f32; 4],
     pub(super) instance_parameter_sent: SentValue<[f32; 4]>,
-    /// Its morph target weights (`SetMorphWeights`), each from 0 to 1.
+    /// The product's morph target weights and their shares
+    /// (`SetMorphWeights`).
     pub(super) morph_weights: Vec<f32>,
+    pub(super) morph_shares: Vec<f32>,
     /// The portrait the Engine plays on it (`Characters.SetPortrait`).
     pub(super) portrait: Option<Box<characters::Portrait>>,
     /// Where a character body's eyes look, relative to its head, before a
@@ -503,6 +505,7 @@ impl RuntimeAppearanceBridge {
                 instance_parameter: [0.0; 4],
                 instance_parameter_sent: SentValue::default(),
                 morph_weights: Vec::new(),
+                morph_shares: Vec::new(),
                 portrait: None,
                 gaze: Default::default(),
             },
