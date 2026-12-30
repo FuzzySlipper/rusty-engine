@@ -3096,6 +3096,150 @@ fn a_fight(seed: u64, wide: f32, thin: bool, presses: bool) -> Fight {
     steps.collect()
 }
 
+/// How six wide ones that wait before a shut door go through once it opens, to
+/// strike somebody behind it. While they wait, one after another tries a place
+/// beside the others, as Rusty Worlds' rats do. Each fight begins differently: 32
+/// that all began alike once told of a third fewer changes of place, and it was one
+/// rat that stood half a metre further on as the door opened (#13286).
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_wait_before_a_door() {
+    let mut all = Vec::new();
+    for part in 0..6 {
+        let fights: Vec<_> = std::thread::scope(|scope| {
+            let parts = [0, 1, 2, 3, 4, 5, 6, 7].map(|lane| {
+                let mine = (0..64u64).filter(move |fight| fight % 8 == lane);
+                scope.spawn(move || {
+                    mine.map(|fight| a_wait_before_a_door(part * 64 + fight))
+                        .collect::<Vec<_>>()
+                })
+            });
+            (parts.into_iter())
+                .flat_map(|part| part.join().unwrap())
+                .collect()
+        });
+        let each: Vec<_> = fights.iter().map(said_of).collect();
+        println!("WAIT {part}: {}", means(&each));
+        all.extend(each);
+    }
+    println!("WAIT all: {}", means(&all));
+}
+
+/// Changes of place, metres between two at the nearest and how much of a hundred
+/// steps one stands still.
+fn said_of(fight: &Fight) -> [f32; 3] {
+    let gap = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    let (mut swaps, mut near, mut still) = (0, 0.0, 0);
+    let count = fight[0].len();
+    for one in 0..count {
+        for other in 0..one {
+            let mut first = 0.0;
+            for at in fight {
+                let ahead = at[one][1] - at[other][1];
+                if ahead.abs() > 0.3 && ahead.signum() != first {
+                    swaps += usize::from(first != 0.0 && gap(at[one], at[other]) < 1.8);
+                    first = ahead.signum();
+                }
+            }
+            let gaps = fight.iter().map(|at| gap(at[one], at[other]));
+            near += gaps.fold(f32::INFINITY, f32::min);
+        }
+        let steps = fight.windows(2);
+        still += steps
+            .filter(|at| gap(at[0][one], at[1][one]) < 0.005)
+            .count();
+    }
+    let pairs = (count * (count - 1) / 2) as f32;
+    let steps = ((fight.len() - 1) * count) as f32;
+    [swaps as f32, near / pairs, still as f32 / steps * 100.0]
+}
+
+fn means(each: &[[f32; 3]]) -> String {
+    let count = each.len() as f32;
+    let [swaps, near, still] = [0, 1, 2].map(|which| {
+        let mean = each.iter().map(|said| said[which]).sum::<f32>() / count;
+        let off = each.iter().map(|said| (said[which] - mean).powi(2));
+        (mean, (off.sum::<f32>() / count).sqrt() / count.sqrt())
+    });
+    format!(
+        "{:.2} swaps +- {:.2}, {:.3} m at the nearest +- {:.3}, still {:.1} % +- {:.1}",
+        swaps.0, swaps.1, near.0, near.1, still.0, still.1
+    )
+}
+
+/// Where the six are in the fifteen seconds after the door opens.
+fn a_wait_before_a_door(seed: u64) -> Fight {
+    let mut random = DotNetRandom::new(seed as i32 + 900);
+    let middle = 12.0 + random.between(-0.4, 0.4);
+    let mut faces = block([0.0, -0.5, 0.0], [24.0, 0.0, 24.0]).to_vec();
+    faces.extend(block([0.0, 0.0, 11.6], [middle - 0.8, 3.0, 12.0]));
+    faces.extend(block([middle + 0.8, 0.0, 11.6], [24.0, 3.0, 12.0]));
+    let (mut place, _) = laid(&faces, [24.0, 24.0], |config| {
+        config.cell_size = 0.8;
+        config.character.shape.radius = 0.25;
+    });
+    let door = NativeNavigationArea {
+        id: 1,
+        min: at(middle - 1.0, 11.5),
+        max: NativeVec3 {
+            y: 3.0,
+            ..at(middle + 1.0, 12.1)
+        },
+        ..Default::default()
+    };
+    place.set_areas(2, &[door], &[]);
+    let player = [middle, 4.3];
+    let before = [middle, 12.75];
+    let strikes = |id: u64, at: [f32; 2]| NativeCrowdGoal {
+        distance: 0.05,
+        whom: 1,
+        at_full_speed: true,
+        ..go(id, at[0], at[1])
+    };
+    let mut bodies = vec![NativeCrowdBody {
+        mover: NativeCrowdMover::Product,
+        radius: 0.35,
+        ..slim(1, player)
+    }];
+    bodies.extend((0..6).map(|rat| NativeCrowdBody {
+        radius: 0.58,
+        height: 0.86,
+        speed: 3.0,
+        room: 0.1,
+        narrows: 0.9,
+        acceleration: 30.0,
+        ..slim(
+            rat + 2,
+            [
+                middle + (rat % 3) as f32 * 2.2 - 2.2 + random.between(-0.5, 0.5),
+                15.0 + (rat / 3) as f32 * 3.0 + random.between(-0.8, 0.8),
+            ],
+        )
+    }));
+    let goals: Vec<_> = (2..8).map(|id| strikes(id, before)).collect();
+    place.set(&bodies, &goals);
+    place.run(200.5 / 60.0);
+    for _ in 0..4 {
+        let rat = 2 + random.between(0.0, 5.99) as u64;
+        let to = [
+            before[0] + random.between(-2.2, 2.2),
+            before[1] + random.between(-0.1, 1.2),
+        ];
+        place.set(&[], &[strikes(rat, to)]);
+        place.run(random.between(12.0, 40.0) / 60.0);
+    }
+    place.set_areas(2, &[], &[1]);
+    let goals: Vec<_> = (2..8).map(|id| strikes(id, player)).collect();
+    place.set(&[], &goals);
+    let steps = (0..900).map(|_| {
+        let walkers = place.run(1.01 / 60.0);
+        let at = (2..8).map(|id| walkers.iter().find(|walker| walker.id == id).unwrap());
+        at.map(|walker| [walker.position.x, walker.position.z])
+            .collect()
+    });
+    steps.collect()
+}
+
 impl Place {
     fn set_areas(&mut self, grid_id: u64, areas: &[NativeNavigationArea], removed: &[u64]) {
         self.call(|place, api| {

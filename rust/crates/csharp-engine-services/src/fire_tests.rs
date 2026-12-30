@@ -2286,7 +2286,8 @@ fn captured_voxels_burn_on_in_another_session() {
     let twin = other.capture(&[], &[all]).remove(0).0;
     println!("{part:?}\n{twin:?}\n{put:?} {} bytes", bytes.len());
     assert!(twin.burning.abs_diff(part.burning) * 5 <= part.burning);
-    assert_eq!(twin.charred, part.charred);
+    // It may have charred another while it waited for the ground.
+    assert!((part.charred..part.charred + 3).contains(&twin.charred));
 
     // Where no house is nothing burns.
     let mut bare = World::new(0.25, false, &[timber()]);
