@@ -3096,38 +3096,108 @@ fn a_fight(seed: u64, wide: f32, thin: bool, presses: bool) -> Fight {
     steps.collect()
 }
 
-/// How six wide ones that wait before a shut door go through once it opens, to
-/// strike somebody behind it. While they wait, one after another tries a place
-/// beside the others, as Rusty Worlds' rats do. Each fight begins differently: 32
-/// that all began alike once told of a third fewer changes of place, and it was one
-/// rat that stood half a metre further on as the door opened (#13286).
-#[test]
-#[ignore = "a measurement"]
-fn measure_a_wait_before_a_door() {
-    let mut all = Vec::new();
-    for part in 0..6 {
+/// What six wide ones do who wait before a shut door until it opens, and then go
+/// through to strike somebody behind it, over many fights.
+struct Waits {
+    /// Changes in a fight of which of two is nearer to the one they strike, while
+    /// they are side by side.
+    swaps: [f32; 2],
+    /// Metres between two of them at the nearest.
+    near: [f32; 2],
+    /// Of a hundred steps, those in which one stands still.
+    still: [f32; 2],
+}
+
+/// Those of 384 fights, each with the standard error of 64 fights.
+const WAITS: Waits = Waits {
+    swaps: [9.14, 0.31],
+    near: [1.326, 0.008],
+    still: [30.7, 0.9],
+};
+
+impl Waits {
+    /// Fights by their seeds. While the six wait, one after another tries a place
+    /// beside the others, as Rusty Worlds' rats do. Each fight begins differently: 32
+    /// that all began alike once told of a quarter fewer changes of place, and it was
+    /// one rat that stood half a metre further on as the door opened (#13286).
+    fn of(seeds: std::ops::Range<u64>) -> Self {
         let fights: Vec<_> = std::thread::scope(|scope| {
             let parts = [0, 1, 2, 3, 4, 5, 6, 7].map(|lane| {
-                let mine = (0..64u64).filter(move |fight| fight % 8 == lane);
+                let mine = seeds.clone().filter(move |seed| seed % 8 == lane);
                 scope.spawn(move || {
-                    mine.map(|fight| a_wait_before_a_door(part * 64 + fight))
-                        .collect::<Vec<_>>()
+                    let said = |seed| {
+                        let (player, fight) = a_wait_before_a_door(seed);
+                        said_of(player, &fight)
+                    };
+                    mine.map(said).collect::<Vec<_>>()
                 })
             });
             (parts.into_iter())
                 .flat_map(|part| part.join().unwrap())
                 .collect()
         });
-        let each: Vec<_> = fights.iter().map(said_of).collect();
-        println!("WAIT {part}: {}", means(&each));
-        all.extend(each);
+        let count = fights.len() as f32;
+        let [swaps, near, still] = [0, 1, 2].map(|which| {
+            let mean = fights.iter().map(|said| said[which]).sum::<f32>() / count;
+            let off = fights.iter().map(|said| (said[which] - mean).powi(2));
+            [mean, (off.sum::<f32>() / count).sqrt() / count.sqrt()]
+        });
+        Self { swaps, near, still }
     }
-    println!("WAIT all: {}", means(&all));
+
+    /// Whether they squeeze past one another as in [`WAITS`]. The bounds are half of
+    /// what Rusty Worlds reported as a fault: a quarter fewer changes of place, and
+    /// middles that come 13 cm less near.
+    fn as_before(&self) -> bool {
+        (self.swaps[0] / WAITS.swaps[0] - 1.0).abs() < 0.13
+            && (self.near[0] - WAITS.near[0]).abs() < 0.065
+    }
 }
 
-/// Changes of place, metres between two at the nearest and how much of a hundred
-/// steps one stands still.
-fn said_of(fight: &Fight) -> [f32; 3] {
+impl std::fmt::Display for Waits {
+    fn fmt(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { swaps, near, still } = self;
+        write!(
+            to,
+            "{:.2} swaps +- {:.2}, {:.3} m at the nearest +- {:.3}, still {:.1} % +- {:.1}",
+            swaps[0], swaps[1], near[0], near[1], still[0], still[1]
+        )
+    }
+}
+
+/// A change of the crowd that is meant to alter this measures 384 fights again, by
+/// `measure_a_wait_before_a_door`, and puts what they give into [`WAITS`].
+#[test]
+fn wide_ones_squeeze_past_one_another_at_a_door_as_before() {
+    let waits = Waits::of(0..64);
+    assert!(waits.as_before(), "{waits}, and before {WAITS}");
+    // What was reported would not pass.
+    let fewer = [waits.swaps[0] * (6.4 / 8.6), waits.swaps[1]];
+    let wider = [waits.near[0] + 0.13, waits.near[1]];
+    assert!(!Waits {
+        swaps: fewer,
+        ..waits
+    }
+    .as_before());
+    assert!(!Waits {
+        near: wider,
+        ..waits
+    }
+    .as_before());
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_wait_before_a_door() {
+    for part in 0..6 {
+        println!("WAIT {part}: {}", Waits::of(part * 64..(part + 1) * 64));
+    }
+    println!("WAIT all: {}", Waits::of(0..384));
+}
+
+/// The changes of place, nearest metres and still steps of one fight, as [`Waits`]
+/// has them.
+fn said_of(player: [f32; 2], fight: &Fight) -> [f32; 3] {
     let gap = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     let (mut swaps, mut near, mut still) = (0, 0.0, 0);
     let count = fight[0].len();
@@ -3135,7 +3205,7 @@ fn said_of(fight: &Fight) -> [f32; 3] {
         for other in 0..one {
             let mut first = 0.0;
             for at in fight {
-                let ahead = at[one][1] - at[other][1];
+                let ahead = gap(at[one], player) - gap(at[other], player);
                 if ahead.abs() > 0.3 && ahead.signum() != first {
                     swaps += usize::from(first != 0.0 && gap(at[one], at[other]) < 1.8);
                     first = ahead.signum();
@@ -3154,21 +3224,9 @@ fn said_of(fight: &Fight) -> [f32; 3] {
     [swaps as f32, near / pairs, still as f32 / steps * 100.0]
 }
 
-fn means(each: &[[f32; 3]]) -> String {
-    let count = each.len() as f32;
-    let [swaps, near, still] = [0, 1, 2].map(|which| {
-        let mean = each.iter().map(|said| said[which]).sum::<f32>() / count;
-        let off = each.iter().map(|said| (said[which] - mean).powi(2));
-        (mean, (off.sum::<f32>() / count).sqrt() / count.sqrt())
-    });
-    format!(
-        "{:.2} swaps +- {:.2}, {:.3} m at the nearest +- {:.3}, still {:.1} % +- {:.1}",
-        swaps.0, swaps.1, near.0, near.1, still.0, still.1
-    )
-}
-
-/// Where the six are in the fifteen seconds after the door opens.
-fn a_wait_before_a_door(seed: u64) -> Fight {
+/// Where the one they strike is, and where the six are in the fifteen seconds after
+/// the door opens.
+fn a_wait_before_a_door(seed: u64) -> ([f32; 2], Fight) {
     let mut random = DotNetRandom::new(seed as i32 + 900);
     let middle = 12.0 + random.between(-0.4, 0.4);
     let mut faces = block([0.0, -0.5, 0.0], [24.0, 0.0, 24.0]).to_vec();
@@ -3237,7 +3295,7 @@ fn a_wait_before_a_door(seed: u64) -> Fight {
         at.map(|walker| [walker.position.x, walker.position.z])
             .collect()
     });
-    steps.collect()
+    (player, steps.collect())
 }
 
 impl Place {
