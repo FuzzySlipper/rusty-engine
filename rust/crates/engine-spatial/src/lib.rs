@@ -461,10 +461,14 @@ pub struct VoxelCollisionScene {
     /// The chunks each deferred change not yet installed rebuilds, by the
     /// revision it wrote: their meshes are of the voxels before it.
     deferring: Vec<(VoxelSourceRevision, BTreeSet<ChunkCoord>)>,
-    /// Process-unique identity of the last change that rebuilt meshes or
-    /// colliders while the caller waited: a deferred rebuild prepared before
-    /// one is stale.
-    synchronous_state: u64,
+    /// Process-unique identity of the last change that rebuilt the entire
+    /// scene synchronously (material collidability or distance-field toggle):
+    /// invalidates every in-flight deferred rebuild.
+    global_sync_state: u64,
+    /// Monotonic counter bumped by every synchronous local edit or residency
+    /// apply, paired with the chunks touched while deferred rebuilds run.
+    sync_seq: u64,
+    sync_touched: BTreeMap<ChunkCoord, u64>,
     world_origin: WorldOrigin,
     rebase_revision: u64,
 }
@@ -771,7 +775,9 @@ impl VoxelCollisionScene {
             source_revision: revisions.source,
             projected_revision: None,
             deferring: Vec::new(),
-            synchronous_state: next_mesh_state(),
+            global_sync_state: next_mesh_state(),
+            sync_seq: 0,
+            sync_touched: BTreeMap::new(),
             world_origin: revisions.world_origin,
             rebase_revision: revisions.rebase,
         };
@@ -900,7 +906,8 @@ impl VoxelCollisionScene {
             dirty_chunks.push(coordinate.to_array());
         }
         let previous_mesh_state = std::mem::replace(&mut self.mesh_state, next_mesh_state());
-        self.synchronous_state = self.mesh_state;
+        self.global_sync_state = self.mesh_state;
+        self.sync_touched.clear();
         self.mesh_update = VoxelChunkMeshUpdate {
             source_revision: self.source_revision,
             previous_mesh_state: Some(previous_mesh_state),
@@ -1551,7 +1558,8 @@ impl VoxelCollisionScene {
         let colliders = self.prepare_colliders(&coordinates);
         self.install_prepared(coordinates.into_iter().zip(colliders));
         self.projection.touch();
-        self.synchronous_state = next_mesh_state();
+        self.global_sync_state = next_mesh_state();
+        self.sync_touched.clear();
     }
 
     /// What rebuilding chunks reads, lent from this scene.
@@ -1565,11 +1573,56 @@ impl VoxelCollisionScene {
     }
 
     /// What rebuilding `dirty` chunks reads, for a worker thread: the voxels
-    /// and the colliders `dirty` may keep. The chunks are shared, not
-    /// copied: a change to one while the worker holds it copies that chunk
-    /// alone.
+    /// in `dirty` plus their neighbour halo, and the colliders `dirty` may
+    /// keep. Chunks are shared via `Arc`, not copied.
     pub(crate) fn rebuild_snapshot(&self, dirty: &BTreeSet<ChunkCoord>) -> RebuildSnapshot {
-        let world = self.voxel_world.clone();
+        self.rebuild_snapshot_for(dirty, &BTreeSet::new(), None)
+    }
+
+    pub(crate) fn rebuild_snapshot_for(
+        &self,
+        dirty: &BTreeSet<ChunkCoord>,
+        field_dirty: &BTreeSet<ChunkCoord>,
+        coarse: Option<&BTreeSet<ChunkCoord>>,
+    ) -> RebuildSnapshot {
+        let resident = self.voxel_world.resident_len();
+        let seed_count = dirty.len() + field_dirty.len() + coarse.map_or(0, BTreeSet::len);
+        let halo = if self.mesh_options.distance_fields {
+            svc_mesh::distance_field_reach_voxels(self.chunk_size)
+                .div_ceil(self.chunk_size)
+                .max(1) as i64
+        } else {
+            1
+        };
+        let side = (2 * halo + 1) as usize;
+        let reach_volume = side * side * side;
+        let world = if seed_count.saturating_mul(reach_volume).saturating_mul(2) >= resident {
+            self.voxel_world.clone()
+        } else {
+            let mut part = VoxelWorld::new(self.voxel_world.grid());
+            for &center in dirty
+                .iter()
+                .chain(field_dirty.iter())
+                .chain(coarse.into_iter().flatten())
+            {
+                let span = if dirty.contains(&center) || field_dirty.contains(&center) {
+                    halo
+                } else {
+                    1
+                };
+                for z in -span..=span {
+                    for y in -span..=span {
+                        for x in -span..=span {
+                            let at = ChunkCoord::new(center.x + x, center.y + y, center.z + z);
+                            if let Some(held) = self.voxel_world.get_shared(at) {
+                                part.insert_shared(at, Arc::clone(held));
+                            }
+                        }
+                    }
+                }
+            }
+            part
+        };
         RebuildSnapshot {
             world,
             options: self.mesh_options.clone(),
@@ -1879,7 +1932,12 @@ impl VoxelCollisionScene {
     ) {
         self.source_revision = self.source_revision.next();
         self.publish_rebuild(dirty, rebuild);
-        self.synchronous_state = self.mesh_state;
+        self.sync_seq += 1;
+        if !self.deferring.is_empty() {
+            for &chunk in dirty {
+                self.sync_touched.insert(chunk, self.sync_seq);
+            }
+        }
     }
 
     /// Install rebuilt meshes and colliders for voxels already written at

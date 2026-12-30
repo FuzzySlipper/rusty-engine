@@ -1,13 +1,18 @@
 //! How a chunk holds its cells' values: one value for all of them, or each
 //! value once and for each cell the name of its own, in as few bits as name
-//! them all. Most chunks of a landscape are ground of one stuff or hold a
-//! handful of materials, so a cell written out whole, six bytes, is kept only
-//! where a chunk has more values than a byte can name.
+//! them all (1, 2, 4, 8 or 16). Most chunks of a landscape are ground of one
+//! stuff or hold a handful of materials, and 16-bit names cover every distinct
+//! value a `32³` chunk can hold, so a cell written out whole, six bytes, is
+//! kept only where a chunk has more values than two bytes can name.
+
+use std::collections::HashMap;
 
 use core_voxel::VoxelValue;
 
-/// The values a byte can name.
-const NAMED: usize = 256;
+/// The values two bytes can name.
+const NAMED: usize = 65_536;
+/// The values a single byte can name.
+const BYTE_NAMED: usize = 256;
 
 /// The names a chunk has at least when some are given to other values.
 const ROOMY: usize = 16;
@@ -24,7 +29,7 @@ pub(crate) enum Cells {
     Whole(Box<[VoxelValue]>),
 }
 
-/// The names of cells in a row, of 1, 2, 4 or 8 bits each, from the lowest
+/// The names of cells in a row, of 1, 2, 4, 8 or 16 bits each, from the lowest
 /// bits of each word. What is left of the last word is 0.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Names {
@@ -38,17 +43,25 @@ pub(crate) struct Width {
     /// Their number as a power of two.
     power: u8,
     /// The bits themselves.
-    mask: u8,
+    mask: u16,
     /// The lowest bit of every name in a word.
     lowest: u64,
 }
 
 impl Width {
-    const ALL: [Self; 4] = [Self::new(0), Self::new(1), Self::new(2), Self::new(3)];
+    const ALL: [Self; 5] = [
+        Self::new(0),
+        Self::new(1),
+        Self::new(2),
+        Self::new(3),
+        Self::new(4),
+    ];
     const BYTE: Self = Self::ALL[3];
+    const WORD: Self = Self::ALL[4];
 
     const fn new(power: u8) -> Self {
-        let mask = u8::MAX >> (8 - (1 << power));
+        let bits = 1_u32 << power;
+        let mask = (u32::MAX >> (32 - bits)) as u16;
         Self {
             power,
             mask,
@@ -60,7 +73,7 @@ impl Width {
     /// [`NAMED`].
     fn of(values: usize) -> Self {
         let fits = |width: &Self| values <= width.named();
-        Self::ALL.into_iter().find(fits).unwrap_or(Self::BYTE)
+        Self::ALL.into_iter().find(fits).unwrap_or(Self::WORD)
     }
 
     /// How many values it can name.
@@ -78,16 +91,16 @@ impl Width {
     #[inline]
     fn name(self, words: &[u64], cell: usize) -> usize {
         let (word, bit) = self.place(cell);
-        usize::from((words[word] >> bit) as u8 & self.mask)
+        usize::from((words[word] >> bit) as u16 & self.mask)
     }
 }
 
 /// After each step in which the lowest bits of a word's names are brought
 /// together, two groups of them into one at a time: the bits that hold them.
-const GATHERED: [[u64; 6]; 4] = {
-    let mut all = [[0; 6]; 4];
+const GATHERED: [[u64; 6]; 5] = {
+    let mut all = [[0; 6]; 5];
     let mut power = 0;
-    while power < 4 {
+    while power < 5 {
         let mut step = 0;
         while step + power < 6 {
             let (held, apart) = (2_u32 << step, 2_u32 << (step + power));
@@ -150,13 +163,30 @@ impl Names {
         }
     }
 
+    /// Of cells that have 16-bit `names`.
+    fn of_words(mut names: Vec<u16>) -> Self {
+        names.resize(names.len().next_multiple_of(4), 0);
+        let words = names
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[a, b, c, d]| {
+                u64::from(a) | u64::from(b) << 16 | u64::from(c) << 32 | u64::from(d) << 48
+            })
+            .collect();
+        Self {
+            width: Width::WORD,
+            words,
+        }
+    }
+
     #[inline]
     fn at(&self, cell: usize) -> usize {
         self.width.name(&self.words, cell)
     }
 
     #[inline]
-    fn put(&mut self, cell: usize, name: u8) {
+    fn put(&mut self, cell: usize, name: u16) {
         let (word, bit) = self.width.place(cell);
         let word = &mut self.words[word];
         *word = *word & !(u64::from(self.width.mask) << bit) | u64::from(name) << bit;
@@ -179,24 +209,70 @@ impl Cells {
         // The values named last, by what they encode as: a chunk of many
         // mixed materials is not searched for in full at every cell.
         let mut recent = [(first, 0_u8); 64];
-        let (mut last, mut name) = (first, 0);
-        for (cell, value) in names[other..].iter_mut().zip(cells.clone().skip(other)) {
+        let (mut last, mut name) = (first, 0_u8);
+        let mut iter = cells.clone().skip(other);
+        let mut index = other;
+        while let Some(value) = iter.next() {
             if last != value {
                 last = value;
                 let at = (value.to_encoded().wrapping_mul(0x9e37_79b1) >> 26) as usize;
                 if recent[at].0 != value {
-                    let Some(name) = name_of(&mut values, value, NAMED) else {
-                        return Self::Whole(cells.collect());
+                    let Some(found) = name_of(&mut values, value, BYTE_NAMED) else {
+                        return Self::from_values_wide(cells, values, names, index, value, iter);
                     };
-                    recent[at] = (value, name);
+                    recent[at] = (value, found as u8);
                 }
                 name = recent[at].1;
             }
-            *cell = name;
+            names[index] = name;
+            index += 1;
         }
         values.shrink_to_fit();
         Self::Named {
             names: Names::of(Width::of(values.len()), names),
+            values,
+        }
+    }
+
+    /// Continue `from_values` in 16-bit palette mode once more than 256
+    /// distinct values appear, falling back to `Whole` past 65,536.
+    fn from_values_wide(
+        cells: impl ExactSizeIterator<Item = VoxelValue>,
+        mut values: Vec<VoxelValue>,
+        names: Vec<u8>,
+        first_wide: usize,
+        first_value: VoxelValue,
+        rest: impl Iterator<Item = VoxelValue>,
+    ) -> Self {
+        let mut wide: Vec<u16> = Vec::with_capacity(names.len());
+        wide.extend(names[..first_wide].iter().map(|&n| u16::from(n)));
+        let mut index_by_value: HashMap<VoxelValue, u16> =
+            HashMap::with_capacity(values.len() * 2);
+        for (idx, &v) in values.iter().enumerate() {
+            index_by_value.insert(v, idx as u16);
+        }
+        let first_id = values.len() as u16;
+        values.push(first_value);
+        index_by_value.insert(first_value, first_id);
+        wide.push(first_id);
+        for value in rest {
+            let id = match index_by_value.get(&value) {
+                Some(&id) => id,
+                None => {
+                    if values.len() >= NAMED {
+                        return Self::Whole(cells.collect());
+                    }
+                    let id = values.len() as u16;
+                    values.push(value);
+                    index_by_value.insert(value, id);
+                    id
+                }
+            };
+            wide.push(id);
+        }
+        values.shrink_to_fit();
+        Self::Named {
+            names: Names::of_words(wide),
             values,
         }
     }
@@ -346,31 +422,31 @@ impl SolidCells<'_> {
 }
 
 /// The name of `value` among `values`, which it joins unless there are `most`.
-fn name_of(values: &mut Vec<VoxelValue>, value: VoxelValue, most: usize) -> Option<u8> {
+fn name_of(values: &mut Vec<VoxelValue>, value: VoxelValue, most: usize) -> Option<u16> {
     let name = values.iter().position(|held| *held == value).or_else(|| {
         (values.len() < most).then(|| {
             values.push(value);
             values.len() - 1
         })
     })?;
-    Some(name as u8)
+    Some(name as u16)
 }
 
 /// Make room for another value where every name is taken: by cells, or by
 /// values none of the `count` cells holds now. Names get wider unless that
 /// leaves room for a good few more values: a cell whose value changes with
-/// every edit must not have the chunk read each time. With names of a byte
-/// there may be no room.
+/// every edit must not have the chunk read each time. With 16-bit names there
+/// may be no room.
 fn name_anew(values: &mut Vec<VoxelValue>, names: &mut Names, count: usize) {
-    let mut held = [false; NAMED];
-    let mut anew: Vec<_> = (0..count).map(|cell| names.at(cell) as u8).collect();
-    for name in &anew {
-        held[usize::from(*name)] = true;
+    let mut held = vec![false; values.len()];
+    let mut anew: Vec<u16> = (0..count).map(|cell| names.at(cell) as u16).collect();
+    for &name in &anew {
+        held[usize::from(name)] = true;
     }
-    let mut renamed = [0; NAMED];
-    let mut kept = Vec::with_capacity(names.width.named());
+    let mut renamed = vec![0_u16; values.len()];
+    let mut kept = Vec::with_capacity(values.len().min(NAMED));
     for (name, value) in values.iter().enumerate() {
-        renamed[name] = kept.len() as u8;
+        renamed[name] = kept.len() as u16;
         if held[name] {
             kept.push(*value);
         }
@@ -381,7 +457,12 @@ fn name_anew(values: &mut Vec<VoxelValue>, names: &mut Names, count: usize) {
     let named = names.width.named();
     let roomy = named >= ROOMY && kept.len() <= named / 2;
     let width = Width::of(if roomy { named } else { NAMED.min(2 * named) });
-    (*values, *names) = (kept, Names::of(width, anew));
+    let packed = if width == Width::WORD {
+        Names::of_words(anew)
+    } else {
+        Names::of(width, anew.into_iter().map(|n| n as u8).collect())
+    };
+    (*values, *names) = (kept, packed);
 }
 
 /// Voxels side by side along x ([`crate::VoxelChunk::row`]).
@@ -532,7 +613,7 @@ impl<'a> NamedRuns<'a> {
             return None;
         }
         let power = self.width.power;
-        let name = self.word as u8 & self.width.mask;
+        let name = self.word as u16 & self.width.mask;
         // The name in every place of a word.
         let alike = self.width.lowest * u64::from(name);
         let mut length = 0;
@@ -566,11 +647,17 @@ mod tests {
 
     #[test]
     fn a_chunk_holds_what_was_put_in_it_however_many_values_it_has() {
-        for kinds in [1, 2, 3, 4, 5, 16, 17, 255, 256, 257, 700] {
+        for kinds in [1, 2, 3, 4, 5, 16, 17, 255, 256, 257, 700, 4096] {
             let wanted: Vec<_> = (0..4096).map(|cell| solid(cell * 11 % kinds)).collect();
             let read = Cells::from_values(wanted.iter().copied());
             assert_eq!(matches!(read, Cells::One(_)), kinds == 1, "{kinds}");
-            assert_eq!(matches!(read, Cells::Whole(_)), kinds > 256, "{kinds}");
+            assert_eq!(matches!(read, Cells::Whole(_)), kinds > NAMED, "{kinds}");
+            if kinds > BYTE_NAMED {
+                assert!(matches!(
+                    &read,
+                    Cells::Named { names, .. } if names.width == Width::WORD
+                ));
+            }
             let mut written = Cells::One(VoxelValue::EMPTY);
             for (index, value) in wanted.iter().enumerate() {
                 assert_eq!(

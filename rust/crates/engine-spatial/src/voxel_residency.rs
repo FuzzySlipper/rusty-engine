@@ -311,7 +311,11 @@ impl VoxelChunkResidencyService {
         scene
             .deferring
             .push((scene.source_revision, written.dirty.clone()));
-        let snapshot = scene.rebuild_snapshot(&written.dirty);
+        let snapshot = scene.rebuild_snapshot_for(
+            &written.dirty,
+            &written.field_dirty,
+            coarse.as_ref(),
+        );
         let (changed, dirty, field_dirty) = (
             written.changed.clone(),
             written.dirty.clone(),
@@ -329,7 +333,8 @@ impl VoxelChunkResidencyService {
         };
         let rebuild = DeferredChunkRebuild {
             accepted: scene.source_revision,
-            synchronous_state: scene.synchronous_state,
+            global_sync_state: scene.global_sync_state,
+            sync_seq: scene.sync_seq,
             changed: written.changed.clone(),
             dirty: written.dirty.clone(),
             field_dirty: written.field_dirty.clone(),
@@ -362,8 +367,10 @@ impl VoxelChunkResidencyService {
 pub struct DeferredChunkRebuild {
     /// The source revision the change wrote.
     accepted: VoxelSourceRevision,
-    /// The scene's last synchronous rebuild when the change was made.
-    synchronous_state: u64,
+    /// The scene's last whole-world synchronous rebuild when the change was made.
+    global_sync_state: u64,
+    /// The scene's synchronous local-edit sequence when the change was made.
+    sync_seq: u64,
     changed: BTreeSet<ChunkCoord>,
     dirty: BTreeSet<ChunkCoord>,
     field_dirty: BTreeSet<ChunkCoord>,
@@ -391,7 +398,7 @@ impl DeferredChunkRebuild {
             return None;
         }
         let none = BTreeSet::new();
-        let snapshot = scene.rebuild_snapshot(&none);
+        let snapshot = scene.rebuild_snapshot_for(&none, &none, Some(&coarse));
         let coarse_built = coarse.clone();
         let build = move || {
             let none = BTreeSet::new();
@@ -401,7 +408,8 @@ impl DeferredChunkRebuild {
         };
         Some(Self {
             accepted: scene.source_revision,
-            synchronous_state: scene.synchronous_state,
+            global_sync_state: scene.global_sync_state,
+            sync_seq: scene.sync_seq,
             changed: BTreeSet::new(),
             dirty: BTreeSet::new(),
             field_dirty: BTreeSet::new(),
@@ -458,7 +466,26 @@ impl DeferredChunkRebuild {
         // Changes after this one are still building.
         scene.projected_revision =
             (scene.source_revision != self.accepted).then_some(self.accepted);
-        let built = if scene.synchronous_state == self.synchronous_state {
+        let stale = if scene.global_sync_state != self.global_sync_state {
+            true
+        } else if scene.sync_seq == self.sync_seq {
+            false
+        } else {
+            let touched = |chunk: &ChunkCoord| {
+                scene
+                    .sync_touched
+                    .get(chunk)
+                    .is_some_and(|&seq| seq > self.sync_seq)
+            };
+            self.changed.iter().any(touched)
+                || self.dirty.iter().any(touched)
+                || self.field_dirty.iter().any(touched)
+                || self.coarse.as_ref().is_some_and(|c| c.iter().any(touched))
+        };
+        if scene.deferring.is_empty() {
+            scene.sync_touched.clear();
+        }
+        let built = if !stale {
             built
         } else {
             scene.rebuild_chunks(&self.changed, &self.dirty, &self.field_dirty)

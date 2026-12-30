@@ -106,8 +106,38 @@ impl VoxelCollisionScene {
         region: VoxelRegion,
     ) -> impl Iterator<Item = ([i64; 3], VoxelValue)> + '_ {
         let grid = self.voxel_world.grid();
-        let chunks = self.voxel_world.resident_chunks();
-        chunks.flat_map(move |(at, chunk)| {
+        let (min, max) = (region.min.to_array(), region.max.to_array());
+        let non_empty = (0..3).all(|axis| min[axis] < max[axis]);
+        let chunks: Vec<_> = if !non_empty {
+            Vec::new()
+        } else {
+            let min_chunk = grid.voxel_to_chunk(region.min);
+            let max_chunk =
+                grid.voxel_to_chunk(VoxelCoord::new(max[0] - 1, max[1] - 1, max[2] - 1));
+            let span = [
+                max_chunk.x.saturating_sub(min_chunk.x).saturating_add(1) as u128,
+                max_chunk.y.saturating_sub(min_chunk.y).saturating_add(1) as u128,
+                max_chunk.z.saturating_sub(min_chunk.z).saturating_add(1) as u128,
+            ];
+            let bbox_count = span[0].saturating_mul(span[1]).saturating_mul(span[2]);
+            if bbox_count < self.voxel_world.resident_len() as u128 {
+                let mut found = Vec::new();
+                for z in min_chunk.z..=max_chunk.z {
+                    for y in min_chunk.y..=max_chunk.y {
+                        for x in min_chunk.x..=max_chunk.x {
+                            let at = core_space::ChunkCoord::new(x, y, z);
+                            if let Some(chunk) = self.voxel_world.get(at) {
+                                found.push((at, chunk));
+                            }
+                        }
+                    }
+                }
+                found
+            } else {
+                self.voxel_world.resident_chunks().collect()
+            }
+        };
+        chunks.into_iter().flat_map(move |(at, chunk)| {
             let origin = grid.chunk_origin_voxel(at).to_array();
             let dims = grid.chunk_dims().to_array();
             // The box in this chunk's cells; empty where it does not reach.
