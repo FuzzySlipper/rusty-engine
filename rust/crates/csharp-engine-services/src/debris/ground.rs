@@ -121,12 +121,43 @@ struct Told {
     left: Vec<[i32; 3]>,
 }
 
+/// Coarse spatial bucket edge in metres for indexing cached body extents so
+/// active flights only test nearby bodies and skip distant sleeping bodies.
+const BUCKET_METRES: f64 = 8.0;
+/// Bodies spanning more than this many coarse buckets go into `large_bodies`
+/// instead of duplicating into dozens of buckets.
+const MAX_BODY_BUCKETS: i64 = 27;
+
 /// Cached bounding sphere of a voxel body for `bodies_near` without re-polling
 /// sleeping bodies from Dynamics every frame.
 #[derive(Clone, Copy)]
 struct BodyExtent {
     middle: WorldPos,
     round: f64,
+    /// Inclusive `[min, max]` bucket coordinates when indexed in `body_buckets`,
+    /// or `None` when placed in `large_bodies`.
+    buckets: Option<[[i32; 3]; 2]>,
+}
+
+fn bucket_coord(along: f64) -> i32 {
+    (along / BUCKET_METRES).floor() as i32
+}
+
+fn extent_buckets(middle: WorldPos, round: f64) -> Option<[[i32; 3]; 2]> {
+    let min = [
+        bucket_coord(middle.x - round),
+        bucket_coord(middle.y - round),
+        bucket_coord(middle.z - round),
+    ];
+    let max = [
+        bucket_coord(middle.x + round),
+        bucket_coord(middle.y + round),
+        bucket_coord(middle.z + round),
+    ];
+    let count = (0..3).fold(1_i64, |acc, axis| {
+        acc.saturating_mul(i64::from(max[axis]) - i64::from(min[axis]) + 1)
+    });
+    (count <= MAX_BODY_BUCKETS).then_some([min, max])
 }
 
 #[derive(Default)]
@@ -139,12 +170,18 @@ pub(super) struct Grounds {
     fresh: bool,
     /// Incrementally maintained extents of non-swatch voxel bodies.
     body_cache: BTreeMap<VoxelBodyId, BodyExtent>,
+    /// Coarse spatial index over `body_cache` keyed by `BUCKET_METRES` cells.
+    body_buckets: HashMap<[i32; 3], Vec<VoxelBodyId>>,
+    /// Bodies too large for `MAX_BODY_BUCKETS`, always checked as candidates.
+    large_bodies: Vec<VoxelBodyId>,
     bodies_synced: bool,
     bodies_seq: u64,
     #[cfg(test)]
     pub(super) body_cache_rebuilds: usize,
     #[cfg(test)]
     pub(super) body_cache_updates: usize,
+    #[cfg(test)]
+    pub(super) candidate_visits: usize,
 }
 
 fn apart(a: WorldPos, b: WorldPos) -> f64 {
@@ -162,6 +199,35 @@ impl Flying {
         let new = places.iter().filter(|place| had.insert(part(**place)));
         let new: Vec<_> = new.copied().collect();
         self.starts.extend(new);
+    }
+
+    /// Tight inclusive bucket range covering every body extent that `reaches`
+    /// can return true for at `clock`.
+    fn reach_buckets(&self, clock: f64) -> [[i32; 3]; 2] {
+        let time = clock - self.born + AHEAD;
+        let far = ((self.speed * time).min(self.speed * 1.2 + 1.0) + 0.5).min(FARTHEST);
+        let fallen = (self.speed * time + 0.5 * self.pull * time * time + 0.5).min(FARTHEST);
+        let risen = if self.pull > 0.0 {
+            ((self.speed * time).min(self.speed * self.speed / (2.0 * self.pull)) + 0.5)
+                .min(FARTHEST)
+        } else {
+            far
+        };
+        let xz = self.wide + far;
+        let up = self.wide + risen;
+        let down = self.wide + fallen;
+        [
+            [
+                bucket_coord(self.place.x - xz),
+                bucket_coord(self.place.y - down),
+                bucket_coord(self.place.z - xz),
+            ],
+            [
+                bucket_coord(self.place.x + xz),
+                bucket_coord(self.place.y + up),
+                bucket_coord(self.place.z + xz),
+            ],
+        ]
     }
 
     /// Whether some of it can have come to within `round` of `place`.
@@ -539,8 +605,17 @@ impl Grounds {
         });
         let shifted = WorldVec::new(x, y, z);
         if [x, y, z] != [0.0; 3] {
-            for extent in self.body_cache.values_mut() {
+            self.body_buckets.clear();
+            self.large_bodies.clear();
+            for (&id, extent) in &mut self.body_cache {
                 extent.middle = extent.middle + shifted;
+                extent.buckets = extent_buckets(extent.middle, extent.round);
+                Self::index_buckets(
+                    &mut self.body_buckets,
+                    &mut self.large_bodies,
+                    id,
+                    extent.buckets,
+                );
             }
         }
         for flying in &mut self.flying {
@@ -640,21 +715,118 @@ impl Grounds {
         ops
     }
 
+    fn index_buckets(
+        body_buckets: &mut HashMap<[i32; 3], Vec<VoxelBodyId>>,
+        large_bodies: &mut Vec<VoxelBodyId>,
+        id: VoxelBodyId,
+        buckets: Option<[[i32; 3]; 2]>,
+    ) {
+        if let Some([min, max]) = buckets {
+            for bz in min[2]..=max[2] {
+                for by in min[1]..=max[1] {
+                    for bx in min[0]..=max[0] {
+                        body_buckets.entry([bx, by, bz]).or_default().push(id);
+                    }
+                }
+            }
+        } else {
+            large_bodies.push(id);
+        }
+    }
+
+    fn unindex_buckets(
+        body_buckets: &mut HashMap<[i32; 3], Vec<VoxelBodyId>>,
+        large_bodies: &mut Vec<VoxelBodyId>,
+        id: VoxelBodyId,
+        buckets: Option<[[i32; 3]; 2]>,
+    ) {
+        if let Some([min, max]) = buckets {
+            for bz in min[2]..=max[2] {
+                for by in min[1]..=max[1] {
+                    for bx in min[0]..=max[0] {
+                        let key = [bx, by, bz];
+                        if let Some(ids) = body_buckets.get_mut(&key) {
+                            if let Some(pos) = ids.iter().position(|&item| item == id) {
+                                ids.swap_remove(pos);
+                            }
+                            if ids.is_empty() {
+                                body_buckets.remove(&key);
+                            }
+                        }
+                    }
+                }
+            }
+        } else if let Some(pos) = large_bodies.iter().position(|&item| item == id) {
+            large_bodies.swap_remove(pos);
+        }
+    }
+
+    fn upsert_body(&mut self, id: VoxelBodyId, middle: WorldPos, round: f64) {
+        let new_buckets = extent_buckets(middle, round);
+        if let Some(old) = self.body_cache.get_mut(&id) {
+            old.middle = middle;
+            old.round = round;
+            if old.buckets == new_buckets {
+                return;
+            }
+            let old_buckets = old.buckets;
+            old.buckets = new_buckets;
+            Self::unindex_buckets(
+                &mut self.body_buckets,
+                &mut self.large_bodies,
+                id,
+                old_buckets,
+            );
+            Self::index_buckets(
+                &mut self.body_buckets,
+                &mut self.large_bodies,
+                id,
+                new_buckets,
+            );
+            return;
+        }
+        self.body_cache.insert(
+            id,
+            BodyExtent {
+                middle,
+                round,
+                buckets: new_buckets,
+            },
+        );
+        Self::index_buckets(
+            &mut self.body_buckets,
+            &mut self.large_bodies,
+            id,
+            new_buckets,
+        );
+    }
+
+    fn remove_body(&mut self, id: VoxelBodyId) {
+        if let Some(old) = self.body_cache.remove(&id) {
+            Self::unindex_buckets(
+                &mut self.body_buckets,
+                &mut self.large_bodies,
+                id,
+                old.buckets,
+            );
+        }
+    }
+
     /// The bodies debris can have come to, the nearest first.
-    /// Maintains an incremental cache of body bounds updated from
-    /// `RuntimeVoxelBodiesBridge::sync_place_bodies` / `place_events_since`
-    /// so sleeping bodies are not polled from Dynamics or walked every frame.
+    /// Maintains an incrementally updated spatial bucket index over
+    /// `body_cache` so sleeping bodies are neither polled from Dynamics nor
+    /// walked when outside active flights' reach.
     fn bodies_near<'a>(
         &mut self,
         bodies: &'a mut RuntimeVoxelBodiesBridge,
     ) -> Vec<(Key, Cells<'a>)> {
-        let extent_of = |body: &VoxelBody| {
+        let bounds_of = |body: &VoxelBody| {
             let size = body.cell_size();
             let dims = body.dims();
             let half = [dims.x(), dims.y(), dims.z()].map(|cells| f64::from(cells) * size * 0.5);
             let middle = body.pose().to_world(half);
             let round = half.iter().map(|half| half * half).sum::<f64>().sqrt();
-            BodyExtent { middle, round }
+            (middle, round)
         };
         bodies.sync_place_bodies();
         let current_seq = bodies.place_seq();
@@ -662,8 +834,11 @@ impl Grounds {
         let full = !self.bodies_synced || events.len() != (current_seq - self.bodies_seq) as usize;
         if full {
             self.body_cache.clear();
+            self.body_buckets.clear();
+            self.large_bodies.clear();
             for (id, body) in bodies.where_they_are() {
-                self.body_cache.insert(id, extent_of(body));
+                let (middle, round) = bounds_of(body);
+                self.upsert_body(id, middle, round);
             }
             self.bodies_synced = true;
             self.bodies_seq = bodies.place_seq();
@@ -679,20 +854,32 @@ impl Grounds {
                 }
                 match bodies.body(id) {
                     Some(body) => {
-                        self.body_cache.insert(id, extent_of(body));
+                        let (middle, round) = bounds_of(body);
+                        self.upsert_body(id, middle, round);
                     }
                     None => {
-                        self.body_cache.remove(&id);
+                        self.remove_body(id);
                     }
                 }
             }
             self.bodies_seq = current_seq;
         }
-        if self.body_cache.is_empty() {
+        if self.body_cache.is_empty() || self.flying.is_empty() {
             return Vec::new();
         }
+        let mut seen: HashSet<VoxelBodyId> = HashSet::new();
         let mut near: Vec<(f64, VoxelBodyId)> = Vec::new();
-        for (&id, extent) in &self.body_cache {
+        let mut check_candidate = |id: VoxelBodyId| {
+            if !seen.insert(id) {
+                return;
+            }
+            let Some(extent) = self.body_cache.get(&id) else {
+                return;
+            };
+            #[cfg(test)]
+            {
+                self.candidate_visits += 1;
+            }
             let nearest = (self.flying.iter())
                 .filter(|flying| flying.reaches(extent.middle, extent.round, self.clock))
                 .map(|flying| apart(extent.middle, flying.place) - extent.round)
@@ -700,6 +887,23 @@ impl Grounds {
             if let Some(nearest) = nearest {
                 near.push((nearest, id));
             }
+        };
+        for flying in &self.flying {
+            let [min, max] = flying.reach_buckets(self.clock);
+            for bz in min[2]..=max[2] {
+                for by in min[1]..=max[1] {
+                    for bx in min[0]..=max[0] {
+                        if let Some(ids) = self.body_buckets.get(&[bx, by, bz]) {
+                            for &id in ids {
+                                check_candidate(id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for &id in &self.large_bodies {
+            check_candidate(id);
         }
         near.sort_by(|a, b| a.0.total_cmp(&b.0));
         near.truncate(MOST_BODIES);

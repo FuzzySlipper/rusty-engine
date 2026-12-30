@@ -76,6 +76,10 @@ struct FineWorld {
 
 impl FineWorld {
     fn new(voxel: f64, chunk_size: u32, threads: bool) -> Self {
+        Self::with_open_ground(voxel, chunk_size, threads, false)
+    }
+
+    fn with_open_ground(voxel: f64, chunk_size: u32, threads: bool, open_ground: bool) -> Self {
         let services = EngineServiceSet::new(
             parse_runtime_appearance_catalog(None).expect("default catalog"),
             BTreeMap::new(),
@@ -101,7 +105,7 @@ impl FineWorld {
             let request = NativeFireCreateRequest {
                 session: world.session,
                 seed: 7,
-                open_ground: false,
+                open_ground,
             };
             ask!(api.fire, create, &request, &mut world.fire);
         });
@@ -231,6 +235,37 @@ impl FineWorld {
             .map(|c| (c.address, c.solid.then_some(c.material_slot)))
             .collect();
         self.edit(api, &edits);
+        let mut burnt_bodies: BTreeMap<u64, Vec<NativeVoxelBodyCellEdit>> = BTreeMap::new();
+        for change in &changes {
+            if change.body.value != 0
+                && matches!(
+                    change.event,
+                    NativeFireEvent::Charred | NativeFireEvent::Burnt | NativeFireEvent::Broke
+                )
+            {
+                burnt_bodies
+                    .entry(change.body.value)
+                    .or_default()
+                    .push(NativeVoxelBodyCellEdit {
+                        cell: change.body_cell,
+                        material_slot: if change.solid {
+                            change.material_slot
+                        } else {
+                            0
+                        },
+                        state: 0,
+                    });
+            }
+        }
+        for (body, cells) in burnt_bodies {
+            let (mut req, mut res): (NativeVoxelBodyEditRequest, NativeVoxelBodyEditResult) =
+                unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+            req.body.value = body;
+            req.cells = cells.as_ptr();
+            req.cells_len = cells.len();
+            req.split = false;
+            ask!(api.voxel_bodies, edit, &req, &mut res);
+        }
         self.changes.extend(changes);
     }
 
@@ -576,5 +611,323 @@ fn sleeping_bodies_are_not_walked_every_frame() {
         visits_after_move - visits_after_sleep,
         1,
         "moving 1 body should reconcile only 1 body, not all 32"
+    );
+}
+
+/// R13270-3: At 3.125 cm (`k = 4`), fire chunk `x = 1` covers session voxels
+/// `64..128` (`x = 2.0..4.0 m`). `read_wanted` requests session tiles `4..8`
+/// (starting at tile 4, not tile 1), a distinct height and burning cover placed
+/// at session voxel 64 (tile 4, col 0) arrive at world `x ≈ 2.0 m` (not tile 1),
+/// and later updates to tile 4 re-pool and ignite at the updated location.
+#[test]
+fn open_ground_coarsening_maps_session_tiles_and_updates_at_voxel_64() {
+    const GRASS: u32 = 6;
+    let mut world = FineWorld::with_open_ground(0.03125, 16, true, true);
+    assert_eq!(world.services.fire.fires[&world.fire.value].coarsen, 4);
+
+    let grass = NativeFireMatter {
+        material_slot: GRASS,
+        ignites: 220.0,
+        skin: 110.0,
+        sheds: 40.0,
+        power: 350_000.0,
+        seconds: 14.0,
+        grows: 1.0,
+        sustains: 1.2,
+        creeps: 0.04,
+        smoke: 5.0,
+        holds: 0.6,
+        ..NativeFireMatter::default()
+    };
+    world.call(|world, api| {
+        let req = NativeFireMattersRequest {
+            fire: world.fire,
+            matters: &grass,
+            matters_len: 1,
+            removed: null_mut(),
+            removed_len: 0,
+        };
+        ask!(api.fire, set_matters, &req);
+    });
+
+    // Torch at world x = 2.06 m (session voxel 66 -> fire chunk fx = 1, cell 16),
+    // y = 0.56 m (just above the 0.50 m mound placed at voxel 64 in tile (4, 0)),
+    // z = 0.06 m (session voxel 2 -> fire chunk fz = 0, cell 0).
+    world.torch(at(2.06, 0.56, 0.06), Some(120_000.0));
+    world.run(0.2);
+
+    let wanted = world.call(|world, api| {
+        let mut res = NativeFireTilesResult {
+            tiles: null_mut(),
+            tiles_len: 0,
+        };
+        ask!(api.fire, read_wanted, world.fire, &mut res);
+        unsafe { borrowed_slice(res.tiles, res.tiles_len, "tiles") }
+            .unwrap()
+            .to_vec()
+    });
+    assert!(
+        wanted.contains(&NativeFireTile { x: 4, z: 0 }),
+        "fire chunk fx=1 (voxel 64) must request session tile (4, 0), got {wanted:?}"
+    );
+    assert!(
+        !wanted.contains(&NativeFireTile { x: 1, z: 0 }),
+        "fire chunk fx=1 must NOT mistakenly request session tile (1, 0), got {wanted:?}"
+    );
+
+    let give_tile = |world: &mut FineWorld,
+                     tile: NativeFireTile,
+                     heights: &[f32; COLUMNS],
+                     slots: &[u32; COLUMNS],
+                     covers: &[u32; COLUMNS]| {
+        world.call(|world, api| {
+            let req = NativeFireGroundRequest {
+                fire: world.fire,
+                tile,
+                heights: heights.as_ptr(),
+                heights_len: heights.len(),
+                slots: slots.as_ptr(),
+                slots_len: slots.len(),
+                covers: covers.as_ptr(),
+                covers_len: covers.len(),
+            };
+            ask!(api.fire, set_ground, &req);
+        });
+    };
+
+    // Provide all wanted tiles (and also supply tile (1, 0) as flat bare stone to
+    // prove tile (1, 0) has no effect at voxel 64).
+    let mut all_tiles = wanted;
+    all_tiles.push(NativeFireTile { x: 1, z: 0 });
+    for tile in all_tiles {
+        let mut heights = [0.0_f32; COLUMNS];
+        let slots = [STONE; COLUMNS];
+        let mut covers = [BARE; COLUMNS];
+        if tile == (NativeFireTile { x: 4, z: 0 }) {
+            // Distinct 0.50 m mound and burning grass cover ONLY at voxel (64, 0)
+            // (column (0, 0) of tile (4, 0)).
+            heights[0] = 0.50;
+            covers[0] = GRASS;
+        }
+        give_tile(&mut world, tile, &heights, &slots, &covers);
+    }
+
+    // Step until the grass cover at voxel 64 catches fire.
+    let mut caught_at_64 = None;
+    for _ in 0..30 {
+        world.run(0.2);
+        // Feed any newly wanted neighbouring chunks as flat bare stone so rays/flames progress.
+        let more = world.call(|world, api| {
+            let mut res = NativeFireTilesResult {
+                tiles: null_mut(),
+                tiles_len: 0,
+            };
+            ask!(api.fire, read_wanted, world.fire, &mut res);
+            unsafe { borrowed_slice(res.tiles, res.tiles_len, "tiles") }
+                .unwrap()
+                .to_vec()
+        });
+        let flat = [0.0_f32; COLUMNS];
+        let stone = [STONE; COLUMNS];
+        let bare = [BARE; COLUMNS];
+        for tile in more {
+            give_tile(&mut world, tile, &flat, &stone, &bare);
+        }
+        if let Some(change) = world.changes.iter().find(|c| {
+            c.ground && c.event == NativeFireEvent::Caught && c.address.x == 64 && c.address.z == 0
+        }) {
+            caught_at_64 = Some(*change);
+            break;
+        }
+    }
+    let change = caught_at_64.expect("cover at session voxel 64 (tile 4) should catch fire");
+    assert!(
+        (change.position.x - 2.0625).abs() < 0.01,
+        "voxel 64 ground fire should sit at x ≈ 2.0625 m, got {:?}",
+        change.position
+    );
+    assert!(
+        change.position.y > 0.35 && change.position.y < 0.55,
+        "0.50 m mound at voxel 64 should burn near y ≈ 0.44 m (not y ≈ 0 m), got {:?}",
+        change.position
+    );
+
+    // Now update tile (4, 0) in place: add a 0.75 m mound + grass cover at
+    // column (4, 0) -> session voxel 68 (x = 2.125..2.25 m) and move torch there.
+    let mut updated_heights = [0.0_f32; COLUMNS];
+    let updated_slots = [STONE; COLUMNS];
+    let mut updated_covers = [BARE; COLUMNS];
+    updated_heights[0] = 0.50;
+    updated_heights[4] = 0.75;
+    updated_covers[4] = GRASS;
+    give_tile(
+        &mut world,
+        NativeFireTile { x: 4, z: 0 },
+        &updated_heights,
+        &updated_slots,
+        &updated_covers,
+    );
+    world.torch(at(2.18, 0.82, 0.06), Some(120_000.0));
+    let mut caught_at_68 = None;
+    for _ in 0..30 {
+        world.run(0.2);
+        if let Some(change) = world.changes.iter().find(|c| {
+            c.ground && c.event == NativeFireEvent::Caught && c.address.x == 68 && c.address.z == 0
+        }) {
+            caught_at_68 = Some(*change);
+            break;
+        }
+    }
+    let updated = caught_at_68.expect("updated tile (4, 0) column at voxel 68 should catch fire");
+    assert!(
+        (updated.position.x - 2.1875).abs() < 0.01 && updated.position.y > 0.60,
+        "updated mound at voxel 68 should burn near (2.1875, 0.6875), got {:?}",
+        updated.position
+    );
+}
+
+/// R13270-2: A 0.25 m body inside a 0.03125 m session (pooled fire edge 0.125 m,
+/// split = 2) is accepted, covers its full physical 1.0 m × 0.5 m × 0.5 m extent,
+/// ignites at its far end, emits valid char & burn body-cell edits, and
+/// roundtrips capture/restore cleanly.
+#[test]
+fn coarse_body_covers_physical_extent_ignites_and_emits_body_edits() {
+    let mut world = FineWorld::new(0.03125, 16, true);
+    world.fill([-16, -4, -16], [64, 0, 32], Some(STONE));
+
+    // 4×2×2 body of 0.25 m cells -> physical extent [0.0..1.0, 0.25..0.75, 0.0..0.5] m.
+    // Pooled fire cell edge is 0.125 m -> split = 2 (8×4×4 fire-body cells).
+    let body = world.body([4, 2, 2], 0.25, at(0.0, 0.25, 0.0), TIMBER);
+    assert_eq!(
+        world.add_bodies(&[body]),
+        ABI_OK,
+        "0.25 m body must be accepted in a 0.03125 m session (pooled 0.125 m fire)"
+    );
+    assert_eq!(
+        world.services.fire.fires[&world.fire.value].bodies[&body]
+            .blocks
+            .split,
+        2
+    );
+
+    // Place torch right under the FAR end of the body (x = 0.88 m -> cell x = 3
+    // of [0..4), y = 0.12 m below the beam at y = 0.25..0.75 m, z = 0.35 m ->
+    // cell z = 1). If the body did not span its full 1.0 m extent, nothing
+    // would be above x = 0.88 m to ignite.
+    world.torch(at(0.88, 0.12, 0.35), Some(120_000.0));
+    world.run(8.0);
+    assert!(
+        world.read().burning > 0,
+        "0.25 m coarse body should ignite at its far 0.88 m end"
+    );
+
+    // Capture & restore the burning coarse body into a second 3.125 cm world.
+    let captured = world.call(|world, api| {
+        let body_ref = NativeVoxelBodyReference { value: body };
+        let req = NativeFireCaptureRequest {
+            fire: world.fire,
+            bodies: &body_ref,
+            bodies_len: 1,
+            boxes: null_mut(),
+            boxes_len: 0,
+        };
+        ask!(api.fire, begin_capture, &req);
+        let read_req = NativeFireCaptureReadRequest {
+            fire: world.fire,
+            wait: true,
+        };
+        let mut res: NativeFireCaptureResult = unsafe { std::mem::zeroed() };
+        ask!(api.fire, read_capture, &read_req, &mut res);
+        assert!(res.ready);
+        let parts = unsafe { borrowed_slice(res.parts, res.parts_len, "parts") }.unwrap();
+        let bytes = unsafe { borrowed_slice(res.bytes, res.bytes_len, "bytes") }.unwrap();
+        let part = parts[0];
+        let first = part.first as usize;
+        (part, bytes[first..first + part.length as usize].to_vec())
+    });
+    assert!(captured.0.burning > 0 && !captured.1.is_empty());
+    let mut other = FineWorld::new(0.03125, 16, true);
+    let twin = other.body([4, 2, 2], 0.25, at(0.0, 0.25, 0.0), TIMBER);
+    assert_eq!(other.add_bodies(&[twin]), ABI_OK);
+    let restored = other.call(|other, api| {
+        let req = NativeFireRestoreRequest {
+            fire: other.fire,
+            body: NativeVoxelBodyReference { value: twin },
+            corner: NativeVoxelAddress::default(),
+            captured: NativeByteSlice {
+                bytes: captured.1.as_ptr(),
+                len: captured.1.len(),
+            },
+        };
+        let mut res = NativeFireRestoreResult::default();
+        ask!(api.fire, restore, &req, &mut res);
+        res
+    });
+    assert!(
+        restored.understood && restored.cells > 0 && restored.left_out == 0,
+        "coarse body restore failed: {restored:?}"
+    );
+    other.run(0.5);
+    assert!(
+        other.read().burning > 0,
+        "restored 0.25 m coarse body did not keep burning"
+    );
+
+    // Continue burning original coarse body until the far cell (x = 3) chars and burns out.
+    world.run(18.0);
+    let body_charred: Vec<_> = world
+        .changes
+        .iter()
+        .copied()
+        .filter(|c| c.body.value == body && c.event == NativeFireEvent::Charred)
+        .collect();
+    let body_burnt: Vec<_> = world
+        .changes
+        .iter()
+        .copied()
+        .filter(|c| c.body.value == body && c.event == NativeFireEvent::Burnt)
+        .collect();
+    assert!(
+        body_charred.iter().any(|c| c.body_cell.x == 3),
+        "expected Charred event on far x=3 cell of 0.25 m body, got {body_charred:?}"
+    );
+    assert!(
+        body_burnt.iter().any(|c| c.body_cell.x == 3),
+        "expected Burnt event on far x=3 cell of 0.25 m body, got {body_burnt:?}"
+    );
+    for c in body_charred.iter().chain(body_burnt.iter()) {
+        assert!(
+            c.body_cell.x < 4 && c.body_cell.y < 2 && c.body_cell.z < 2,
+            "body_cell out of bounds: {:?}",
+            c.body_cell
+        );
+        assert!(
+            (c.size - 0.25).abs() < 1e-5,
+            "expected coarse body cell size 0.25 m, got {}",
+            c.size
+        );
+    }
+    // Verify the applied Burnt edit actually cleared the far cell in the VoxelBody.
+    let cleared = world.call(|_, api| {
+        let bodies = unsafe {
+            &*api
+                .voxel_bodies
+                .context
+                .cast::<crate::voxel_bodies::RuntimeVoxelBodiesBridge>()
+        };
+        let b = bodies.body(VoxelBodyId(body)).expect("body alive");
+        body_burnt.iter().filter(|c| c.body_cell.x == 3).all(|c| {
+            b.value(LocalVoxelCoord::new(
+                c.body_cell.x,
+                c.body_cell.y,
+                c.body_cell.z,
+            ))
+            .material()
+            .is_none()
+        })
+    });
+    assert!(
+        cleared,
+        "burnt cells of coarse body should be cleared to air"
     );
 }

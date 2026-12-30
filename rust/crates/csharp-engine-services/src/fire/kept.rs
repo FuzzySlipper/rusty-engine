@@ -14,6 +14,10 @@ use flow_fire::Skin;
 use super::worker::Blocks;
 
 const VERSION: u32 = 1;
+/// High bit on the serialized `side` word marks a coarse body whose cells were
+/// subdivided into `split³` fire cells (`side == 1, split > 1`). Version 1
+/// bytes with `split == 1` remain bit-for-bit identical.
+const SPLIT_TAG: u32 = 1 << 31;
 const COVER: u8 = 1 << 5;
 const PLAIN: u8 = 1 << 6;
 
@@ -38,9 +42,13 @@ pub(super) struct Keepsake {
 
 impl Keepsake {
     pub(super) fn write(&self, bytes: &mut Vec<u8>) {
-        let Blocks { side, phase } = self.blocks;
+        let Blocks { side, split, phase } = self.blocks;
+        let scale_word = if split > 1 { SPLIT_TAG | split } else { side };
         let [wide, high, _] = self.size;
-        let head = [VERSION, side].into_iter().chain(phase).chain(self.size);
+        let head = [VERSION, scale_word]
+            .into_iter()
+            .chain(phase)
+            .chain(self.size);
         for word in head.chain([self.cells.len() as u32]) {
             bytes.extend(word.to_le_bytes());
         }
@@ -82,12 +90,17 @@ impl Keepsake {
         if word(from)? != VERSION {
             return None;
         }
-        let side = word(from)?;
+        let raw_scale = word(from)?;
+        let (side, split) = if raw_scale & SPLIT_TAG != 0 {
+            (1, raw_scale & !SPLIT_TAG)
+        } else {
+            (raw_scale, 1)
+        };
         let mut three = || Some([word(from)?, word(from)?, word(from)?]);
         let (phase, size) = (three()?, three()?);
         let [wide, high, _] = size;
         let count = word(from)?;
-        if side == 0 || wide == 0 || high == 0 {
+        if side == 0 || split == 0 || wide == 0 || high == 0 {
             return None;
         }
         let mut cells = Vec::new();
@@ -125,7 +138,7 @@ impl Keepsake {
                 skin,
             });
         }
-        let blocks = Blocks { side, phase };
+        let blocks = Blocks { side, split, phase };
         Some(Self {
             blocks,
             size,
@@ -139,12 +152,56 @@ impl Keepsake {
         if self.blocks == blocks {
             return self.cells;
         }
-        for cell in &mut self.cells {
-            let middle = |axis: usize| {
-                let along = cell.own[axis] * self.blocks.side + self.blocks.side / 2;
-                along.saturating_sub(self.blocks.phase[axis])
-            };
-            cell.own = blocks.of([0, 1, 2].map(middle));
+        let body_cell_of = |own: [u32; 3]| -> [u32; 3] {
+            if self.blocks.split > 1 {
+                own.map(|along| along / self.blocks.split)
+            } else {
+                [0, 1, 2].map(|axis| {
+                    let along = own[axis] * self.blocks.side + self.blocks.side / 2;
+                    along.saturating_sub(self.blocks.phase[axis])
+                })
+            }
+        };
+        if blocks.split > 1 {
+            let mut expanded = Vec::with_capacity(self.cells.len());
+            for cell in self.cells {
+                if self.blocks.split > 1 {
+                    let to = blocks.split;
+                    let from = self.blocks.split;
+                    let span = |axis: usize| {
+                        let start = cell.own[axis] * to / from;
+                        let end = ((cell.own[axis] + 1) * to / from).max(start + 1);
+                        start..end
+                    };
+                    for z in span(2) {
+                        for y in span(1) {
+                            for x in span(0) {
+                                expanded.push(Kept {
+                                    own: [x, y, z],
+                                    ..cell
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    let base = body_cell_of(cell.own).map(|along| along * blocks.split);
+                    for dz in 0..blocks.split {
+                        for dy in 0..blocks.split {
+                            for dx in 0..blocks.split {
+                                expanded.push(Kept {
+                                    own: [base[0] + dx, base[1] + dy, base[2] + dz],
+                                    ..cell
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            self.cells = expanded;
+        } else {
+            for cell in &mut self.cells {
+                cell.own = blocks.of(body_cell_of(cell.own));
+            }
         }
         let heat = |cell: &Kept| (cell.skin.fire, cell.skin.warm);
         self.cells.sort_by(|a, b| {
@@ -204,6 +261,7 @@ mod tests {
         Keepsake {
             blocks: Blocks {
                 side: 4,
+                split: 1,
                 phase: [1, 0, 3],
             },
             size: [5, 3, 9],
@@ -257,9 +315,30 @@ mod tests {
     fn cells_find_the_blocks_they_are_in_now() {
         let blocks = Blocks {
             side: 4,
+            split: 1,
             phase: [0; 3],
         };
         let own: Vec<_> = keepsake().by(blocks).iter().map(|cell| cell.own).collect();
         assert_eq!(own, [[0, 0, 0], [4, 2, 7]]);
+    }
+
+    #[test]
+    fn split_coarse_body_keepsake_roundtrips_and_maps() {
+        let mut kept = keepsake();
+        kept.blocks = Blocks {
+            side: 1,
+            split: 2,
+            phase: [0; 3],
+        };
+        let mut bytes = Vec::new();
+        kept.write(&mut bytes);
+        assert_eq!(Keepsake::read(&bytes), Some(kept.clone()));
+        let pooled = kept.by(Blocks {
+            side: 1,
+            split: 1,
+            phase: [0; 3],
+        });
+        let own: Vec<_> = pooled.iter().map(|cell| cell.own).collect();
+        assert_eq!(own, [[0, 0, 0], [2, 1, 4]]);
     }
 }

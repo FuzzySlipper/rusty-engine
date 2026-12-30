@@ -82,32 +82,50 @@ pub(super) enum Cells {
     Solid([u32; 3], u16),
 }
 
-/// How a body's cells stand for the fire's, where they are finer than those: by
-/// blocks of them about as large.
+/// How a body's cells stand for the fire's: either pooled by `side³` body cells
+/// into one fire cell (`side >= 1, split == 1`) when the body's cells are finer,
+/// or subdivided into `split³` fire cells per body cell (`side == 1, split > 1`)
+/// when the body's cells are coarser than the fire's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Blocks {
-    /// Cells along each side of one.
+    /// Body cells pooled along each side of one fire cell.
     pub(super) side: u32,
+    /// Fire cells subdividing each side of one coarse body cell.
+    pub(super) split: u32,
     /// Where in its block the body's first cell is: a piece's cells stay in the
-    /// blocks they were in.
+    /// blocks they were in (`[0; 3]` when `split > 1`).
     pub(super) phase: [u32; 3],
 }
 
 impl Blocks {
-    /// The block of a cell, or of one that a piece starts with.
+    /// The fire-body cell of a body cell, or the first fire-body cell of one
+    /// that a piece starts with.
     pub(super) fn of(&self, cell: [u32; 3]) -> [u32; 3] {
-        [0, 1, 2].map(|axis| (self.phase[axis] + cell[axis]) / self.side)
+        if self.split > 1 {
+            cell.map(|along| along * self.split)
+        } else {
+            [0, 1, 2].map(|axis| (self.phase[axis] + cell[axis]) / self.side)
+        }
     }
 
     /// Those of a piece that starts at a cell.
     pub(super) fn from(&self, first: [u32; 3]) -> Self {
-        let phase = [0, 1, 2].map(|axis| (self.phase[axis] + first[axis]) % self.side);
-        Self { phase, ..*self }
+        if self.split > 1 {
+            *self
+        } else {
+            let phase = [0, 1, 2].map(|axis| (self.phase[axis] + first[axis]) % self.side);
+            Self { phase, ..*self }
+        }
     }
 
-    /// The cells of a block in a body so large, from the first to before the
-    /// last.
+    /// The body cells covered by a fire-body cell in a body so large, from the
+    /// first to before the last.
     pub(super) fn cells(&self, block: [u32; 3], dims: [u32; 3]) -> [[u32; 3]; 2] {
+        if self.split > 1 {
+            let cell = [0, 1, 2].map(|axis| (block[axis] / self.split).min(dims[axis]));
+            let end = [0, 1, 2].map(|axis| (cell[axis] + 1).min(dims[axis]));
+            return [cell, end];
+        }
         let at = |axis: usize, along: u32| {
             (along * self.side).clamp(self.phase[axis], self.phase[axis] + dims[axis])
                 - self.phase[axis]
@@ -534,6 +552,9 @@ struct Held {
     bodies: BTreeMap<u64, Cells>,
     /// Those that are solids of places and that the fire did something to.
     harms: BTreeMap<u64, Harm>,
+    /// Per-body-cell harm tracking for coarse bodies subdivided (`split > 1`)
+    /// into `split³` fire cells so each body voxel chars/burns once at half-mass.
+    body_harms: BTreeMap<(u64, [u32; 3]), Harm>,
     torches: BTreeMap<u64, Torch>,
     /// Those under water.
     drowned: BTreeSet<u64>,
@@ -564,6 +585,7 @@ impl Held {
             known_by_xz: BTreeSet::new(),
             bodies: BTreeMap::new(),
             harms: BTreeMap::new(),
+            body_harms: BTreeMap::new(),
             torches: BTreeMap::new(),
             drowned: BTreeSet::new(),
             weather: Weather::default(),
@@ -679,10 +701,13 @@ impl Held {
                     }
                 }
             }
+            let ki = coarsen as i32;
             for &[tx, tz] in changes.tiles.keys() {
+                let fx = tx.div_euclid(ki);
+                let fz = tz.div_euclid(ki);
                 for &[x, z, y] in self
                     .known_by_xz
-                    .range([tx, tz, i32::MIN]..=[tx, tz, i32::MAX])
+                    .range([fx, fz, i32::MIN]..=[fx, fz, i32::MAX])
                 {
                     read.insert([x, y, z]);
                 }
@@ -721,6 +746,7 @@ impl Held {
             self.fire.remove_body(id);
             self.bodies.remove(&id);
             self.harms.remove(&id);
+            self.body_harms.retain(|&(bid, _), _| bid != id);
         }
         for (id, stance) in changes.stances {
             self.fire.stand(id, stance);
@@ -774,6 +800,34 @@ impl Held {
             let kind = slot.map_or(0, |slot| self.kinds.known(slot));
             kinds.extend(std::iter::repeat_n(kind, count));
         }
+        if blocks.split > 1 {
+            let s = blocks.split;
+            let size = [wide * s, high * s, deep * s];
+            let mut expanded = vec![0_u8; size.iter().product::<u32>() as usize];
+            let mut at = 0;
+            for bz in 0..deep {
+                for by in 0..high {
+                    for bx in 0..wide {
+                        let kind = kinds[at];
+                        at += 1;
+                        if kind == 0 {
+                            self.body_harms.remove(&(id, [bx, by, bz]));
+                            continue;
+                        }
+                        for dz in 0..s {
+                            for dy in 0..s {
+                                let row_start = (bx * s
+                                    + size[0] * (by * s + dy + size[1] * (bz * s + dz)))
+                                    as usize;
+                                expanded[row_start..row_start + s as usize].fill(kind);
+                            }
+                        }
+                    }
+                }
+            }
+            self.fire.set_body(id, size, expanded, origin);
+            return;
+        }
         if blocks.side == 1 {
             self.fire.set_body(id, [wide, high, deep], kinds, origin);
             return;
@@ -806,6 +860,7 @@ impl Held {
         };
         let whole = Blocks {
             side: 1,
+            split: 1,
             phase: [0; 3],
         };
         let sums = |skins: &mut dyn Iterator<Item = &Skin>| {
@@ -905,14 +960,27 @@ impl Held {
         for mut change in self.fire.take_changes() {
             caught += u64::from(change.what == What::Caught);
             burnt += u64::from(matches!(change.what, What::Burnt | What::Bared));
-            if let Some((id, own)) = change.body.as_mut().filter(|body| body.0 & SOLID != 0) {
-                let harm = self.harms.entry(*id).or_default();
-                let fills = *(fills.entry(*id)).or_insert_with(|| self.fire.fills(*id));
-                let Some(what) = harm.tell(change.what, fills) else {
-                    continue;
-                };
-                change.what = what;
-                *own = [0; 3];
+            if let Some((id, own)) = change.body.as_mut() {
+                if *id & SOLID != 0 {
+                    let harm = self.harms.entry(*id).or_default();
+                    let fills = *(fills.entry(*id)).or_insert_with(|| self.fire.fills(*id));
+                    let Some(what) = harm.tell(change.what, fills) else {
+                        continue;
+                    };
+                    change.what = what;
+                    *own = [0; 3];
+                } else if let Some(Cells::Voxels(_, blocks)) = self.bodies.get(id) {
+                    if blocks.split > 1 {
+                        let cell = own.map(|along| along / blocks.split);
+                        let harm = self.body_harms.entry((*id, cell)).or_default();
+                        let Some(what) = harm.tell(change.what, blocks.split.pow(3) as usize)
+                        else {
+                            continue;
+                        };
+                        change.what = what;
+                        *own = cell.map(|along| along * blocks.split);
+                    }
+                }
             }
             self.done.events.push(Event {
                 cell: change.cell,

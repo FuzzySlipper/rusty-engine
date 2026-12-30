@@ -1301,14 +1301,15 @@ fn what_is_detached_burns_on() {
     assert!((world.burning().iter()).all(|spot| spot.body.value == body));
 }
 
-/// Bodies that nothing burns cost nothing, and one of other cells is refused.
+/// Bodies that nothing burns cost nothing, including ones with cells coarser
+/// than the fire's.
 #[test]
 fn bodies_at_rest_cost_nothing() {
     let mut world = World::new(0.125, false, &quick_timber());
     let beam = world.beam([8, 2, 2], 0.125, turned(at(5.0, 3.0, 5.0), 20.0));
     assert_eq!(world.set_bodies(beam), ABI_OK);
     let coarse = world.beam([8, 2, 2], 0.25, turned(at(9.0, 3.0, 5.0), 20.0));
-    assert_ne!(world.set_bodies(coarse), ABI_OK);
+    assert_eq!(world.set_bodies(coarse), ABI_OK);
     let rests = world.run(3.0);
     assert!(rests.at_rest && rests.chunks == 0, "{rests:?}");
 }

@@ -193,9 +193,10 @@ fn fine_voxels_pool_ground_bricks_and_scale_way_out() {
     );
 }
 
-/// While debris flies near 32 sleeping bodies, `bodies_near` builds the cache
-/// once and does zero rebuilds/updates on idle frames; moving 1 body updates
-/// only that 1 body.
+/// R13270-1: With active flying debris, `bodies_near` builds the spatial bucket
+/// index once, skips distant sleeping bodies completely (0 candidate visits for
+/// distant sleepers across idle frames), and incrementally updates only moved
+/// bodies.
 #[test]
 fn sleeping_bodies_are_not_walked_every_frame() {
     let mut services = EngineServiceSet::new(
@@ -206,12 +207,13 @@ fn sleeping_bodies_are_not_walked_every_frame() {
     )
     .expect("service set");
 
-    let mut body_ids = Vec::new();
+    let mut distant_ids = Vec::new();
+    let near_id;
     services.begin_call(binding());
     {
         let api = services.api();
         let slots = [STONE; 8];
-        for i in 0..32 {
+        let make_body = |pos: NativeVec3| {
             let mut body = NativeVoxelBodyHandle::default();
             // SAFETY: zeroed NativeVoxelBodyCreateRequest has null optional slices.
             let mut req: NativeVoxelBodyCreateRequest = unsafe { std::mem::zeroed() };
@@ -220,7 +222,7 @@ fn sleeping_bodies_are_not_walked_every_frame() {
             req.material_slots = slots.as_ptr();
             req.material_slots_len = slots.len();
             req.transform = NativeTransform {
-                translation: at(1.0 + (i as f32) * 0.25, 0.25, 1.0),
+                translation: pos,
                 rotation: NativeQuat {
                     x: 0.0,
                     y: 0.0,
@@ -234,7 +236,13 @@ fn sleeping_bodies_are_not_walked_every_frame() {
                 },
             };
             ask!(api.voxel_bodies, create, &req, &mut body);
-            body_ids.push(body.value);
+            body.value
+        };
+        // 1 nearby sleeper right beside the debris origin, plus 32 distant
+        // sleepers 60..215 m away (well outside the 10 m flight reach).
+        near_id = make_body(at(1.5, 0.25, 1.0));
+        for i in 0..32 {
+            distant_ids.push(make_body(at(60.0 + (i as f32) * 5.0, 0.25, 60.0)));
         }
     }
     services.finish_call().expect("setup");
@@ -262,47 +270,80 @@ fn sleeping_bodies_are_not_walked_every_frame() {
     let initial_ops = tick_grounds(&mut services, &mut grounds);
     assert!(
         !initial_ops.is_empty(),
-        "expected ground ops for nearby bodies on initial throw"
+        "expected ground ops for nearby body on initial throw"
     );
     assert_eq!(grounds.body_cache_rebuilds, 1);
+    assert_eq!(
+        grounds.candidate_visits, 1,
+        "initial tick should visit only the 1 nearby body and skip all 32 distant sleepers"
+    );
     let updates_after_init = grounds.body_cache_updates;
+    let visits_after_init = grounds.candidate_visits;
 
-    // 10 idle frames with all 32 bodies asleep: zero rebuilds, zero updates.
+    // 10 idle frames with all 33 bodies asleep: zero rebuilds, zero cache
+    // updates, and only 10 candidate visits total (1/frame for the 1 nearby
+    // body; 0 visits to the 32 distant sleepers, NOT 330).
     for _ in 0..10 {
         grounds.advance(1.0 / 60.0, [0.0; 3]);
         let _ = tick_grounds(&mut services, &mut grounds);
     }
     assert_eq!(grounds.body_cache_rebuilds, 1);
     assert_eq!(grounds.body_cache_updates, updates_after_init);
+    assert_eq!(
+        grounds.candidate_visits - visits_after_init,
+        10,
+        "10 idle frames should only visit the 1 nearby body per frame and skip all 32 distant sleepers"
+    );
 
-    // Move 1 body: 0 rebuilds, exactly 1 incremental cache update.
-    services.begin_call(binding());
-    {
-        let api = services.api();
-        let req = NativeVoxelBodyPoseRequest {
-            body: NativeVoxelBodyReference { value: body_ids[0] },
-            transform: NativeTransform {
-                translation: at(1.5, 0.5, 1.0),
-                rotation: NativeQuat {
-                    x: 0.0,
-                    y: 0.0,
-                    z: 0.0,
-                    w: 1.0,
+    // Move 1 distant sleeper into range: 0 rebuilds, 1 incremental update, and
+    // the next frame visits both nearby bodies (2 candidates) and emits ground
+    // ops for the newly moved body.
+    let set_pose = |services: &mut EngineServiceSet, id: u64, pos: NativeVec3| {
+        services.begin_call(binding());
+        {
+            let api = services.api();
+            let req = NativeVoxelBodyPoseRequest {
+                body: NativeVoxelBodyReference { value: id },
+                transform: NativeTransform {
+                    translation: pos,
+                    rotation: NativeQuat {
+                        x: 0.0,
+                        y: 0.0,
+                        z: 0.0,
+                        w: 1.0,
+                    },
+                    scale: NativeVec3 {
+                        x: 1.0,
+                        y: 1.0,
+                        z: 1.0,
+                    },
                 },
-                scale: NativeVec3 {
-                    x: 1.0,
-                    y: 1.0,
-                    z: 1.0,
-                },
-            },
-        };
-        let mut readout = NativeVoxelBodyReadout::default();
-        ask!(api.voxel_bodies, set_pose, req, &mut readout);
-    }
-    services.finish_call().expect("move");
+            };
+            let mut readout = NativeVoxelBodyReadout::default();
+            ask!(api.voxel_bodies, set_pose, req, &mut readout);
+        }
+        services.finish_call().expect("move");
+    };
 
+    let visits_before_move_in = grounds.candidate_visits;
+    set_pose(&mut services, distant_ids[0], at(2.0, 0.5, 1.0));
+    grounds.advance(1.0 / 60.0, [0.0; 3]);
+    let ops_after_move_in = tick_grounds(&mut services, &mut grounds);
+    assert_eq!(grounds.body_cache_rebuilds, 1);
+    assert_eq!(grounds.body_cache_updates - updates_after_init, 1);
+    assert_eq!(grounds.candidate_visits - visits_before_move_in, 2);
+    assert!(
+        !ops_after_move_in.is_empty(),
+        "moved distant sleeper should immediately emit debris ground ops when entering reach"
+    );
+
+    // Move the original nearby body far away (120 m): incrementally removed
+    // from the near bucket, so the next idle frame drops back to 1 visit.
+    let visits_before_move_out = grounds.candidate_visits;
+    set_pose(&mut services, near_id, at(120.0, 0.25, 120.0));
     grounds.advance(1.0 / 60.0, [0.0; 3]);
     let _ = tick_grounds(&mut services, &mut grounds);
     assert_eq!(grounds.body_cache_rebuilds, 1);
-    assert_eq!(grounds.body_cache_updates - updates_after_init, 1);
+    assert_eq!(grounds.body_cache_updates - updates_after_init, 2);
+    assert_eq!(grounds.candidate_visits - visits_before_move_out, 1);
 }

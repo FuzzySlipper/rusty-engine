@@ -215,7 +215,9 @@ impl Fire {
         self.lift(id);
         if let Some(body) = self.bodies.get_mut(&id).filter(|body| body.size == size) {
             for (index, is) in kinds.iter().enumerate() {
-                if body.given[index] != *is && body.skins[index].kind != *is {
+                let charred_same = self.matter[usize::from(body.given[index])]
+                    .is_some_and(|matter| matter.chars == Some(*is));
+                if body.given[index] != *is && body.skins[index].kind != *is && !charred_same {
                     body.skins[index] = Skin::new(*is);
                 }
             }

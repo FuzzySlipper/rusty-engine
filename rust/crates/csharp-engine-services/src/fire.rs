@@ -99,7 +99,8 @@ impl Frame {
         let pose = body.pose();
         let from = (blocks.phase).map(|along| -f64::from(along) * body.cell_size());
         let from = pose.to_world(from).to_array();
-        let long = f64::from(blocks.side) * body.cell_size() / self.edge;
+        let long =
+            f64::from(blocks.side) * body.cell_size() / (f64::from(blocks.split) * self.edge);
         let way = |along: [f64; 3]| {
             let along = along.map(|along| along * long);
             (pose.to_world(along) - pose.to_world([0.0; 3])).to_array()
@@ -114,13 +115,25 @@ impl Frame {
         }
     }
 
-    /// How a body's cells stand for these, where they are no larger.
-    fn blocks(&self, body: &VoxelBody) -> Option<Blocks> {
-        let side = (self.edge / body.cell_size()).round().max(1.0) as u32;
-        (body.cell_size() <= self.edge * (1.0 + 1e-6)).then_some(Blocks {
-            side,
-            phase: [0; 3],
-        })
+    /// How a body's cells stand for these: pooled (`side >= 1`) when no larger
+    /// than the fire's edge, or subdivided (`split > 1`) to cover the full
+    /// physical extent when larger.
+    fn blocks(&self, body: &VoxelBody) -> Blocks {
+        if body.cell_size() > self.edge * (1.0 + 1e-6) {
+            let split = (body.cell_size() / self.edge).ceil().clamp(1.0, 16.0) as u32;
+            Blocks {
+                side: 1,
+                split,
+                phase: [0; 3],
+            }
+        } else {
+            let side = (self.edge / body.cell_size()).round().max(1.0) as u32;
+            Blocks {
+                side,
+                split: 1,
+                phase: [0; 3],
+            }
+        }
     }
 
     /// The cells whose middles a box holds, or the one its middle is in.
@@ -168,10 +181,10 @@ struct Burnable {
     stance: Option<Stance>,
 }
 
-/// The middle of a block of a voxel body now.
+/// The middle of a block (or sub-cell of a coarse body) of a voxel body now.
 fn on_body(body: &VoxelBody, blocks: &Blocks, own: [u32; 3]) -> NativeVec3 {
     let middle = [0, 1, 2].map(|axis| {
-        let along = (f64::from(own[axis]) + 0.5) * f64::from(blocks.side);
+        let along = (f64::from(own[axis]) + 0.5) * f64::from(blocks.side) / f64::from(blocks.split);
         (along - f64::from(blocks.phase[axis])) * body.cell_size()
     });
     let at = body.pose().to_world(middle);
@@ -357,13 +370,35 @@ impl Burns {
         captured.is_some() && captured == self.asked
     }
 
-    /// The tiles of open ground it waits for.
+    /// Whether all `coarsen × coarsen` underlying session tiles covering fire
+    /// chunk column `[fx, fz]` have been supplied.
+    fn has_tiles(&self, [fx, fz]: [i32; 2]) -> bool {
+        if !self.open {
+            return true;
+        }
+        let k = self.coarsen as i32;
+        (0..k).all(|tz| (0..k).all(|tx| self.tiles.contains(&[fx * k + tx, fz * k + tz])))
+    }
+
+    /// The session tiles of open ground it waits for. When `coarsen == k > 1`,
+    /// each fire chunk `(fx, fz)` spans `k × k` session tiles `(fx*k..+k, fz*k..+k)`.
     fn wanted(&self) -> BTreeSet<[i32; 2]> {
         if !self.open {
             return BTreeSet::new();
         }
-        let columns = self.latest.wants.iter().map(|[x, _, z]| [*x, *z]);
-        columns.filter(|tile| !self.tiles.contains(tile)).collect()
+        let k = self.coarsen as i32;
+        let mut tiles = BTreeSet::new();
+        for &[fx, _, fz] in &self.latest.wants {
+            for tz in 0..k {
+                for tx in 0..k {
+                    let tile = [fx * k + tx, fz * k + tz];
+                    if !self.tiles.contains(&tile) {
+                        tiles.insert(tile);
+                    }
+                }
+            }
+        }
+        tiles
     }
 
     /// Hands over the chunks it asked for, and those that were edited since.
@@ -372,7 +407,7 @@ impl Burns {
         let (world, own) = (scene.voxel_world(), SIDE as i64 * i64::from(coarsen));
         let side = i64::from(scene.chunk_size());
         let answers: BTreeSet<Cell> = (self.latest.wants.iter())
-            .filter(|[x, _, z]| !self.open || self.tiles.contains(&[*x, *z]))
+            .filter(|[x, _, z]| self.has_tiles([*x, *z]))
             .filter(|chunk| !self.given.contains(*chunk))
             .copied()
             .collect();
@@ -482,13 +517,14 @@ impl Burns {
                         Origin::Body(parent, of.blocks.of(first)),
                     )
                 }),
-                RawOrigin::Ground(first) => frame.blocks(body).map(|mut blocks| {
-                    if frame.coarsen > 1 {
+                RawOrigin::Ground(first) => {
+                    let mut blocks = frame.blocks(body);
+                    if blocks.split == 1 && blocks.side == frame.coarsen && frame.coarsen > 1 {
                         blocks.phase = first.map(|along| along.rem_euclid(k) as u32);
                     }
                     let cell = first.map(|along| along.div_euclid(k) as i32);
-                    (blocks, Origin::Ground(cell))
-                }),
+                    Some((blocks, Origin::Ground(cell)))
+                }
             };
             if let Some((blocks, origin)) = from {
                 self.join(id, body, blocks, origin);
@@ -1054,13 +1090,7 @@ impl RuntimeFireBridge {
             // One that is gone burns no more.
             let id = VoxelBodyId(named.value);
             let Some(body) = all.body(id) else { continue };
-            let Some(blocks) = frame.blocks(body) else {
-                return Err(refused(format!(
-                    "a body of {} m cells does not burn in a fire of {} m voxels",
-                    body.cell_size(),
-                    frame.edge
-                )));
-            };
+            let blocks = frame.blocks(body);
             if !fire.bodies.contains_key(&id.0) {
                 fire.join(id, body, blocks, Origin::New);
             }
@@ -1206,7 +1236,11 @@ impl RuntimeFireBridge {
                     NativeFireChange {
                         body: NativeVoxelBodyReference { value: id },
                         body_cell: first.body_cell,
-                        position: on_body(body, &blocks, own),
+                        position: if blocks.split > 1 {
+                            first.position
+                        } else {
+                            on_body(body, &blocks, own)
+                        },
                         size: blocks.side as f32 * body.cell_size() as f32,
                         ..NativeFireChange::default()
                     }
@@ -1456,6 +1490,7 @@ impl RuntimeFireBridge {
                 ];
                 let blocks = Blocks {
                     side: coarsen,
+                    split: 1,
                     phase: low.map(|along| along.rem_euclid(k) as u32),
                 };
                 let min = low.map(|along| along.div_euclid(k) as i32);
@@ -1529,6 +1564,7 @@ impl RuntimeFireBridge {
             let low = [request.corner.x, request.corner.y, request.corner.z];
             let blocks = Blocks {
                 side: fire.coarsen,
+                split: 1,
                 phase: low.map(|along| along.rem_euclid(k) as u32),
             };
             let min_fire = low.map(|along| along.div_euclid(k) as i32);

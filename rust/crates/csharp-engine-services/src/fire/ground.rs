@@ -142,7 +142,6 @@ impl Land {
         let k = i64::from(self.coarsen);
         let over_cells = (i64::from(at[1]) + 1) * SIDE as i64;
         let over = over_cells * k;
-        let tile = self.tiles.get(&[at[0], at[2]]);
         let mut roofed = Columns::default();
         // The columns of the session's chunks looked at last: they come in runs.
         let mut last: Option<([i64; 2], Option<&Tops>)> = None;
@@ -176,7 +175,9 @@ impl Land {
                 })
             };
             let stands = voxel_roofed
-                || tile.is_some_and(|tile| i64::from(top_of(tile.heights[column])) >= over_cells);
+                || self
+                    .tile_height([at[0], at[2]], x, z)
+                    .is_some_and(|height| i64::from(top_of(height)) >= over_cells);
             roofed[z] |= u16::from(stands) << x;
         }
         roofed
@@ -238,21 +239,48 @@ impl Land {
         }
     }
 
-    /// How high open ground is in a column, in cells.
+    /// Pooled open-ground height (in fire cells) for local column `(cx, cz)` of
+    /// fire chunk column `chunk`. Each fire chunk spans `coarsen × coarsen`
+    /// session tiles (`NativeFireTile`).
+    fn tile_height(&self, chunk: [i32; 2], cx: usize, cz: usize) -> Option<f32> {
+        let ku = self.coarsen as usize;
+        if ku == 1 {
+            return self
+                .tiles
+                .get(&chunk)
+                .map(|tile| tile.heights[cx + SIDE * cz]);
+        }
+        debug_assert!(SIDE.is_multiple_of(ku));
+        let k = self.coarsen as i32;
+        let tile_at = [
+            chunk[0] * k + ((cx * ku) / SIDE) as i32,
+            chunk[1] * k + ((cz * ku) / SIDE) as i32,
+        ];
+        let tile = self.tiles.get(&tile_at)?;
+        let (lx0, lz0) = ((cx * ku) % SIDE, (cz * ku) % SIDE);
+        let mut highest = f32::NEG_INFINITY;
+        for dz in 0..ku {
+            for dx in 0..ku {
+                highest = highest.max(tile.heights[lx0 + dx + SIDE * (lz0 + dz)]);
+            }
+        }
+        Some(highest)
+    }
+
+    /// How high open ground is in a fire-cell column, in fire cells.
     pub(super) fn height(&self, x: i32, z: i32) -> Option<f32> {
         let side = SIDE as i32;
-        let tile = self
-            .tiles
-            .get(&[x, z].map(|along| along.div_euclid(side)))?;
-        Some(tile.heights[(x.rem_euclid(side) + side * z.rem_euclid(side)) as usize])
+        let chunk = [x, z].map(|along| along.div_euclid(side));
+        let (cx, cz) = (x.rem_euclid(side) as usize, z.rem_euclid(side) as usize);
+        self.tile_height(chunk, cx, cz)
     }
 
     /// Reads a chunk of the fire's.
     pub(super) fn ground(&self, at: Cell, kinds: &Kinds) -> Ground {
         let mut ground = Ground::air();
         let mut covers = Ground::air().kinds;
-        let tile = self.tiles.get(&[at[0], at[2]]);
         if self.coarsen == 1 {
+            let tile = self.tiles.get(&[at[0], at[2]]);
             let mut voxels = self.voxels_1();
             // The last material looked up: they come in runs.
             let mut last = (None, 0);
@@ -280,8 +308,11 @@ impl Land {
             return ground;
         }
         let k = i64::from(self.coarsen);
+        let ki = self.coarsen as i32;
         let ku = self.coarsen as usize;
+        debug_assert!(SIDE.is_multiple_of(ku));
         let whole = (ku * ku * ku) as u32;
+        let whole_cols = (ku * ku) as u32;
         let mask_k = (1_u64 << ku) - 1;
         let mut filled = Box::new([u8::MAX; CELLS]);
         let mut any_partial = false;
@@ -289,10 +320,98 @@ impl Land {
         let mut last_slot: (Option<u16>, u8) = (None, 0);
         let mut counts: Vec<(u8, u32)> = Vec::new();
         let mut has_above = self.has_voxels();
+
+        #[derive(Clone, Copy, Default)]
+        struct PooledColumn {
+            present: bool,
+            top: i32,
+            kind: u8,
+            frac: u8,
+            cover: u8,
+        }
+
+        // Pre-pool the k×k underlying session tiles into the 16×16 fire-chunk
+        // columns once when any session tile overlaps this fire chunk.
+        let has_any_tile = (0..ki).any(|tz| {
+            (0..ki).any(|tx| self.tiles.contains_key(&[at[0] * ki + tx, at[2] * ki + tz]))
+        });
+        let pooled_tiles: Option<[PooledColumn; SIDE * SIDE]> = has_any_tile.then(|| {
+            let mut cols = [PooledColumn::default(); SIDE * SIDE];
+            let mut slot_counts: Vec<(u8, u32)> = Vec::new();
+            let mut cover_counts: Vec<(u8, u32)> = Vec::new();
+            for (column, entry) in cols.iter_mut().enumerate() {
+                let (cx, cz) = (column % SIDE, column / SIDE);
+                let tile_at = [
+                    at[0] * ki + ((cx * ku) / SIDE) as i32,
+                    at[2] * ki + ((cz * ku) / SIDE) as i32,
+                ];
+                let Some(tile) = self.tiles.get(&tile_at) else {
+                    continue;
+                };
+                let (lx0, lz0) = ((cx * ku) % SIDE, (cz * ku) % SIDE);
+                let mut highest = f32::NEG_INFINITY;
+                let mut plain_cover = false;
+                slot_counts.clear();
+                cover_counts.clear();
+                for dz in 0..ku {
+                    for dx in 0..ku {
+                        let sub = lx0 + dx + SIDE * (lz0 + dz);
+                        highest = highest.max(tile.heights[sub]);
+                        let slot = tile.slots[sub];
+                        let kind = kinds.known(slot);
+                        if kind != PLAIN {
+                            if let Some((_, count)) =
+                                slot_counts.iter_mut().find(|(of, _)| *of == kind)
+                            {
+                                *count += 1;
+                            } else {
+                                slot_counts.push((kind, 1));
+                            }
+                        }
+                        if let Some(cover_slot) = tile.covers[sub] {
+                            let ckind = kinds.known(cover_slot);
+                            if ckind == PLAIN {
+                                plain_cover = true;
+                            } else if let Some((_, count)) =
+                                cover_counts.iter_mut().find(|(of, _)| *of == ckind)
+                            {
+                                *count += 1;
+                            } else {
+                                cover_counts.push((ckind, 1));
+                            }
+                        }
+                    }
+                }
+                let (ground_kind, ground_frac) = if let Some((kind, _)) = slot_counts
+                    .iter()
+                    .copied()
+                    .max_by_key(|(kind, count)| (*count, u8::MAX - kind))
+                {
+                    let acts_cols: u32 = slot_counts.iter().map(|(_, count)| *count).sum();
+                    let frac = ((acts_cols * 255).div_ceil(whole_cols) as u8).max(1);
+                    (kind, frac)
+                } else {
+                    (PLAIN, u8::MAX)
+                };
+                let cover_kind = cover_counts
+                    .iter()
+                    .copied()
+                    .max_by_key(|(kind, count)| (*count, u8::MAX - kind))
+                    .map_or(if plain_cover { PLAIN } else { 0 }, |(kind, _)| kind);
+                *entry = PooledColumn {
+                    present: true,
+                    top: top_of(highest),
+                    kind: ground_kind,
+                    frac: ground_frac,
+                    cover: cover_kind,
+                };
+            }
+            cols
+        });
+
         for index in 0..CELLS {
             let cell = cell_of(at, index);
             let column = index % SIDE + SIDE * (index / (SIDE * SIDE));
-            let top = tile.map(|tile| top_of(tile.heights[column]));
             let low = cell.map(|along| i64::from(along) * k);
             let lowest = low.map(|along| along.div_euclid(self.chunk) * self.chunk);
             let chunk = match last_chunk {
@@ -366,21 +485,17 @@ impl Land {
                 ground.kinds[index] = kind;
                 filled[index] = frac;
                 any_partial |= frac < u8::MAX;
-            } else if let Some(tile) = tile.filter(|_| Some(cell[1]) <= top) {
-                let slot = tile.slots[column];
-                let kind = if last_slot.0 == Some(slot) {
-                    last_slot.1
-                } else {
-                    let kind = kinds.known(slot);
-                    last_slot = (Some(slot), kind);
-                    kind
-                };
-                ground.kinds[index] = kind;
-                if Some(cell[1]) == top {
-                    if let Some(cover) =
-                        tile.covers[column].filter(|_| !has_above([cell[0], cell[1] + 1, cell[2]]))
+            } else if let Some(cols) = &pooled_tiles {
+                let col = cols[column];
+                if col.present && cell[1] <= col.top {
+                    ground.kinds[index] = col.kind;
+                    filled[index] = col.frac;
+                    any_partial |= col.frac < u8::MAX;
+                    if cell[1] == col.top
+                        && col.cover != 0
+                        && !has_above([cell[0], cell[1] + 1, cell[2]])
                     {
-                        covers[index] = kinds.known(cover);
+                        covers[index] = col.cover;
                     }
                 }
             }
