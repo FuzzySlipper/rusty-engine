@@ -318,11 +318,7 @@ impl Moment {
             depth: if shore.sea <= 0.0 {
                 0.0
             } else if let Some(bed) = shore.bed {
-                if shore.reached {
-                    surface - bed
-                } else {
-                    shore.water + surface - self.level
-                }
+                surface - bed
             } else {
                 shore.water + surface - self.level
             },

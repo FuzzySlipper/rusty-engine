@@ -465,14 +465,15 @@ fn an_outer_coast_and_edge_clamping_govern_the_sea_beyond_a_local_window() {
     assert_eq!(inland_border.share, 0.0);
     assert_eq!(inland_border.water, 0.0);
     assert_eq!(inland_border.calm, [0.0; BANDS]);
-    assert!(inland_border.bed.is_some());
+    assert!(inland_border.bed.is_none());
 
     // Across the seaward 1-cell border of fine (x = -5, fine.mapped = 0.5): depth blends smoothly
-    // between fine (-12 -> 12 m) and outer (-30 -> 30 m) -> 21 m.
+    // between fine (-12 -> 12 m) and outer (-30 -> 30 m) -> 21 m, with bed left unblended across
+    // the mixed margin so Sample matches ocean.wgsl's clamped depth blend.
     let sea_border = coast::resolve(Some(&fine), Some(&outer), [-5.0, 0.0], 0.0, depth);
     assert!(close(sea_border.sea, 1.0, 1e-9));
     assert!(close(sea_border.water, 21.0, 1e-9), "{}", sea_border.water);
-    assert!(close(sea_border.bed.unwrap(), -21.0, 1e-9));
+    assert!(sea_border.bed.is_none());
 
     // Far past fine's inland edge (x = 400): outer keeps inland completely dry.
     let inland_outer = coast::resolve(Some(&fine), Some(&outer), [400.0, 0.0], 0.0, depth);

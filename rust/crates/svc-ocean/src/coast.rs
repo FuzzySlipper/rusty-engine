@@ -72,10 +72,11 @@ pub struct ResolvedShore {
     pub sea: f64,
     /// The blended [`Coast::share`] (1 in open sea).
     pub share: f64,
-    /// Ground height above the anchor where the maps fully cover the place.
+    /// Ground height above the anchor when a single map fully covers the place
+    /// (inside the fine coast, or outside the fine coast's margin and inside
+    /// the outer coast). `None` across a mixed margin so [`crate::Moment::sample`]
+    /// uses the same blended clamped `water` depth as `ocean.wgsl`.
     pub bed: Option<f64>,
-    /// Whether the sea reaches the place through the mapped coasts.
-    pub reached: bool,
 }
 
 /// What a coast says about one place.
@@ -204,7 +205,6 @@ pub fn resolve(
             sea,
             share: shore.share,
             bed: Some(shore.bed),
-            reached,
         };
     }
 
@@ -213,7 +213,6 @@ pub fn resolve(
     let mut sea = 1.0;
     let mut share = 1.0;
     let mut bed = None;
-    let mut reached = true;
     let mut touched = false;
 
     if let Some(shore) = outer.and_then(|coast| coast.at(q)) {
@@ -231,7 +230,6 @@ pub fn resolve(
         share = 1.0 + (shore.share - 1.0) * shore.mapped;
         if shore.mapped >= 1.0 {
             bed = Some(shore.bed);
-            reached = outer_reached;
         }
     }
 
@@ -248,8 +246,9 @@ pub fn resolve(
         shelter += (shore.shelter.clamp(0.0, 1.0) - shelter) * shore.mapped;
         sea += (fine_sea - sea) * shore.mapped;
         share += (shore.share - share) * shore.mapped;
-        bed = bed.map(|outer_bed| outer_bed + (shore.bed - outer_bed) * shore.mapped);
-        reached &= fine_reached;
+        // Across the fine coast's partial margin, depth is blended from clamped
+        // still-water depths (matching `ocean.wgsl`), not from raw bed heights.
+        bed = None;
     }
 
     if !touched {
@@ -259,7 +258,6 @@ pub fn resolve(
             sea: 1.0,
             share: 1.0,
             bed: None,
-            reached: true,
         };
     }
 
@@ -269,7 +267,6 @@ pub fn resolve(
         sea,
         share,
         bed,
-        reached,
     }
 }
 

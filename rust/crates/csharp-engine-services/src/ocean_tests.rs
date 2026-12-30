@@ -714,4 +714,123 @@ fn outer_coast_and_clamp_edge_control_samples_and_rays_via_abi() {
     assert!(!clamped_samples[0].wet && clamped_samples[0].share == 0.0);
     assert!(clamped_samples[1].wet && clamped_samples[1].share == 1.0);
     assert_eq!(clamped_hits, [false, true]);
+
+    // Mixed fine-to-outer margin: dry high-bed fine border (+30, share 0) over wet shallow outer
+    // (-1, share 1) at 7.5 m beyond an 8 m fine grid (fine weight 1/16, outer weight 15/16).
+    let calm_conditions = NativeOceanConditions {
+        level: 0.0,
+        wind: NativeVec2 { x: 0.0, y: 0.0 },
+        fetch: 0.0,
+        swell_height: 0.0,
+        swell_period: 8.0,
+        swell_direction: NativeVec2 { x: 1.0, y: 0.0 },
+        chop: 1.0,
+    };
+    let dry_fine_bed = [30.0f32; 25];
+    let dry_fine_share = [0.0f32; 25];
+    let wet_outer_bed = [-1.0f32; 25];
+    let wet_outer_share = [1.0f32; 25];
+    let dry_fine_req = NativeOceanCoastRequest {
+        ocean,
+        corner: NativeVec2 { x: -32.0, y: -32.0 },
+        spacing: 8.0,
+        width: 5,
+        length: 5,
+        bed: dry_fine_bed.as_ptr(),
+        bed_len: dry_fine_bed.len(),
+        shelter: std::ptr::null(),
+        shelter_len: 0,
+        share: dry_fine_share.as_ptr(),
+        share_len: dry_fine_share.len(),
+        beyond: NativeOceanCoastBeyond::OpenSea,
+    };
+    let wet_outer_req = NativeOceanCoastRequest {
+        ocean,
+        corner: NativeVec2 {
+            x: -100.0,
+            y: -100.0,
+        },
+        spacing: 50.0,
+        width: 5,
+        length: 5,
+        bed: wet_outer_bed.as_ptr(),
+        bed_len: wet_outer_bed.len(),
+        shelter: std::ptr::null(),
+        shelter_len: 0,
+        share: wet_outer_share.as_ptr(),
+        share_len: wet_outer_share.len(),
+        beyond: NativeOceanCoastBeyond::OpenSea,
+    };
+    let (mixed_sample, mixed_hit) = sailing.update(1, |api| {
+        let mut readout = NativeOceanReadout::default();
+        let cond_req = NativeOceanConditionsRequest {
+            ocean,
+            conditions: calm_conditions,
+            seconds: 0.0,
+        };
+        assert_eq!(
+            unsafe {
+                (api.set_conditions)(api.context, cond_req, &mut readout, std::ptr::null_mut())
+            },
+            ABI_OK
+        );
+        assert_eq!(
+            unsafe {
+                (api.set_coast)(
+                    api.context,
+                    &dry_fine_req,
+                    &mut readout,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        assert_eq!(
+            unsafe {
+                (api.set_outer_coast)(
+                    api.context,
+                    &wet_outer_req,
+                    &mut readout,
+                    std::ptr::null_mut(),
+                )
+            },
+            ABI_OK
+        );
+        let point = NativeVec3 {
+            x: 100.0 + 7.5,
+            y: 5.0 - 0.5,
+            z: -40.0 - 16.0,
+        };
+        let s = sample(api, ocean, &[point], 0.0)[0];
+        let mut hit = NativeOceanRayHit::default();
+        let ray_req = NativeOceanRayRequest {
+            ocean,
+            origin: NativeVec3 {
+                x: 100.0 + 7.5,
+                y: 5.0 + 10.0,
+                z: -40.0 - 16.0,
+            },
+            direction: NativeVec3 {
+                x: 0.0,
+                y: -1.0,
+                z: 0.0,
+            },
+            distance: 50.0,
+            ahead: 0.0,
+        };
+        assert_eq!(
+            unsafe { (api.cast_ray)(api.context, ray_req, &mut hit, std::ptr::null_mut()) },
+            ABI_OK
+        );
+        (s, hit.hit)
+    });
+    assert!(
+        mixed_sample.wet
+            && mixed_sample.submerged
+            && !mixed_sample.bed_known
+            && (mixed_sample.depth - 0.9375).abs() < 1e-4
+            && (mixed_sample.share - 0.9375).abs() < 1e-4,
+        "{mixed_sample:?}"
+    );
+    assert!(mixed_hit, "vertical ray hits sea across the mixed margin");
 }

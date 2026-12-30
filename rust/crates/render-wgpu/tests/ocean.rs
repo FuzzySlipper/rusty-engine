@@ -718,3 +718,55 @@ fn ocean_with_outer_coast_renders_on_a_sixteen_texture_device() {
         "{underwater:?}"
     );
 }
+
+/// Default single-grid callers (no outer coast, `OpenSea`) keep the prior
+/// `Ocean::wets` decision across the partial margin of a `share = 0` border:
+/// 6 m past an 8 m grid stays dry (`!plan.wet`, so distance fog still applies),
+/// while far past the margin enters underwater rendering (`plan.wet`, suppressing
+/// distance fog).
+#[test]
+fn single_grid_default_stays_dry_across_its_share_zero_edge_margin() {
+    let mut harness = voyage(SeaConditions::sheltered_bay());
+    let fine = Coast {
+        share: vec![0.0; 25],
+        ..Coast::new([-32.0, -32.0], 8.0, [5, 5], vec![-10.0; 25], vec![0.0; 25])
+    };
+    let fog = environment(EnvironmentOp::SetFog {
+        fog: Some(FogDescriptor::Exponential {
+            color: [1.0, 0.0, 0.0],
+            density: 0.8,
+        }),
+    });
+    harness.apply(vec![
+        environment(EnvironmentOp::SetOceanCoast {
+            coast: Some(Arc::new(fine)),
+        }),
+        RenderDiff::DefineMaterial {
+            material: material("material/wall", [0.8, 0.8, 0.8, 1.0], None),
+        },
+        static_mesh(
+            "mesh/wall",
+            box_mesh([-50.0, -20.0, -24.0], [50.0, 0.0, -22.0], |_| 0),
+            "material/wall",
+        ),
+        instance(2, None, "mesh/wall", Transform::IDENTITY),
+    ]);
+    let mut fog_delta = |x: f64| {
+        harness.at(5.0);
+        let eye = camera([x, -8.0, -16.0], 0.0, 0.0);
+        harness.apply(vec![environment(EnvironmentOp::SetFog { fog: None })]);
+        let clear = harness.render(&eye).1;
+        harness.apply(vec![fog.clone()]);
+        apart(&clear, &harness.render(&eye).1)
+    };
+    let partial_margin = fog_delta(6.0);
+    let far_open = fog_delta(20.0);
+    assert!(
+        partial_margin > 5.0,
+        "6 m past an 8 m share-0 border keeps single-grid dry decision (distance fog applies): {partial_margin}"
+    );
+    assert_eq!(
+        far_open, 0.0,
+        "far past the 8 m margin enters underwater open sea (distance fog suppressed): {far_open}"
+    );
+}

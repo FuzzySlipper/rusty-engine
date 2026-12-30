@@ -622,14 +622,12 @@ impl Ocean {
         let over = [place.x, place.z];
         let fine = self.coast.as_ref().map(|map| map.coast.as_ref());
         let outer = self.outer_coast.as_ref().map(|map| map.coast.as_ref());
-        let shore = svc_ocean::coast::resolve(fine, outer, over, level, depth);
-        if shore.sea < 0.5 {
+        let Some(calm) = wets_calm(fine, outer, over, level, depth) else {
             return false;
-        }
+        };
         if height < -highest {
             return true;
         }
-        let calm = shore.calm;
         let chop = state.chop(time);
         let displacement = |q: [f64; 2]| {
             // The shortest band is ripples to an eye.
@@ -1189,6 +1187,30 @@ fn dry_rows(eye: DVec3, node: &Mat4, volume: &OceanDryVolumeDescriptor) -> [[f32
     ]
 }
 
+/// Whether the coast allows `Ocean::wets` at sea coordinate `over`, returning
+/// the wave attenuation when wet and `None` when the coast keeps the place dry.
+/// Preserves the prior single-grid default behavior (dry across the partial
+/// margin of a border with `share < 0.5`) when no outer coast is set.
+fn wets_calm(
+    fine: Option<&Coast>,
+    outer: Option<&Coast>,
+    over: [f64; 2],
+    level: f64,
+    depth: f64,
+) -> Option<[f64; BANDS]> {
+    if outer.is_none() {
+        if fine
+            .and_then(|coast| coast.at(over))
+            .is_some_and(|shore| !shore.sea(level) || shore.share < 0.5)
+        {
+            return None;
+        }
+        return Some(svc_ocean::coast::resolve(fine, None, over, level, depth).calm);
+    }
+    let shore = svc_ocean::coast::resolve(fine, outer, over, level, depth);
+    (shore.sea >= 0.5).then_some(shore.calm)
+}
+
 /// Whether `eye` is in `volume` (`ocean_dry`, `ocean.wgsl`).
 fn inside(eye: Vec3, node: &Mat4, volume: &OceanDryVolumeDescriptor) -> bool {
     let rows = dry_rows(eye.as_dvec3(), node, volume);
@@ -1342,5 +1364,45 @@ mod tests {
         assert_eq!(astern[0], 400.0);
         // As few as there is room for keep their order.
         assert_eq!(places(DVec3::ZERO, &fleet[..2]), [440.0, 400.0]);
+    }
+
+    #[test]
+    fn wets_preserves_single_grid_margin_and_respects_outer_and_clamped_coasts() {
+        // 8 m fine grid [-32, 0] x [-32, 0] with border share = 0 along x = 0.
+        let fine = Coast {
+            share: vec![0.0; 25],
+            ..Coast::new([-32.0, -32.0], 8.0, [5, 5], vec![-10.0; 25], vec![0.0; 25])
+        };
+        // Default single-grid (no outer, OpenSea): 6 m beyond the 8 m border (mapped = 0.25)
+        // stays dry, matching prior behavior, while past the 8 m margin (x = 12) is open sea.
+        assert!(wets_calm(Some(&fine), None, [6.0, -16.0], 0.0, 40.0).is_none());
+        assert!(wets_calm(Some(&fine), None, [12.0, -16.0], 0.0, 40.0).is_some());
+
+        // ClampEdge single-grid stays dry far past the border too.
+        let clamped = Coast {
+            beyond: CoastBeyond::ClampEdge,
+            ..fine.clone()
+        };
+        assert!(wets_calm(Some(&clamped), None, [12.0, -16.0], 0.0, 40.0).is_none());
+
+        // With a dry outer coast, both partial margin and far past the fine grid stay dry;
+        // with a wet outer coast, the far side of the margin (sea = 0.75) is wet.
+        let dry_outer = Coast {
+            share: vec![0.0; 25],
+            ..Coast::new(
+                [-100.0, -100.0],
+                50.0,
+                [5, 5],
+                vec![-10.0; 25],
+                vec![0.0; 25],
+            )
+        };
+        let wet_outer = Coast {
+            share: vec![1.0; 25],
+            ..dry_outer.clone()
+        };
+        assert!(wets_calm(Some(&fine), Some(&dry_outer), [6.0, -16.0], 0.0, 40.0).is_none());
+        assert!(wets_calm(Some(&fine), Some(&dry_outer), [40.0, -16.0], 0.0, 40.0).is_none());
+        assert!(wets_calm(Some(&fine), Some(&wet_outer), [6.0, -16.0], 0.0, 40.0).is_some());
     }
 }

@@ -382,3 +382,80 @@ fn outer_coast_and_clamp_edge_control_samples_and_rays_beyond_the_local_window()
         .ray([-50_000.0, 30.0, 0.0], [0.0, -1.0, 0.0], 100.0)
         .is_some());
 }
+
+/// Across a fine-to-outer margin where a dry high-bed fine border meets a wet
+/// shallow outer grid (and vice versa), `Sample` and `ray` agree with the
+/// clamped water depth that `ocean.wgsl` blends and draws.
+#[test]
+fn mixed_dry_and_wet_fine_to_outer_margin_stays_consistent_for_samples_and_rays() {
+    let calm = SeaConditions {
+        level: 0.0,
+        wind: [0.0, 0.0],
+        fetch: 0.0,
+        swell_height: 0.0,
+        swell_period: 8.0,
+        swell_direction: [1.0, 0.0],
+        chop: 1.0,
+    };
+    let waves = SeaWaves::new(&SeaState::new(
+        Sea {
+            seed: 9,
+            depth: 40.0,
+        },
+        calm,
+    ));
+
+    // Fine 8 m grid [-32, 0] x [-32, 0] whose border at x = 0 is dry land (bed +30, share 0),
+    // over a fully covering outer grid [-100, 100]^2 that is shallow sea (bed -1, share 1).
+    let dry_fine = Arc::new(Coast {
+        share: vec![0.0; 25],
+        ..Coast::new([-32.0, -32.0], 8.0, [5, 5], vec![30.0; 25], vec![0.0; 25])
+    });
+    let wet_outer = Arc::new(Coast {
+        share: vec![1.0; 25],
+        ..Coast::new(
+            [-100.0, -100.0],
+            50.0,
+            [5, 5],
+            vec![-1.0; 25],
+            vec![0.0; 25],
+        )
+    });
+    let dry_over_wet =
+        moment(&waves, Some(Arc::clone(&dry_fine)), 10.0).with_outer_coast(Some(wet_outer));
+    // 7.5 m beyond the 8 m fine grid -> fine weight = 1/16, outer weight = 15/16 = 0.9375.
+    let sample = dry_over_wet.sample([7.5, -0.5, -16.0]);
+    assert!((sample.depth - 0.9375).abs() < 1e-6, "{sample:?}");
+    assert!((sample.share - 0.9375).abs() < 1e-6, "{sample:?}");
+    assert!(sample.bed.is_none());
+    let hit = dry_over_wet
+        .ray([7.5, 10.0, -16.0], [0.0, -1.0, 0.0], 50.0)
+        .expect("vertical ray hits sea across the wet side of the mixed margin");
+    assert!((hit.distance - 10.0).abs() < 1e-3, "{hit:?}");
+
+    // Reverse: wet shallow fine border (bed -1, share 1) over dry high-bed outer (bed +30, share 0),
+    // 0.5 m past the 8 m fine grid -> fine weight = 15/16 = 0.9375.
+    let wet_fine = Arc::new(Coast {
+        share: vec![1.0; 25],
+        ..Coast::new([-32.0, -32.0], 8.0, [5, 5], vec![-1.0; 25], vec![0.0; 25])
+    });
+    let dry_outer = Arc::new(Coast {
+        share: vec![0.0; 25],
+        ..Coast::new(
+            [-100.0, -100.0],
+            50.0,
+            [5, 5],
+            vec![30.0; 25],
+            vec![0.0; 25],
+        )
+    });
+    let wet_over_dry = moment(&waves, Some(wet_fine), 10.0).with_outer_coast(Some(dry_outer));
+    let sample = wet_over_dry.sample([0.5, -0.5, -16.0]);
+    assert!((sample.depth - 0.9375).abs() < 1e-6, "{sample:?}");
+    assert!((sample.share - 0.9375).abs() < 1e-6, "{sample:?}");
+    assert!(sample.bed.is_none());
+    let hit = wet_over_dry
+        .ray([0.5, 10.0, -16.0], [0.0, -1.0, 0.0], 50.0)
+        .expect("vertical ray hits sea on the wet side of a wet-over-dry margin");
+    assert!((hit.distance - 10.0).abs() < 1e-3, "{hit:?}");
+}
