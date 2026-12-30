@@ -723,12 +723,14 @@ impl Held {
         self.fire.fill_body(id, filled);
     }
 
-    /// A cell with the slots of its kinds; none for what never burns.
+    /// A cell with the slots of its kinds; none where neither it nor a cover on
+    /// it ever burns.
     fn kept(&self, own: [u32; 3], skin: &Skin) -> Option<Kept> {
-        Some(Kept {
+        let [slot, cover] = [skin.kind, skin.cover].map(|kind| self.kinds.slot(kind));
+        (slot.or(cover).is_some()).then_some(Kept {
             own,
-            slot: self.kinds.slot(skin.kind)?,
-            cover: self.kinds.slot(skin.cover),
+            slot,
+            cover,
             skin: *skin,
         })
     }
@@ -812,7 +814,7 @@ impl Held {
         let mut skins = |cells: Vec<Kept>| -> Vec<([u32; 3], Skin)> {
             let skin = |cell: Kept| {
                 let skin = Skin {
-                    kind: kinds.known(cell.slot),
+                    kind: cell.slot.map_or(PLAIN, |slot| kinds.known(slot)),
                     cover: cell.cover.map_or(0, |cover| kinds.of(cover)),
                     ..cell.skin
                 };

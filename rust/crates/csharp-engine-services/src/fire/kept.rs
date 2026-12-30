@@ -6,7 +6,8 @@
 //! many are told of; and each of those: its number (x first, then y, then z)
 //! after the one before, its material slot, a bit for each number that follows,
 //! and those numbers. Little-endian, a number that is not there is as in a cell
-//! that nothing happened to.
+//! that nothing happened to. Of a solid that does not burn and has a cover that
+//! does, one more bit says that its slot is not told.
 
 use flow_fire::Skin;
 
@@ -14,12 +15,14 @@ use super::worker::Blocks;
 
 const VERSION: u32 = 1;
 const COVER: u8 = 1 << 5;
+const PLAIN: u8 = 1 << 6;
 
 /// A cell with the slots of what it and its cover are of.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Kept {
     pub(super) own: [u32; 3],
-    pub(super) slot: u16,
+    /// None for a solid that does not burn: its cover does.
+    pub(super) slot: Option<u16>,
     pub(super) cover: Option<u16>,
     /// Its kinds say nothing.
     pub(super) skin: Skin,
@@ -46,7 +49,7 @@ impl Keepsake {
             let [x, y, z] = cell.own;
             let number = x + wide * (y + high * z);
             bytes.extend((number - std::mem::replace(&mut last, number)).to_le_bytes());
-            bytes.extend(cell.slot.to_le_bytes());
+            bytes.extend(cell.slot.unwrap_or(0).to_le_bytes());
             let skin = &cell.skin;
             let numbers = [
                 (skin.left, 1.0),
@@ -56,6 +59,9 @@ impl Keepsake {
                 (skin.creep, 0.0),
             ];
             let mut has = if cell.cover.is_some() { COVER } else { 0 };
+            if cell.slot.is_none() {
+                has |= PLAIN;
+            }
             for (bit, (is, new)) in numbers.iter().enumerate() {
                 has |= u8::from(is != new) << bit;
             }
@@ -114,7 +120,7 @@ impl Keepsake {
             let own = [number % wide, number / wide % high, number / wide / high];
             cells.push(Kept {
                 own,
-                slot,
+                slot: (has & PLAIN == 0).then_some(slot),
                 cover,
                 skin,
             });
@@ -179,7 +185,7 @@ mod tests {
         };
         let cell = |own, cover, skin| Kept {
             own,
-            slot: 7,
+            slot: Some(7),
             cover,
             skin,
         };
@@ -237,6 +243,14 @@ mod tests {
         bytes.extend([9, 0]);
         bytes.extend(0.25f32.to_le_bytes());
         assert_eq!(Keepsake::read(&bytes), Some(keepsake()));
+    }
+
+    #[test]
+    fn a_cover_is_told_of_without_what_it_lies_on() {
+        let (mut kept, mut bytes) = (keepsake(), Vec::new());
+        kept.cells[1].slot = None;
+        kept.write(&mut bytes);
+        assert_eq!(Keepsake::read(&bytes), Some(kept));
     }
 
     #[test]

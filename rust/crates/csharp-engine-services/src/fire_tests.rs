@@ -566,10 +566,14 @@ impl World {
 
     /// Oil on the house's floor, 192 cells of it.
     fn spill(&mut self) {
+        self.pour(at(2.75, 0.125, 2.25), at(2.0, 0.125, 1.5));
+    }
+
+    fn pour(&mut self, center: NativeVec3, half_extents: NativeVec3) {
         self.call(|world, api| {
             let cover = NativeFireCover {
-                center: at(2.75, 0.125, 2.25),
-                half_extents: at(2.0, 0.125, 1.5),
+                center,
+                half_extents,
                 material_slot: OIL,
                 amount: 1.0,
             };
@@ -2269,4 +2273,73 @@ fn captured_voxels_burn_on_in_another_session() {
     let put = bare.restore(0, all.corner, &bytes);
     assert_eq!(put.left_out, put.cells);
     assert!(bare.run(1.0).at_rest);
+}
+
+/// Oil that burns on a floor and on a slab, both of stone, burns on where it is
+/// put back onto such, all that was left of it. What has lost its stone is left
+/// out.
+#[test]
+fn oil_captured_on_stone_burns_on() {
+    const LONG: i64 = 24;
+    let make = |long: i64| {
+        let mut world = World::new(0.25, false, &[oil(), timber()]);
+        let floor: Vec<_> = (0..long)
+            .flat_map(|x| [0, 1].map(|z| (NativeVoxelAddress { x, y: 0, z }, Some(STONE))))
+            .collect();
+        world.call(|world, api| world.edit(api, &floor));
+        let slots: Vec<_> = (0..2 * LONG)
+            .map(|at| if at % LONG < long { STONE } else { 0 })
+            .collect();
+        let slab = world.body(
+            [LONG as u32, 1, 2],
+            0.25,
+            turned(at(0.0, 4.0, 4.0), 0.0),
+            &slots,
+        );
+        assert_eq!(world.set_bodies(slab), ABI_OK);
+        world.run(0.1);
+        (world, slab)
+    };
+    let (mut world, slab) = make(LONG);
+    let half = at(3.0, 0.12, 0.25);
+    world.pour(at(3.0, 0.125, 0.25), half);
+    world.pour(at(3.0, 4.125, 4.25), half);
+    for lit in [at(0.1, 0.35, 0.25), at(0.1, 4.35, 4.25)] {
+        world.torch(lit, Some(30_000.0));
+        world.run(8.0);
+    }
+    world.torch(at(0.0, 0.0, 0.0), None);
+    world.run(0.1);
+    let all = NativeFireVoxelBox {
+        corner: NativeVoxelAddress { x: 0, y: 0, z: 0 },
+        size: NativeVoxelBodyCell { x: 24, y: 1, z: 2 },
+    };
+    let captured = world.capture(&[slab], &[all]);
+    let gone = world.count(NativeFireEvent::Bared) as u32;
+    for (part, bytes) in &captured {
+        println!("{part:?} {} bytes", bytes.len());
+        assert!(part.burning > 1 && part.fuel > 0.0);
+    }
+
+    for long in [LONG, LONG / 2] {
+        let (mut other, again) = make(long);
+        let put = [(again, &captured[0].1), (0, &captured[1].1)]
+            .map(|(body, bytes)| other.restore(body, all.corner, bytes));
+        println!("{put:?}");
+        let [cells, out] = [0, 1].map(|of| {
+            let counts = put.map(|put| [put.cells, put.left_out][of]);
+            counts.iter().sum::<u32>()
+        });
+        assert_eq!(cells, 4 * LONG as u32 - gone);
+        assert_eq!(out, 4 * (LONG - long) as u32);
+        other.run(0.2);
+        let twin = other.capture(&[again], &[all]);
+        for ((was, _), (is, _)) in captured.iter().zip(&twin) {
+            println!("{is:?}");
+            assert!(is.burning.abs_diff(was.burning) <= 2);
+        }
+        other.run(150.0);
+        let bared = other.count(NativeFireEvent::Bared) as u32;
+        assert_eq!(bared, cells - out);
+    }
 }

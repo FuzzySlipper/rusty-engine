@@ -135,9 +135,14 @@ impl Fire {
     }
 
     /// What was kept of a cell, for the one that is there now: of another kind
-    /// it keeps the heat and the water. None where nothing burns.
+    /// it keeps the heat, the water and the cover. None where neither it nor a
+    /// cover on it burns.
     fn suits(&self, kind: u8, kept: &Skin) -> Option<Skin> {
-        self.matter[usize::from(kind)].filter(|_| kind != 0)?;
+        let burns = |kind: u8| kind != 0 && self.matter[usize::from(kind)].is_some();
+        let cover = if burns(kept.cover) { kept.cover } else { 0 };
+        if kind == 0 || (cover == 0 && !burns(kind)) {
+            return None;
+        }
         let chars = self.matter[usize::from(kept.kind)].and_then(|matter| matter.chars);
         let left = if kept.kind == kind {
             kept.left
@@ -149,12 +154,13 @@ impl Fire {
         Some(Skin {
             kind,
             left,
+            cover,
             ..*kept
         })
     }
 
     /// Puts back what was kept of a body's cells, each by which of its own it
-    /// is. Cells that are gone, or do not burn, stay as they are.
+    /// is. Cells that are gone, or have nothing that burns, stay as they are.
     pub fn put_body(&mut self, id: u64, kept: impl IntoIterator<Item = ([u32; 3], Skin)>) {
         self.lift(id);
         let Some(mut body) = self.bodies.remove(&id) else {

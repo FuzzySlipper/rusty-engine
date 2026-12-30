@@ -1024,8 +1024,9 @@ fn rows_know_what_is_across_each_face() {
 const CORNER: [u32; 3] = [10, 12, 10];
 
 /// Two walls of timber that meet, as a body on stone.
-fn corner(seed: u64) -> World<impl Fn(Cell) -> u8> {
-    let mut world = World::new(0.25, seed, |[_, y, _]| if y < 0 { STONE } else { 0 });
+fn corner(seed: u64) -> World<fn(Cell) -> u8> {
+    let floor: fn(Cell) -> u8 = |[_, y, _]| if y < 0 { STONE } else { 0 };
+    let mut world = World::new(0.25, seed, floor);
     let quick = |matter: Matter| Matter {
         seconds: 40.0,
         power: 400_000.0,
@@ -1056,7 +1057,7 @@ fn corner(seed: u64) -> World<impl Fn(Cell) -> u8> {
 
 /// The same walls as `was` has them now, in a new fire that is given what was
 /// kept, without those cells that are `gone`.
-fn put_back(was: &Fire, seed: u64, gone: impl Fn([u32; 3]) -> bool) -> World<impl Fn(Cell) -> u8> {
+fn put_back(was: &Fire, seed: u64, gone: impl Fn([u32; 3]) -> bool) -> World<fn(Cell) -> u8> {
     let (size, skins) = was.body_cells(1).unwrap();
     let own = |index: usize| {
         let index = index as u32;
@@ -1089,17 +1090,22 @@ fn bomb(fire: &mut Fire) {
     }
 }
 
-/// Cells burnt out within a minute, all of them, and the seconds until it is out.
+/// Cells burnt out within a minute, all of them, and the seconds until it was
+/// out for good.
 fn goes_on(world: &mut World<impl Fn(Cell) -> u8>) -> [f64; 3] {
     world.log.clear();
-    let from = world.fire.steps;
-    world.run(60.0);
-    let soon = world.count(What::Burnt) as f64;
-    while world.fire.all_burning().next().is_some() {
+    let (mut soon, mut out, mut second) = (0, 0, 0);
+    while second < 60 || out == second {
         world.run(1.0);
+        second += 1;
+        if world.fire.all_burning().next().is_some() {
+            out = second;
+        }
+        if second == 60 {
+            soon = world.count(What::Burnt);
+        }
     }
-    let out = (world.fire.steps - from) as f64 * STEP;
-    [soon, world.count(What::Burnt) as f64, out]
+    [soon, world.count(What::Burnt), out].map(|of| of as f64)
 }
 
 fn mean(runs: &[[f64; 3]]) -> [f64; 3] {
@@ -1108,10 +1114,11 @@ fn mean(runs: &[[f64; 3]]) -> [f64; 3] {
 
 /// A fire that is kept, and put back into a new one with other chances, goes on
 /// much as one left alone: as it spreads, and with half a bomb's heat in it and
-/// nothing on fire yet. A quarter of the cells gone, less burns.
+/// nothing on fire yet. So does one put into walls that have lost the cells of
+/// their top, as one where they went from under it.
 #[test]
 fn a_fire_put_back_goes_on_as_it_was() {
-    const SEEDS: u64 = 8;
+    const SEEDS: u64 = 20;
     for lit in [5.0, 0.0] {
         let one = |seed: u64| {
             let mut world = corner(seed);
@@ -1123,30 +1130,91 @@ fn a_fire_put_back_goes_on_as_it_was() {
             world.run(if lit > 0.0 { lit } else { 0.5 });
             assert_eq!(world.fire.all_burning().next().is_some(), lit > 0.0);
             let gone = |own: [u32; 3]| own[1] >= 9;
-            let mut back = put_back(&world.fire, seed + 100, |_| false);
-            let mut less = put_back(&world.fire, seed + 100, gone);
+            let back = put_back(&world.fire, seed + 100, |_| false);
+            let less = put_back(&world.fire, seed + 100, gone);
+            let mut cut = corner(seed);
+            cut.fire = world.fire.clone();
+            let (size, mut skins) = cut.fire.body_cells(1).unwrap();
+            for (at, skin) in skins.iter_mut().enumerate() {
+                if gone([0, at as u32 / size[0] % size[1], 0]) {
+                    skin.kind = 0;
+                }
+            }
+            let kinds = skins.iter().map(|skin| skin.kind).collect();
+            cut.fire.set_body(1, size, kinds, Origin::New);
+            let mut all = [world, back, cut, less];
             if lit == 0.0 {
                 // The other half is for whoever threw it to give again.
-                bomb(&mut world.fire);
-                bomb(&mut back.fire);
-                bomb(&mut less.fire);
+                all.iter_mut().for_each(|world| bomb(&mut world.fire));
             }
-            [goes_on(&mut world), goes_on(&mut back), goes_on(&mut less)]
+            all.each_mut().map(goes_on)
         };
-        let runs: Vec<[[f64; 3]; 3]> = std::thread::scope(|scope| {
+        let runs: Vec<[[f64; 3]; 4]> = std::thread::scope(|scope| {
             let runs: Vec<_> = (0..SEEDS)
                 .map(|seed| scope.spawn(move || one(seed)))
                 .collect();
             runs.into_iter().map(|run| run.join().unwrap()).collect()
         });
-        let [alone, back, less] =
-            [0, 1, 2].map(|of| mean(&runs.iter().map(|run| run[of]).collect::<Vec<_>>()));
-        println!("{alone:.0?} alone, {back:.0?} put back, {less:.0?} with cells gone");
-        for (of, most) in [(0, 0.06), (1, 0.1), (2, 0.3)] {
-            let off = (back[of] / alone[of] - 1.0).abs();
-            assert!(off < most, "{of}: {off}");
+        let [alone, back, cut, less] =
+            [0, 1, 2, 3].map(|of| mean(&runs.iter().map(|run| run[of]).collect::<Vec<_>>()));
+        println!("{alone:.0?} alone, {back:.0?} put back");
+        println!("{cut:.0?} alone with cells gone, {less:.0?} put back");
+        for (alone, back) in [(alone, back), (cut, less)] {
+            for (of, most) in [(0, 0.06), (1, 0.1), (2, 0.3)] {
+                let off = (back[of] / alone[of] - 1.0).abs();
+                println!("{of}: {off:.3}");
+                assert!(off < most, "{of}: {off}");
+            }
         }
-        assert!(less[1] > 40.0 && less[1] < alone[1]);
+    }
+}
+
+/// Oil that burns on stone is put back onto stone, of a body and of the ground,
+/// and burns on there. Without a solid under it there is none.
+#[test]
+fn oil_put_back_burns_on_over_stone() {
+    const LONG: u32 = 30;
+    let fresh = |seed, long: u32| {
+        let floor = move |[x, y, _]: Cell| if y < 0 && x < long as i32 { STONE } else { 0 };
+        let mut world = World::new(0.125, seed, floor);
+        let slab = (0..2 * LONG).map(|at| if at % LONG < long { STONE } else { 0 });
+        (world.fire).set_body(1, [LONG, 1, 2], slab.collect(), Origin::New);
+        world.fire.stand(1, upright([0.0, 6.0, 8.0]));
+        world
+    };
+    let mut world = fresh(1, LONG);
+    world.run(STEP);
+    world.fire.cover([0, -1, 0], [30, 0, 2], OIL, 1.0);
+    world.fire.cover([0, 6, 8], [30, 7, 10], OIL, 1.0);
+    world.light(&[[0, 0, 0], [0, 7, 8]], 5_000.0, 20.0);
+    let gone = world.count(What::Bared);
+    let burning = world.fire.all_burning().count();
+    let (size, skins) = world.fire.body_cells(1).unwrap();
+    let ground = world.fire.ground_cells([0, -1, 0], [30, 0, 2]);
+    for (long, left) in [(LONG, 120 - gone), (0, 0)] {
+        let mut back = fresh(2, long);
+        let own = |at: usize| {
+            let at = at as u32;
+            [
+                at % size[0],
+                at / size[0] % size[1],
+                at / (size[0] * size[1]),
+            ]
+        };
+        let slab = skins.iter().enumerate().map(|(at, skin)| (own(at), *skin));
+        back.fire.put_body(1, slab);
+        back.fire.put_ground(ground.clone());
+        back.run(2.0 * STEP);
+        let now = back.fire.all_burning().count();
+        back.run(100.0);
+        let bared = back.count(What::Bared);
+        println!("{burning} burning, {gone} gone: {now} put back, {bared} burnt later");
+        assert!(burning > 10 && bared == left);
+        assert!(if left > 0 {
+            now.abs_diff(burning) < 5
+        } else {
+            now == 0
+        });
     }
 }
 

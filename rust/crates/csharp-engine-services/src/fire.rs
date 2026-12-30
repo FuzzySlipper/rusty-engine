@@ -32,7 +32,7 @@ mod kept;
 mod skies;
 mod worker;
 use ground::{Tile, Under};
-use kept::Keepsake;
+use kept::{Keepsake, Kept};
 use worker::{
     Ask, Back, Blocks, Captured, Cells, Changes, Done, Event, Picture, Put, Snapshot, Spot,
     Weather, Worker, COLUMNS, SOLID,
@@ -1296,7 +1296,9 @@ impl RuntimeFireBridge {
             return Ok(NativeFireRestoreResult::default());
         };
         let cells = kept.cells.len() as u32;
-        let burns = |slot: Option<u16>| slot.is_some_and(|slot| fire.acts.contains_key(&slot));
+        let burns = |slot: u16| fire.acts.contains_key(&slot);
+        // A cover burns on any solid.
+        let suits = |kept: &Kept, slot: u16| kept.cover.is_some_and(burns) || burns(slot);
         let (back, fits) = if request.body.value == 0 {
             let whole = Blocks {
                 side: 1,
@@ -1310,11 +1312,8 @@ impl RuntimeFireBridge {
                 let at = VoxelCoord::new(at[0], at[1], at[2]);
                 let (chunk, local) = world.grid().voxel_to_chunk_local(at);
                 let value = world.get(chunk).and_then(|chunk| chunk.get(local));
-                burns(
-                    value
-                        .and_then(|value| value.material())
-                        .map(|slot| slot.raw()),
-                )
+                let slot = value.and_then(|value| value.material());
+                slot.is_some_and(|slot| suits(cell, slot.raw()))
             });
             let fits = cells.len();
             (Back::Voxels(corner, cells), fits)
@@ -1325,7 +1324,7 @@ impl RuntimeFireBridge {
             let body = (self.bodies()?.body_now(id)).ok_or_else(|| refused("the body is gone"))?;
             let mut cells = kept.by(has.blocks);
             cells.retain(|cell| {
-                !burning_cells(body, &has.blocks, cell.own, |slot| burns(Some(slot))).is_empty()
+                !burning_cells(body, &has.blocks, cell.own, |slot| suits(cell, slot)).is_empty()
             });
             let fits = cells.len();
             (Back::Body(id.0, cells), fits)

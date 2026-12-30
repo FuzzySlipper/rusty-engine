@@ -155,9 +155,9 @@ FireRestoreResult back = engine.Fire.RestoreBody(fire, again, save.Fire);
 - A part says of a body how many cells there are, burn and are charred, and the joules
   they still give: enough to tell how a house that nobody looks at would end.
 - A body is told of by its own cells, wherever it stands then. It needs as many along
-  each side as it had; cells that are gone or no longer burn are left out and counted
-  (`LeftOut`). What is there now counts: timber that has charred meanwhile goes on as
-  char, half burnt.
+  each side as it had; cells that are gone, or on which nothing burns any more, are left
+  out and counted (`LeftOut`). What is there now counts: timber that has charred
+  meanwhile goes on as char, half burnt, and oil burns on on whatever solid it lies on.
 - A box of voxels may go to another corner. Ground the fire has not read yet gets its
   own back once it has.
 - Flames in the air, torches, weather and open ground's grass are not in it. The product
