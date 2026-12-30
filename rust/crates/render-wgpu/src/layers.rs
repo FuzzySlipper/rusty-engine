@@ -67,11 +67,14 @@ pub(crate) fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
 }
 
 /// Where a texture is in an array, in the texels of its first level.
+/// `pad` is the border reserved around it on each side (0 when it fills its
+/// slice directly as a repeating map).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Place {
     pub slice: u32,
     pub corner: (u32, u32),
     pub size: (u32, u32),
+    pub pad: u32,
 }
 
 /// One layer to draw into a slice: its texture and normal map.
@@ -281,7 +284,8 @@ impl LayerBuilder {
                 },
                 usage: wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::COPY_DST,
+                    | wgpu::TextureUsages::COPY_DST
+                    | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
             })
         })
@@ -289,7 +293,8 @@ impl LayerBuilder {
     }
 
     /// Copy `source` to its `place` in an array, each level the array has of
-    /// it as the texture has it.
+    /// it as the texture has it, filling a 1-texel wrap or clamp gutter around
+    /// each level when `place.pad > 0`.
     pub fn copy_into(
         &self,
         device: &wgpu::Device,
@@ -309,23 +314,73 @@ impl LayerBuilder {
         // for good.
         let copied = source.texture.format() == array.format()
             && (source.texture.usage()).contains(wgpu::TextureUsages::COPY_SRC);
-        for level in 0..levels {
-            if copied {
-                let [x, y, width, height] =
-                    [place.corner.0, place.corner.1, place.size.0, place.size.1]
-                        .map(|length| length >> level);
-                let part = |texture, origin| wgpu::TexelCopyTextureInfo {
-                    texture,
-                    mip_level: level,
-                    origin,
-                    aspect: wgpu::TextureAspect::All,
-                };
-                let z = place.slice;
+        let copy_with_gutter = |encoder: &mut wgpu::CommandEncoder,
+                                src: &wgpu::Texture,
+                                src_level: u32,
+                                dst_level: u32,
+                                [x, y, width, height]: [u32; 4]| {
+            let mut blit = |origin_src: (u32, u32), origin_dst: (u32, u32), w: u32, h: u32| {
                 encoder.copy_texture_to_texture(
-                    part(&source.texture, wgpu::Origin3d::ZERO),
-                    part(array, wgpu::Origin3d { x, y, z }),
-                    crate::target::extent(width, height),
+                    wgpu::TexelCopyTextureInfo {
+                        texture: src,
+                        mip_level: src_level,
+                        origin: wgpu::Origin3d {
+                            x: origin_src.0,
+                            y: origin_src.1,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        texture: array,
+                        mip_level: dst_level,
+                        origin: wgpu::Origin3d {
+                            x: origin_dst.0,
+                            y: origin_dst.1,
+                            z: place.slice,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    crate::target::extent(w, h),
                 );
+            };
+            blit((0, 0), (x, y), width, height);
+            if place.pad == 0 {
+                return;
+            }
+            let (lx, rx, ty, by) = if source.repeat {
+                (width - 1, 0, height - 1, 0)
+            } else {
+                (0, width - 1, 0, height - 1)
+            };
+            // Four edges and four corners: a 1-texel gutter for hardware bilinear filtering.
+            blit((lx, 0), (x - 1, y), 1, height);
+            blit((rx, 0), (x + width, y), 1, height);
+            blit((0, ty), (x, y - 1), width, 1);
+            blit((0, by), (x, y + height), width, 1);
+            blit((lx, ty), (x - 1, y - 1), 1, 1);
+            blit((rx, ty), (x + width, y - 1), 1, 1);
+            blit((lx, by), (x - 1, y + height), 1, 1);
+            blit((rx, by), (x + width, y + height), 1, 1);
+        };
+        let scratch = (!copied && place.pad > 0).then(|| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("render-wgpu layer gutter scratch"),
+                size: crate::target::extent(place.size.0, place.size.1),
+                mip_level_count: levels,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: array.format(),
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
+        });
+        for level in 0..levels {
+            let [x, y, width, height] =
+                [place.corner.0, place.corner.1, place.size.0, place.size.1]
+                    .map(|length| length >> level);
+            if copied {
+                copy_with_gutter(encoder, &source.texture, level, level, [x, y, width, height]);
                 continue;
             }
             let from = match level {
@@ -337,14 +392,32 @@ impl LayerBuilder {
                     ..Default::default()
                 }),
             };
-            self.draw(
-                device,
-                encoder,
-                images,
-                &slice_level(array, place.slice, level),
-                Some((from, &self.clamp)),
-                Some((place, level)),
-            );
+            if let Some(scratch) = &scratch {
+                let target = scratch.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("render-wgpu layer gutter scratch"),
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                });
+                self.draw(
+                    device,
+                    encoder,
+                    images,
+                    &target,
+                    Some((from, &self.clamp)),
+                    None,
+                );
+                copy_with_gutter(encoder, scratch, level, level, [x, y, width, height]);
+            } else {
+                self.draw(
+                    device,
+                    encoder,
+                    images,
+                    &slice_level(array, place.slice, level),
+                    Some((from, &self.clamp)),
+                    Some((place, level)),
+                );
+            }
         }
     }
 

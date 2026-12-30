@@ -150,8 +150,11 @@ impl VolumeMaterials {
             }),
             sampler: gpu.device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("render-wgpu volume maps"),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: wgpu::AddressMode::Repeat,
                 mag_filter: wgpu::FilterMode::Linear,
                 min_filter: wgpu::FilterMode::Linear,
+                mipmap_filter: wgpu::MipmapFilterMode::Linear,
                 ..Default::default()
             }),
             draws_products: gpu.material_cells_refusal().is_none(),
@@ -377,7 +380,7 @@ impl MapArray {
             let within = (texture.width(), texture.height());
             let slices = texture.depth_or_array_layers();
             missing.iter().all(|(id, source)| {
-                let place = room(&self.held, source.size, within, slices);
+                let place = room(&self.held, source.size, source.repeat, within, slices);
                 place.is_some_and(|place| {
                     if place.levels() > texture.mip_level_count() {
                         return false;
@@ -446,8 +449,7 @@ impl Place {
     /// How many levels a surface reads of a map here: down to four texels
     /// (`rusty::surface::voxel_lod`), blended with the next.
     pub(crate) fn levels(&self) -> u32 {
-        let least = self.size.0.min(self.size.1);
-        least.next_power_of_two().ilog2().saturating_sub(2) + 1
+        levels_of(self.size)
     }
 
     /// As `rusty::volume_material` `held_map` reads it.
@@ -460,69 +462,137 @@ impl Place {
     }
 }
 
+fn levels_of(size: (u32, u32)) -> u32 {
+    let least = size.0.min(size.1);
+    least.next_power_of_two().ilog2().saturating_sub(2) + 1
+}
+
+/// Border reserved on each side of a map so hardware bilinear sampling across
+/// mip levels up to `levels_of(size) - 1` never bleeds into a neighbour.
+/// A repeating map that fills an entire slice wraps through the sampler with
+/// zero gutter.
+fn pad_of(size: (u32, u32), repeats: bool, within: (u32, u32)) -> u32 {
+    if repeats && size == within {
+        0
+    } else {
+        (1u32 << levels_of(size).saturating_sub(1)).max(CORNER_STEP)
+    }
+}
+
 /// So that small maps fill what large ones leave.
 fn largest_first(maps: &mut [(&str, &GpuTexture)]) {
     maps.sort_by_key(|(_, source)| Reverse(u64::from(source.size.0) * u64::from(source.size.1)));
 }
 
 /// Places for `maps` in an array of as few slices as they go into, `most` at
-/// the most, with the slices' extent and how many there are.
+/// the most, with the slices' extent and how many there are. The extent is a
+/// multiple of `1 << (max_levels - 1)` so every packed map's corner and pad
+/// divide evenly down to its coarsest mip level.
 fn packed(maps: &[(&str, &GpuTexture)], most: u32) -> (Vec<Held>, (u32, u32), u32) {
-    let within = maps.iter().fold((1, 1), |(width, height), (_, source)| {
-        let (wide, high) = source.size;
-        (
-            width.max(wide.next_power_of_two()),
-            height.max(high.next_power_of_two()),
-        )
+    let max_levels = maps
+        .iter()
+        .map(|(_, source)| levels_of(source.size))
+        .max()
+        .unwrap_or(1);
+    let align = 1u32 << max_levels.saturating_sub(1);
+    let raw = maps.iter().fold((1, 1), |(width, height), (_, source)| {
+        (width.max(source.size.0), height.max(source.size.1))
     });
-    let (mut held, mut extent, mut slices) = (Vec::new(), (1, 1), 1);
+    let raw_aligned = (raw.0.next_multiple_of(align), raw.1.next_multiple_of(align));
+    let needs_outer = maps.iter().any(|(_, source)| {
+        let pad = pad_of(source.size, source.repeat, raw_aligned);
+        source.size.0 + 2 * pad > raw_aligned.0 || source.size.1 + 2 * pad > raw_aligned.1
+    });
+    let within = if needs_outer {
+        maps.iter().fold((1, 1), |(width, height), (_, source)| {
+            let pad = (1u32 << levels_of(source.size).saturating_sub(1)).max(CORNER_STEP);
+            (
+                width.max(source.size.0 + 2 * pad),
+                height.max(source.size.1 + 2 * pad),
+            )
+        })
+    } else {
+        raw_aligned
+    };
+    let within = (
+        within.0.next_multiple_of(align),
+        within.1.next_multiple_of(align),
+    );
+    let (mut held, mut slices) = (Vec::new(), 1);
     for (id, source) in maps {
-        let place = room(&held, source.size, within, slices).or_else(|| {
+        let pad = pad_of(source.size, source.repeat, within);
+        let place = room(&held, source.size, source.repeat, within, slices).or_else(|| {
             let slice = slices;
             slices = (slices + 1).min(most);
             (slice < most).then_some(Place {
                 slice,
-                corner: (0, 0),
+                corner: (pad, pad),
                 size: source.size,
+                pad,
             })
         });
         let Some(place) = place else { continue };
-        extent.0 = extent.0.max(place.corner.0 + place.size.0);
-        extent.1 = extent.1.max(place.corner.1 + place.size.1);
         held.push(Held::new(id, source, place));
     }
-    (held, extent, slices)
+    (held, within, slices)
 }
 
-/// Where a map of `size` goes beside the `held` ones: at a multiple of the
-/// power of two it fits, so each level it is read at starts on a texel too.
-fn room(held: &[Held], size: (u32, u32), within: (u32, u32), slices: u32) -> Option<Place> {
-    let step = |length: u32| length.next_power_of_two().max(CORNER_STEP);
-    let (across, down) = (step(size.0), step(size.1));
+/// Where a map of `size` goes beside the `held` ones: its outer padded box
+/// starts at a multiple of its pad (at least [`CORNER_STEP`]) so every mip
+/// level starts on a whole texel with a 1-texel gutter around it.
+fn room(
+    held: &[Held],
+    size: (u32, u32),
+    repeats: bool,
+    within: (u32, u32),
+    slices: u32,
+) -> Option<Place> {
+    let pad = pad_of(size, repeats, within);
+    if pad == 0 {
+        return (0..slices)
+            .find(|&slice| held.iter().all(|other| other.place.slice != slice))
+            .map(|slice| Place {
+                slice,
+                corner: (0, 0),
+                size,
+                pad: 0,
+            });
+    }
+    let (outer_w, outer_h) = (size.0 + 2 * pad, size.1 + 2 * pad);
+    let step = pad.max(CORNER_STEP);
     for slice in 0..slices {
+        if held
+            .iter()
+            .any(|other| other.place.slice == slice && other.place.pad == 0)
+        {
+            continue;
+        }
         let mut y = 0;
-        while y + size.1 <= within.1 {
+        while y + outer_h <= within.1 {
             let mut x = 0;
-            while x + size.0 <= within.0 {
+            while x + outer_w <= within.0 {
                 let in_the_way = held.iter().map(|held| held.place).find(|other| {
                     other.slice == slice
-                        && x < other.corner.0 + other.size.0
-                        && other.corner.0 < x + size.0
-                        && y < other.corner.1 + other.size.1
-                        && other.corner.1 < y + size.1
+                        && x < other.corner.0 + other.size.0 + other.pad
+                        && other.corner.0 - other.pad < x + outer_w
+                        && y < other.corner.1 + other.size.1 + other.pad
+                        && other.corner.1 - other.pad < y + outer_h
                 });
                 match in_the_way {
-                    Some(other) => x = (other.corner.0 + other.size.0).next_multiple_of(across),
+                    Some(other) => {
+                        x = (other.corner.0 + other.size.0 + other.pad).next_multiple_of(step);
+                    }
                     None => {
                         return Some(Place {
                             slice,
-                            corner: (x, y),
+                            corner: (x + pad, y + pad),
                             size,
+                            pad,
                         })
                     }
                 }
             }
-            y += down;
+            y += step;
         }
     }
     None
