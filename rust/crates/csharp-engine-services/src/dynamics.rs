@@ -68,6 +68,9 @@ pub(crate) struct RuntimeDynamicsBridge {
     /// Where each voxel body last stood that left its world on the Dynamics
     /// side, until the VoxelBodies bridge takes it.
     parted_voxel_bodies: BTreeMap<VoxelBodyId, VoxelBodyPose>,
+    /// Monotonic counter bumped on every `rebase_world_origin` so sibling
+    /// bridges detect Dynamics-side rebases in O(1) without probing sleepers.
+    rebase_generation: u64,
     /// What requests perceived and went on past.
     warnings: crate::diagnostics::RequestWarnings,
 }
@@ -375,8 +378,14 @@ impl RuntimeDynamicsBridge {
             places: None,
             blasts: None,
             parted_voxel_bodies: BTreeMap::new(),
+            rebase_generation: 0,
             warnings: Default::default(),
         }
+    }
+
+    /// Monotonic counter incremented whenever any Dynamics world is rebased.
+    pub(crate) fn rebase_generation(&self) -> u64 {
+        self.rebase_generation
     }
 
     /// Binds where requests warn of what they went on past.
@@ -519,6 +528,7 @@ impl RuntimeDynamicsBridge {
             }
         }
         world.bind_scene(identity, &scene);
+        self.rebase_generation += 1;
         Ok(())
     }
 
@@ -804,6 +814,12 @@ impl RuntimeDynamicsBridge {
                 request.sleeping,
             )
             .map_err(solver_error("CSHARP_DYNAMICS_RESET"))?;
+        // A sleeping reset still moves the body's pose; mark it in
+        // `place_stirring.awake` so the next `voxel_bodies_place_delta` emits a
+        // one-shot rest transition and refreshes its cached pose.
+        if request.sleeping && world.voxel_bodies.contains_key(&request.body.value) {
+            world.place_stirring.awake.insert(request.body.value);
+        }
         self.warn_scale(&transform);
         Ok(())
     }

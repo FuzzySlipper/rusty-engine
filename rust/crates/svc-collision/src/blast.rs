@@ -119,6 +119,9 @@ impl DynamicsSolver {
             if spins.length() > SPINS.max(spun) {
                 body.set_angvel(spins * (SPINS.max(spun) / spins.length()), true);
             }
+            if body.linvel().length_squared() > 0.0 {
+                self.pending_active.push(handle);
+            }
         }
     }
 

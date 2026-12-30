@@ -422,6 +422,10 @@ pub struct VoxelCollisionScene {
     chunk_size: u32,
     solid_voxel_count: usize,
     noncollidable_materials: BTreeSet<u16>,
+    /// Cached O(1) bitset mirror of `noncollidable_materials`, rebuilt only on
+    /// [`Self::set_noncollidable_materials`] so acoustic cell loops never touch
+    /// a `BTreeSet`.
+    noncollidable_bits: Arc<[u64]>,
     /// Shared so an unchanged chunk's mesh is never copied.
     mesh_chunks: BTreeMap<ChunkCoord, Arc<VoxelMeshChunk>>,
     /// The sum of `mesh_chunks`' `multi_loop_cells`, kept as meshes are
@@ -750,6 +754,7 @@ impl VoxelCollisionScene {
             chunk_size,
             solid_voxel_count,
             noncollidable_materials: BTreeSet::new(),
+            noncollidable_bits: Arc::from([]),
             mesh_chunks,
             multi_loop_cells,
             mesh_update: VoxelChunkMeshUpdate {
@@ -1549,6 +1554,7 @@ impl VoxelCollisionScene {
     }
 
     pub fn set_noncollidable_materials(&mut self, materials: BTreeSet<u16>) {
+        self.noncollidable_bits = build_material_bitset(&materials);
         self.noncollidable_materials = materials;
         let coordinates: Vec<_> = self
             .voxel_world
@@ -2494,6 +2500,19 @@ impl RebuildSource<'_> {
         );
         Some(parts)
     }
+}
+
+/// Pack non-collidable material slot IDs into a compact `u64` bitset for O(1)
+/// membership checks during acoustic ray scans.
+fn build_material_bitset(materials: &BTreeSet<u16>) -> Arc<[u64]> {
+    let Some(&max_slot) = materials.last() else {
+        return Arc::from([]);
+    };
+    let mut words = vec![0_u64; usize::from(max_slot >> 6) + 1];
+    for &slot in materials {
+        words[usize::from(slot >> 6)] |= 1_u64 << (slot & 63);
+    }
+    Arc::from(words)
 }
 
 /// What one edit reaches: the chunks it changed, those whose mesh depends on

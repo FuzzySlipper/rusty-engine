@@ -69,7 +69,12 @@ impl Wedged {
     }
 
     /// After a step of `dt` seconds: draw out the bones that are wedged.
-    pub(crate) fn look(&mut self, world: &mut PhysicsWorld, dt: f64) {
+    pub(crate) fn look(
+        &mut self,
+        world: &mut PhysicsWorld,
+        dt: f64,
+        pending_active: &mut Vec<RigidBodyHandle>,
+    ) {
         self.ways.clear();
         self.spawned.retain_mut(|figure| {
             figure.seconds += dt;
@@ -110,6 +115,9 @@ impl Wedged {
                     let speed = body.linvel();
                     let more = (PACE - speed.dot(way)).max(0.0);
                     body.set_linvel(speed + way * more, true);
+                    if body.linvel().length_squared() > 0.0 {
+                        pending_active.push(bone);
+                    }
                     self.ways.push((part, way));
                 }
             }

@@ -114,6 +114,8 @@ pub(super) struct Presentations {
     presentations_dirty: bool,
     /// Last `RuntimeVoxelBodiesBridge::place_seq` reconciled into `drawn`.
     seen_place_seq: u64,
+    /// Last `RuntimeDynamicsBridge::rebase_generation()` reconciled into `drawn`.
+    seen_dynamics_rebase: u64,
     #[cfg(test)]
     follow_visits: usize,
     drawings: VoxelBodyDrawings,
@@ -139,6 +141,7 @@ impl Default for Presentations {
             dirty_wanted: BTreeSet::new(),
             presentations_dirty: false,
             seen_place_seq: 0,
+            seen_dynamics_rebase: 0,
             #[cfg(test)]
             follow_visits: 0,
             drawings: VoxelBodyDrawings::new(
@@ -638,26 +641,12 @@ impl RuntimeVoxelBodiesBridge {
             self.note_place_body(id);
         }
 
-        // Detect world-origin rebase (via Appearance shift, or an O(1) probe on
-        // one sleeping bound drawn body in case Dynamics rebased independently).
-        let mut rebased = self.presentations.shifted() != [0.0; 3];
-        if !rebased {
-            if let Some(dynamics) = sibling(self.dynamics) {
-                for (&id, &handle) in &self.bound {
-                    if !self.place_awake.contains(&id) && self.presentations.drawn.contains_key(&id)
-                    {
-                        if let (Some(live), Some(body)) =
-                            (dynamics.voxel_body_pose(handle), self.bodies.get(id))
-                        {
-                            if body.pose() != live {
-                                rebased = true;
-                            }
-                        }
-                        break;
-                    }
-                }
-            }
-        }
+        // Detect world-origin rebase in O(1) via Appearance shift or Dynamics
+        // rebase generation (never walks `self.bound` or unshown sleepers).
+        let dynamics_rebase = sibling(self.dynamics).map_or(0, |d| d.rebase_generation());
+        let rebased = self.presentations.shifted() != [0.0; 3]
+            || dynamics_rebase != self.presentations.seen_dynamics_rebase;
+        self.presentations.seen_dynamics_rebase = dynamics_rebase;
 
         let seen_seq = self.presentations.seen_place_seq;
         let events_pruned = self.place_seq > seen_seq
@@ -1271,5 +1260,251 @@ mod settle_drawing_tests {
             0,
             "idle frames after body sleeps again must visit 0 bodies"
         );
+    }
+
+    #[test]
+    fn settle_drawing_stays_o1_with_many_unshown_sleepers_and_detects_dynamics_rebase() {
+        const UNSHOWN_SLEEPERS: usize = 64;
+        const SLOT: u32 = 1;
+        let mut services = make_services();
+        let (world, session, shown_body) = call(&mut services, |api| {
+            let appearance =
+                unsafe { &mut *api.graphics.context.cast::<RuntimeAppearanceBridge>() };
+            let material = crate::appearance::tests::plain_material(appearance);
+            let binding = NativeVoxelSceneMaterialBinding {
+                material_slot: SLOT,
+                material,
+            };
+            let pres_req = NativeVoxelBodyPresentationCreateRequest {
+                layer: NativeRenderLayer::Scene,
+                shadow_casting: NativeShadowCasting::Cast,
+                corner_occlusion: 0.0,
+                drawing: NativeVoxelBodyDrawing::Meshes,
+                materials: &binding,
+                materials_len: 1,
+                face_materials: null(),
+                face_materials_len: 0,
+                see_through_slots: null(),
+                see_through_slots_len: 0,
+            };
+            let mut pres = NativeVoxelBodyPresentationHandle::default();
+            assert_eq!(
+                unsafe {
+                    (api.voxel_bodies.create_presentation)(
+                        api.voxel_bodies.context,
+                        &pres_req,
+                        &mut pres,
+                        null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+
+            // Create a spatial session so Dynamics can run `rebase_world_origin`.
+            let session_cfg = NativeSpatialSessionConfig {
+                collision_voxel_size: 1.0,
+                collision_chunk_size: 16,
+                voxel_surface_mode: Default::default(),
+            };
+            let mut session = NativeSpatialSessionHandle::default();
+            assert_eq!(
+                unsafe {
+                    (api.spatial.create_session)(
+                        api.spatial.context,
+                        session_cfg,
+                        &mut session,
+                        null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+
+            let mut world = NativeDynamicsWorldHandle::default();
+            let world_cfg = NativeDynamicsWorldConfig {
+                gravity: NativeVec3 {
+                    x: 0.0,
+                    y: 0.0,
+                    z: 0.0,
+                },
+            };
+            assert_eq!(
+                unsafe {
+                    (api.dynamics.create_world)(
+                        api.dynamics.context,
+                        world_cfg,
+                        &mut world,
+                        null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+
+            let slots = [SLOT; 8];
+            let weight = NativeVoxelBodyWeight {
+                material_slot: SLOT,
+                density: 1000.0,
+            };
+            let make_bound_sleeper = |api: &NativeEngineApi, x: f32| -> NativeVoxelBodyHandle {
+                let create_req = NativeVoxelBodyCreateRequest {
+                    size: NativeVoxelBodyCell { x: 2, y: 2, z: 2 },
+                    cell_size: 0.25,
+                    transform: NativeTransform {
+                        translation: NativeVec3 { x, y: 0.0, z: 0.0 },
+                        rotation: NativeQuat {
+                            x: 0.0,
+                            y: 0.0,
+                            z: 0.0,
+                            w: 1.0,
+                        },
+                        scale: NativeVec3 {
+                            x: 1.0,
+                            y: 1.0,
+                            z: 1.0,
+                        },
+                    },
+                    texture_origin: NativeVoxelAddress::default(),
+                    surface_session: NativeOptionalSpatialSession::default(),
+                    densities: null(),
+                    densities_len: 0,
+                    crossings: null(),
+                    crossings_len: 0,
+                    material_slots: slots.as_ptr(),
+                    material_slots_len: slots.len(),
+                    states: null(),
+                    states_len: 0,
+                    support_cells: null(),
+                    support_cells_len: 0,
+                    protected_cells: null(),
+                    protected_cells_len: 0,
+                };
+                let mut body = NativeVoxelBodyHandle::default();
+                assert_eq!(
+                    unsafe {
+                        (api.voxel_bodies.create)(
+                            api.voxel_bodies.context,
+                            &create_req,
+                            &mut body,
+                            null_mut(),
+                        )
+                    },
+                    ABI_OK
+                );
+                let bind_req = NativeVoxelBodyBindRequest {
+                    world,
+                    body: NativeVoxelBodyReference { value: body.value },
+                    properties: body_props(true, [0.0; 3]),
+                    weights: &weight,
+                    weights_len: 1,
+                };
+                let mut dyn_body = NativeDynamicsBodyHandle::default();
+                assert_eq!(
+                    unsafe {
+                        (api.voxel_bodies.bind)(
+                            api.voxel_bodies.context,
+                            &bind_req,
+                            &mut dyn_body,
+                            null_mut(),
+                        )
+                    },
+                    ABI_OK
+                );
+                body
+            };
+
+            // Create 64 bound sleepers left UNSHOWN (e.g. placement-only bodies).
+            for i in 0..UNSHOWN_SLEEPERS {
+                make_bound_sleeper(api, i as f32 * 2.0);
+            }
+            // Plus 1 shown sleeper after the unshown prefix.
+            let shown = make_bound_sleeper(api, 200.0);
+            let show_req = NativeVoxelBodyShowRequest {
+                presentation: pres,
+                body: NativeVoxelBodyReference { value: shown.value },
+                visible: true,
+            };
+            assert_eq!(
+                unsafe { (api.voxel_bodies.show)(api.voxel_bodies.context, &show_req, null_mut()) },
+                ABI_OK
+            );
+            (world, session, shown)
+        })
+        .0;
+
+        // Drain initial creation/binding settles; idle frames must visit 0 bodies.
+        let (_, _, idle_before) = call(&mut services, |_| ());
+        let mut idle_after = idle_before;
+        for _ in 0..10 {
+            let (_, late, visits) = call(&mut services, |_| ());
+            assert!(late.is_empty());
+            idle_after = visits;
+        }
+        assert_eq!(idle_after - idle_before, 0);
+
+        // Rebase Dynamics' world origin (without shifting Appearance): detected
+        // in O(1) via `rebase_generation`, following ONLY the 1 shown body (not
+        // the 64 unshown sleepers) and updating its rendered translation by -10 m.
+        let (_, late, rebase_after) = call(&mut services, |api| {
+            let origin = &api.world_origin;
+            let prep_req = NativeWorldOriginPrepareRequest {
+                session,
+                target_cell_x: 10,
+                target_cell_y: 0,
+                target_cell_z: 0,
+                entities: null(),
+                entities_len: 0,
+                exclude_outside_envelope: false,
+            };
+            let mut prepared = NativeWorldOriginPreparedHandle::default();
+            let mut receipt = NativeWorldOriginCommitReceipt::default();
+            assert_eq!(
+                unsafe { (origin.prepare)(origin.context, &prep_req, &mut prepared, null_mut()) },
+                ABI_OK
+            );
+            assert_eq!(
+                unsafe {
+                    (origin.commit)(
+                        origin.context,
+                        NativeWorldOriginCommitRequest { prepared },
+                        &mut receipt,
+                        null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+            assert_eq!(
+                unsafe {
+                    (api.dynamics.rebase_world_origin)(
+                        api.dynamics.context,
+                        NativeDynamicsRebaseWorldOriginRequest {
+                            world,
+                            spatial_session: session,
+                            receipt,
+                        },
+                        null_mut(),
+                    )
+                },
+                ABI_OK
+            );
+        });
+        assert_eq!(
+            rebase_after - idle_after,
+            1,
+            "rebase must follow only the 1 shown bound body, not the {UNSHOWN_SLEEPERS} unshown sleepers"
+        );
+        assert!(
+            late.iter().any(|op| matches!(
+                op,
+                RenderDiff::Update {
+                    transform: Some(transform),
+                    ..
+                } if (transform.translation[0] - 190.0).abs() < 1e-3
+            )),
+            "shown sleeping body {shown_body:?} must emit rebased translation 190.0: {late:?}"
+        );
+
+        // Subsequent idle frame returns immediately to 0 follow visits.
+        let (_, late_next, after_next) = call(&mut services, |_| ());
+        assert!(late_next.is_empty());
+        assert_eq!(after_next - rebase_after, 0);
     }
 }

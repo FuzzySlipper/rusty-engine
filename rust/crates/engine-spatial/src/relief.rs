@@ -350,9 +350,13 @@ impl VoxelCollisionScene {
             entry.made = Some((read, None));
             return (None, None);
         }
-        if let (Some((of, _)), None, None) = (&mut entry.made, &entry.making, &entry.pending) {
+        if let Some((of, _)) = &mut entry.made {
             if same(of, &read) || alike(of, &read, RELIEF_REACH) {
                 *of = read;
+                if entry.making.take().is_some() {
+                    entries.in_flight = entries.in_flight.saturating_sub(1);
+                }
+                entry.pending = None;
                 entry.fits = true;
                 return (entry.held(), None);
             }
@@ -363,6 +367,12 @@ impl VoxelCollisionScene {
         {
             return (entry.held(), None);
         }
+        // Input changed: supersede any obsolete pending or in-flight work for
+        // this chunk so only the latest snapshot is scheduled or accepted.
+        if entry.making.take().is_some() {
+            entries.in_flight = entries.in_flight.saturating_sub(1);
+        }
+        entry.pending = None;
         let piece = entry.held();
         // It was seen with its relief, and is whole cubes until this is made.
         let urgent = !entry.fits && matches!(entry.made, Some((_, Some(_))));
@@ -746,5 +756,114 @@ mod tests {
         let other = Arc::new(CubeRelief::new(2, vec![true, true, false, false], 0, 0.0).unwrap());
         scene.set_reliefs(Arc::new(Reliefs::of([(1, other)])));
         assert_ne!(scene.relief_epoch(), epoch0);
+    }
+
+    #[test]
+    fn edited_pending_and_making_relief_chunks_publish_post_edit_mesh_under_backlog() {
+        // Build > MAX_IN_FLIGHT (72) chunks along +X, each containing a small
+        // relief wall of material 1 so chunk 0..63 enter workers and 64..71 stay
+        // pending.
+        const TOTAL_CHUNKS: i64 = MAX_IN_FLIGHT as i64 + 8;
+        let mut voxels = Vec::new();
+        for cx in 0..TOTAL_CHUNKS {
+            let bx = cx * i64::from(EDGE);
+            for lx in 4..8 {
+                for ly in 4..8 {
+                    for lz in 4..6 {
+                        voxels.push(MaterialVoxel {
+                            state: 0,
+                            address: [bx + lx, ly, lz],
+                            material_slot: 1,
+                        });
+                    }
+                }
+            }
+        }
+        let mut scene = VoxelCollisionScene::from_material_voxels(0.5, EDGE, voxels).unwrap();
+        let cut_pattern = vec![true, false, false, false];
+        let relief = Arc::new(CubeRelief::new(2, cut_pattern, 0, 0.0).unwrap());
+        scene.set_reliefs(Arc::new(Reliefs::of([(1, relief)])));
+
+        let near: BTreeSet<[i64; 3]> = (0..TOTAL_CHUNKS).map(|cx| [cx, 0, 0]).collect();
+        let focus = [0.0, 2.0, 2.0];
+        let (_, awaited) = scene.relief_batch(&near, focus);
+        assert_eq!(awaited.len(), TOTAL_CHUNKS as usize);
+
+        // The farthest chunk must still be pending behind the 64 in-flight slots.
+        let pending_chunk = [TOTAL_CHUNKS - 1, 0, 0];
+        let making_chunk = [0, 0, 0];
+        {
+            let entries = lock(&scene.relief.as_ref().unwrap().0.entries);
+            assert!(
+                entries.of[&pending_chunk].pending.is_some()
+                    && entries.of[&pending_chunk].making.is_none(),
+                "expected farthest chunk to be pending under backlog"
+            );
+        }
+
+        // Edit both a still-pending chunk and an in-flight chunk while keeping
+        // relief material 1 in both.
+        let pending_voxel = [pending_chunk[0] * i64::from(EDGE) + 5, 5, 4];
+        let making_voxel = [5, 5, 4];
+        cut(&mut scene, pending_voxel);
+        cut(&mut scene, making_voxel);
+
+        // Call `relief_batch` again with the EXACT same focus while slots are
+        // still full: stale pending/making reads must be superseded, never
+        // overwritten back to pre-edit reads.
+        scene.relief_batch(&near, focus);
+        {
+            let entries = lock(&scene.relief.as_ref().unwrap().0.entries);
+            let pending_entry = &entries.of[&pending_chunk];
+            assert!(
+                !(pending_entry.making.is_some() && pending_entry.pending.is_some()),
+                "entry must never hold both making and pending snapshots"
+            );
+            let scheduled_middle = pending_entry
+                .pending
+                .as_ref()
+                .map(|(read, _)| &read[MIDDLE])
+                .or_else(|| {
+                    pending_entry
+                        .making
+                        .as_ref()
+                        .map(|(read, _, _)| &read[MIDDLE])
+                })
+                .expect("edited chunk must remain scheduled");
+            let current_chunk = scene
+                .voxel_world
+                .get_shared(ChunkCoord::new(pending_chunk[0], 0, 0))
+                .expect("chunk resident");
+            assert!(
+                scheduled_middle
+                    .as_ref()
+                    .is_some_and(|held| Arc::ptr_eq(held, current_chunk)),
+                "scheduled snapshot for edited pending chunk must be the post-edit chunk"
+            );
+        }
+
+        // Wait for both edited chunks to complete and verify their published
+        // meshes match a freshly built relief mesh of the post-edit world.
+        scene.await_relief(&[pending_chunk, making_chunk], LONG);
+        let reliefs = Arc::clone(scene.reliefs().unwrap());
+        for target in [pending_chunk, making_chunk] {
+            let published = scene
+                .relief(target)
+                .expect("edited chunk retains relief material");
+            let expected = make(
+                &scene.voxel_world,
+                ChunkCoord::new(target[0], target[1], target[2]),
+                &reliefs,
+                &scene.mesh_options,
+            )
+            .expect("post-edit chunk has relief");
+            let pub_mesh = published.mesh.as_deref().unwrap();
+            let exp_mesh = expected.mesh.as_deref().unwrap();
+            assert_eq!(
+                pub_mesh, exp_mesh,
+                "published mesh for {target:?} must reflect the post-edit voxels"
+            );
+            assert!(!scene.is_relief_awaited(target));
+        }
     }
 }

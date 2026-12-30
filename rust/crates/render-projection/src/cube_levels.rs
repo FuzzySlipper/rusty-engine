@@ -35,9 +35,10 @@ pub(crate) struct DrawnSeam {
 }
 
 /// How far the viewer goes before pieces are chosen again, in widths of a
-/// chunk (for coarse voxels where 0.25 chunks is ~2 m) and in metres (so fine
-/// 3-4 cm chunks with 1 m width don't thrash every 25 cm), capped within half
-/// the coarse-LOD hysteresis margin so small-distance scenes stay smooth.
+/// chunk (for coarse voxels where 0.25 chunks is ~2 m) and in metres for fine
+/// grids (`voxel_size <= FINE_VOXEL_SIZE`, where 3-4 cm 32³ chunks are 1–1.28 m
+/// wide and 0.25 chunks would thrash every 25 cm).
+const FINE_VOXEL_SIZE: f64 = 0.125;
 const CHOOSE_AGAIN_AFTER: f64 = 0.25;
 const CHOOSE_AGAIN_METRES: f64 = 1.75;
 
@@ -160,13 +161,20 @@ impl Chosen {
 
 fn choose_again_metres(scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> f64 {
     let by_chunk = CHOOSE_AGAIN_AFTER * extent(scene, 0);
-    let band = level.coarse_distance * (COARSE_HYSTERESIS - 1.0) * 0.5;
-    by_chunk.max(CHOOSE_AGAIN_METRES.min(band))
+    if scene.voxel_size() <= FINE_VOXEL_SIZE {
+        by_chunk.max(CHOOSE_AGAIN_METRES.min(level.coarse_distance * 0.5))
+    } else {
+        by_chunk
+    }
 }
 
 fn jumped_metres(scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> f64 {
     let by_chunk = JUMPED * extent(scene, 0);
-    by_chunk.max(JUMPED_METRES.min(level.coarse_distance))
+    if scene.voxel_size() <= FINE_VOXEL_SIZE {
+        by_chunk.max(JUMPED_METRES.min(level.coarse_distance.max(CHOOSE_AGAIN_METRES * 2.0)))
+    } else {
+        by_chunk
+    }
 }
 
 /// Pieces chosen again, and what is left to make before they are drawn.
@@ -1534,5 +1542,31 @@ mod tests {
         // Crossing past 1.75 m triggers a single new choice.
         let far = level_at(1.0 + 2.0);
         assert!(drawn.may_change(&scene, &far));
+
+        // Short coarse distances (5 m and 9 m) on fine 3.125 cm grids must
+        // keep the same ~1.75 m minimum hysteresis and must not reselect on
+        // 30 cm–1.5 m movement.
+        for short_distance in [5.0, 9.0] {
+            let short_at = |x: f64| VoxelLevelOfDetail {
+                viewer: [x, 0.5, 0.5],
+                coarse_distance: short_distance,
+                relief_distance: 2.5,
+                zoom: None,
+            };
+            let mut short_drawn = DrawnPieces::default();
+            short_drawn.update(&scene, &short_at(1.0));
+            let base_choices = short_drawn.full_choices;
+            for step in 1..=5 {
+                let moved = short_at(1.0 + 0.30 * f64::from(step));
+                assert!(
+                    !short_drawn.may_change(&scene, &moved),
+                    "short coarse_distance={short_distance} m must not thrash at {:.2} m",
+                    0.30 * f64::from(step)
+                );
+                assert_eq!(short_drawn.check(&scene, &moved, true), PieceCheck::Stay);
+            }
+            assert_eq!(short_drawn.full_choices, base_choices);
+            assert!(short_drawn.may_change(&scene, &short_at(1.0 + 2.0)));
+        }
     }
 }

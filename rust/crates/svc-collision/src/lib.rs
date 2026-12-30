@@ -1772,8 +1772,13 @@ impl CollisionProjection {
             for a in 0..3 {
                 lo[a] = ((ray_start[a] - grid_origin[a] - pad[a]) / span[a]).floor() as i64;
                 hi[a] = ((ray_start[a] - grid_origin[a] + pad[a]) / span[a]).floor() as i64;
-                slab_width[a] = ((2.0 * pad[a]) / span[a]).ceil() + 2.0;
-                crossings[a] = (max_t * ray_dir[a].abs() / span[a]).ceil() + 1.0;
+                if ray_dir[a] == 0.0 {
+                    slab_width[a] = (hi[a] - lo[a] + 1) as f64;
+                    crossings[a] = 0.0;
+                } else {
+                    slab_width[a] = ((2.0 * pad[a]) / span[a]).ceil() + 1.0;
+                    crossings[a] = (max_t * ray_dir[a].abs() / span[a]).ceil() + 1.0;
+                }
             }
             let init_cells = ((hi[0] - lo[0] + 1) as f64)
                 * ((hi[1] - lo[1] + 1) as f64)
@@ -2743,8 +2748,9 @@ mod raycast_dda_tests {
             )])
         });
         proj.install_chunk_parts(ChunkCoord::new(0, 0, 0), prepared);
-        // Add a line of 30 solid chunks along +X for early-exit verification.
-        for cx in 1..=30 {
+        // Add a line of 39 solid chunks along +X (`cx = 1..=39`) so `proj` has
+        // 40 chunks total (`cx = 0..=39`) in ascending BTreeMap key order.
+        for cx in 1..=39 {
             let coord = ChunkCoord::new(cx, 0, 0);
             let prepared = proj.prepare_chunk_parts(
                 coord,
@@ -2765,29 +2771,83 @@ mod raycast_dda_tests {
         assert!(proj.raycast(overhang_ray, 5.0).is_some());
         assert!(proj.raycast_any(overhang_ray, 5.0));
 
-        // Verify `visit_ray_chunks` stops on the very first solid chunk when
-        // the visitor returns `true` (as `raycast_any` does).
-        let mut visited = 0_usize;
-        let corridor = Ray::new(
-            WorldPos::new(1.05, 0.515, 0.515),
-            WorldVec::new(1.0, 0.0, 0.0),
+        // Shoot along `-X` from chunk 39 toward chunk 0: DDA visits strictly
+        // descending X (`39, 38, ...`), opposite of ascending `BTreeMap` key
+        // order (`0, 1, ...`), proving the DDA path (not fallback) ran.
+        let reverse_corridor = Ray::new(
+            WorldPos::new(39.95, 0.515, 0.515),
+            WorldVec::new(-1.0, 0.0, 0.0),
         );
+        let pad = [APPROACH_SLACK + grid.voxel_size(); 3];
+
+        // 1. Immediate stop (`return true`, as `raycast_any` does): visits
+        //    strictly `[39, 38]` in descending order and stops.
+        let mut stop_visited = Vec::new();
         proj.visit_ray_chunks(
-            corridor.origin,
-            [1.0, 0.0, 0.0],
+            reverse_corridor.origin,
+            [-1.0, 0.0, 0.0],
             40.0,
-            [APPROACH_SLACK + grid.voxel_size(); 3],
+            pad,
             4.0,
             |coord, _, _| {
-                visited += 1;
-                coord.x == 1
+                stop_visited.push(coord.x);
+                coord.x == 38
             },
         );
-        assert!(
-            visited <= 2,
-            "early exit should stop at chunk 1 without visiting all 30 chunks, visited {visited}"
+        assert_eq!(
+            stop_visited,
+            vec![39, 38],
+            "immediate stop must traverse via DDA in descending X and halt at chunk 38"
         );
-        assert!(proj.raycast_world_any(corridor, 40.0));
+
+        // 2. Nearest-hit `*reach` tightening (`return false`, as `raycast`
+        //    does): lowering `*reach` at chunk 38 to 1.5 m (entry to chunk 37
+        //    is ~1.92 m > 1.5 m) must prune all remaining 38 chunks.
+        let mut reach_visited = Vec::new();
+        proj.visit_ray_chunks(
+            reverse_corridor.origin,
+            [-1.0, 0.0, 0.0],
+            40.0,
+            pad,
+            4.0,
+            |coord, _, reach| {
+                reach_visited.push(coord.x);
+                if coord.x == 38 {
+                    *reach = (*reach).min(1.5);
+                }
+                false
+            },
+        );
+        assert_eq!(
+            reach_visited,
+            vec![39, 38],
+            "lowering *reach without returning true must prune chunks beyond the nearest hit"
+        );
+
+        // 3. Lowering `*reach` at chunk 39 to 0.5 m (entry to chunk 38 is
+        //    ~0.92 m > 0.5 m) must stop after visiting only chunk 39.
+        let mut single_visited = Vec::new();
+        proj.visit_ray_chunks(
+            reverse_corridor.origin,
+            [-1.0, 0.0, 0.0],
+            40.0,
+            pad,
+            4.0,
+            |coord, _, reach| {
+                single_visited.push(coord.x);
+                if coord.x == 39 {
+                    *reach = (*reach).min(0.5);
+                }
+                false
+            },
+        );
+        assert_eq!(single_visited, vec![39]);
+
+        assert_eq!(
+            proj.raycast(reverse_corridor, 40.0),
+            brute_force_raycast(&proj, reverse_corridor, 40.0)
+        );
+        assert!(proj.raycast_world_any(reverse_corridor, 40.0));
     }
 }
 

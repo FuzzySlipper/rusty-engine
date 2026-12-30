@@ -7,8 +7,6 @@
 //! that turns them into level, filtering and reverb
 //! lives with the audio service. Entity boxes take no part.
 
-use std::collections::BTreeSet;
-
 use core_space::{ChunkCoord, WorldPos, WorldVec};
 use core_voxel::VoxelValue;
 use svc_collision::Ray;
@@ -191,7 +189,7 @@ impl VoxelCollisionScene {
         let grid = self.voxel_world.grid();
         let lo = grid.voxel_to_chunk(grid.world_to_voxel(WorldPos::new(min[0], min[1], min[2])));
         let hi = grid.voxel_to_chunk(grid.world_to_voxel(WorldPos::new(max[0], max[1], max[2])));
-        let excluded = ExcludedMaterials::new(&self.noncollidable_materials);
+        let excluded = ExcludedMaterials::new(&self.noncollidable_bits);
         let box_chunks = (hi.x - lo.x + 1).max(0) as u128
             * (hi.y - lo.y + 1).max(0) as u128
             * (hi.z - lo.z + 1).max(0) as u128;
@@ -262,7 +260,7 @@ impl VoxelCollisionScene {
         if self.voxel_world.resident_len() == 0 {
             return;
         }
-        let excluded = ExcludedMaterials::new(&self.noncollidable_materials);
+        let excluded = ExcludedMaterials::new(&self.noncollidable_bits);
         let non_zero = usize::from(direction[0] != 0.0)
             + usize::from(direction[1] != 0.0)
             + usize::from(direction[2] != 0.0);
@@ -853,40 +851,30 @@ enum ChunkKind<'a> {
     },
 }
 
-/// Fast non-collidable material filter: zero work when empty, stack array
-/// scan for small sets, falling back to `BTreeSet` only past 8 entries.
+/// O(1) bitset view over `VoxelCollisionScene::noncollidable_bits`,
+/// precomputed when exclusions change so cell loops never touch a `BTreeSet`.
+#[derive(Clone, Copy)]
 struct ExcludedMaterials<'a> {
-    inline: [u16; 8],
-    len: usize,
-    set: &'a BTreeSet<u16>,
+    bits: &'a [u64],
 }
 
 impl<'a> ExcludedMaterials<'a> {
-    fn new(set: &'a BTreeSet<u16>) -> Self {
-        let mut inline = [0_u16; 8];
-        let len = set.len();
-        if len <= inline.len() {
-            for (dst, &slot) in inline.iter_mut().zip(set.iter()) {
-                *dst = slot;
-            }
-        }
-        Self { inline, len, set }
+    #[inline]
+    fn new(bits: &'a [u64]) -> Self {
+        Self { bits }
     }
 
     #[inline]
     fn is_empty(&self) -> bool {
-        self.len == 0
+        self.bits.is_empty()
     }
 
     #[inline]
     fn contains(&self, slot: u16) -> bool {
-        if self.len == 0 {
-            false
-        } else if self.len <= self.inline.len() {
-            self.inline[..self.len].contains(&slot)
-        } else {
-            self.set.contains(&slot)
-        }
+        let word_index = usize::from(slot >> 6);
+        self.bits
+            .get(word_index)
+            .is_some_and(|&word| (word & (1_u64 << (slot & 63))) != 0)
     }
 
     #[inline]
@@ -955,6 +943,8 @@ mod tests;
 
 #[cfg(test)]
 mod fast_voxel_spans_tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::{AirChunk, MaterialVoxel};
 
@@ -1074,16 +1064,18 @@ mod fast_voxel_spans_tests {
                 }
             }
         }
-        // Mixed chunk (1,0,0): alternating bands of slots 1, 2, 3, 12.
+        // Mixed chunk (1,0,0): alternating bands of slots 1, 2, 3, 12, and
+        // multi-word high slot 70.
         for z in 0..8 {
             for y in 0..8 {
                 for x in 8..16 {
                     if (x + y * 3 + z) % 3 != 0 {
-                        let slot = match (x + z) % 4 {
+                        let slot = match (x + z) % 5 {
                             0 => 1,
                             1 => 2,
                             2 => 3,
-                            _ => 12,
+                            3 => 12,
+                            _ => 70,
                         };
                         voxels.push(MaterialVoxel {
                             state: 0,
@@ -1113,7 +1105,8 @@ mod fast_voxel_spans_tests {
         let excluded_sets = [
             BTreeSet::new(),
             BTreeSet::from([2_u16, 12]),
-            (2_u16..=14).collect(), // > 8 entries: exercises BTreeSet fallback
+            (2_u16..=14).collect(), // > 8 entries: O(1) cached bitset
+            (2_u16..=14).chain([70_u16, 1024]).collect(), // multi-word bitset
         ];
         let rays: &[([f64; 3], [f64; 3], f64)] = &[
             ([-3.0, 0.5, 0.5], [1.0, 0.0, 0.0], 12.0),

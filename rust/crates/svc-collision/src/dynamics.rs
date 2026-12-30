@@ -587,6 +587,21 @@ impl DynamicsSolver {
         handle
     }
 
+    /// Record `handle` if it has linear velocity so pre-step velocity-expanded
+    /// broadphase queries (`character_bodies`) observe it before Rapier
+    /// registers it in `islands.active_bodies()`.
+    #[inline]
+    pub(crate) fn note_moving(&mut self, handle: RigidBodyHandle) {
+        if self
+            .world
+            .bodies
+            .get(handle)
+            .is_some_and(|body| body.linvel().length_squared() > 0.0)
+        {
+            self.pending_active.push(handle);
+        }
+    }
+
     /// Propagate a body's current pose/shape AABB into Rapier's broad-phase BVH
     /// immediately so `cast_ray` stays exact between steps.
     pub(crate) fn sync_body_bvh(&mut self, handle: RigidBodyHandle, update_pos: bool) {
@@ -594,11 +609,8 @@ impl DynamicsSolver {
             return;
         };
         let pose = *body.position();
-        let has_vel = body.linvel().length_squared() > 0.0;
         let colliders: Vec<_> = body.colliders().to_vec();
-        if has_vel {
-            self.pending_active.push(handle);
-        }
+        self.note_moving(handle);
         for ch in colliders {
             let Some(collider) = self.world.colliders.get_mut(ch) else {
                 continue;
@@ -1018,6 +1030,7 @@ impl DynamicsSolver {
                 self.kinematic_targets.remove(&id);
             }
         }
+        self.note_moving(handle);
         Ok(())
     }
 
@@ -1060,6 +1073,7 @@ impl DynamicsSolver {
         // each step, as a character's weight does, would keep it up.
         let wake = body.is_sleeping();
         body.apply_impulse_at_point(vector(impulse), vector(point), wake);
+        self.note_moving(handle);
         Ok(())
     }
 
@@ -1547,6 +1561,7 @@ impl DynamicsSolver {
             if action.wake {
                 self.world.wake_up(handle, true);
             }
+            self.note_moving(handle);
         }
 
         // Soft bodies take their own substeps. Ropes and limited joints need a
@@ -1636,7 +1651,8 @@ impl DynamicsSolver {
             }
             self.pending_active.clear();
             if !self.wedged.is_empty() {
-                self.wedged.look(&mut self.world, dt);
+                self.wedged
+                    .look(&mut self.world, dt, &mut self.pending_active);
             }
             (self.nested.write().expect("the nested bodies")).start(&self.world);
             for (id, handle, load) in wet.drain(..) {

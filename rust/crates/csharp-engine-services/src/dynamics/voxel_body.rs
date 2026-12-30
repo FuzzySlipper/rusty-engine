@@ -49,7 +49,7 @@ fn not_meshed(error: SurfaceMeshError) -> CsharpEngineServicesError {
 #[derive(Default)]
 pub(super) struct Stirring {
     newest: u64,
-    awake: BTreeSet<u64>,
+    pub(super) awake: BTreeSet<u64>,
 }
 
 fn stirring_delta(

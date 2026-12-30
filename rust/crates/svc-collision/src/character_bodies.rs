@@ -637,4 +637,203 @@ mod tests {
             assert_eq!(actual, expected, "mismatch for query center={center:?}");
         }
     }
+
+    #[test]
+    fn woken_sleepers_by_impulse_blast_and_voxel_properties_match_full_scan_before_step() {
+        use crate::{
+            DynamicsBlast, DynamicsBodyInput, DynamicsGust, DynamicsShape, DynamicsVoxelBodyInput,
+        };
+        use core_space::ChunkDims;
+        use core_voxel::VoxelValue;
+        use svc_volume::{VoxelBody, VoxelBodyPose};
+
+        struct PushBlast {
+            reach: [[f64; 3]; 2],
+            heave: [f64; 3],
+        }
+
+        impl DynamicsBlast for PushBlast {
+            fn reach(&self) -> [[f64; 3]; 2] {
+                self.reach
+            }
+
+            fn grain(&self) -> f64 {
+                0.25
+            }
+
+            fn gust(&self, _place: [f64; 3]) -> Option<DynamicsGust> {
+                Some(DynamicsGust {
+                    heave: self.heave,
+                    wind: [0.0; 3],
+                    speed: 0.0,
+                    pressed: 0.0,
+                })
+            }
+        }
+
+        let mut solver = DynamicsSolver::new([0.0, 0.0, 0.0]);
+        let capsule = CharacterCapsule {
+            center: WorldPos::new(0.0, 0.0, 0.0),
+            half_height: 0.6,
+            radius: 0.35,
+        };
+        let reach = 0.25;
+        let seconds = 0.05;
+        let filter = DynamicsRayFilter::default();
+
+        // Reference full scan matching `character_bodies` semantics.
+        let full_scan = |solver: &DynamicsSolver| -> Vec<DynamicsBodyId> {
+            let place = Pose::translation(capsule.center.x, capsule.center.y, capsule.center.z);
+            let near = Capsule::new_y(capsule.half_height, capsule.radius)
+                .compute_aabb(&place)
+                .loosened(reach);
+            let mut ids = Vec::new();
+            for (&id, &handle) in &solver.bodies {
+                let body = &solver.world.bodies[handle];
+                if !meets_characters(id, body, filter) {
+                    continue;
+                }
+                let near = near.loosened(body.linvel().length() * seconds);
+                for &collider in body.colliders() {
+                    let collider = &solver.world.colliders[collider];
+                    if !in_mask(collider, filter) {
+                        continue;
+                    }
+                    let pose =
+                        body.position() * collider.position_wrt_parent().unwrap_or(&Pose::IDENTITY);
+                    if collider.shape().compute_aabb(&pose).intersects(&near) {
+                        ids.push(id);
+                        break;
+                    }
+                }
+            }
+            ids
+        };
+
+        let sleeper_a = DynamicsBodyId(1);
+        let sleeper_b = DynamicsBodyId(2);
+        let sleeper_c = DynamicsBodyId(3);
+        let far_sleeper = DynamicsBodyId(4);
+
+        let sphere = |id: DynamicsBodyId, pos: [f64; 3]| DynamicsBodyInput {
+            id,
+            translation: pos,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            shape: DynamicsShape::Sphere { radius: 0.35 },
+            mass: 1.0,
+            mass_properties: None,
+            linear_velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            locked_translation_axes: [false; 3],
+            locked_rotation_axes: [false; 3],
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            gravity_scale: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            collision_groups: u32::MAX,
+            collision_mask: u32::MAX,
+            enabled: true,
+            sleeping: true,
+            continuous_collision: false,
+            sleep: Default::default(),
+        };
+
+        // Place sleepers outside base `near` AABB (`|x| <= 0.6`), but within a
+        // 30+ m/s * 0.05 s >= 1.5 m velocity expansion.
+        solver
+            .insert_body(sphere(sleeper_a, [2.0, 0.0, 0.0]))
+            .unwrap();
+        solver
+            .insert_body(sphere(sleeper_b, [-2.0, 0.0, 0.0]))
+            .unwrap();
+        solver
+            .insert_body(sphere(far_sleeper, [50.0, 0.0, 0.0]))
+            .unwrap();
+
+        // Also insert a sleeping voxel body at `[0.0, 0.0, 2.0]`.
+        let vb = VoxelBody::new(
+            ChunkDims::new(2, 2, 2).unwrap(),
+            0.25,
+            &[VoxelValue::solid_raw(1); 8],
+        )
+        .unwrap()
+        .with_pose(VoxelBodyPose {
+            translation: WorldPos::new(0.0, 0.0, 2.0),
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        });
+        let vb_input = DynamicsVoxelBodyInput {
+            id: sleeper_c,
+            density: 100.0,
+            linear_velocity: [0.0; 3],
+            angular_velocity: [0.0; 3],
+            locked_translation_axes: [false; 3],
+            locked_rotation_axes: [false; 3],
+            linear_damping: 0.0,
+            angular_damping: 0.0,
+            gravity_scale: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            collision_groups: u32::MAX,
+            collision_mask: u32::MAX,
+            enabled: true,
+            sleeping: true,
+            continuous_collision: false,
+            sleep: Default::default(),
+        };
+        solver.insert_voxel_body(vb_input, &vb).unwrap();
+
+        // Step once so Rapier's islands settle with all four bodies asleep and
+        // `pending_active` empty.
+        solver.step(1.0 / 60.0, 1, &[]).unwrap();
+        assert!(solver.world.bodies[solver.bodies[&sleeper_a]].is_sleeping());
+        assert!(solver.world.bodies[solver.bodies[&sleeper_b]].is_sleeping());
+        assert!(solver.world.bodies[solver.bodies[&sleeper_c]].is_sleeping());
+        assert!(solver
+            .character_bodies(capsule, reach, seconds, None, filter, 0.0)
+            .is_empty());
+
+        // 1. Apply a point impulse to `sleeper_a` and query BEFORE stepping.
+        solver
+            .apply_impulse_at_point(sleeper_a, [2.0, 0.0, 0.0], [-40.0, 0.0, 0.0])
+            .unwrap();
+        let actual: Vec<_> = solver
+            .character_bodies(capsule, reach, seconds, None, filter, 0.0)
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(actual, full_scan(&solver));
+        assert_eq!(actual, vec![sleeper_a]);
+
+        // 2. Push `sleeper_b` with a blast and query BEFORE stepping.
+        let blast = PushBlast {
+            reach: [[-3.0, -1.0, -1.0], [-1.0, 1.0, 1.0]],
+            heave: [250.0, 0.0, 0.0],
+        };
+        solver.blow(&blast);
+        let actual: Vec<_> = solver
+            .character_bodies(capsule, reach, seconds, None, filter, 0.0)
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(actual, full_scan(&solver));
+        assert_eq!(actual, vec![sleeper_a, sleeper_b]);
+
+        // 3. Give `sleeper_c` velocity via `set_voxel_body_properties` and
+        //    query BEFORE stepping.
+        solver
+            .set_voxel_body_properties(DynamicsVoxelBodyInput {
+                linear_velocity: [0.0, 0.0, -40.0],
+                sleeping: false,
+                ..vb_input
+            })
+            .unwrap();
+        let actual: Vec<_> = solver
+            .character_bodies(capsule, reach, seconds, None, filter, 0.0)
+            .into_iter()
+            .map(|b| b.id)
+            .collect();
+        assert_eq!(actual, full_scan(&solver));
+        assert_eq!(actual, vec![sleeper_a, sleeper_b, sleeper_c]);
+    }
 }

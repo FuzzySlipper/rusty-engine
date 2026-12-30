@@ -599,6 +599,7 @@ impl DynamicsSolver {
         if self.voxels[&id].surface.is_none() {
             look_ahead(&mut self.world, handle, &input);
         }
+        self.note_moving(handle);
         Ok(perceived)
     }
 
