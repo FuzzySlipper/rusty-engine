@@ -195,3 +195,126 @@ fn a_lean_past_f32_leaves_the_copies_standing() {
     let face = -(ROW_Z + 0.15);
     assert!((hit_patch(hits[0], "the standing post") - face).abs() < 1e-3);
 }
+
+#[test]
+fn moving_a_scatter_node_or_its_parent_updates_rays_then_resumes_skipping() {
+    let (_turn, gpu) = ray_gpu();
+    if gpu.is_software() {
+        return;
+    }
+    const PARENT: u64 = 9;
+    let mut harness = Harness::on(gpu, RendererOptions::default());
+    harness.renderer.set_ray_scene(true);
+
+    let mut ops = coloured_mesh(POST, post(), [0.9, 0.9, 0.9, 1.0]);
+    ops.push(RenderDiff::Environment(EnvironmentOp::SetWind {
+        wind: None,
+    }));
+    ops.push(RenderDiff::Create {
+        handle: RenderHandle::new(PARENT),
+        parent: None,
+        node: RenderNode::new(Geometry::Group),
+    });
+    ops.push(RenderDiff::CreateScatterPatch {
+        handle: RenderHandle::new(PATCH),
+        parent: Some(RenderHandle::new(PARENT)),
+        patch: ScatterPatchDescriptor {
+            asset: format!("mesh/{POST}"),
+            material_overrides: Vec::new(),
+            instances: vec![copy(0.0, ROW_Z)],
+            fade: ScatterFade::default(),
+            shadow_casting: ShadowCasting::Cast,
+            lods: Vec::new(),
+            lod_band: 0.0,
+            lod_size_band: 0.0,
+            casters: Vec::new(),
+            thinning: Default::default(),
+        },
+    });
+    harness.apply(ops);
+
+    // Settle BLASes and readbacks with fixed camera and no wind.
+    for _ in 0..3 {
+        frame(&mut harness);
+    }
+    let face = -(ROW_Z + 0.15);
+    let hits = harness.renderer.trace_rays(&[along(0.0, 0.5, 0.0)]);
+    assert!((hit_patch(hits[0], "initial scatter post") - face).abs() < 1e-3);
+
+    // Unchanged frame skips TLAS rebuild.
+    let settled = ray_scene_readout(&harness.renderer).tlas_builds;
+    frame(&mut harness);
+    assert_eq!(
+        ray_scene_readout(&harness.renderer).tlas_builds,
+        settled,
+        "unchanged scatter frame must skip TLAS rebuild"
+    );
+
+    // Translate the scatter node's parent by +3 m along x.
+    harness.apply(vec![RenderDiff::Update {
+        handle: RenderHandle::new(PARENT),
+        transform: Some(transform([3.0, 0.0, 0.0], 0.0, [1.0; 3])),
+        material: None,
+        visible: None,
+        metadata: None,
+    }]);
+    frame(&mut harness);
+    let after_parent_move = ray_scene_readout(&harness.renderer).tlas_builds;
+    assert_eq!(
+        after_parent_move,
+        settled + 1,
+        "translating scatter parent must rebuild TLAS"
+    );
+    let hits = harness
+        .renderer
+        .trace_rays(&[along(0.0, 0.5, 0.0), along(3.0, 0.5, 0.0)]);
+    assert_eq!(hits[0], None, "old scatter location must no longer hit");
+    assert!((hit_patch(hits[1], "parent-moved scatter post") - face).abs() < 1e-3);
+
+    // Next unchanged frame resumes skipping.
+    frame(&mut harness);
+    assert_eq!(
+        ray_scene_readout(&harness.renderer).tlas_builds,
+        after_parent_move,
+        "unchanged frame after parent move must resume skipping"
+    );
+
+    // Translate the scatter node itself directly on the renderer by +2 m along x
+    // (net x = +5 m).
+    let direct = RenderFrameDiff {
+        ops: vec![RenderDiff::Update {
+            handle: RenderHandle::new(PATCH),
+            transform: Some(transform([2.0, 0.0, 0.0], 0.0, [1.0; 3])),
+            material: None,
+            visible: None,
+            metadata: None,
+        }],
+    };
+    assert!(harness
+        .renderer
+        .apply(&direct, &render_wgpu::NoResources)
+        .is_empty());
+    frame(&mut harness);
+    let after_node_move = ray_scene_readout(&harness.renderer).tlas_builds;
+    assert_eq!(
+        after_node_move,
+        after_parent_move + 1,
+        "translating scatter node directly must rebuild TLAS"
+    );
+    let hits = harness
+        .renderer
+        .trace_rays(&[along(3.0, 0.5, 0.0), along(5.0, 0.5, 0.0)]);
+    assert_eq!(
+        hits[0], None,
+        "previous scatter location must no longer hit"
+    );
+    assert!((hit_patch(hits[1], "moved scatter post") - face).abs() < 1e-3);
+
+    // Unchanged frame after direct scatter node move resumes skipping.
+    frame(&mut harness);
+    assert_eq!(
+        ray_scene_readout(&harness.renderer).tlas_builds,
+        after_node_move,
+        "unchanged frame after scatter node move must resume skipping"
+    );
+}

@@ -807,6 +807,11 @@ pub(crate) struct RayScene {
     /// Whether instances, BLAS handles, or scatter tables changed since the
     /// last TLAS build; static frames skip the CPU upload and GPU TLAS build.
     tlas_dirty: bool,
+    /// A scatter-bearing TLAS build completed while `counters_readback` was
+    /// busy, so its demand/drop counters were not copied. Keep a fresh build
+    /// pending once the in-flight readback finishes so any dropped copies are
+    /// recovered even if the camera stops moving.
+    scatter_unmeasured: bool,
     /// Number of live part instances with `bend > 0.0` (sway in wind).
     swaying_instances: u32,
     /// Environment/camera inputs of the last TLAS build for static-frame skip.
@@ -890,6 +895,7 @@ impl RayScene {
             waiting_since: HashMap::new(),
             pending_compaction: Vec::new(),
             tlas_dirty: true,
+            scatter_unmeasured: false,
             swaying_instances: 0,
             last_wind: [0.0; 4],
             last_time: 0.0,
@@ -942,6 +948,12 @@ impl RayScene {
         let level = |listed: &Listed| Some((listed.level?, listed.key.clone()));
         self.runs_stale |=
             was.as_ref().and_then(|(was, _)| level(was)) != now.as_ref().and_then(level);
+        // Scatter parts have no standalone `Instance`: `cs_instances` reads
+        // their `parts` row (`model`, `fade`) directly, so any transform or
+        // row update on a live scatter part must rebuild the TLAS.
+        if now.as_ref().is_some_and(|now| now.level.is_some()) {
+            self.tlas_dirty = true;
+        }
         if let Some((key, level)) = now
             .as_ref()
             .and_then(|now| Some((now.key.as_ref()?, now.level)))
@@ -1047,6 +1059,7 @@ impl RayScene {
         self.needs_tlas_build_with(
             self.built.is_some(),
             self.runs.is_some(),
+            self.counters_readback.in_flight(),
             eye,
             reach,
             view_measure,
@@ -1060,6 +1073,7 @@ impl RayScene {
         &self,
         has_built: bool,
         has_runs: bool,
+        readback_in_flight: bool,
         eye: glam::Vec3,
         reach: f32,
         view_measure: [f32; 2],
@@ -1072,7 +1086,8 @@ impl RayScene {
             || self.tlas_dirty
             || (self.swaying_instances > 0 && wind_moved)
             || (has_runs
-                && (eye != self.last_eye
+                && ((self.scatter_unmeasured && !readback_in_flight)
+                    || eye != self.last_eye
                     || reach != self.last_reach
                     || view_measure != self.last_view_measure
                     || wind_moved))
@@ -2070,16 +2085,19 @@ impl Renderer {
             }));
             timer.resolve(&mut after);
         }
-        scene.counters_readback.copy(&mut after, &scene.counters, 0);
+        let copied = scene.counters_readback.copy(&mut after, &scene.counters, 0);
         queue.submit([written, raw, after.finish()]);
         if let Some(timer) = &mut scene.timer {
             timer.submitted();
         }
-        scene.counters_readback.submitted();
+        if copied {
+            scene.counters_readback.submitted();
+        }
         if recorded {
             scene.tlas_builds += 1;
             scene.traceable = true;
             scene.tlas_dirty = false;
+            scene.scatter_unmeasured = scene.runs.is_some() && !copied;
             scene.last_wind = wind;
             scene.last_time = time;
             scene.last_eye = eye;
@@ -2786,12 +2804,13 @@ mod tests {
         // Static frame skips rebuild even when time advances or camera moves
         // (no scatter runs, no swaying parts).
         assert!(
-            !scene.needs_tlas_build_with(true, false, eye, 100.0, measure, wind_off, 5.0),
+            !scene.needs_tlas_build_with(true, false, false, eye, 100.0, measure, wind_off, 5.0),
             "static frame must skip TLAS rebuild"
         );
         assert!(
             !scene.needs_tlas_build_with(
                 true,
+                false,
                 false,
                 glam::Vec3::new(9.0, 2.0, 3.0),
                 100.0,
@@ -2803,13 +2822,14 @@ mod tests {
         );
         // With scatter runs: static camera skips, moved eye/reach rebuilds.
         assert!(
-            !scene.needs_tlas_build_with(true, true, eye, 100.0, measure, wind_off, 5.0),
+            !scene.needs_tlas_build_with(true, true, false, eye, 100.0, measure, wind_off, 5.0),
             "static frame with scatter runs and zero wind skips TLAS rebuild"
         );
         assert!(
             scene.needs_tlas_build_with(
                 true,
                 true,
+                false,
                 glam::Vec3::new(9.0, 2.0, 3.0),
                 100.0,
                 measure,
@@ -2819,9 +2839,22 @@ mod tests {
             "moved eye with scatter runs rebuilds TLAS"
         );
         assert!(
-            scene.needs_tlas_build_with(true, true, eye, 200.0, measure, wind_off, 5.0),
+            scene.needs_tlas_build_with(true, true, false, eye, 200.0, measure, wind_off, 5.0),
             "changed reach with scatter runs rebuilds TLAS"
         );
+
+        // An unmeasured scatter build waits while the earlier readback is still
+        // in flight, then rebuilds on a stationary camera once it finishes.
+        scene.scatter_unmeasured = true;
+        assert!(
+            !scene.needs_tlas_build_with(true, true, true, eye, 100.0, measure, wind_off, 5.0),
+            "unmeasured scatter build waits while previous readback is in flight"
+        );
+        assert!(
+            scene.needs_tlas_build_with(true, true, false, eye, 100.0, measure, wind_off, 5.0),
+            "unmeasured scatter build fires once readback completes, even on a stationary camera"
+        );
+        scene.scatter_unmeasured = false;
 
         // Verify list() dirty tracking & swaying count maintenance.
         let listed = |bend: f32, tx: f32| {
@@ -2862,8 +2895,42 @@ mod tests {
 
         // Swaying instance with wind off & unchanged skips; wind on rebuilds.
         scene.tlas_dirty = false;
-        assert!(!scene.needs_tlas_build_with(true, false, eye, 100.0, measure, wind_off, 5.0));
-        assert!(scene.needs_tlas_build_with(true, false, eye, 100.0, measure, wind_on, 1.0));
+        assert!(
+            !scene.needs_tlas_build_with(true, false, false, eye, 100.0, measure, wind_off, 5.0)
+        );
+        assert!(scene.needs_tlas_build_with(true, false, false, eye, 100.0, measure, wind_on, 1.0));
+
+        // Re-listing a scatter level part (transform-only move, unchanged key/mask/bend)
+        // marks `tlas_dirty` even though it has no standalone Instance.
+        let scatter_key = BlasKey {
+            mesh: (MeshRef::Static(7), 0),
+            first_index: 0,
+            index_count: 6,
+            owner: 0,
+            opaque: true,
+        };
+        let scatter_listed = || {
+            Some((
+                Listed {
+                    key: Some(scatter_key.clone()),
+                    level: Some((MASK_SHADOW | MASK_GI, 0.0)),
+                    pooled: None,
+                },
+                None,
+            ))
+        };
+        scene.list(1, scatter_listed(), &mut left);
+        scene.runs_stale = false;
+        scene.tlas_dirty = false;
+        scene.list(1, scatter_listed(), &mut left);
+        assert!(
+            !scene.runs_stale,
+            "transform-only scatter move does not recreate run tables"
+        );
+        assert!(
+            scene.tlas_dirty,
+            "moved scatter level part marks TLAS dirty"
+        );
 
         // Removing the swaying instance drops swaying_instances back to 0.
         scene.list(0, None, &mut left);
@@ -2886,6 +2953,244 @@ mod tests {
         assert!(
             scene.pending_compaction.is_empty(),
             "stale pending keys are pruned by compact()"
+        );
+    }
+
+    #[test]
+    fn delayed_scatter_counter_readback_recovers_dropped_copies_with_stationary_camera() {
+        use render_host_contracts::{
+            RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
+        };
+        use render_model::*;
+
+        let gpu = crate::Gpu::headless_with_ray_queries().expect("a wgpu device");
+        if gpu.is_software() {
+            return;
+        }
+        let mut renderer = crate::Renderer::new(&gpu, crate::RendererOptions::default());
+        renderer.set_ray_scene(true);
+        renderer.set_ray_reach(Some(50.0));
+        if renderer
+            .ray_scene_readout()
+            .is_some_and(|readout| readout.refused.is_some())
+        {
+            return;
+        }
+
+        let target = crate::OffscreenTarget::new(&gpu, 64, 64, renderer.samples());
+        let camera_at = |x: f64| RendererCompositionCamera {
+            id: "eye".to_owned(),
+            pose: RendererCameraPose {
+                position: [x, 0.5, 0.0],
+                pitch_degrees: 0.0,
+                yaw_degrees: 0.0,
+            },
+            basis: None,
+            projection: RendererCameraProjection::Perspective {
+                fov_y_degrees: 60.0,
+                near: 0.1,
+                far: 200.0,
+            },
+            motion: None,
+            viewmodel_fov_y_degrees: 0.0,
+        };
+        let copy = |x: f32, z: f32| ScatterInstance {
+            translation: [x, 0.0, z],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+            tint: [1.0; 3],
+            rank: 0.5,
+        };
+
+        // Simple 0.5m x 1.0m quad facing +z.
+        let quad = MeshPayloadDescriptor {
+            texture_space: None,
+            distance_field: None,
+            layout: MeshBufferLayout {
+                vertex_count: 4,
+                index_count: 6,
+                index_width: MeshIndexWidth::U32,
+                attributes: vec![
+                    MeshAttribute {
+                        name: MeshAttributeName::Position,
+                        components: 3,
+                        kind: MeshAttributeKind::F32,
+                    },
+                    MeshAttribute {
+                        name: MeshAttributeName::Normal,
+                        components: 3,
+                        kind: MeshAttributeKind::F32,
+                    },
+                ],
+            },
+            groups: vec![MeshGroupDescriptor {
+                material_slot: 0,
+                start: 0,
+                count: 6,
+            }],
+            bounds: MeshBoundsDescriptor {
+                min: [-0.25, 0.0, -0.01],
+                max: [0.25, 1.0, 0.01],
+            },
+            source: MeshPayloadSource::Inline {
+                positions: vec![
+                    -0.25, 0.0, 0.0, 0.25, 0.0, 0.0, 0.25, 1.0, 0.0, -0.25, 1.0, 0.0,
+                ]
+                .into(),
+                normals: [0.0, 0.0, 1.0].repeat(4).into(),
+                uvs: None,
+                colors: None,
+                indices: vec![0, 1, 2, 0, 2, 3].into(),
+            },
+            provenance: MeshProvenance::Generated,
+            layer_weights: None,
+            layer_palette: Vec::new(),
+            billboard: false,
+            vertex_occlusion: false,
+            morph: None,
+            product_data: None,
+            water_bed: None,
+            closed_solid: None,
+        };
+        let material = RenderMaterialDescriptor::plain("material/scatter-quad");
+
+        // Sparse patch near x = 0 (2 copies) and dense patch near x = 200
+        // (1500 copies, exceeding the initial WORKGROUP * 16 = 1024 margin).
+        const SPARSE_PATCH: u64 = 10;
+        const DENSE_PATCH: u64 = 11;
+        let dense_count: usize = 1500;
+        let dense_copies: Vec<ScatterInstance> = (0..dense_count)
+            .map(|i| {
+                let col = (i % 50) as f32;
+                let row = (i / 50) as f32;
+                copy(185.0 + col * 0.6, -4.0 - row * 0.6)
+            })
+            .collect();
+        let last_copy = dense_copies[dense_count - 1].translation;
+
+        let patch = |instances| ScatterPatchDescriptor {
+            asset: "mesh/scatter-quad".to_owned(),
+            material_overrides: Vec::new(),
+            instances,
+            fade: ScatterFade::default(),
+            shadow_casting: ShadowCasting::Cast,
+            lods: Vec::new(),
+            lod_band: 0.0,
+            lod_size_band: 0.0,
+            casters: Vec::new(),
+            thinning: Default::default(),
+        };
+        let frame = RenderFrameDiff {
+            ops: vec![
+                RenderDiff::DefineMaterial { material },
+                RenderDiff::DefineStaticMesh {
+                    asset: StaticMeshAsset {
+                        asset: "mesh/scatter-quad".to_owned(),
+                        payload: quad,
+                        material_slots: vec![MeshMaterialSlot {
+                            slot: 0,
+                            material: "material/scatter-quad".to_owned(),
+                        }],
+                        collision: MeshCollisionPolicy::VisualOnly,
+                        deferred: false,
+                    },
+                },
+                RenderDiff::Environment(EnvironmentOp::SetWind { wind: None }),
+                RenderDiff::CreateScatterPatch {
+                    handle: RenderHandle::new(SPARSE_PATCH),
+                    parent: None,
+                    patch: patch(vec![copy(-1.0, -6.0), copy(1.0, -6.0)]),
+                },
+                RenderDiff::CreateScatterPatch {
+                    handle: RenderHandle::new(DENSE_PATCH),
+                    parent: None,
+                    patch: patch(dense_copies),
+                },
+            ],
+        };
+        assert!(renderer.apply(&frame, &crate::NoResources).is_empty());
+
+        // Settle the sparse view at x = 0: 2 copies in reach, 0 drops.
+        let sparse_cam = camera_at(0.0);
+        for _ in 0..3 {
+            renderer.render_offscreen(&sparse_cam, &target);
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        let sparse_readout = renderer.ray_scene_readout().expect("ray scene");
+        assert_eq!(sparse_readout.copy_instances, 2, "{sparse_readout:?}");
+        assert_eq!(sparse_readout.dropped_instances, 0, "{sparse_readout:?}");
+
+        // Hold the sparse readback (which holds [2, 2, 0] — zero drops) in
+        // flight while moving into the dense scatter view at x = 200.
+        let release = renderer
+            .ray_scene
+            .as_mut()
+            .expect("ray scene")
+            .counters_readback
+            .delay_current_for_test(&gpu.device);
+
+        let dense_cam = camera_at(200.0);
+        renderer.render_offscreen(&dense_cam, &target);
+        let after_jump = renderer.ray_scene.as_ref().expect("ray scene");
+        assert!(
+            after_jump.scatter_unmeasured,
+            "dense scatter build while readback is busy must remain marked unmeasured"
+        );
+        assert!(
+            after_jump.built_rows < dense_count as u32,
+            "sparse row budget ({}) must drop dense copies ({dense_count})",
+            after_jump.built_rows
+        );
+        let builds_after_jump = after_jump.tlas_builds;
+
+        // With the camera stationary and the older readback still mapping, do
+        // not spin rebuilding unmeasured frames.
+        renderer.render_offscreen(&dense_cam, &target);
+        assert_eq!(
+            renderer.ray_scene.as_ref().expect("ray scene").tlas_builds,
+            builds_after_jump,
+            "stationary camera waits while the previous readback is still mapping"
+        );
+
+        // Release the older sparse readback (reporting 0 drops!) while the
+        // camera stays stationary with wind off.
+        release.send(Ok(())).unwrap();
+
+        // Stationary frames must capture the real dense demand, grow/rebuild to
+        // recover all dropped copies, and then resume skipping.
+        for _ in 0..4 {
+            renderer.render_offscreen(&dense_cam, &target);
+            let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        }
+        let recovered = renderer.ray_scene_readout().expect("ray scene");
+        assert_eq!(
+            recovered.copies_in_reach, dense_count as u32,
+            "{recovered:?}"
+        );
+        assert_eq!(
+            recovered.copy_instances, dense_count as u32,
+            "{recovered:?}"
+        );
+        assert_eq!(recovered.dropped_instances, 0, "{recovered:?}");
+
+        // Verify a ray hits the last copy in the dense patch (which had been
+        // dropped before recovery).
+        let hits = renderer.trace_rays(&[ProbeRay {
+            origin: [last_copy[0], 0.5, last_copy[2] + 0.3],
+            direction: [0.0, 0.0, -1.0],
+            reach: 1.0,
+            mask: 0xff,
+        }]);
+        let hit = hits[0].expect("recovered dense scatter copy must be hit by rays");
+        assert_eq!(hit.node, Some(RenderHandle::new(DENSE_PATCH)));
+
+        // Subsequent unchanged stationary frames resume skipping TLAS builds.
+        let builds_settled = renderer.ray_scene_readout().expect("ray scene").tlas_builds;
+        renderer.render_offscreen(&dense_cam, &target);
+        let builds_after = renderer.ray_scene_readout().expect("ray scene").tlas_builds;
+        assert_eq!(
+            builds_after, builds_settled,
+            "stationary frames must resume skipping TLAS rebuild once recovered"
         );
     }
 }
