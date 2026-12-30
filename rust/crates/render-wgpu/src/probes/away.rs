@@ -1058,7 +1058,7 @@ mod tests {
     fn a_worker_bakes_the_cubes_the_threads_do_and_gets_their_faces_once() {
         let mut batch = room();
         let alone = on_threads(batch.clone());
-        let faces: Vec<_> = (0..12_u8)
+        let faces: Vec<_> = (0..12_u16)
             .flat_map(|y| {
                 Direction6::ALL.map(|direction| CubeFace {
                     cell: [4, y, 4],

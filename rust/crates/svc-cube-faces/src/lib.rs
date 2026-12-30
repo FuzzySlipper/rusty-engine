@@ -16,14 +16,16 @@ use core_space::{Direction6, WorldVec};
 use serde::{Deserialize, Serialize};
 use texture_mapping::{project_voxel_surface_tile_point, voxel_tile_offset};
 
-/// A [`CubeFace`] as it is kept, sent and uploaded: its first cell and its
-/// first side less one, a byte each, lowest first; then its second side less
-/// one, its corners' levels at two bits each, its direction in three bits
-/// ([`Direction6::ALL`]'s order) and its quarter turns in two.
+/// A [`CubeFace`] as it is kept, sent and uploaded: its first cell's low 8 bits
+/// and its first side less one, a byte each, lowest first; then its second
+/// side less one, its corners' levels at two bits each, its direction in three
+/// bits ([`Direction6::ALL`]'s order), its quarter turns in two, and its first
+/// cell's high 3 bits per axis in bits 21..30 (11 bits per axis, 0..=2047).
 pub type PackedFace = [u32; 2];
 
-/// The most cells a face is long, and the edge of the box its cells are in.
-pub const MAX_EDGE: u32 = 256;
+/// The most cells along an edge of the box a face's cells lie in.
+/// Individual merged face sides remain capped at 256 (`u8 + 1`).
+pub const MAX_EDGE: u32 = 2048;
 
 /// Vertices and indices a face expands to.
 pub const FACE_VERTICES: usize = 4;
@@ -32,9 +34,9 @@ pub const FACE_INDICES: usize = 6;
 /// A rectangle of cell faces alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CubeFace {
-    /// Its cell nearest the grid's origin, from the mesh's base.
-    pub cell: [u8; 3],
-    /// Cells along each of [`in_plane_axes`], 1 to [`MAX_EDGE`].
+    /// Its cell nearest the grid's origin, from the mesh's base (0 to 2047).
+    pub cell: [u16; 3],
+    /// Cells along each of [`in_plane_axes`], 1 to 256.
     pub sides: [u16; 2],
     pub direction: Direction6,
     /// Quarter turns of its cells about the vertical, which their pictures
@@ -51,12 +53,16 @@ impl CubeFace {
         let levels = (0..4).fold(0, |bits, corner| {
             bits | u32::from(self.levels[corner]) << (2 * corner)
         });
+        let high_cell = u32::from(x >> 8 & 7) << 21
+            | u32::from(y >> 8 & 7) << 24
+            | u32::from(z >> 8 & 7) << 27;
         [
-            u32::from_le_bytes([x, y, z, first]),
+            u32::from_le_bytes([x as u8, y as u8, z as u8, first]),
             u32::from(second)
                 | levels << 8
                 | (self.direction as u32) << 16
-                | u32::from(self.turns & 3) << 19,
+                | u32::from(self.turns & 3) << 19
+                | high_cell,
         ]
     }
 
@@ -65,7 +71,11 @@ impl CubeFace {
         let [x, y, z, first] = low.to_le_bytes();
         let direction = Direction6::ALL[(high >> 16 & 7) as usize];
         Self {
-            cell: [x, y, z],
+            cell: [
+                u16::from(x) | ((high >> 21 & 7) as u16) << 8,
+                u16::from(y) | ((high >> 24 & 7) as u16) << 8,
+                u16::from(z) | ((high >> 27 & 7) as u16) << 8,
+            ],
             sides: [u16::from(first) + 1, (high & 0xff) as u16 + 1],
             direction,
             turns: (high >> 19 & 3) as u8,
@@ -77,7 +87,7 @@ impl CubeFace {
     #[inline]
     pub fn corners(self) -> [[u16; 3]; 4] {
         let (u_axis, v_axis) = in_plane_axes(self.direction);
-        let mut first = self.cell.map(u16::from);
+        let mut first = self.cell;
         first[self.direction.axis().index()] += u16::from(self.direction.is_positive());
         let corner = |u: u16, v: u16| {
             let mut corner = first;
@@ -300,7 +310,7 @@ mod tests {
             .enumerate()
             .flat_map(|(at, direction)| {
                 (0..4_u8).map(move |turns| CubeFace {
-                    cell: [0, 255, 7 * at as u8],
+                    cell: [0, 1025, 2047 - 7 * at as u16],
                     sides: [1 + 85 * u16::from(turns), 256 - at as u16],
                     direction,
                     turns,

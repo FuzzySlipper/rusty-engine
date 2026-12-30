@@ -88,15 +88,18 @@ impl CubeFaces {
                     count: FACE_INDICES as u32,
                 }),
             }
-            let edges = quad
+            let cells_ok = quad
                 .coordinate
                 .into_iter()
-                .chain([quad.u_length, quad.v_length].map(|side| i64::from(side) - 1));
-            if edges.into_iter().any(|edge| u8::try_from(edge).is_err()) {
+                .all(|cell| (0..i64::from(svc_cube_faces::MAX_EDGE)).contains(&cell));
+            let sides_ok = [quad.u_length, quad.v_length]
+                .into_iter()
+                .all(|side| u8::try_from(i64::from(side) - 1).is_ok());
+            if !cells_ok || !sides_ok {
                 return Err(MeshError::CoordinateRangeTooLarge);
             }
             let face = CubeFace {
-                cell: quad.coordinate.map(|cell| cell as u8),
+                cell: quad.coordinate.map(|cell| cell as u16),
                 sides: [quad.u_length as u16, quad.v_length as u16],
                 direction: quad.dir,
                 turns: (quad.state & 3) as u8,
@@ -233,9 +236,14 @@ impl CubeFaces {
             }
             last = Some(like);
             // A region's base is the cell of the grid it starts at.
-            let [x, y, z] = mesh.shape.base.map(|cell| cell as u32);
-            let moved = x | y << 8 | z << 16;
-            let faces = faces.iter().map(|[low, high]| [low + moved, *high]);
+            let base = mesh.shape.base.map(|cell| cell as u16);
+            let faces = faces.iter().map(|&packed| {
+                let mut face = CubeFace::unpack(packed);
+                for axis in 0..3 {
+                    face.cell[axis] += base[axis];
+                }
+                face.pack()
+            });
             joined.faces.extend(faces);
         }
         let from_foot = foot.map(|cell| (f64::from(cell) * shape.cell_size) as f32);

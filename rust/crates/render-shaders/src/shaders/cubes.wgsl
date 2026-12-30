@@ -56,7 +56,9 @@ fn cube_normal(face: vec2<u32>) -> vec3<f32> {
 fn cube_place(face: vec2<u32>, along: f32, over: f32) -> vec3<f32> {
     let direction = cube_direction(face);
     let away = (direction & 1u) != 0u;
-    let first = vec3<f32>(vec3<u32>(face.x, face.x >> 8u, face.x >> 16u) & vec3<u32>(0xffu));
+    let lo = vec3<u32>(face.x, face.x >> 8u, face.x >> 16u) & vec3<u32>(0xffu);
+    let hi = (vec3<u32>(face.y >> 21u, face.y >> 24u, face.y >> 27u) & vec3<u32>(7u)) << vec3<u32>(8u);
+    let first = vec3<f32>(lo | hi);
     let u = f32((face.x >> 24u) + 1u) * select(along, over, away);
     let v = f32((face.y & 0xffu) + 1u) * select(over, along, away);
     return first + cube_axes(direction, u, v, select(1.0, 0.0, away));

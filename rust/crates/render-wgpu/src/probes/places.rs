@@ -200,7 +200,7 @@ mod tests {
         }
     }
 
-    fn face(cell: [u8; 3], sides: [u16; 2], direction: Direction6) -> CubeFace {
+    fn face(cell: [u16; 3], sides: [u16; 2], direction: Direction6) -> CubeFace {
         CubeFace {
             cell,
             sides,

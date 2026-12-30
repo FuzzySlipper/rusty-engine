@@ -1136,4 +1136,21 @@ mod tests {
             .count();
         assert_eq!(back_faces, 1, "64x64 half-cube face should not split");
     }
+
+    #[test]
+    fn mesh_relief_grid_accepts_edges_past_128() {
+        let chunk = grid([160, 4, 4], |_| Some(1));
+        let reliefs = Reliefs::of([(1, plate(0.0))]);
+        let options = SurfaceMeshOptions::default();
+        let mesh = mesh_relief_grid(&chunk, [0; 3], 0.03125, [0; 3], &reliefs, &options)
+            .expect("grid <= 1024 succeeds")
+            .expect("non-empty relief mesh");
+        let max_x = mesh
+            .faces
+            .iter()
+            .map(|face| CubeFace::unpack(*face).cell[0])
+            .max()
+            .unwrap_or(0);
+        assert!(max_x >= 256, "expected packed half-cube x >= 256, got {max_x}");
+    }
 }

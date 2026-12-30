@@ -2659,7 +2659,7 @@ mod tests {
     #[test]
     fn a_mesh_of_cubes_reads_as_the_triangles_it_stands_for() {
         let face = |at: u8, direction| svc_cube_faces::CubeFace {
-            cell: [at, 2, 7],
+            cell: [u16::from(at), 2, 7],
             sides: [1 + u16::from(at), 3],
             direction,
             turns: 0,

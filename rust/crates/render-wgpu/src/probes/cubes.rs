@@ -601,7 +601,7 @@ mod tests {
                 let offset = direction.offset();
                 let beside = std::array::from_fn(|axis| cell[axis] + offset[axis]);
                 if solid(cell) && !solid(beside) && (at + direction as i32) % 9 != 0 {
-                    faces.push(face(cell.map(|at| at as u8 + 5), [1, 1], direction));
+                    faces.push(face(cell.map(|at| at as u16 + 5), [1, 1], direction));
                 }
             }
         }
@@ -610,7 +610,7 @@ mod tests {
         faces
     }
 
-    fn face(cell: [u8; 3], sides: [u16; 2], direction: Direction6) -> PackedFace {
+    fn face(cell: [u16; 3], sides: [u16; 2], direction: Direction6) -> PackedFace {
         CubeFace {
             cell,
             sides,
