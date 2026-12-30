@@ -246,8 +246,7 @@ impl Cells {
     ) -> Self {
         let mut wide: Vec<u16> = Vec::with_capacity(names.len());
         wide.extend(names[..first_wide].iter().map(|&n| u16::from(n)));
-        let mut index_by_value: HashMap<VoxelValue, u16> =
-            HashMap::with_capacity(values.len() * 2);
+        let mut index_by_value: HashMap<VoxelValue, u16> = HashMap::with_capacity(values.len() * 2);
         for (idx, &v) in values.iter().enumerate() {
             index_by_value.insert(v, idx as u16);
         }

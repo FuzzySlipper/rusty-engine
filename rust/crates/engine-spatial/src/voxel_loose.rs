@@ -280,43 +280,39 @@ impl<'a> Search<'a> {
                     min[1].saturating_sub(1),
                     min[2].saturating_sub(1),
                 ));
-                let max_chunk = grid.voxel_to_chunk(VoxelCoord::new(
-                    max[0],
-                    max[1],
-                    max[2],
-                ));
+                let max_chunk = grid.voxel_to_chunk(VoxelCoord::new(max[0], max[1], max[2]));
                 let span = [
                     max_chunk.x.saturating_sub(min_chunk.x).saturating_add(1) as u128,
                     max_chunk.y.saturating_sub(min_chunk.y).saturating_add(1) as u128,
                     max_chunk.z.saturating_sub(min_chunk.z).saturating_add(1) as u128,
                 ];
                 let bbox_count = span[0].saturating_mul(span[1]).saturating_mul(span[2]);
-                let mut follow_chunk = |at: ChunkCoord| {
+                let coords: Vec<ChunkCoord> = if bbox_count < resident {
+                    let mut found = Vec::new();
+                    for z in min_chunk.z..=max_chunk.z {
+                        for y in min_chunk.y..=max_chunk.y {
+                            for x in min_chunk.x..=max_chunk.x {
+                                let at = ChunkCoord::new(x, y, z);
+                                if self.world.get(at).is_some() {
+                                    found.push(at);
+                                }
+                            }
+                        }
+                    }
+                    found
+                } else {
+                    self.world.resident_chunks().map(|(at, _)| at).collect()
+                };
+                for at in coords {
                     let origin = grid.chunk_origin_voxel(at).to_array();
                     let Some(part) = LocalBox::of(region, 1, origin, self.dims) else {
-                        return;
+                        continue;
                     };
                     let chunk = self.visit(at);
                     for z in part.min[2]..part.max[2] {
                         for y in part.min[1]..part.max[1] {
                             self.follow_all(Place { chunk, y, z }, part.bits());
                         }
-                    }
-                };
-                if bbox_count < resident {
-                    for z in min_chunk.z..=max_chunk.z {
-                        for y in min_chunk.y..=max_chunk.y {
-                            for x in min_chunk.x..=max_chunk.x {
-                                let at = ChunkCoord::new(x, y, z);
-                                if self.world.get(at).is_some() {
-                                    follow_chunk(at);
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    for (at, _) in self.world.resident_chunks() {
-                        follow_chunk(at);
                     }
                 }
             }

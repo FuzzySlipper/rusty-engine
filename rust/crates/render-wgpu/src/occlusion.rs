@@ -534,7 +534,8 @@ impl Occlusion {
         target: Option<&wgpu::TextureView>,
         draw: impl FnOnce(&mut wgpu::RenderPass<'_>),
     ) {
-        let depth = target.unwrap_or_else(|| &self.depth.as_ref().expect("prepare_depth made it").2);
+        let depth =
+            target.unwrap_or_else(|| &self.depth.as_ref().expect("prepare_depth made it").2);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("occlusion-depth"),
             color_attachments: &[],

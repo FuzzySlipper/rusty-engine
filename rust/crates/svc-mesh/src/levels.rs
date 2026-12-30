@@ -132,7 +132,8 @@ pub fn coarser_chunk(
                 let columns = reads(x, half[0], 1);
                 let rows = reads(y, half[1], WIDER_ROWS_BELOW);
                 reads(z, half[2], 1).any(|z| {
-                    (rows.clone()).any(|y| columns.clone().any(|x| are_changed[x + 3 * (y + 3 * z)]))
+                    (rows.clone())
+                        .any(|y| columns.clone().any(|x| are_changed[x + 3 * (y + 3 * z)]))
                 })
             };
             let padded = Padded::around(finer, child, padded_buf);

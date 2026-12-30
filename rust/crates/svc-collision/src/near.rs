@@ -154,8 +154,7 @@ impl CollisionProjection {
                             && clamped_min.y <= clamped_max.y
                             && clamped_min.z <= clamped_max.z
                         {
-                            let local_query =
-                                Aabb::new(clamped_min - offset, clamped_max - offset);
+                            let local_query = Aabb::new(clamped_min - offset, clamped_max - offset);
                             let half = shape.voxel_size() * 0.5;
                             for vox in shape.voxels_intersecting_local_aabb(&local_query) {
                                 let piece = Aabb::from_half_extents(vox.center + offset, half);

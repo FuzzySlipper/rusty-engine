@@ -3518,7 +3518,12 @@ mod tests {
                 }
                 solver.bind_environment(&projection);
                 let meshes = &solver.environment.static_meshes;
-                bound.push(meshes.iter().map(|(_, _, handle)| *handle).collect::<Vec<_>>());
+                bound.push(
+                    meshes
+                        .iter()
+                        .map(|(_, _, handle)| *handle)
+                        .collect::<Vec<_>>(),
+                );
             }
             bound
         };

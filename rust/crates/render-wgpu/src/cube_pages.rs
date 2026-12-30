@@ -298,7 +298,10 @@ impl CubePages {
             self.carry(gpu, &moves);
             return;
         }
-        let end = room.end().max(enough).max(FIRST_BLOCKS.min(self.max_blocks));
+        let end = room
+            .end()
+            .max(enough)
+            .max(FIRST_BLOCKS.min(self.max_blocks));
         self.roomy = Some(now);
         if end + (end / 4).min(LARGE_BLOCKS) <= self.blocks && end < self.blocks {
             drop(room);
@@ -379,7 +382,11 @@ impl CubePages {
         } else {
             (self.blocks / 4).clamp(LARGE_BLOCKS, MAX_GROW_BLOCKS)
         };
-        Some(min_blocks.max(self.blocks.saturating_add(step)).min(self.max_blocks))
+        Some(
+            min_blocks
+                .max(self.blocks.saturating_add(step))
+                .min(self.max_blocks),
+        )
     }
 
     fn resize(&mut self, gpu: &Gpu, new_blocks: u32) -> bool {

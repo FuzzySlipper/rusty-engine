@@ -311,11 +311,8 @@ impl VoxelChunkResidencyService {
         scene
             .deferring
             .push((scene.source_revision, written.dirty.clone()));
-        let snapshot = scene.rebuild_snapshot_for(
-            &written.dirty,
-            &written.field_dirty,
-            coarse.as_ref(),
-        );
+        let snapshot =
+            scene.rebuild_snapshot_for(&written.dirty, &written.field_dirty, coarse.as_ref());
         let (changed, dirty, field_dirty) = (
             written.changed.clone(),
             written.dirty.clone(),

@@ -1608,9 +1608,7 @@ impl Renderer {
             .corners
             .as_ref()
             .filter(|_| !faces.is_empty())
-            .and_then(|kernel| {
-                kernel.corners(gpu, &mut encoder, self.cube_pages.buffer(), &faces)
-            });
+            .and_then(|kernel| kernel.corners(gpu, &mut encoder, self.cube_pages.buffer(), &faces));
         if corners.is_none() {
             made.retain(|(_, _, (_, from), ..)| matches!(from, Triangles::Streams(_)));
         }
