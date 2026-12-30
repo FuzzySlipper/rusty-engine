@@ -5,7 +5,7 @@
 
 #import rusty::depth::{DEPTH_FAR, DEPTH_NEAR, depth_farther, far_plane, near_plane}
 #import rusty::view::{parts, instances, shadow_views}
-#import rusty::volume::{NEVER, CELLS_BEFORE, is_kept_of, is_one_surface, kept_hit, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_until, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
+#import rusty::volume::{NEVER, CELLS_BEFORE, is_kept_of, is_one_surface, kept_hit, kept_point, volume_grid, cells_from, volume_corner, volume_direction, volume_trace, volume_until, near_crossing, volume_beside, volume_normal, entry_at, box_across, rays_across, sample_place, PixelRays, VolumeHit}
 #ifdef SEEN_THROUGH
 #import rusty::volume_material::{volume_see, is_whole, SEES_SHOWN, SEES_CASTERS, SEES_TOWARD}
 #ifdef SHADOW_TINT
@@ -240,8 +240,8 @@ fn fs_depth(in: VsOut) -> @builtin(frag_depth) f32 {
         if !is_kept_of(kept.face.xy, in.part) {
             discard;
         }
-        let hit = kept_hit(volume_grid(in.grid), kept.face.xy, in.point, volume_direction(in.point, in.eye));
-        return clamp(depth_of(in, hit.point), DEPTH_FAR, DEPTH_NEAR);
+        let point = kept_point(kept.face.xy, in.point, volume_direction(in.point, in.eye));
+        return clamp(depth_of(in, point), DEPTH_FAR, DEPTH_NEAR);
     }
 #ifdef SEEN_THROUGH
 #ifdef CELLS_LEAVES
@@ -274,7 +274,7 @@ fn covered(in: VsOut, samples: u32) -> Covered {
         return out;
     }
     let grid = volume_grid(in.grid);
-    let own = kept_hit(grid, face.xy, in.point, volume_direction(in.point, in.eye));
+    let own = kept_hit(face, in.point, volume_direction(in.point, in.eye));
 #ifdef SEEN_THROUGH
     // As a mesh with holes hides nothing.
     if !is_whole(grid, own.entry, volume_normal(own)) {

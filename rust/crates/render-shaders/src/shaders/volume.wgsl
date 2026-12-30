@@ -331,17 +331,26 @@ fn cell_texel(slot: u32, within: vec3<u32>) -> vec2<i32> {
     return vec2<i32>(i32(sx + within.x), i32(sy + within.y + (within.z << 4u)));
 }
 
-// The row of the tile with `cell`, via its 64^3 macro cell (4x4x4 tiles).
-// An empty macro cell returns `w == 0u` so `empty_around` skips all 64 cells;
-// an empty tile inside a populated macro cell returns `w == NO_SLOT` (skip 16).
-fn tile_row(grid: VolumeGrid, cell: vec3<i32>) -> vec4<u32> {
-    let macro_at = vec3<u32>(cell) >> vec3<u32>(6u);
-    let macro_row = volume_row(grid.tiles + macro_at.x + (macro_at.y + macro_at.z * grid.across.y) * grid.across.x);
-    if macro_row.x == NO_SLOT {
+// The first tile row of a 64^3 macro cell, or NO_SLOT when empty.
+fn macro_base(grid: VolumeGrid, macro_at: vec3<u32>) -> u32 {
+    return volume_row(grid.tiles + macro_at.x + (macro_at.y + macro_at.z * grid.across.y) * grid.across.x).x;
+}
+
+// The row of the tile with `cell` inside the macro cell whose tiles start at
+// `base`. An empty macro cell returns `w == 0u` so `empty_around` skips all 64
+// cells; an empty tile inside a populated macro cell returns `w == NO_SLOT`
+// (skip 16).
+fn tile_in_macro(base: u32, cell: vec3<i32>) -> vec4<u32> {
+    if base == NO_SLOT {
         return vec4<u32>(NO_SLOT, 0u, 0u, 0u);
     }
     let sub = (vec3<u32>(cell) >> vec3<u32>(4u)) & vec3<u32>(3u);
-    return volume_row(macro_row.x + sub.x + (sub.y + sub.z * 4u) * 4u);
+    return volume_row(base + sub.x + (sub.y + sub.z * 4u) * 4u);
+}
+
+// The row of the tile with `cell`, via its 64^3 macro cell (4x4x4 tiles).
+fn tile_row(grid: VolumeGrid, cell: vec3<i32>) -> vec4<u32> {
+    return tile_in_macro(macro_base(grid, vec3<u32>(cell) >> vec3<u32>(6u)), cell);
 }
 
 // The bit of a brick in its tile, or of a cell in its brick.
@@ -358,9 +367,9 @@ fn brick_cells(slot: u32, cell: vec3<i32>) -> vec2<u32> {
     return textureLoad(volume_bricks, brick_texel(slot, brick), slot_layer(slot), 0).xy;
 }
 
-// The solid cells of the brick with `cell`, a cell of the grid: a bit each.
-fn solid_around(grid: VolumeGrid, cell: vec3<i32>) -> vec2<u32> {
-    let tile = tile_row(grid, cell);
+// The solid cells of the brick with `cell`, whose tile row is `tile`: a bit
+// each.
+fn tile_solid(tile: vec4<u32>, cell: vec3<i32>) -> vec2<u32> {
     if tile.x == NO_SLOT || !has_bit(tile.yz, bit_of((cell >> vec3<u32>(2u)) & vec3<i32>(3))) {
         return vec2<u32>(0u);
     }
@@ -502,13 +511,21 @@ fn volume_trace(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, start:
     }
     // Still in the solid cells it started in.
     var within = sees_out && at.axis == NO_AXIS;
-    var tile = tile_row(grid, at.cell);
+    var macro_at = at.cell >> vec3<u32>(6u);
+    var macro_tiles = macro_base(grid, vec3<u32>(macro_at));
     var tile_at = at.cell >> vec3<u32>(4u);
+    var tile = tile_in_macro(macro_tiles, at.cell);
     // Every pass leaves the block the ray is in, so the walk ends with the box.
     loop {
-        if any((at.cell >> vec3<u32>(4u)) != tile_at) {
-            tile_at = at.cell >> vec3<u32>(4u);
-            tile = tile_row(grid, at.cell);
+        let next_tile = at.cell >> vec3<u32>(4u);
+        if any(next_tile != tile_at) {
+            tile_at = next_tile;
+            let next_macro = next_tile >> vec3<u32>(2u);
+            if any(next_macro != macro_at) {
+                macro_at = next_macro;
+                macro_tiles = macro_base(grid, vec3<u32>(macro_at));
+            }
+            tile = tile_in_macro(macro_tiles, at.cell);
         }
         let size = empty_around(tile, at.cell);
         if size == 1 {
@@ -591,57 +608,76 @@ fn volume_next(grid: VolumeGrid, point: vec3<f32>, direction: vec3<f32>, sight: 
     if !at.inside {
         return nothing;
     }
+    var macro_at = vec3<i32>(-1);
+    var macro_tiles = NO_SLOT;
     var tile = vec4<u32>(NO_SLOT);
     var tile_at = vec3<i32>(-1);
-    var solid = vec2<u32>(0u);
-    var brick = vec3<i32>(-1);
     loop {
         let gone = outside(grid, at.cell);
-        var entry = 0u;
         var size = 16;
         if !gone {
-            if any((at.cell >> vec3<u32>(4u)) != tile_at) {
-                tile_at = at.cell >> vec3<u32>(4u);
-                tile = tile_row(grid, at.cell);
+            let next_tile = at.cell >> vec3<u32>(4u);
+            if any(next_tile != tile_at) {
+                tile_at = next_tile;
+                let next_macro = next_tile >> vec3<u32>(2u);
+                if any(next_macro != macro_at) {
+                    macro_at = next_macro;
+                    macro_tiles = macro_base(grid, vec3<u32>(macro_at));
+                }
+                tile = tile_in_macro(macro_tiles, at.cell);
             }
             size = empty_around(tile, at.cell);
             if size == 1 {
-                if any((at.cell >> vec3<u32>(2u)) != brick) {
-                    brick = at.cell >> vec3<u32>(2u);
-                    solid = brick_cells(tile.x, at.cell);
+                let brick = at.cell >> vec3<u32>(2u);
+                let solid = brick_cells(tile.x, at.cell);
+                var times = crossing(at.walk, at.cell + at.walk.ahead);
+                loop {
+                    var entry = 0u;
+                    if has_bit(solid, bit_of(at.cell & vec3<i32>(3))) {
+                        entry = cell_entry(tile, at.cell);
+                    }
+                    if at.axis == NO_AXIS {
+                        if entry != 0u && !(*sight).sees_out && see_through_kind(grid, entry) == 0u {
+                            (*sight).at.inside = false;
+                            return volume_met(at, point, direction, entry, false);
+                        }
+                    } else if entry != left {
+                        let back = !past && has_face(grid, left, entry);
+                        if back || has_face(grid, entry, left) {
+                            (*sight).at = at;
+                            (*sight).left = select(entry, left, back);
+                            (*sight).past = back;
+                            return volume_met(at, point, direction, select(entry, left, back), back);
+                        }
+                    }
+                    left = entry;
+                    past = false;
+                    at.axis = first_axis(times);
+                    at.time = times[at.axis];
+                    at.cell[at.axis] += at.walk.step[at.axis];
+                    if (at.cell[at.axis] >> 2u) != brick[at.axis] || outside(grid, at.cell) {
+                        break;
+                    }
+                    times[at.axis] = crossing(at.walk, at.cell + at.walk.ahead)[at.axis];
                 }
-                if has_bit(solid, bit_of(at.cell & vec3<i32>(3))) {
-                    entry = cell_entry(tile, at.cell);
-                }
+                continue;
             }
         }
-        if at.axis == NO_AXIS {
-            if entry != 0u && !(*sight).sees_out && see_through_kind(grid, entry) == 0u {
-                (*sight).at.inside = false;
-                return volume_met(at, point, direction, entry, false);
-            }
-        } else if entry != left {
-            let back = !past && has_face(grid, left, entry);
-            if back || has_face(grid, entry, left) {
+        if at.axis != NO_AXIS && left != 0u {
+            let back = !past && has_face(grid, left, 0u);
+            if back {
                 (*sight).at = at;
-                (*sight).left = select(entry, left, back);
-                (*sight).past = back;
-                return volume_met(at, point, direction, select(entry, left, back), back);
+                (*sight).left = left;
+                (*sight).past = true;
+                return volume_met(at, point, direction, left, true);
             }
         }
         if gone {
             return nothing;
         }
-        left = entry;
+        left = 0u;
         past = false;
-        if size == 1 {
-            let times = crossing(at.walk, at.cell + at.walk.ahead);
-            at.axis = first_axis(times);
-            at.time = times[at.axis];
-            at.cell[at.axis] += at.walk.step[at.axis];
-        } else {
-            at = volume_over(at, size);
-        }
+        at = volume_over(at, size);
     }
     return nothing;
 }
@@ -728,22 +764,44 @@ fn kept_time(face: vec2<u32>, point: vec3<f32>, direction: vec3<f32>) -> f32 {
     return (plane - point[axis]) / direction[axis];
 }
 
+// Where the ray through `point` along `direction` meets a kept face's plane,
+// without reading the volume's textures.
+fn kept_point(face: vec2<u32>, point: vec3<f32>, direction: vec3<f32>) -> vec3<f32> {
+    let walk = walk_along(point, direction);
+    let axis = face.y >> 30u;
+    var cell = unpack_cell(face.y);
+    if (face.x & KEPT_BACK) != 0u {
+        cell[axis] += walk.step[axis];
+    }
+    let plane = cell[axis] + 1 - walk.ahead[axis];
+    let time = (f32(plane) - walk.origin[axis]) * walk.inverse[axis];
+    var met = point + direction * time;
+    met[axis] = f32(plane);
+    return met;
+}
+
 // Where the ray through `point` along `direction` meets a kept face, or its
-// plane.
-fn kept_hit(grid: VolumeGrid, face: vec2<u32>, point: vec3<f32>, direction: vec3<f32>) -> VolumeHit {
+// plane, taking the palette entry already kept in `face.z`.
+fn kept_hit(face: vec3<u32>, point: vec3<f32>, direction: vec3<f32>) -> VolumeHit {
     let walk = walk_along(point, direction);
     var at: Entered;
     at.walk = walk;
     at.axis = face.y >> 30u;
     at.cell = unpack_cell(face.y);
     let back = (face.x & KEPT_BACK) != 0u;
-    let entry = cell_entry(tile_row(grid, at.cell), at.cell);
     if back {
         // The cell it goes on into.
         at.cell[at.axis] += walk.step[at.axis];
     }
     at.time = crossing(walk, at.cell + 1 - walk.ahead)[at.axis];
-    return volume_met(at, point, direction, entry, back);
+    return volume_met(at, point, direction, face.z, back);
+}
+
+// As `kept_hit`, for a compact edge surface whose entry is read from `grid`.
+fn kept_edge_hit(grid: VolumeGrid, face: vec2<u32>, point: vec3<f32>, direction: vec3<f32>) -> VolumeHit {
+    let cell = unpack_cell(face.y);
+    let entry = cell_entry(tile_row(grid, cell), cell);
+    return kept_hit(vec3<u32>(face, entry), point, direction);
 }
 
 // Where the ray through `point` from `eye` meets the plane of `hit`'s face,
@@ -838,11 +896,14 @@ fn sample_place(index: u32, samples: u32) -> vec2<f32> {
 // The palette entry of `cell`, which may lie outside the grid: 0 for an empty
 // one.
 fn entry_at(grid: VolumeGrid, cell: vec3<i32>) -> u32 {
-    if any(cell < grid.low) || any(cell >= grid.high)
-        || !has_bit(solid_around(grid, cell), bit_of(cell & vec3<i32>(3))) {
+    if any(cell < grid.low) || any(cell >= grid.high) {
         return 0u;
     }
-    return cell_entry(tile_row(grid, cell), cell);
+    let tile = tile_row(grid, cell);
+    if !has_bit(tile_solid(tile, cell), bit_of(cell & vec3<i32>(3))) {
+        return 0u;
+    }
+    return cell_entry(tile, cell);
 }
 
 // `hit` in the cell its point is over, of those the surface it is on goes over:
@@ -883,8 +944,13 @@ fn volume_corner_light(grid: VolumeGrid, hit: VolumeHit) -> f32 {
     let v_axis = (hit.axis + 2u) % 3u;
     var over = hit.cell;
     over[hit.axis] += i32(hit.side);
-    // A bit for each cell of the ring; neighbours share their bricks.
+    // A bit for each cell of the ring; neighbours share their macro, tile and
+    // brick rows.
     var ring = 0u;
+    var macro_at = vec3<i32>(-1);
+    var macro_tiles = NO_SLOT;
+    var tile_at = vec3<i32>(-1);
+    var tile = vec4<u32>(NO_SLOT);
     var brick = vec3<i32>(-1);
     var solid = vec2<u32>(0u);
     for (var index = 0u; index < 8u; index++) {
@@ -894,13 +960,24 @@ fn volume_corner_light(grid: VolumeGrid, hit: VolumeHit) -> f32 {
         if any(cell < grid.low) || any(cell >= grid.high) {
             continue;
         }
-        if any((cell >> vec3<u32>(2u)) != brick) {
-            brick = cell >> vec3<u32>(2u);
-            solid = solid_around(grid, cell);
+        let next_brick = cell >> vec3<u32>(2u);
+        if any(next_brick != brick) {
+            brick = next_brick;
+            let next_tile = next_brick >> vec3<u32>(2u);
+            if any(next_tile != tile_at) {
+                tile_at = next_tile;
+                let next_macro = next_tile >> vec3<u32>(2u);
+                if any(next_macro != macro_at) {
+                    macro_at = next_macro;
+                    macro_tiles = macro_base(grid, vec3<u32>(macro_at));
+                }
+                tile = tile_in_macro(macro_tiles, cell);
+            }
+            solid = tile_solid(tile, cell);
         }
         var closes = has_bit(solid, bit_of(cell & vec3<i32>(3)));
         if MAY_SEE_THROUGH && grid.see_through && closes {
-            closes = see_through_kind(grid, cell_entry(tile_row(grid, cell), cell)) == 0u;
+            closes = see_through_kind(grid, cell_entry(tile, cell)) == 0u;
         }
         ring |= u32(closes) << index;
     }

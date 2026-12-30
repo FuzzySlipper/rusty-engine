@@ -240,14 +240,14 @@ fn hit_drawer(grid: VolumeGrid, hit: VolumeHit) -> u32 {
 }
 
 // And that of a face that is kept.
-fn drawer_of(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>) -> u32 {
-    if !is_kept_of(face, keeper(in.part)) {
+fn drawer_of(in: VolumeFragment, grid: VolumeGrid, face: vec3<u32>) -> u32 {
+    if !is_kept_of(face.xy, keeper(in.part)) {
         return DRAWER_NONE;
     }
 #ifdef FACES_APART
-    if kept_apart(face) {
+    if kept_apart(face.xy) {
 #ifdef CELLS_APART
-        return hit_drawer(grid, kept_hit(grid, face, in.point, volume_direction(in.point, in.eye)));
+        return hit_drawer(grid, kept_hit(face, in.point, volume_direction(in.point, in.eye)));
 #else
         return DRAWER_REFLECTS;
 #endif
@@ -260,7 +260,7 @@ fn drawer_of(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>) -> u32 {
 // Which of its pixel's samples a fragment lights for the draw `drawer`: those
 // that see the surface that the pixel's own ray met, `face`, if that is the
 // draw's. What else they see draws after it (`edge_vertex`).
-fn samples_kept(in: VolumeFragment, grid: VolumeGrid, face: vec2<u32>, drawer: u32) -> u32 {
+fn samples_kept(in: VolumeFragment, grid: VolumeGrid, face: vec3<u32>, drawer: u32) -> u32 {
     if drawer_of(in, grid, face) != drawer {
         return 0u;
     }

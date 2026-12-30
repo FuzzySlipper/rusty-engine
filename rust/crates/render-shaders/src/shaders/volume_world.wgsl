@@ -32,7 +32,7 @@
 #import rusty::volume::{NEVER, volume_grid, volume_direction, volume_sight, volume_next, near_crossing, volume_beside, volume_normal, volume_corner_light, PixelRays, VolumeGrid, VolumeHit}
 #import rusty::volume_view::{VolumeFragment, volume_vertex, depth_of, previous_of, cells_origin, follow_ray, first_face}
 #ifndef REFERENCE
-#import rusty::volume::{box_across, rays_across, kept_face, kept_hit, cell_met}
+#import rusty::volume::{box_across, rays_across, kept_face, kept_hit, kept_edge_hit, cell_met}
 #import rusty::volume_view::{edge_vertex, hit_drawer, kept_at, samples_kept, samples_beside, samples_midst, blended_rays, blended_place, is_scene, DRAWER_OWN, DRAWER_REFLECTS}
 #endif
 #import rusty::volume_material::volume_surface
@@ -310,7 +310,7 @@ fn lit(in: VolumeFragment, grid: VolumeGrid, hit: VolumeHit, rays: PixelRays, co
 #endif
 fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
     let grid = volume_grid(parts[in.part].palette);
-    let face = kept_at(vec2<i32>(in.clip.xy)).xy;
+    let face = kept_at(vec2<i32>(in.clip.xy));
     let covers = samples_kept(in, grid, face, DRAWER);
     if covers == 0u {
         discard;
@@ -318,7 +318,7 @@ fn fs_world_opaque(in: VolumeFragment) -> VolumeOut {
     }
     let rays = rays_across(box_across(in.point, in.clip_w), vec2<f32>(0.0), in.eye);
     // Match `fs_depth`'s hit point; `box_across` round-trips through `w` and can shift depth by 1 ULP.
-    let hit = kept_hit(grid, face, in.point, volume_direction(in.point, in.eye));
+    let hit = kept_hit(face, in.point, volume_direction(in.point, in.eye));
     return lit(in, grid, hit, rays, covers, vec2<f32>(0.0));
 }
 
@@ -341,7 +341,7 @@ fn fs_edges(in: VolumeFragment, @builtin(sample_mask) reached: u32) -> VolumeOut
     let at = samples_midst(covers);
     let grid = volume_grid(parts[in.part].palette);
     let rays = rays_across(box_across(in.point, in.clip_w), at, in.eye);
-    let hit = cell_met(grid, kept_hit(grid, in.edge.yz, rays.point, volume_direction(rays.point, rays.eye)));
+    let hit = cell_met(grid, kept_edge_hit(grid, in.edge.yz, rays.point, volume_direction(rays.point, rays.eye)));
     return lit(in, grid, hit, rays, covers, at);
 }
 #else

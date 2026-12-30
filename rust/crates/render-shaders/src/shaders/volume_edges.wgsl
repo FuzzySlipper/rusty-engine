@@ -11,13 +11,13 @@
 // the block after that, for them alone (`rusty::volume_view` `edge_vertex`).
 
 #import rusty::view::{frame, parts}
-#import rusty::depth::DEPTH_FAR
+#import rusty::depth::{DEPTH_FAR, DEPTH_NEAR}
 #import rusty::eye::projection_eye
-#import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, box_depth, screen_across, point_across, rays_across, sample_place, volume_direction, volume_normal, kept_face, kept_part, kept_time, is_kept_of, is_one_surface, NO_AXIS, NO_PART, Across, VolumeGrid}
+#import rusty::volume::{NEVER, CELLS_BEFORE, volume_grid, volume_row, box_depth, screen_across, screen_point, point_across, rays_across, sample_place, volume_direction, volume_normal, kept_face, kept_part, kept_time, is_kept_of, is_one_surface, NO_AXIS, NO_PART, Across, VolumeGrid}
 #import rusty::volume_material::face_drawer
 #ifdef SEEN_THROUGH
 #import rusty::volume::kept_hit
-#import rusty::volume_material::is_leaf
+#import rusty::volume_material::{is_leaf, material_row, MATERIAL_FOLIAGE}
 #endif
 #import rusty::volume_view::{VolumeFragment, cells_to_clip, screen_place, samples_shift, kept_at, first_face, follow_ray, depth_of}
 
@@ -152,14 +152,28 @@ fn looking(part: u32, pixel: vec2<i32>) -> Looking {
 
 // Whether the face a pixel sees is of a leaf, which may stop some of its
 // samples alone.
-fn sees_leaf(pixel: vec2<i32>, face: vec2<u32>) -> bool {
+fn sees_leaf(pixel: vec2<i32>, face: vec3<u32>) -> bool {
 #ifdef SEEN_THROUGH
 #ifdef CELLS_LEAVES
-    let part = kept_part(face);
+    let part = kept_part(face.xy);
     if part != NO_PART {
-        let looks = looking(part, pixel);
-        let point = point_across(looks.box, vec2<f32>(0.0));
-        return is_leaf(looks.grid, kept_hit(looks.grid, face.xy, point, volume_direction(point, looks.in.eye)));
+        let grid = volume_grid(parts[part].palette);
+        if !grid.see_through {
+            return false;
+        }
+        let axis = face.y >> 30u;
+        let pair = volume_row(grid.palette + face.z)[axis];
+        let pos = pair & 0xffffu;
+        let neg = pair >> 16u;
+        if pos == neg {
+            return (volume_row(material_row(pos)).w & MATERIAL_FOLIAGE) != 0u;
+        }
+        let to_clip = cells_to_clip(part);
+        let rows = transpose(to_clip);
+        let eye = projection_eye(to_clip);
+        let there = screen_point(rows, screen_place(vec2<f32>(pixel) + 0.5), DEPTH_NEAR);
+        let point = there.xyz / there.w;
+        return is_leaf(grid, kept_hit(face, point, volume_direction(point, eye)));
     }
 #endif
 #endif
@@ -195,7 +209,7 @@ fn cs_gather(@builtin(global_invocation_id) id: vec3<u32>) {
     let is_seen = any(vec4<u32>(kept_part(a.xy), kept_part(b.xy), kept_part(c.xy), kept_part(d.xy)) != vec4<u32>(NO_PART))
         || any(vec4<u32>(kept_part(above_a.xy), kept_part(above_b.xy), kept_part(left_a.xy), kept_part(left_c.xy)) != vec4<u32>(NO_PART))
         || any(vec4<u32>(kept_part(right_b.xy), kept_part(right_d.xy), kept_part(below_c.xy), kept_part(below_d.xy)) != vec4<u32>(NO_PART));
-    if !is_seen || (is_whole && !sees_leaf(at, a.xy)) {
+    if !is_seen || (is_whole && !sees_leaf(at, a)) {
         textureStore(own_samples, block, vec4<u32>(ALL_SAMPLES));
         return;
     }
@@ -295,7 +309,7 @@ fn cs_rays(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_in
         let faces = array<vec3<u32>, 5>(kept_within(pixel), kept_within(pixel + vec2<i32>(1, 0)),
             kept_within(pixel - vec2<i32>(1, 0)), kept_within(pixel + vec2<i32>(0, 1)), kept_within(pixel - vec2<i32>(0, 1)));
         let is_whole = is_one_surface(faces[0], faces[1]) && is_one_surface(faces[0], faces[2])
-            && is_one_surface(faces[0], faces[3]) && is_one_surface(faces[0], faces[4]) && !sees_leaf(pixel, faces[0].xy);
+            && is_one_surface(faces[0], faces[3]) && is_one_surface(faces[0], faces[4]) && !sees_leaf(pixel, faces[0]);
         face = faces[0];
         if !is_whole && (at & 3u) < frame.counts.z {
             face = sample_sees(pixel, at & 3u, faces);
