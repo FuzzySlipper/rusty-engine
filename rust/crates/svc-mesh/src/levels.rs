@@ -11,6 +11,8 @@
 //! wide nothing is left, not a dot at each crossing. Unless it glows: of a
 //! lit window narrower than its frame the light is left.
 
+use std::cell::RefCell;
+
 use core_space::{ChunkCoord, ChunkDims, Direction6, LocalVoxelCoord, VoxelGridSpec};
 use core_voxel::{VoxelMaterialId, VoxelValue};
 use svc_cube_faces::CubeShape;
@@ -52,6 +54,20 @@ pub fn chunks_around(chunk: ChunkCoord) -> impl Iterator<Item = ChunkCoord> {
     })
 }
 
+/// Scratch buffers reused across `coarser_chunk` calls on a thread, capped so
+/// oversized chunks do not pin memory permanently.
+#[derive(Default)]
+struct CoarserScratch {
+    cells: Vec<VoxelValue>,
+    padded: Vec<VoxelValue>,
+}
+
+const SCRATCH_CAP: usize = 68 * 68 * 68;
+
+thread_local! {
+    static COARSER_SCRATCH: RefCell<CoarserScratch> = RefCell::new(CoarserScratch::default());
+}
+
 /// The chunk at `coord` of the world whose cubes are twice as wide as
 /// `finer`'s: the eight chunks of `finer` it covers. Of a chunk it had,
 /// `held`, only the cubes made from what a chunk `changed` names holds are
@@ -67,72 +83,97 @@ pub fn coarser_chunk(
     let grid = finer.grid();
     let size = grid.chunk_dims().to_array().map(|edge| edge as usize);
     let half = size.map(|edge| edge / 2);
-    let mut cells = vec![VoxelValue::EMPTY; size[0] * size[1] * size[2]];
-    if let Some(held) = held {
-        for (cell, (_, value)) in cells.iter_mut().zip(held.iter()) {
-            *cell = value;
-        }
-    }
-    let mut stands = held.is_some();
-    for part in 0..8 {
-        let offset: [usize; 3] = std::array::from_fn(|axis| part >> axis & 1);
-        let child = ChunkCoord::new(
-            coord.x * 2 + offset[0] as i64,
-            coord.y * 2 + offset[1] as i64,
-            coord.z * 2 + offset[2] as i64,
-        );
-        // Of the chunk and those around it, in the order of `chunks_around`.
-        let mut are_changed = [held.is_none(); 27];
-        if held.is_some() {
-            for (is_changed, around) in are_changed.iter_mut().zip(chunks_around(child)) {
-                *is_changed = changed(around);
-            }
-            if are_changed == [false; 27] {
-                continue;
-            }
-        }
-        // The chunks a cube is made from along an axis: 0 the one before, 1
-        // its own and 2 the next, where it lies within `ahead` of that.
-        let reads = |at: usize, edge: usize, ahead: usize| {
-            usize::from(at > 0)..=1 + usize::from(at + ahead >= edge)
-        };
-        let is_reached = |[x, y, z]: [usize; 3]| {
-            let columns = reads(x, half[0], 1);
-            let rows = reads(y, half[1], WIDER_ROWS_BELOW);
-            reads(z, half[2], 1).any(|z| {
-                (rows.clone()).any(|y| columns.clone().any(|x| are_changed[x + 3 * (y + 3 * z)]))
-            })
-        };
-        let padded = Padded::around(finer, child);
-        if padded.is_none() && held.is_none() {
-            continue;
-        }
-        for z in 0..half[2] {
-            for y in 0..half[1] {
-                for x in 0..half[0] {
-                    if !is_reached([x, y, z]) {
-                        continue;
+    COARSER_SCRATCH.with(|scratch| {
+        let mut scratch = scratch.borrow_mut();
+        let CoarserScratch {
+            cells,
+            padded: padded_buf,
+        } = &mut *scratch;
+        cells.clear();
+        cells.resize(size[0] * size[1] * size[2], VoxelValue::EMPTY);
+        if let Some(held) = held {
+            for z in 0..size[2] {
+                for y in 0..size[1] {
+                    let row_start = size[0] * (y + size[1] * z);
+                    let mut x = 0;
+                    for (value, len) in held.row(y as u32, z as u32).runs() {
+                        if !value.is_empty() {
+                            cells[row_start + x..row_start + x + len].fill(value);
+                        }
+                        x += len;
                     }
-                    let value = padded
-                        .as_ref()
-                        .map_or(VoxelValue::EMPTY, |padded| padded.wider([x, y, z], options));
-                    let [x, y, z] = [
-                        x + offset[0] * half[0],
-                        y + offset[1] * half[1],
-                        z + offset[2] * half[2],
-                    ];
-                    cells[x + size[0] * (y + size[1] * z)] = value;
-                    stands |= value.is_solid();
                 }
             }
         }
-    }
-    if !stands {
-        return None;
-    }
-    let chunk = VoxelChunk::from_values(grid.id(), grid.chunk_dims(), &cells)
-        .expect("a cell for each of the chunk's");
-    (!chunk.is_empty()).then_some(chunk)
+        let mut stands = held.is_some();
+        for part in 0..8 {
+            let offset: [usize; 3] = std::array::from_fn(|axis| part >> axis & 1);
+            let child = ChunkCoord::new(
+                coord.x * 2 + offset[0] as i64,
+                coord.y * 2 + offset[1] as i64,
+                coord.z * 2 + offset[2] as i64,
+            );
+            // Of the chunk and those around it, in the order of `chunks_around`.
+            let mut are_changed = [held.is_none(); 27];
+            if held.is_some() {
+                for (is_changed, around) in are_changed.iter_mut().zip(chunks_around(child)) {
+                    *is_changed = changed(around);
+                }
+                if are_changed == [false; 27] {
+                    continue;
+                }
+            }
+            // The chunks a cube is made from along an axis: 0 the one before, 1
+            // its own and 2 the next, where it lies within `ahead` of that.
+            let reads = |at: usize, edge: usize, ahead: usize| {
+                usize::from(at > 0)..=1 + usize::from(at + ahead >= edge)
+            };
+            let is_reached = |[x, y, z]: [usize; 3]| {
+                let columns = reads(x, half[0], 1);
+                let rows = reads(y, half[1], WIDER_ROWS_BELOW);
+                reads(z, half[2], 1).any(|z| {
+                    (rows.clone()).any(|y| columns.clone().any(|x| are_changed[x + 3 * (y + 3 * z)]))
+                })
+            };
+            let padded = Padded::around(finer, child, padded_buf);
+            if padded.is_none() && held.is_none() {
+                continue;
+            }
+            for z in 0..half[2] {
+                for y in 0..half[1] {
+                    for x in 0..half[0] {
+                        if !is_reached([x, y, z]) {
+                            continue;
+                        }
+                        let value = padded
+                            .as_ref()
+                            .map_or(VoxelValue::EMPTY, |padded| padded.wider([x, y, z], options));
+                        let [x, y, z] = [
+                            x + offset[0] * half[0],
+                            y + offset[1] * half[1],
+                            z + offset[2] * half[2],
+                        ];
+                        cells[x + size[0] * (y + size[1] * z)] = value;
+                        stands |= value.is_solid();
+                    }
+                }
+            }
+        }
+        let result = if stands {
+            let chunk = VoxelChunk::from_values(grid.id(), grid.chunk_dims(), cells)
+                .expect("a cell for each of the chunk's");
+            (!chunk.is_empty()).then_some(chunk)
+        } else {
+            None
+        };
+        if cells.capacity() > SCRATCH_CAP {
+            *cells = Vec::new();
+        }
+        if padded_buf.capacity() > SCRATCH_CAP {
+            *padded_buf = Vec::new();
+        }
+        result
+    })
 }
 
 /// The cells of a grid of its own, such as a tree's, with cubes twice as wide:
@@ -155,22 +196,21 @@ pub fn coarser_grid(cells: &VoxelChunk, options: &SurfaceMeshOptions) -> Option<
 
 /// A chunk's cells with those its cubes' sides look at: one around it, and
 /// [`ROWS_ABOVE`] over it.
-struct Padded {
+struct Padded<'a> {
     /// Steps to the next cell along y and z.
     steps: [usize; 2],
-    cells: Vec<VoxelValue>,
+    cells: &'a mut Vec<VoxelValue>,
 }
 
-impl Padded {
+impl<'a> Padded<'a> {
     /// `None` when the chunk is empty.
-    fn around(world: &VoxelWorld, coord: ChunkCoord) -> Option<Self> {
+    fn around(world: &VoxelWorld, coord: ChunkCoord, buf: &'a mut Vec<VoxelValue>) -> Option<Self> {
         let chunk = world.get(coord).filter(|chunk| !chunk.is_empty())?;
         let size = chunk.dims().to_array().map(|edge| edge as usize);
         let steps = [size[0] + 2, (size[0] + 2) * (size[1] + 1 + ROWS_ABOVE)];
-        let mut padded = Self {
-            steps,
-            cells: vec![VoxelValue::EMPTY; steps[1] * (size[2] + 2)],
-        };
+        buf.clear();
+        buf.resize(steps[1] * (size[2] + 2), VoxelValue::EMPTY);
+        let mut padded = Self { steps, cells: buf };
         let [width, height, depth] = size;
         padded.put(chunk, [0; 3], [0..width, 0..height, 0..depth]);
         for around in chunks_around(coord).filter(|around| *around != coord) {
@@ -199,12 +239,16 @@ impl Padded {
         for (z, layer) in layers.enumerate() {
             for (y, row) in rows.clone().enumerate() {
                 let first = self.at(at, [0, y, z]);
-                let cells = chunk
+                let mut x = 0;
+                for (value, len) in chunk
                     .row(row as u32, layer as u32)
                     .columns(columns.clone())
-                    .iter();
-                for (cell, value) in self.cells[first..].iter_mut().zip(cells) {
-                    *cell = value;
+                    .runs()
+                {
+                    if !value.is_empty() {
+                        self.cells[first + x..first + x + len].fill(value);
+                    }
+                    x += len;
                 }
             }
         }

@@ -20,9 +20,9 @@ use crate::{
     next_mesh_state, place_mesh, placed_in, VoxelCollisionScene, VoxelMeshChunk, VoxelSurface,
 };
 
-/// How many levels a scene keeps beyond its own cubes. The last has cubes 32
-/// times as wide, and is drawn from 16 times the distance the first is.
-pub const CUBE_LEVELS: u32 = 5;
+/// How many levels a scene keeps beyond its own cubes. The last has cubes 128
+/// times as wide, and is drawn from 64 times the distance the first is.
+pub const CUBE_LEVELS: u32 = 7;
 
 /// The levels of one scene, finest first.
 #[derive(Clone)]
