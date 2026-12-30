@@ -988,8 +988,11 @@ impl RuntimeSpatialBridge {
         let config = request.config;
         let session = self.session_mut(request.session)?;
         session.refuse_surface_grid(config.grid_id)?;
-        // A content batch being admitted has the composition's cells.
-        if session.is_content_grid_id(config.grid_id) {
+        // A content batch made before this has the composition's cells, and
+        // would publish over what is laid here.
+        if session.is_content_grid_id(config.grid_id)
+            || session.static_deferred.publishes(config.grid_id)
+        {
             self.settle_deferred(request.session)?;
         }
         let cells =

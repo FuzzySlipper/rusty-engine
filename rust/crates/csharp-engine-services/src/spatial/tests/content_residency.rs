@@ -481,6 +481,74 @@ fn residency_recomposes_only_changed_artifacts_as_a_whole_composition_would() {
     assert_eq!(assert_whole(&bridge), 1);
 }
 
+/// A grid of the product's own cells laid while placed artifacts under its id
+/// are still being admitted, or wait to be, comes after them and stays.
+#[test]
+fn host_navigation_follows_the_artifacts_placed_before_it() {
+    let path = "spatial/a.json";
+    let mut content = crate::content::RuntimeContentBridge::new(BTreeMap::from([(
+        path.to_owned(),
+        spatial_artifact("a", 0.25, &[(0, 0, 0, 0.0), (1, 0, 0, 0.0)]),
+    )]));
+    let artifact = open_content(&mut content, path);
+    let mut bridge = RuntimeSpatialBridge::new();
+    bridge.bind_content(&content);
+    let session = create_session(&api(&mut bridge));
+    // Two batches, so that the second waits for the first.
+    for id in [1, 2] {
+        let admitted = [NativeSpatialContentArtifactInstance {
+            id,
+            content: artifact,
+            column_offset: id as i64 * 4,
+            level_offset: 0,
+            row_offset: 0,
+            quarter_turns: 0,
+            translation: NativeVec3::default(),
+        }];
+        bridge
+            .apply_content_artifact_residency(&NativeSpatialContentArtifactResidencyRequest {
+                session,
+                admitted: admitted.as_ptr(),
+                admitted_len: admitted.len(),
+                removed: std::ptr::null(),
+                removed_len: 0,
+                navigation_grid_id: 7,
+                navigation_chunk_size: 8,
+                navigation_max_step_cells: 1,
+                deferred: true,
+            })
+            .unwrap();
+    }
+    let cells = [NativePlanarNavCell { x: 40, y: 0, z: 0 }];
+    for (grid_id, waits) in [(9, false), (7, true)] {
+        bridge
+            .replace_navigation(&NativeNavigationReplaceRequest {
+                session,
+                config: NativePlanarNavConfig {
+                    grid_id,
+                    cell_size: 16.0,
+                    chunk_size: 8,
+                    max_step_cells: 1,
+                    steps: NativeNavigationSteps::Straight,
+                },
+                cells: cells.as_ptr(),
+                cells_len: cells.len(),
+                edges: std::ptr::null(),
+                edges_len: 0,
+            })
+            .unwrap();
+        let deferred = &bridge.sessions[&session.value].static_deferred;
+        assert_eq!(deferred.is_empty(), waits, "grid {grid_id}");
+    }
+    bridge.settle_deferred(session).unwrap();
+    let held = &bridge.sessions[&session.value];
+    assert!(!held.content.active);
+    for grid_id in [7, 9] {
+        let walkable = held.grid(grid_id).unwrap().projection.walkable_cells();
+        assert_eq!(walkable.collect::<Vec<_>>(), [VoxelCoord::new(40, 0, 0)]);
+    }
+}
+
 /// Content navigation, however it arrives, replaces only the collision
 /// grid on its own id: the others stand beside it, a grid id stands in
 /// one place, and naming the composition's grid clears it alone.

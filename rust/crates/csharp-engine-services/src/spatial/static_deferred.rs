@@ -74,12 +74,19 @@ pub(crate) struct Taken {
     pub(crate) baked: Baked,
 }
 
+/// What a content batch puts in place.
+pub(crate) struct Placing {
+    /// The ids it places, which a later deferred collision batch may not
+    /// remove or replace.
+    pub(crate) ids: Vec<u64>,
+    /// The navigation grid it publishes.
+    pub(crate) grid_id: u64,
+}
+
 struct Baking {
     number: u64,
-    content: bool,
-    /// The ids a content batch places, which a later deferred collision
-    /// batch may not remove or replace.
-    placing: Vec<u64>,
+    /// A content batch's.
+    placing: Option<Placing>,
     progress: Arc<Progress>,
     worker: Option<Job<Baked>>,
     /// Made here when no thread could be spawned.
@@ -112,13 +119,26 @@ impl StaticDeferred {
     /// The ids the content batches not yet installed place.
     pub(crate) fn placing(&self) -> impl Iterator<Item = u64> + '_ {
         let waiting = self.waiting.iter().flat_map(|(_, batch)| match batch {
-            DeferredBatch::Content(batch) => batch.placing(),
+            DeferredBatch::Content(batch) => batch.placing().ids,
             DeferredBatch::Collision(_) => Vec::new(),
         });
         self.baking
             .iter()
-            .flat_map(|baking| baking.placing.iter().copied())
+            .flat_map(|baking| &baking.placing)
+            .flat_map(|placing| placing.ids.iter().copied())
             .chain(waiting)
+    }
+
+    /// Whether a content batch not yet installed publishes the navigation
+    /// grid `grid_id`.
+    pub(crate) fn publishes(&self, grid_id: u64) -> bool {
+        let baking = self.baking.as_ref();
+        let baking = baking.and_then(|baking| baking.placing.as_ref());
+        baking.is_some_and(|placing| placing.grid_id == grid_id)
+            || self.waiting.iter().any(|(_, batch)| match batch {
+                DeferredBatch::Content(batch) => batch.placing().grid_id == grid_id,
+                DeferredBatch::Collision(_) => false,
+            })
     }
 
     /// The next batch to prepare, when none is being prepared.
@@ -129,13 +149,12 @@ impl StaticDeferred {
         self.waiting.pop_front()
     }
 
-    /// Prepare batch `number` with `work` on a worker thread. A `content`
-    /// batch has taken the session's composed cells.
+    /// Prepare batch `number` with `work` on a worker thread. One `placing`
+    /// content has taken the session's composed cells.
     pub(crate) fn spawn(
         &mut self,
         number: u64,
-        content: bool,
-        placing: Vec<u64>,
+        placing: Option<Placing>,
         work: impl FnOnce(&Progress) -> Baked + Send + 'static,
     ) {
         let progress = Arc::new(Progress::default());
@@ -153,7 +172,6 @@ impl StaticDeferred {
         };
         self.baking = Some(Baking {
             number,
-            content,
             placing,
             progress,
             worker,
@@ -185,7 +203,7 @@ impl StaticDeferred {
         };
         Some(Taken {
             number: baking.number,
-            content: baking.content,
+            content: baking.placing.is_some(),
             baked,
         })
     }

@@ -38,10 +38,9 @@ impl SpatialSession {
         let projection = self.scene.static_mesh_projection().clone();
         match batch {
             static_deferred::DeferredBatch::Collision(batch) => {
-                self.static_deferred
-                    .spawn(number, false, Vec::new(), move |progress| {
-                        static_deferred::bake(&projection, batch, progress)
-                    });
+                self.static_deferred.spawn(number, None, move |progress| {
+                    static_deferred::bake(&projection, batch, progress)
+                });
             }
             static_deferred::DeferredBatch::Content(batch) => {
                 let grid_origin = self.content_grid_origin();
@@ -53,7 +52,7 @@ impl SpatialSession {
                 };
                 let placing = batch.placing();
                 self.static_deferred
-                    .spawn(number, true, placing, move |progress| {
+                    .spawn(number, Some(placing), move |progress| {
                         admit_content_batch(composition, grid_origin, &projection, batch, progress)
                     });
             }

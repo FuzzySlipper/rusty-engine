@@ -1355,8 +1355,8 @@ step leads:
 | `Diagonal` | also across its corners, where both cells beside the corner are open and within a step: never over the corner of a cell that is missing or closed |
 | `Edges` | only along the request's `Edges` |
 
-An edge leads one way, from a cell to one beside it, across its corner or any
-distance away, and may have an `ExtraCost`. Edges say what cells alone cannot: a
+An edge leads one way, from a cell to one beside it, across its corner, above or
+below it, or any distance away, and may have an `ExtraCost`. Edges say what cells alone cannot: a
 drop that is not climbed back, a river between two cells side by side, the
 bridge over it, and the way under that bridge, whose cell has another `Y`.
 

@@ -836,9 +836,11 @@ pub(crate) struct ContentBatch {
 }
 
 impl ContentBatch {
-    /// The ids it places.
-    pub(crate) fn placing(&self) -> Vec<u64> {
-        self.arrivals.iter().map(|arrival| arrival.id).collect()
+    pub(crate) fn placing(&self) -> static_deferred::Placing {
+        static_deferred::Placing {
+            ids: self.arrivals.iter().map(|arrival| arrival.id).collect(),
+            grid_id: self.config.grid_id,
+        }
     }
 }
 

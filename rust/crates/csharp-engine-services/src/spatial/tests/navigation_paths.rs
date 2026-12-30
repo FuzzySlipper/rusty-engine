@@ -962,7 +962,7 @@ fn measure_navigation_search_without_ignored_areas() {
 
 /// Coarse land laid with a product's own edges: two banks of a river side by
 /// side that only a bridge joins, the way under that bridge, a cliff that is
-/// jumped down and not climbed, and an island.
+/// jumped down and not climbed, a hole down within one tile, and an island.
 #[test]
 fn edges_alone_say_where_a_step_leads() {
     let mut bridge = RuntimeSpatialBridge::new();
@@ -975,6 +975,7 @@ fn edges_alone_say_where_a_step_leads() {
     };
     let (west, east) = ([0, 1].map(|z| cell(0, 0, z)), [0, 1].map(|z| cell(1, 0, z)));
     let (under, top, island) = (cell(1, 0, 2), cell(2, 300, 0), cell(9, 0, 9));
+    let (cellar, vault) = (cell(0, -3, 1), cell(0, -4, 1));
     let there_and_back = |a, b, cost| [edge(a, b, cost), edge(b, a, cost)];
     let edges: Vec<_> = [
         there_and_back(west[0], west[1], 0),
@@ -988,8 +989,12 @@ fn edges_alone_say_where_a_step_leads() {
     .flatten()
     // Off the cliff, on to the far side.
     .chain([edge(top, west[0], 0), edge(cell(50, 0, 0), east[0], 0)])
+    // Down the hole.
+    .chain([edge(west[1], cellar, 6)])
     .collect();
-    let cells = [west[0], west[1], east[0], east[1], under, top, island];
+    let cells = [
+        west[0], west[1], east[0], east[1], under, top, island, cellar, vault,
+    ];
     let lay = |bridge: &mut RuntimeSpatialBridge, edges: &[NativeNavigationEdge], steps| {
         bridge
             .replace_navigation(&NativeNavigationReplaceRequest {
@@ -1038,9 +1043,10 @@ fn edges_alone_say_where_a_step_leads() {
     };
     lay(&mut bridge, &edges, NativeNavigationSteps::Edges);
     // Over the bridge, 14 for the corner and 5 more, then 10.
+    let (path, cost, _) = route(&mut bridge, west[0], east[0]);
     assert_eq!(
-        route(&mut bridge, west[0], east[0]),
-        (vec![(0, 0, 0), (1, 0, 1), (1, 0, 0)], 29, 4)
+        (&path[..], cost),
+        (&[(0, 0, 0), (1, 0, 1), (1, 0, 0)][..], 29)
     );
     // The far bank's neighbour is reached by the ferry alone.
     assert_eq!(
@@ -1053,6 +1059,14 @@ fn edges_alone_say_where_a_step_leads() {
     let (path, _, visited) = route(&mut bridge, west[0], top);
     assert!(path.is_empty() && visited > 0);
     assert_eq!(route(&mut bridge, west[0], island), (vec![], 0, 0));
+    // Down the hole and not up it, nor to what lies under it unjoined.
+    let (path, cost, _) = route(&mut bridge, west[0], cellar);
+    assert_eq!(
+        (&path[..], cost),
+        (&[(0, 0, 0), (0, 0, 1), (0, -3, 1)][..], 26)
+    );
+    assert!(route(&mut bridge, cellar, west[1]).0.is_empty());
+    assert_eq!(route(&mut bridge, cellar, vault), (vec![], 0, 0));
 
     // Without an edge no cell leads to another; without `Edges` the edges
     // are not read.

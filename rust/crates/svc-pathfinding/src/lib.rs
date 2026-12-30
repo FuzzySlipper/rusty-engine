@@ -204,8 +204,8 @@ const fn diagonal_extra(cost: u64) -> u64 {
 /// The edges are held by origin cell, in the same flat column layout as a
 /// projection: per origin, the rise of one edge toward each planar
 /// neighbour column. A side table holds the rest: edges past the planar
-/// neighbours, a second edge toward one neighbour column, and rises too
-/// large to hold inline.
+/// neighbours or within a column, a second edge toward one neighbour column,
+/// and rises too large to hold inline.
 #[derive(Debug, Clone)]
 pub struct NavEdgeAdmission {
     origins: ColumnTable<OriginEdges>,
@@ -307,9 +307,10 @@ fn is_diagonal(from: VoxelCoord, to: VoxelCoord) -> bool {
     from.x.abs_diff(to.x) == 1 && from.z.abs_diff(to.z) == 1
 }
 
-/// Whether an edge reaches past its origin's planar neighbours.
+/// Whether an edge reaches past its origin's planar neighbours, or to another
+/// level of its own column.
 fn is_far(from: VoxelCoord, to: VoxelCoord) -> bool {
-    from.x.abs_diff(to.x) > 1 || from.z.abs_diff(to.z) > 1
+    from != to && planar_direction(from, to).is_none()
 }
 
 impl NavEdgeAdmission {

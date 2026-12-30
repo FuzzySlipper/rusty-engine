@@ -886,8 +886,8 @@ pub struct NativePlanarNavCell {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NativeNavigationEdge {
     pub from: NativePlanarNavCell,
-    /// A cell beside `from`, across its corner, or any distance away, such as
-    /// the far side of a bridge. One beside it or across its corner lies at
+    /// A cell beside `from`, across its corner, above or below it, or any
+    /// distance away, such as the far side of a bridge. One beside it or across its corner lies at
     /// most 255 levels up or down.
     pub to: NativePlanarNavCell,
     /// What a weighted path pays for the edge beyond the cost of the cell it
