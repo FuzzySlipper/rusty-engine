@@ -56,8 +56,8 @@ impl<O: RuntimeOutputs> CsharpProductRuntime<O> {
     /// rebuilding the world. The browser keeps its renderer and rebinds input,
     /// UI and feedback owners from the binding. The call's deltas follow the
     /// binding in causal order, and each UI stream's latest projection is
-    /// republished under the new binding because the browser clears UI on a
-    /// binding change.
+    /// republished under the new binding, in place of the call's own, which
+    /// carries the last one. The browser keeps its UI meanwhile.
     pub(crate) fn rebind_in_place(
         &self,
         outputs: Vec<RuntimePublication>,

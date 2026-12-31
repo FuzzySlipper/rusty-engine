@@ -184,7 +184,12 @@ export interface RustyApplicationInterfaceInputObservation {
 export interface RustyApplicationUiProjectionView {
   /** Returns the current immutable envelope, or null before the first value. */
   readonly current: () => RuntimeUiProjectionEnvelope | null;
-  /** Subscribe to the current value. Rebinding publishes null before later values. */
+  /**
+   * Subscribe to the current value. The listener gets null while there is none
+   * yet, and again when another game runs from now on, or this one from its
+   * start: forget what the last one showed. A pause, or input changing hands
+   * between the page and the window, sends the latest value again and no null.
+   */
   readonly subscribe: (
     listener: (value: RuntimeUiProjectionEnvelope | null) => void,
   ) => () => void;

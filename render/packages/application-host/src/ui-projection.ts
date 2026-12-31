@@ -21,7 +21,12 @@ import type { RustyApplicationUiProjectionView } from './product-ui.js';
 export type { RustyApplicationUiProjectionView } from './product-ui.js';
 
 export interface RustyApplicationUiProjectionPort extends Omit<RustyApplicationUiProjectionView, 'shown'> {
-  /** Rebind the projection epoch and clear the current snapshot. */
+  /**
+   * Admit envelopes of this binding from now on. Another game, or this one from
+   * its start (a new generation), clears the current snapshot and tells
+   * subscribers null. A new control revision of the same game (a pause, input
+   * changing hands) keeps it.
+   */
   readonly bindRuntime: (runtime: RustyApplicationRuntimeIdentity) => boolean;
   /** Admit one Rust envelope into the current bound epoch. */
   readonly ingest: (envelope: RuntimeUiProjectionEnvelope) => boolean;
@@ -103,6 +108,9 @@ export function createRustyApplicationUiProjection(
   const bindRuntime = (normalized: RustyApplicationRuntimeIdentity): boolean => {
     requireActive();
     if (runtime !== null && sameRuntime(runtime, normalized)) return false;
+    const sameGame = runtime !== null
+      && runtime.instanceId === normalized.instanceId
+      && runtime.generation === normalized.generation;
     if (runtime !== null && runtime.instanceId === normalized.instanceId) {
       const priorGeneration = BigInt(runtime.generation);
       const nextGeneration = BigInt(normalized.generation);
@@ -128,6 +136,7 @@ export function createRustyApplicationUiProjection(
       }
     }
     runtime = normalized;
+    if (sameGame) return true;
     current = null;
     lastSequence = null;
     // Retain subscribers across an epoch transition so a mounted UI remains

@@ -80,7 +80,7 @@ void test('a replayed baseline and a reopened product stream are admitted under 
   projection.dispose();
 });
 
-void test('rebind clears the snapshot, notifies but retains subscribers, and resets sequence', () => {
+void test('a restart clears the snapshot, notifies but retains subscribers, and resets sequence', () => {
   const projection = createRustyApplicationUiProjection(OPTIONS);
   const mutableObserved: Array<string | null> = [];
   const unsubscribe = projection.subscribe((value) => {
@@ -101,6 +101,28 @@ void test('rebind clears the snapshot, notifies but retains subscribers, and res
   projection.dispose();
   assert.equal(projection.readout().state, 'disposed');
   assert.equal(projection.readout().subscriberCount, 0);
+});
+
+void test('a new control revision of the same game keeps the snapshot and says nothing', () => {
+  const projection = createRustyApplicationUiProjection(OPTIONS);
+  const observed: Array<string | null> = [];
+  projection.subscribe((value) => {
+    observed.push(value === null ? null : `${value.runtime.controlRevision}:${value.sequence}`);
+  });
+  projection.ingest(envelope('4'));
+  // A pause, or input changing hands between the page and the window.
+  const handed = { ...RUNTIME, controlRevision: '12' };
+  assert.equal(projection.bindRuntime(handed), true);
+  assert.deepEqual(projection.current(), envelope('4'));
+  assert.deepEqual(observed, [null, '11:4']);
+  assert.throws(
+    () => projection.ingest(envelope('5')),
+    (error: unknown) => error instanceof RustyApplicationUiProjectionError
+      && error.code === 'runtime_mismatch',
+  );
+  projection.ingest({ ...envelope('4'), runtime: handed });
+  assert.deepEqual(observed, [null, '11:4', '12:4']);
+  projection.dispose();
 });
 
 void test('projection rejects an envelope before a runtime binding', () => {
