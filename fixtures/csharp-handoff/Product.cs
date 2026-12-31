@@ -14,8 +14,11 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
     private const string Stream = "handoff", Contract = "handoff.hud.v1";
     private const float HudSeconds = 0.2f, ChestHeight = 1.18f, BodyHeight = 0.95f, PutsAhead = 1.3f, NearView = 3.4f;
     private const double Near = 0.05, Far = 200;
+    /// <summary>Fine enough for a collar's shadow on a shoulder a metre from the eye, and as far as the houses.</summary>
+    private const float SunShadowRange = 20;
+    private const uint SunShadowTexels = 2048;
     private static readonly Vector3 SunTravel = Vector3.Normalize(new(-0.45f, -0.8f, -0.5f));
-    private static readonly string[] Views = ["square", "near", "left", "right"];
+    private static readonly string[] Views = ["square", "near", "left", "right", "feet", "giver", "receiver"];
 
     private readonly IEngineContext engine;
     private readonly RenderResource sky;
@@ -41,7 +44,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         engine = context.Engine;
         cast = Cast.Read(engine.Content);
         sky = engine.Graphics.OpenResource(new("day.png", TextureFilter.Linear, TextureWrap.Clamp)).Handle;
-        sun = engine.Graphics.CreateLight(new(SunId, false, 0, new LightDescriptor(LightKind.Directional, new(1, 0.94f, 0.84f), 3, true, Vector3.Zero, SunTravel, true, 40, 0, 0, 0, LightShadowIntent.Requested)));
+        sun = engine.Graphics.CreateLight(new(SunId, false, 0, new LightDescriptor(LightKind.Directional, new(1, 0.94f, 0.84f), 3, true, Vector3.Zero, SunTravel, true, SunShadowRange, 0, 0, 0, LightShadowIntent.Requested) with { ShadowResolution = SunShadowTexels, ShadowSoft = true }));
         skyLight = engine.Graphics.CreateLight(new(SkyLightId, false, 0, LightDescriptor.Hemisphere(new(0.6f, 0.7f, 0.9f), new(0.4f, 0.36f, 0.32f), 1.5f)));
         yard = new(engine, cast.CupRadius, cast.CupHeight);
         foreach (Body body in cast.Bodies) bodies[body.Name] = Load(body);
@@ -132,7 +135,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return $"{cast.Pairs[pair].Giver.Body} gives, {cast.Pairs[pair].Receiver.Body} takes";
     }
 
-    [DebugCommand("handoff.view", Description = "Looks from square, near, left or right: the last two at the hands, from either side.")]
+    [DebugCommand("handoff.view", Description = "Looks from square or near, at the hands from left or right, low at the feet, or goes beside giver or receiver.")]
     public string View(string name)
     {
         int found = Array.IndexOf(Views, name);
@@ -171,6 +174,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         return string.Create(CultureInfo.InvariantCulture, $"{play.Scene.Name} after {play.Seconds:0.00} s: {now.Phase}, {now.Outcome}, the cup is the {now.Carrier}'s, hands at {now.Clock:0.000} s, held {now.Held:0.00} s\n"
             + $"giver {At(Role.Giver)}\nreceiver {At(Role.Receiver)}\n"
             + $"cup {company.Cup.At.X:0.0000} {company.Cup.At.Y:0.0000} {company.Cup.At.Z:0.0000}; worst apart in both hands {seen.Apart * 1000:0.000} mm; at the change it moved {seen.Jump * 1000:0.000} mm and its speed by {seen.SpeedChange * 1000:0.0} mm/s; sampled and drawn {seen.Sampled * 1000:0.000} mm\n"
+            + $"feet: flat ones slid {seen.Slid * 1000:0.000} mm, over the ball {seen.SlidOverBall * 1000:0.000} mm, ankles drawn {seen.Missed * 1000:0.000} mm from where they were put\n"
             + $"last search {effort.Microseconds:0} us, {effort.Places} places, {effort.Queries} queries; longest step {longestStep:0.00} ms; update {updateMs:0.00} ms, worst {worstUpdateMs:0.00} ms");
 
         string At(Role role)
@@ -195,7 +199,7 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
         company?.Dispose();
         Pair two = cast.Pairs[pair];
         company = new(engine, two, name => bodies[name], yard.Cup);
-        play = new(engine, Scenes.All[scene], two.Formation, two.Times, new(), company);
+        play = new(engine, Scenes.All[scene], two.Formation, two.Times, new(), company, company.Of(Role.Giver).Gait, company.Of(Role.Receiver).Gait);
         (put, longestStep, worstUpdateMs, watched) = (play.Scene.Barrels.Length + play.Scene.Edits.Length, 0, 0, 0);
         yard.Show(play.Square.Barrels);
     }
@@ -239,10 +243,19 @@ public sealed class Product : IEngineProduct, IDebugCommandModuleSource, IDebugC
             "near" => (watches + side * NearView + Vector3.UnitY * 1.5f, watches + Vector3.UnitY * BodyHeight, 38d),
             "left" => (watches + side * 1.15f + Vector3.UnitY * 1.45f, watches + Vector3.UnitY * ChestHeight, 36d),
             "right" => (watches - side * 1.15f + Vector3.UnitY * 1.45f, watches + Vector3.UnitY * ChestHeight, 36d),
+            "feet" => (watches + side * NearView * 0.6f + Vector3.UnitY * 0.4f, watches + Vector3.UnitY * 0.3f, 32d),
+            "giver" => Beside(Role.Giver),
+            "receiver" => Beside(Role.Receiver),
             _ => (new Vector3(0, 3.4f, 7.4f), new Vector3(0, 0.55f, 0), 46d),
         };
         CameraQueries.TryLookAtPose(eye, at, 0, out CameraPose pose);
         return new(pose, CameraBasisMode.Derived, default, new(CameraProjectionKind.Perspective, field, 0, Near, Far), CameraViewports.Full);
+
+        (Vector3, Vector3, double) Beside(Role role)
+        {
+            Vector3 stands = play.Handoff.Of(role).Now.Position;
+            return (stands + new Vector3(0, 0.9f, 3.4f), stands + Vector3.UnitY * 0.8f, 36d);
+        }
     }
 
     private void PublishHud()

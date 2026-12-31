@@ -128,6 +128,34 @@ engine.Crowd.SetGoal(crowd, CrowdGoal.Go(Wolf, reach, whom: Player, atFullSpeed:
   `Acceleration` allows and stops at the point: at 3 m/s and 30 m/s² over the last 15 cm.
   Without it one slows down over the last metre or so, as people do.
 
+### Stopping exactly
+
+A body is there once it is within `within` metres, and one that slows down as people do stops
+as soon as it is. With the default of 0.3 m it stops 23 to 29 cm short; asked for 2 cm it still
+stops up to 7 cm short at a walk. With `atFullSpeed` and a `within` of 2 cm it stops within
+0.1 mm. So where another body, a door handle or a clip depends on where one stands, use both:
+
+```csharp
+engine.Crowd.SetGoal(crowd, CrowdGoal.GoAndFace(Giver, stop, yaw, within: 0.02f, whom: Receiver, atFullSpeed: true));
+```
+
+An `Acceleration` of about 1.5 times the speed keeps the braking that of somebody who walks.
+The yaw is exact either way. The crowd turns a body faster than feet can follow; to turn it
+more slowly on the spot, set the goal each step with a yaw a little further round.
+
+### Meeting and handing over
+
+Two who meet are two goals and a rule of the product about who waits for whom. The Engine has
+no meeting, and needs none: the [hand-over fixture](../fixtures/csharp-handoff/README.md) has it
+in files that can be copied. What it comes down to:
+
+- Ask a navigation grid for a wider body where both can stand and the walking grid whether
+  each gets there, when they set out and when the ground changes, not each step.
+- Name each as the other's `whom`, and begin only when both stand, look and have their feet down.
+- Where both leave through the same gap, let one go first and give the other `Stand`: it
+  steps aside for who cannot get by and comes back. Two `Go`s can block one another there.
+- A grid that changes counts for a crowd after six steps. Wait that long before asking it again.
+
 ## What comes back
 
 `ReadWalkers` gives every body by number: its feet, velocity, yaw, and

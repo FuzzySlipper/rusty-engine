@@ -24,6 +24,8 @@ RATE = 60
 ENTER, CONTACT, SWITCH, EXIT = 127, 220, 234, 316
 STANDS = 200
 CUP_RADIUS, CUP_HEIGHT = 0.043, 0.172
+# Moments of the walk that are looked at, and the metres over its lowest at which the ball of a foot is on the ground.
+STEPS, BALL_LOW = 128, 0.065
 MOTIONS = {"man": "tall-man", "woman": "short-woman", "keeper": "short-man", "maid": "tall-woman"}
 PAIRS = [("man", "woman"), ("woman", "man"), ("keeper", "maid")]
 REFUSES = ("man", "woman", "decline")
@@ -195,14 +197,22 @@ def part(take, clip, role, body, first, last):
     return times - times[0], channels
 
 
-def stride(motions):
-    """Metres one turn of the walk covers: twice how far a foot goes back while the other is in the air."""
+def gait(motions):
+    """What one turn of the walk covers and lasts, and when in it each foot, left first, is lifted and is put down."""
     clip = "Walk"
-    length = max(at[-1] for at, _ in motions.channels[clip].values())
-    times = np.linspace(0, length, 129)
-    feet = [motions.world(clip, motions.index[f"foot_{side}"], times)[1][:, 2] for side in "lr"]
-    apart = feet[0] - feet[1]
-    return float(2 * (apart.max() - apart.min()) / 2), length
+    seconds = max(at[-1] for at, _ in motions.channels[clip].values())
+    times = np.linspace(0, seconds, STEPS, endpoint=False)
+    feet = [motions.world(clip, motions.index[f"foot_{side}"], times)[1] for side in "lr"]
+    balls = [motions.world(clip, motions.index[f"ball_{side}"], times)[1] for side in "lr"]
+    apart = feet[0][:, 2] - feet[1][:, 2]
+    lifts, lands = [], []
+    for foot, ball in zip(feet, balls):
+        # It is lifted where it is farthest back, and is down once it has been farthest ahead and the ball is low again.
+        lifts.append(int(np.argmin(ball[:, 2])) / STEPS)
+        ahead = int(np.argmax(foot[:, 2]))
+        lands.append(next(n % STEPS for n in range(ahead, ahead + STEPS) if ball[n % STEPS, 1] < ball[:, 1].min() + BALL_LOW) / STEPS)
+    # Twice how far a foot goes back while the other is in the air.
+    return {"stride": float(apart.max() - apart.min()), "walkSeconds": float(seconds), "lifts": lifts, "lands": lands}
 
 
 def main():
@@ -219,8 +229,7 @@ def main():
         shutil.copyfile(given.people / f"{name}.glb", people / f"{name}.glb")
         shutil.copyfile(given.people / f"{motions}-motions.glb", people / f"{motions}-motions.glb")
         bodies[name] = Scene(people / f"{name}.glb")
-        metres, seconds = stride(Scene(people / f"{motions}-motions.glb"))
-        facts["bodies"][name] = {"motions": f"people/{motions}-motions.glb", "stride": metres, "walkSeconds": seconds}
+        facts["bodies"][name] = {"motions": f"people/{motions}-motions.glb"} | gait(Scene(people / f"{motions}-motions.glb"))
     for pair in PAIRS:
         stem = f"standing_{pair[0]}_{pair[1]}_accept"
         take = Scene(given.takes / f"{stem}.glb")

@@ -13,14 +13,14 @@ internal sealed class Play : IDisposable
     private readonly CrowdWalker[] walkers = new CrowdWalker[2];
     private int edits;
 
-    public Play(IEngineContext engine, Scene scene, Formation formation, HandTimes times, HandoffRules rules, IHands hands)
+    public Play(IEngineContext engine, Scene scene, Formation formation, HandTimes times, HandoffRules rules, IHands hands, Gait giver, Gait receiver)
     {
         (this.engine, Scene) = (engine, scene);
         Square = new(engine);
         for (int id = 0; id < scene.Barrels.Length; id++) Square.Put(id, scene.Barrels[id]);
         crowd = engine.Crowd.Create(Square.Session, CrowdStepping.Product);
         Planner = new(engine, Square, new MeetingTaste());
-        Handoff = new(Square, Planner, formation, times, rules, hands, scene.Giver, scene.Receiver, new(engine, crowd, Giver), new(engine, crowd, Receiver));
+        Handoff = new(Square, Planner, formation, times, rules, hands, scene.Giver, scene.Receiver, new(engine, crowd, Giver, giver), new(engine, crowd, Receiver, receiver));
     }
 
     public Scene Scene { get; }

@@ -72,6 +72,8 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
     private static readonly float[] Between = [0.5f, 0.32f, 0.68f, 0.17f, 0.83f];
     private static readonly float[] ReachedAcross = [0.25f, 0.5f, 0.75f];
     private const float SamePlace = 0.3f;
+    /// <summary>Points of a way, from its end back, that are tried for a straight line.</summary>
+    private const int Sights = 8;
 
     private int queries;
 
@@ -127,6 +129,18 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
         float length = 0;
         for (int index = 1; index < points.Count; index++) length += Vector3.Distance(points[index - 1], points[index]);
         return new([.. points], length);
+    }
+
+    /// <summary>The yaw one sets out with who takes a way as straight as it can be walked, as the crowd does, and not from cell to cell.</summary>
+    public float SetsOut(Route way, float yaw)
+    {
+        for (int part = Sights; part > 0; part--)
+        {
+            Vector3 to = way.Points[(way.Points.Length - 1) * part / Sights], along = to - way.Points[0];
+            int looks = (int)MathF.Ceiling(along.Length() / Square.Cell);
+            if (looks > 0 && Enumerable.Range(1, looks).All(look => Clear(way.Points[0] + along * look / looks, Square.WalkGrid))) return Stance.YawOf(along);
+        }
+        return way.Heading(yaw);
     }
 
     private bool Clear(Vector3 at, ulong grid)

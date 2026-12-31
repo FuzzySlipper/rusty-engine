@@ -13,7 +13,10 @@ internal record struct Seen
     public float SpeedChange { get; set; }
     /// <summary>Between a hand as it was sampled in an update and as it was then drawn.</summary>
     public float Sampled { get; set; }
-    public Vector3 ChangedAt { get; set; }
+    /// <summary>What a foot moved that stood flat, what the ball of one moved that was coming up over it, and the farthest one was drawn from where it was put.</summary>
+    public float Slid { get; set; }
+    public float SlidOverBall { get; set; }
+    public float Missed { get; set; }
 }
 
 /// <summary>
@@ -39,6 +42,8 @@ internal sealed class Company : IDisposable, IHands
     private Rigid leftover = Rigid.None, cupWas, cupNow;
     private float sinceChange = float.PositiveInfinity, level, frame;
     private readonly Rigid?[] sampled = [null, null];
+    private readonly Foot[,] put = new Foot[2, 2];
+    private readonly (Vector3 Ankle, Vector3 Ball, bool Flat, bool Down)[,] stood = new (Vector3, Vector3, bool, bool)[2, 2];
     private Seen seen;
     private bool declined;
     private Vector3 speedWas;
@@ -95,7 +100,7 @@ internal sealed class Company : IDisposable, IHands
             receiver.SayNo();
         }
         foreach (Role role in Enum.GetValues<Role>())
-            Of(role).Pose(handoff.Of(role).Now, handoff.Clock, handoff.Carrier == role, seconds);
+            Of(role).Pose(handoff.Of(role), handoff.Clock, handoff.Carrier == role, seconds);
         bool hands = handoff.Phase is Phase.Offering or Phase.Parting or Phase.Withdrawing;
         level = Math.Clamp(level + (hands ? -LevelComes : LevelComes) * seconds, 0, 1);
         // The cup is where the giver's hand has it until it is the receiver's.
@@ -106,7 +111,7 @@ internal sealed class Company : IDisposable, IHands
             float untilTouch = handoff.Phase is Phase.Offering or Phase.Withdrawing ? pair.Times.Touch - handoff.Clock : pair.Times.Touch;
             if (changes) untilTouch = 0;
             Rigid clip = receiver.Hand, near = Rigid.Mix(Rigid.None, Amiss(handoff.Of(Role.Giver).Stance, handoff.Of(Role.Receiver).Stance), By(untilTouch, LeadsFor)) * clip;
-            receiver.Lead(Rigid.Mix(near, thing * mounts[(int)Role.Receiver].Inverse(), By(untilTouch, ClosesFor)), untilTouch < LeadsFor ? 1 : 0);
+            receiver.Lead(untilTouch < LeadsFor ? Rigid.Mix(near, thing * mounts[(int)Role.Receiver].Inverse(), By(untilTouch, ClosesFor)) : null);
             if (changes)
             {
                 // It is hung from the other hand as it is there, and the hand keeps what it was led by for a moment.
@@ -117,9 +122,9 @@ internal sealed class Company : IDisposable, IHands
         }
         else
         {
-            giver.Lead(giver.Hand, 0);
+            giver.Lead(null);
             float stays = 1 - Math.Clamp(sinceChange / LetsGoFor, 0, 1);
-            if (stays > 0) receiver.Lead(receiver.Hand * Rigid.Mix(Rigid.None, leftover, Villager.Ease(stays)), 1);
+            if (stays > 0) receiver.Lead(receiver.Hand * Rigid.Mix(Rigid.None, leftover, Villager.Ease(stays)));
             else Steady(receiver, mounts[(int)Role.Receiver]);
         }
         Rigid mount = mounts[(int)holder];
@@ -142,19 +147,23 @@ internal sealed class Company : IDisposable, IHands
     {
         if (level <= 0)
         {
-            one.Lead(one.Hand, 0);
+            one.Lead(null);
             return;
         }
         Quaternion turn = one.Hand.Turn * mount.Turn;
         Vector3 up = Vector3.Transform(Vector3.UnitY, turn), axis = Vector3.Cross(up, Vector3.UnitY);
         Quaternion upright = axis.LengthSquared() < 1e-8f ? Quaternion.Identity
             : Quaternion.CreateFromAxisAngle(Vector3.Normalize(axis), MathF.Atan2(axis.Length(), up.Y) * Villager.Ease(level));
-        one.Lead(one.Hand with { Turn = Quaternion.Normalize(upright * one.Hand.Turn) }, 1);
+        one.Lead(one.Hand with { Turn = Quaternion.Normalize(upright * one.Hand.Turn) });
     }
 
     private void Measure(Handoff handoff, bool changes, float seconds)
     {
-        foreach (Role role in Enum.GetValues<Role>()) sampled[(int)role] = Of(role).SampledHand();
+        foreach (Role role in Enum.GetValues<Role>())
+        {
+            sampled[(int)role] = Of(role).SampledHand();
+            for (int side = 0; side < 2; side++) put[(int)role, side] = handoff.Of(role).Feet.Of(side);
+        }
         (cupWas, cupNow) = (cupNow, sampled[(int)holder]!.Value * mounts[(int)holder]);
         Vector3 speed = seconds > 0 ? (cupNow.At - cupWas.At) / seconds : Vector3.Zero;
         if (handoff.Held > 0 && handoff.Phase == Phase.Offering || changes)
@@ -165,19 +174,34 @@ internal sealed class Company : IDisposable, IHands
         if (changes)
         {
             Rigid giversCup = sampled[(int)Role.Giver]!.Value * mounts[(int)Role.Giver];
-            (seen.Jump, seen.ChangedAt) = (Vector3.Distance(giversCup.At, cupNow.At), cupNow.At);
+            seen.Jump = Vector3.Distance(giversCup.At, cupNow.At);
         }
         // The update after the change is the first whose motion is all the receiver's.
         if (sinceChange > 0 && sinceChange <= seconds * 1.5f) seen.SpeedChange = Vector3.Distance(speed, speedWas);
         speedWas = speed;
     }
 
-    /// <summary>Holds what the update before sampled against what was drawn of it.</summary>
+    /// <summary>Holds what the update before sampled, and where it put the feet, against what was drawn of it.</summary>
     private void Compare()
     {
         if (frame <= 0) return;
         foreach (Role role in Enum.GetValues<Role>())
-            if (sampled[(int)role] is Rigid said && Of(role).DrawnHand() is Rigid drawn) seen.Sampled = MathF.Max(seen.Sampled, Vector3.Distance(said.At, drawn.At));
+        {
+            if (sampled[(int)role] is not Rigid said || Of(role).Drawn() is not (Rigid hand, Vector3[] balls, Vector3[] ankles)) continue;
+            seen.Sampled = MathF.Max(seen.Sampled, Vector3.Distance(said.At, hand.At));
+            for (int side = 0; side < balls.Length; side++)
+            {
+                Foot foot = put[(int)role, side];
+                if (foot.Down) seen.Missed = MathF.Max(seen.Missed, Vector3.Distance(Of(role).FootOf(side), ankles[side]));
+                ref (Vector3 Ankle, Vector3 Ball, bool Flat, bool Down) since = ref stood[(int)role, side];
+                bool over = foot.Down && foot.Roll <= 0;
+                if (over && since.Down) seen.SlidOverBall = MathF.Max(seen.SlidOverBall, Across(since.Ball, balls[side]));
+                if (foot.Flat && since.Flat) seen.Slid = MathF.Max(seen.Slid, Across(since.Ankle, ankles[side]));
+                since = (foot.Flat && since.Flat ? since.Ankle : ankles[side], over && since.Down ? since.Ball : balls[side], foot.Flat, over);
+            }
+        }
+
+        static float Across(Vector3 one, Vector3 other) => Vector2.Distance(new(one.X, one.Z), new(other.X, other.Z));
     }
 
     private static AppearanceFact Fact(Role role, Transform place, Appearance look, bool visible) => new(FirstPerson + (ulong)role, false, 0, place, look, visible, RenderLayer.Scene);

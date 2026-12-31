@@ -65,6 +65,8 @@ internal sealed record HandoffRules
     public float WorthChanging { get; init; } = 1;
     /// <summary>Where their ways lead past one another, one stands until the other is so many metres off.</summary>
     public float LetsPass { get; init; } = 1.5f;
+    /// <summary>Seconds the one who goes first may be held up before the other steps aside.</summary>
+    public float StandsInTheWay { get; init; } = 0.6f;
     /// <summary>Seconds a walk may take beyond what was reckoned, before the place is given up.</summary>
     public float LateBy { get; init; } = 6;
 }
@@ -184,6 +186,7 @@ internal sealed class Handoff
             case Phase.Leaving:
                 // A way that was shut when they left may have opened.
                 if (changed || lingers && Vector3.Distance(walkers[0].Now.Position, walkers[1].Now.Position) > rules.LetsPass) SendAway(false);
+                if (lingers && Of(Carrier).Now.HeldSeconds > rules.StandsInTheWay) Of(1 - Carrier).MakeWay();
                 if (!lingers && walkers.All(one => one.Going is Going.IsThere)) Enter(Phase.Done, "both are gone");
                 break;
         }
@@ -254,7 +257,7 @@ internal sealed class Handoff
     {
         (Stance stop, Route way) = role == Role.Giver ? (meeting.Giver, meeting.GiverWay) : (meeting.Receiver, meeting.ReceiverWay);
         if (parties[(int)role].StandsOff is > 0 and float back) stop = stop with { At = stop.At - stop.Ahead * back };
-        Of(role).GoTo(stop, way, Of(1 - role).Id);
+        Of(role).GoTo(stop, planner.SetsOut(way, Of(role).Stance.Yaw), Of(1 - role).Id);
     }
 
     /// <summary>Whether one of them stands where he or she meant to, as the body is and not as it was told.</summary>
@@ -262,8 +265,8 @@ internal sealed class Handoff
     {
         Walker walker = Of(role);
         Stance fitted = role == Role.Giver ? Meeting!.Giver : Meeting!.Receiver;
-        return walker.Going == Going.IsThere && walker.Still && Vector3.Distance(walker.Now.Position, walker.To) < rules.StandsWithin
-            && MathF.Abs(Stance.Turn(walker.Now.YawRadians, fitted.Yaw)) < rules.LooksWithin;
+        return walker.Going == Going.IsThere && walker.Still && walker.Feet.Planted && Vector3.Distance(walker.Now.Position, walker.To) < rules.StandsWithin
+            && MathF.Abs(Stance.Turn(walker.Stance.Yaw, fitted.Yaw)) < rules.LooksWithin;
     }
 
     private float Off(Role role) => Vector3.Distance(Of(role).Now.Position, role == Role.Giver ? Meeting!.Giver.At : Meeting!.Receiver.At);
@@ -328,13 +331,8 @@ internal sealed class Handoff
         foreach (Role role in Enum.GetValues<Role>())
         {
             Walker walker = Of(role);
-            if (lingers && role != Carrier)
-            {
-                walker.MakeWay();
-                continue;
-            }
-            if (walker.Going is Going.IsThere && walker.To == parties[(int)role].Leaves) continue;
-            if (ways[(int)role] is Route way) walker.GoTo(way);
+            if (lingers && role != Carrier || walker.Going is Going.IsThere && walker.To == parties[(int)role].Leaves) continue;
+            if (ways[(int)role] is Route way) walker.GoTo(way.Points[^1], planner.SetsOut(way, walker.Stance.Yaw));
             else walker.Stop();
         }
     }

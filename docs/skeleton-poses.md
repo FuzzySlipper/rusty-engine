@@ -122,6 +122,25 @@ joints between them follow. A target beyond reach straightens the chain toward
 it. `space` is `Model` (the instance's own space) or `World`. `weight` mixes
 both turns in from 0 to 1.
 
+### Feet that stay where they are
+
+The Engine puts no feet down: a walking clip's feet slide wherever the body does not go just as
+the clip was made for, in every start, stop and turn. A product can keep them still with what is
+here. The [hand-over fixture](../fixtures/csharp-handoff/README.md) does, in `Steps.cs`, which
+says where the feet are, and `Villager.cs`, which poses the legs:
+
+1. Keep both footprints in the scene, and move one only while it is that foot's turn in the clip.
+   Put it where the body will be in the middle of the time the foot then stands.
+2. Play the clip with `AnimationPlaybackKind.Sample` at the phase the steps are at, and sample
+   it with `SampleJointPose` for the hips as they will be drawn.
+3. One `TwoBoneIk` a leg, thigh to foot, in `World`, with a pole halfway down the leg and ahead of it.
+   A pole beside the clip's own knee can come to lie on the leg's line, and the knee then flips.
+4. `JointOverride.Orient` for the foot and the ball, so that the heel rises over toes that stay.
+5. Where a leg would be too short, lower the instance's placement. An override of the pelvis runs
+   after the IK and would take the feet with it.
+
+Take the distance a clip covers out of it first, or the body moves twice.
+
 ## Overrides
 
 A `JointOverride` sets a joint's rotation, translation and/or scale, mixed

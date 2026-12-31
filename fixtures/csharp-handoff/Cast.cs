@@ -28,7 +28,8 @@ internal sealed record Pair(Fitted Giver, Fitted Receiver, Formation Formation, 
     public Fitted Of(Role role) => role == Role.Giver ? Giver : Receiver;
 }
 
-internal sealed record Body(string Name, string Motions, float Stride, float WalkSeconds);
+/// <summary>A body, its motions, and its walking clip: metres and seconds of two steps, and when in it each foot, left first, is lifted and put down.</summary>
+internal sealed record Body(string Name, string Motions, float Stride, float WalkSeconds, float[] Lifts, float[] Lands);
 
 /// <summary>Who there is, as extract-content.py wrote it to content/handoff.json.</summary>
 internal sealed record Cast(Body[] Bodies, Pair[] Pairs, string Refusal, float CupRadius, float CupHeight)
@@ -40,7 +41,7 @@ internal sealed record Cast(Body[] Bodies, Pair[] Pairs, string Refusal, float C
         using ContentReference source = content.OpenReference(new(File));
         using JsonDocument read = JsonDocument.Parse(content.ReadBytes(new(source, 0, (uint)content.ReadReferenceInfo(source).Span[0].ByteLength)));
         JsonElement all = read.RootElement;
-        return new([.. all.GetProperty("bodies").EnumerateObject().Select(one => new Body(one.Name, Text(one.Value, "motions"), Number(one.Value, "stride"), Number(one.Value, "walkSeconds")))],
+        return new([.. all.GetProperty("bodies").EnumerateObject().Select(one => new Body(one.Name, Text(one.Value, "motions"), Number(one.Value, "stride"), Number(one.Value, "walkSeconds"), Numbers(one.Value, "lifts"), Numbers(one.Value, "lands")))],
             [.. all.GetProperty("pairs").EnumerateArray().Select(PairOf)], Text(all, "refuse"),
             Number(all.GetProperty("cup"), "radius"), Number(all.GetProperty("cup"), "height"));
     }

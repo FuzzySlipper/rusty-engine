@@ -4,6 +4,7 @@ A packaged C# product in which two people of one [crowd](../../docs/crowds.md)
 walk to where both can stand, face one another, pass a cup from hand to hand
 and go on. Barrels come and go while they walk; one may be late, decline or
 stand too far off. The cup is one object, and it is never in two hands' care.
+A foot that is on the ground does not move.
 
 ## Content
 
@@ -18,8 +19,9 @@ python3 extract-content.py --people <worlds-chaos>/content/people --takes <takes
 Both folders are only read. `content/` then has the four bodies with their
 motions, for each pair the giver's `Give` and the receiver's `Take` on their
 own skeletons, `Refuse`, and `handoff.json`: how each pair stands about the
-cup, how the cup sits in each hand, and when the hands touch, change and part.
-The project builds without it, and does not run without it.
+cup, how the cup sits in each hand, when the hands touch, change and part, and
+for each body how far its walking clip goes and when each foot is lifted and
+put down in it. The project builds without it, and does not run without it.
 
 ```sh
 RustyEngineFixtureSdkVersion=<version> RestoreAdditionalProjectSources=<feed> \
@@ -36,10 +38,10 @@ all barrels away and `X` calls it off.
 | --- | --- |
 | `handoff.scenes`, `handoff.scene N` | the scenes by number; begins one |
 | `handoff.pair N` | man to woman, woman to man, keeper to maid |
-| `handoff.view NAME` | `square`, `near`, or the hands from `left` and `right` |
+| `handoff.view NAME` | `square`, `near`, the hands from `left` and `right`, low at the `feet`, or beside the `giver` or the `receiver` |
 | `handoff.put N X Z`, `handoff.take N` | puts down, moves or takes away a barrel |
 | `handoff.off` | calls it off |
-| `handoff.inspect` | phase, places, who has the cup, how well the hands met, and what it cost |
+| `handoff.inspect` | phase, places, who has the cup, how well the hands met, how far a planted foot moved, and what it cost |
 | `handoff.log` | what happened, by the step it happened in |
 
 ## What is whose
@@ -57,11 +59,17 @@ this product's, in files that know nothing of how it looks and can be copied:
   between the two are tried in the order of the least they could cost, and what
   is left after the first that will do is only looked at while it could be
   cheaper. It is asked when they set out and when the ground changes.
-- `Walker.cs`: one body's goals: go, stand, turn no faster than feet can.
+- `Walker.cs`: one body's goals: turn to where the way begins, go, turn to
+  the other, stand. It says where the body will be a moment from now, which is
+  what the feet go by.
+- `Steps.cs`: where both feet are. One is moved only while it is its turn in the
+  walking clip, to where the body will be in the middle of the time it then
+  stands. The same rule walks, turns on the spot and comes to a stop.
 - `Handoff.cs`: who waits for whom and for how long, consent, the clock both
   sets of hands move by, and whose the thing is. `HandoffRules` has the times
-  and tolerances. The receiver's hand has to have hold for 0.22 s without a
-  break; until then the giver keeps it, whatever happens.
+  and tolerances. The hands begin when both stand, look and have both feet
+  down. The receiver's hand has to have hold for 0.22 s without a break; until
+  then the giver keeps it, whatever happens.
 - `Scenes.cs`, `Play.cs`: the scenes, and one of them stepped.
 
 `csharp/Rusty.Engine.Handoff.Example` plays every scene with these files and
@@ -70,4 +78,15 @@ nobody drawn, twice, and holds the two runs against one another.
 `Company.cs` and `Villager.cs` draw it. Each step feels with the poses of that
 step where the giver's hand has the cup and whether the receiver's arm gets
 there. The cup hangs from the giver's hand; when it changes hands it is hung
-from the receiver's in the same update, where it is.
+from the receiver's in the same update, where it is. The legs are set to where
+the feet are by two-bone IK, and a body goes lower where a step is wide.
+
+The views come within a metre of a shoulder, so the sun's shadow is asked for
+in 2048 texels, over 20 m and with the soft filter. At the default 1024 over
+40 m a collar's shadow on a sleeve has teeth.
+
+## Limits
+
+Two people on level ground. The step's rolls and lifts are written down in
+`Steps.cs` for a walk and do for no run. The woman's body has torn edges at the
+armholes and the belt; they are in her file.

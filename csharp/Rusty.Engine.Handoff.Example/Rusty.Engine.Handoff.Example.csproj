@@ -9,6 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../Rusty.Engine/Rusty.Engine.csproj" />
-    <Compile Include="../../fixtures/csharp-handoff/Square.cs;../../fixtures/csharp-handoff/MeetingPlanner.cs;../../fixtures/csharp-handoff/Walker.cs;../../fixtures/csharp-handoff/Handoff.cs;../../fixtures/csharp-handoff/Scenes.cs;../../fixtures/csharp-handoff/Play.cs" LinkBase="Handoff" />
+    <Compile Include="../../fixtures/csharp-handoff/Square.cs;../../fixtures/csharp-handoff/MeetingPlanner.cs;../../fixtures/csharp-handoff/Steps.cs;../../fixtures/csharp-handoff/Walker.cs;../../fixtures/csharp-handoff/Handoff.cs;../../fixtures/csharp-handoff/Scenes.cs;../../fixtures/csharp-handoff/Play.cs" LinkBase="Handoff" />
   </ItemGroup>
 </Project>
