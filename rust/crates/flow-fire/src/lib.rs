@@ -26,7 +26,7 @@ mod tests;
 use airs::Sky;
 pub use airs::{Airs, Gift, Given};
 pub use bodies::{Origin, Skin, Stance};
-use cells::{across, beside, numbers, rows, Chunks, Rows, Spot, FACES, UP};
+use cells::{across, beside, beyond, numbers, rows, Chunks, Rows, Spot, FACES, LAST, UP};
 pub use cells::{cell_of, chunk_of, index_of, Cell, CELLS, SIDE};
 pub use matter::{Air, Matter, Remains, AMBIENT};
 
@@ -152,7 +152,8 @@ impl Look<'_> {
     /// Kelvin over the outside of a cell's skin, how far it is in fire, and
     /// joules of flame that go through it in a step.
     pub fn at(&self, index: usize) -> [f32; 3] {
-        [&self.hot.warm, &self.hot.fire, &self.hot.flame].map(|all| all[index])
+        let Hot { warm, fire, .. } = self.hot;
+        [warm[index], fire[index], self.hot.flame(index)]
     }
 }
 
@@ -174,17 +175,44 @@ struct Hot {
     /// Kelvin a step that a front eating its way through adds: once in, it
     /// goes on without what lit it.
     creep: [f32; CELLS],
-    /// Joules of flame in the air, and how far they still reach: metres to
-    /// the power of one and a half, which goes as the watts in a flame's width.
-    flame: [f32; CELLS],
-    reach: [f32; CELLS],
-    /// Joules of it that came in this step.
-    came: [f32; CELLS],
-    /// What of the flames of the step before stays where it is, how far that
-    /// reaches, and in which cells.
-    stays: [f32; CELLS],
-    holds: [f32; CELLS],
+    flames: Flames,
+    /// Cells that some of them came into since they last moved.
+    came: Rows,
+    /// The flames before they moved, and in which cells: as they go, what of
+    /// them stays where it is. None but then.
+    before: Flames,
     held: Rows,
+}
+
+/// By rows of a chunk's cells, for that is how flames go.
+type Flames = Box<[Flame; SIDE * SIDE]>;
+
+/// The flames in a row of cells.
+#[derive(Debug, Clone, Copy)]
+#[repr(align(64))]
+struct Flame {
+    joules: [f32; SIDE],
+    /// How far they still reach: metres to the power of one and a half, which
+    /// goes as the watts in a flame's width.
+    reach: [f32; SIDE],
+}
+
+impl Flame {
+    const NONE: Self = Self {
+        joules: [0.0; SIDE],
+        reach: [0.0; SIDE],
+    };
+}
+
+impl Hot {
+    /// Joules of flame in a cell.
+    fn flame(&self, index: usize) -> f32 {
+        self.flames[index / SIDE].joules[index % SIDE]
+    }
+
+    fn flame_mut(&mut self, index: usize) -> &mut f32 {
+        &mut self.flames[index / SIDE].joules[index % SIDE]
+    }
 }
 
 /// A chunk's cells.
@@ -244,11 +272,9 @@ impl Plot {
                 fire: [0.0; CELLS],
                 gain: [0.0; CELLS],
                 creep: [0.0; CELLS],
-                flame: [0.0; CELLS],
-                reach: [0.0; CELLS],
-                came: [0.0; CELLS],
-                stays: [0.0; CELLS],
-                holds: [0.0; CELLS],
+                flames: Box::new([Flame::NONE; SIDE * SIDE]),
+                came: [0; SIDE * SIDE],
+                before: Box::new([Flame::NONE; SIDE * SIDE]),
                 held: [0; SIDE * SIDE],
             })
         })
@@ -550,7 +576,7 @@ impl Fire {
     pub fn in_flames(&self) -> f64 {
         let hot = self.chunks.slots().into_iter();
         hot.filter_map(|slot| self.chunks.get(slot).hot.as_ref())
-            .flat_map(|hot| numbers(&hot.flaming).map(|index| f64::from(hot.flame[index])))
+            .flat_map(|hot| numbers(&hot.flaming).map(|index| f64::from(hot.flame(index))))
             .sum()
     }
 
@@ -597,7 +623,7 @@ impl Fire {
     /// Watts of flame that go through a cell of air.
     pub fn flame(&self, cell: Cell) -> f32 {
         self.hot_at(cell)
-            .map_or(0.0, |(hot, index)| hot.flame[index] / STEP as f32)
+            .map_or(0.0, |(hot, index)| hot.flame(index) / STEP as f32)
     }
 
     pub fn burning(&self, cell: Cell) -> bool {
@@ -658,6 +684,23 @@ impl Fire {
 
     fn solid(&self, spot: Spot) -> bool {
         self.chunks.get(spot.slot).is_solid(usize::from(spot.index))
+    }
+
+    /// For each face, the cells of one row of a chunk that are open there.
+    fn open_row(&self, slot: u32, around: &[Option<u32>; FACES], row: usize) -> [u16; FACES] {
+        let own = &self.chunks.get(slot).solid;
+        let next = |face: usize, row: usize| {
+            around[face].map_or(0, |next| self.chunks.get(next).solid[row])
+        };
+        let [low, high] = [
+            own[row] << 1 | next(0, row) >> LAST,
+            own[row] >> 1 | next(1, row) << LAST,
+        ];
+        let [down, up, back, front] = [2, 3, 4, 5].map(|face| match beyond(row * SIDE, face) {
+            (to, false) => own[to / SIDE],
+            (to, true) => next(face, to / SIDE),
+        });
+        [low, high, down, up, back, front].map(|solid| !solid)
     }
 
     /// For each face, the cells of a chunk that are open there.

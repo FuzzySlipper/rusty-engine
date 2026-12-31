@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use super::*;
+use crate::cells::which;
 
 const STONE: u8 = 1;
 const GRASS: u8 = 2;
@@ -109,8 +110,11 @@ fn nothing_is_where_no_row_says(fire: &Fire) {
         let of = [
             (&hot.stirred, vec![warm, gain, creep, &hot.fire]),
             (&hot.burning, vec![&hot.fire]),
-            (&hot.flaming, vec![&hot.flame, &hot.came]),
         ];
+        for (row, flame) in hot.flames.iter().enumerate() {
+            let some = which(&flame.joules, |joules| joules != 0.0);
+            assert_eq!((some | hot.came[row]) & !hot.flaming[row], 0);
+        }
         for (says, all) in of {
             for some in all {
                 let some = rows(some, |some| some != 0.0);

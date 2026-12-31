@@ -10,7 +10,7 @@ use crate::{
         FACES, LAST, SIDES, UP,
     },
     matter::{BOILS, EVAPORATION},
-    Air, Cell, Change, Fire, Hot, Matter, Put, Remains, Spot, What, CELLS, SIDE, STEP,
+    Air, Cell, Change, Fire, Flame, Hot, Matter, Put, Remains, Spot, What, CELLS, SIDE, STEP,
 };
 
 const SECONDS: f32 = STEP as f32;
@@ -136,6 +136,28 @@ fn cube_root(of: f32) -> f32 {
     root
 }
 
+/// How flames go on that are of the same air and as open.
+struct WayOn {
+    /// The number of the air, and which faces are open.
+    of: (u16, [bool; FACES]),
+    /// What of them goes by each face, and what stays.
+    shares: [f32; FACES],
+    stays: f32,
+    /// Metres they go.
+    far: f32,
+}
+
+/// The cells of a row that are set, from the lowest up.
+fn bits(mut cells: u16) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        (cells != 0).then(|| {
+            let x = cells.trailing_zeros() as usize;
+            cells &= cells - 1;
+            x
+        })
+    })
+}
+
 fn mark(rows: &mut Rows, index: usize) {
     rows[index / SIDE] |= 1 << (index % SIDE);
 }
@@ -167,60 +189,64 @@ impl Hot {
 
     /// Takes the flames out of their cells, to go on or stay.
     fn lift_flames(&mut self) {
-        self.held = [0; SIDE * SIDE];
-        for index in numbers(&self.flaming) {
-            self.came[index] = 0.0;
-            if self.flame[index] > 0.0 {
-                self.stays[index] = std::mem::take(&mut self.flame[index]);
-                self.holds[index] = std::mem::take(&mut self.reach[index]);
-                mark(&mut self.held, index);
-            } else {
-                // Less than none, by rounding.
-                self.flame[index] = 0.0;
+        std::mem::swap(&mut self.flames, &mut self.before);
+        self.held = std::mem::replace(&mut self.flaming, [0; SIDE * SIDE]);
+        self.came = [0; SIDE * SIDE];
+        for (held, before) in self.held.iter_mut().zip(self.before.iter_mut()) {
+            if *held == 0 {
+                continue;
+            }
+            // Some have less than none, by rounding.
+            let some = which(&before.joules, |joules| joules > 0.0);
+            if some != *held {
+                *held = some;
+                before.joules = only(&before.joules, some);
+                before.reach = only(&before.reach, some);
             }
         }
-        self.flaming = [0; SIDE * SIDE];
     }
 
     /// `reach` is for all of the joules.
     fn comes(&mut self, index: usize, joules: f32, reach: f32) {
-        self.flame[index] += joules;
-        self.came[index] += joules;
-        self.reach[index] += reach;
+        let flame = &mut self.flames[index / SIDE];
+        flame.joules[index % SIDE] += joules;
+        flame.reach[index % SIDE] += reach;
+        if joules > 0.0 {
+            mark(&mut self.came, index);
+        }
         mark(&mut self.flaming, index);
     }
 
-    /// Flames that come into some cells of a row. `far` is how far each reaches,
-    /// for all of its joules.
-    fn come(&mut self, row: usize, cells: u16, joules: &[f32; SIDE], far: &[f32; SIDE]) {
-        let (joules, far) = (only(joules, cells), only(far, cells));
-        let first = row * SIDE;
-        for (all, more) in [
-            (&mut self.flame, &joules),
-            (&mut self.came, &joules),
-            (&mut self.reach, &far),
-        ] {
-            for (all, more) in all[first..][..SIDE].iter_mut().zip(more) {
-                *all += more;
-            }
+    /// The same for flames on their way, that are to reach so much further.
+    fn comes_far(&mut self, row: usize, x: usize, joules: f32, reach: f32) {
+        if joules > 0.0 {
+            let flame = &mut self.flames[row];
+            flame.joules[x] += joules;
+            flame.reach[x] += joules * reach;
+            self.came[row] |= 1 << x;
+            self.flaming[row] |= 1 << x;
         }
-        self.flaming[row] |= cells;
     }
 
     /// Flames that meet are as long as they were on average: most are parts of
     /// one that went two ways.
     fn meet_flames(&mut self) {
-        for index in numbers(&self.flaming) {
-            if self.came[index] > 0.0 {
-                self.reach[index] /= self.came[index];
+        for row in 0..SIDE * SIDE {
+            let held = self.held[row];
+            if self.flaming[row] | held == 0 {
+                continue;
             }
-        }
-        for index in numbers(&self.held) {
-            self.flame[index] += self.stays[index];
-            if self.came[index] == 0.0 {
-                self.reach[index] = self.holds[index];
+            let (flame, before) = (&mut self.flames[row], &mut self.before[row]);
+            for x in 0..SIDE {
+                let came = flame.joules[x];
+                let reach = flame.reach[x] / came;
+                flame.reach[x] = if came > 0.0 { reach } else { before.reach[x] };
+                flame.joules[x] = came + before.joules[x];
             }
-            mark(&mut self.flaming, index);
+            if held != 0 {
+                *before = Flame::NONE;
+                self.flaming[row] |= held;
+            }
         }
     }
 }
@@ -340,7 +366,7 @@ impl Fire {
                 }
                 Put::Water(water) if !solid => {
                     let hot = self.chunks.get_mut(spot.slot).hot.as_mut();
-                    let joules = hot.map_or(0.0, |hot| std::mem::take(&mut hot.flame[index]));
+                    let joules = hot.map_or(0.0, |hot| std::mem::take(hot.flame_mut(index)));
                     let over = (sky.at(cell).warmth - BOILS).max(0.0) * AIR * self.edge.powi(3);
                     // However often it is sprayed in a step.
                     let cools = f32::from(u8::from(sprayed.insert(cell))) * COOLS * over;
@@ -353,7 +379,7 @@ impl Fire {
                 Put::Gust(speed) if speed < STILL => {}
                 Put::Gust(_) if !solid => {
                     let hot = self.chunks.get_mut(spot.slot).hot.as_mut();
-                    let joules = hot.map_or(0.0, |hot| std::mem::take(&mut hot.flame[index]));
+                    let joules = hot.map_or(0.0, |hot| std::mem::take(hot.flame_mut(index)));
                     self.give(cell, [joules, 0.0, 0.0, 0.0], sky);
                 }
                 Put::Gust(speed) => self.lay(spot, cell, speed / LAYS),
@@ -410,13 +436,13 @@ impl Fire {
         let megawatts = joules / dt / self.edge / 1e6;
         let hot = self.chunks.get_mut(at.slot).hot();
         let index = usize::from(at.index);
-        let passes = if hot.came[index] > 0.0 {
-            hot.reach[index]
+        let passes = if has(&hot.came, index) {
+            hot.flames[index / SIDE].reach[index % SIDE]
         } else {
             0.0
         };
         hot.comes(index, joules, 0.0);
-        hot.reach[index] = passes + REACH * megawatts;
+        hot.flames[index / SIDE].reach[index % SIDE] = passes + REACH * megawatts;
     }
 
     /// Puts flame into a cell of air, or into the air by a solid one.
@@ -545,107 +571,124 @@ impl Fire {
         sky: &mut Sky,
     ) {
         let at = self.chunks.at(slot);
-        let open = self.open(slot);
         let around = self.chunks.around(slot);
         let here = sky.find(at);
         let faint = FAINT * edge * edge * (dt / SECONDS);
-        let mut last = None;
-        let (mut shares_of, mut goes, mut way) = ([0.0; FACES], 0.0, 0.0);
+        let mut ways_on: Vec<WayOn> = Vec::new();
         for row in 0..SIDE * SIDE {
             let mut flames = hot.held[row];
             if flames == 0 {
                 continue;
             }
             let first = row * SIDE;
-            // What goes by each face.
-            let mut gone = [[0.0; SIDE]; FACES];
+            let open = self.open_row(slot, &around, row);
+            let before = &mut hot.before[row];
+            // What of each flame there still is, by which shares of it go on.
+            let mut stays = [0.0; SIDE];
+            let mut goes_by = [0; SIDE];
             while flames != 0 {
                 let x = flames.trailing_zeros() as usize;
                 let airs = sky.airs(here);
                 let parts = row_of(&airs.of, row);
-                let opens = open.map(|rows| rows[row] >> x & 1 != 0);
-                let mut alike = flames & which(parts, |part| part == parts[x]);
-                for (rows, open) in open.iter().zip(opens) {
-                    alike &= if open { rows[row] } else { !rows[row] };
+                let opens = open.map(|cells| cells >> x & 1 != 0);
+                let mut alike = flames;
+                for (cells, open) in open.iter().zip(opens) {
+                    alike &= if open { *cells } else { !*cells };
+                }
+                if airs.airs.len() > 1 {
+                    let others = bits(alike).filter(|other| parts[*other] != parts[x]);
+                    alike &= !others.fold(0, |others, other| others | 1 << other);
                 }
                 flames &= !alike;
-                if last != Some((parts[x], opens)) {
-                    last = Some((parts[x], opens));
+                let known = ways_on.iter().rposition(|way| way.of == (parts[x], opens));
+                let by = known.unwrap_or_else(|| {
                     let wind = airs.airs[usize::from(parts[x])].wind;
-                    shares_of = shares(ways(wind, edge, dt), opens);
-                    goes = shares_of.iter().sum();
+                    let shares = shares(ways(wind, edge, dt), opens);
+                    let goes: f32 = shares.iter().sum();
                     // Wind draws a flame out, though by less than it goes
                     // faster.
                     let drawn = (RISE / (RISE + wind[0].hypot(wind[2]))).sqrt();
-                    way = goes.max(min_goes) * edge * drawn;
-                }
-                let joules = only(row_of(&hot.stays, row), alike);
-                let reach = *row_of(&hot.holds, row);
-                let left = reach.map(|reach| {
-                    let left = (1.0 - way / cube_root(reach * reach)).max(0.0);
-                    left * left.sqrt()
+                    ways_on.push(WayOn {
+                        of: (parts[x], opens),
+                        shares,
+                        stays: 1.0 - goes,
+                        far: goes.max(min_goes) * edge * drawn,
+                    });
+                    ways_on.len() - 1
                 });
-                let stays: [f32; SIDE] = std::array::from_fn(|x| {
-                    let stays = joules[x] * left[x];
-                    if stays < faint {
-                        0.0
-                    } else {
-                        stays
+                let way = &ways_on[by];
+                let mut cells = bits(alike);
+                let mut spent = 0.0;
+                loop {
+                    // As many at once as a processor takes.
+                    let at: [Option<usize>; 4] = std::array::from_fn(|_| cells.next());
+                    let of = |all: &[f32; SIDE]| at.map(|x| x.map_or(0.0, |x| all[x]));
+                    let (joules, reach) = (of(&before.joules), of(&before.reach));
+                    let left = reach.map(|reach| {
+                        let left = (1.0 - way.far / cube_root(reach * reach)).max(0.0);
+                        left * left.sqrt()
+                    });
+                    for (at, x) in at.iter().enumerate() {
+                        let Some(x) = *x else { continue };
+                        let kept = joules[at] * left[at];
+                        let kept = if kept < faint { 0.0 } else { kept };
+                        spent += f64::from(joules[at] - kept);
+                        if kept > 0.0 {
+                            stays[x] = kept;
+                            goes_by[x] = by;
+                            before.joules[x] = kept * way.stays;
+                            before.reach[x] = reach[at] * left[at];
+                        } else {
+                            hot.held[row] &= !(1 << x);
+                            before.joules[x] = 0.0;
+                            before.reach[x] = 0.0;
+                        }
                     }
-                });
-                let spent = joules.iter().zip(&stays);
-                let spent = spent.map(|(joules, stays)| f64::from(joules - stays)).sum();
+                    if at[3].is_none() {
+                        break;
+                    }
+                }
                 self.account.to_air += spent;
                 sky.warm(here, first + x, spent);
-                hot.held[row] &= !alike | which(&stays, |joules| joules > 0.0);
-                for (gone, share) in gone.iter_mut().zip(shares_of) {
-                    for (gone, stays) in gone.iter_mut().zip(&stays) {
-                        *gone += stays * share;
-                    }
-                }
-                for x in 0..SIDE {
-                    if alike & 1 << x != 0 {
-                        hot.stays[first + x] = stays[x] * (1.0 - goes);
-                        hot.holds[first + x] = reach[x] * left[x];
-                    }
-                }
             }
-            let reach = *row_of(&hot.holds, row);
+            let (reach, some) = (before.reach, hot.held[row]);
+            if some == 0 {
+                continue;
+            }
             // A cell gets what comes along its row from the low side first, as
-            // from the rows beside it.
-            for face in [1, 0, 2, 3, 4, 5] {
-                let mut joules = gone[face];
-                // The row they come into, and which cells of it are the next
-                // chunk's.
-                let (to, next) = match face {
-                    0 => (row, 1 << LAST),
-                    1 => (row, 1),
+            // from the rows beside it. None goes down.
+            for face in [1, 0, 3, 4, 5] {
+                // The row they come into, and which of them leave the chunk.
+                let (to, leave) = match face {
+                    0 => (row, some & 1),
+                    1 => (row, some & 1 << LAST),
                     _ => match beyond(first, face) {
                         (to, false) => (to / SIDE, 0),
-                        (to, true) => (to / SIDE, u16::MAX),
+                        (to, true) => (to / SIDE, some),
                     },
                 };
-                let mut far: [f32; SIDE] = std::array::from_fn(|x| joules[x] * reach[x]);
-                if face < 2 {
-                    let by = [SIDE - 1, 1][face];
-                    joules.rotate_right(by);
-                    far.rotate_right(by);
+                let to_cell = |x: usize| match face {
+                    0 => (x + LAST) % SIDE,
+                    1 => (x + 1) % SIDE,
+                    _ => x,
+                };
+                let joules = |x: usize| stays[x] * ways_on[goes_by[x]].shares[face];
+                for x in bits(some & !leave) {
+                    hot.comes_far(to, to_cell(x), joules(x), reach[x]);
                 }
-                let come = which(&joules, |joules| joules > 0.0);
-                if come & !next != 0 {
-                    hot.come(to, come & !next, &joules, &far);
-                }
-                if come & next == 0 {
+                if !bits(leave).any(|x| joules(x) > 0.0) {
                     continue;
                 }
                 if let Some(slot) = around[face] {
                     self.wake(slot);
                     let hot = self.chunks.get_mut(slot).hot();
-                    hot.come(to, come & next, &joules, &far);
+                    for x in bits(leave) {
+                        hot.comes_far(to, to_cell(x), joules(x), reach[x]);
+                    }
                 } else {
                     self.wants.insert(beside(at, face));
-                    let away = only(&joules, next);
-                    self.account.away += away.iter().map(|joules| f64::from(*joules)).sum::<f64>();
+                    let away = bits(leave).map(|x| f64::from(joules(x)));
+                    self.account.away += away.sum::<f64>();
                 }
             }
         }
@@ -666,7 +709,13 @@ impl Fire {
             }
             let here = sky.find(self.chunks.at(slot));
             for index in numbers(&flames) {
-                let joules = self.chunks.get(slot).hot.as_ref().expect("awake").flame[index];
+                let joules = self
+                    .chunks
+                    .get(slot)
+                    .hot
+                    .as_ref()
+                    .expect("awake")
+                    .flame(index);
                 let touches = (joules / (dt * area * THICK)).min(1.0);
                 let most = (LICKS * touches * area * dt).min(joules * TAKES);
                 let mut left = joules;
@@ -696,7 +745,7 @@ impl Fire {
                     self.strike(solid, each, sky);
                     left -= each;
                 }
-                self.chunks.get_mut(slot).hot().flame[index] = left.max(0.0);
+                *self.chunks.get_mut(slot).hot().flame_mut(index) = left.max(0.0);
             }
         }
     }
@@ -756,7 +805,7 @@ impl Fire {
                 for (face, to) in &faces {
                     let hot = to.and_then(|to| {
                         let hot = self.chunks.get(to.slot).hot.as_ref()?;
-                        Some(hot.flame[usize::from(to.index)])
+                        Some(hot.flame(usize::from(to.index)))
                     });
                     ways[*face] = hot.unwrap_or(0.0);
                 }
@@ -1159,7 +1208,7 @@ impl Fire {
             let busy = |rows: &Rows, all: &[f32; CELLS], least: f32| {
                 numbers(rows).any(|index| all[index] > least)
             };
-            if busy(&hot.flaming, &hot.flame, 0.0)
+            if numbers(&hot.flaming).any(|index| hot.flame(index) > 0.0)
                 || busy(&hot.stirred, &hot.warm, WARM)
                 || hot.on_fire().next().is_some()
             {
