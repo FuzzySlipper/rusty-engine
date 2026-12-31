@@ -1536,14 +1536,15 @@ else foreach (NavigationColumn column in changes.Columns.Span) columns.Remove((c
 known = changes.NavigationRevision;
 ```
 
-It names each column that collision changed near, and those that came into the box
-or left it, whether the publication was deferred or not, and none where nothing
-changed. What was told of any other column still holds, also if it was asked for
-between a change and the publication. `Everything` answers a
-revision that is not of the publication just before, a move of the world's origin,
-and whatever derives the whole box. Areas and traversal cells are not collision:
-the game set those itself. The answer is kept with the grid, so asking costs by the
-columns named.
+It names each column that collision changed near, and those that came into the
+box or left it, whether the publication was deferred or not, and none where
+nothing changed. What was told of any other column in the box still holds, also
+if it was asked for between a change and the publication. A column outside the
+box is answered from the scene as it is and never named when it changes, so
+forget those at each publication. `Everything` answers a revision that is not of
+the publication just before, a move of the world's origin, and whatever derives
+the whole box. Areas and traversal cells are not collision: the game set those
+itself. The answer is kept with the grid, so asking costs by the columns named.
 
 The receipt also reports the cost: `EdgeTestCount` is the support-to-support
 edges tested with capsule casts (edges between kept columns are kept), and `DerivationMicroseconds` the time the
