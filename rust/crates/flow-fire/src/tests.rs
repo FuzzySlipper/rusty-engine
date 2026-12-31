@@ -290,6 +290,70 @@ fn a_fire_is_the_same_by_one_thread_and_by_several() {
     }
 }
 
+/// Small flames in the gaps between bales and crates, on three lofts: numbers
+/// from pair b81924fe4b1e. A faster step that lets go of what such flames live
+/// by, as one did, burns the same in the open and 24 here where 63 are to.
+#[test]
+fn a_fire_between_crates_spreads_as_wide_as_it_did() {
+    let boards = Matter {
+        skin: 1_700.0,
+        seconds: 60.0,
+        grows: 4.0,
+        sustains: 1.0,
+        ..timber()
+    };
+    let straw = Matter {
+        ignites: 280.0,
+        skin: 400.0,
+        sheds: 25.0,
+        power: 300_000.0,
+        seconds: 50.0,
+        grows: 3.0,
+        sustains: 1.2,
+        creeps: 0.002,
+        holds: 2.0,
+        ..timber()
+    };
+    let air = Air {
+        wind: [1.5, 0.0, 0.0],
+        warmth: 150.0,
+        fresh: 0.8,
+        ..Air::OUTSIDE
+    };
+    for (gap, caught) in [(1, 130), (2, 63), (3, 17)] {
+        let [long, deep] = [5 + gap, 4 + gap];
+        let mut world = World::new(0.125, 7, move |[x, y, z]: Cell| {
+            let inside = (0..36).contains(&x) && (0..32).contains(&z) && y < 24;
+            let stands = x % long < 5 && z % deep < 4 && y % 8 < 5;
+            match y {
+                ..0 => STONE,
+                _ if inside && y % 8 == 7 => TIMBER,
+                // Straw, for which oil's kind stands in.
+                _ if inside && stands && (x / long + z / deep) % 2 == 0 => OIL,
+                _ if inside && stands => TIMBER,
+                _ => 0,
+            }
+        });
+        let charred = Matter {
+            chars: None,
+            ..boards
+        };
+        world.fire.set_matter(OIL, Some(straw));
+        world.fire.set_matter(TIMBER, Some(boards));
+        world.fire.set_matter(CHAR, Some(charred));
+        let at = [2 * long + 5, 3, 2 * deep + 2].map(|along| along as f32 + 0.5);
+        let watts = 60_000.0;
+        world.fire.set_torch(0, Some(Torch { at, watts }));
+        world.run_in(6.0, &|_| air);
+        world.fire.set_torch(0, None);
+        world.run_in(48.0, &|_| air);
+        let now = world.count(What::Caught);
+        // Room for sums that round otherwise.
+        let as_it_did = now.abs_diff(caught) <= caught / 10 + 1;
+        assert!(as_it_did, "{gap} apart: {now} caught, {caught} did");
+    }
+}
+
 /// Metres a second that a fire's front goes at down the wind, between two
 /// rows of cells, or nothing if it never gets there.
 fn front(wind: f32, wet: f32, rows: [i32; 2]) -> f32 {
