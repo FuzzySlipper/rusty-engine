@@ -19,7 +19,7 @@ use flow_fire::{Cell, Origin, Stance, Torch, What, SIDE};
 use svc_volume::VoxelChunk;
 
 use crate::{
-    admitted_work::still_pending,
+    admitted_work::{still_pending, Absorb},
     composition::borrowed_slice,
     operation_diagnostics::{serve, BorrowedResult},
     spatial::SpatialCollisionSource,
@@ -272,8 +272,12 @@ struct Burns {
     captured: Option<Captured>,
     /// What happened and the product has not read.
     events: Vec<Event>,
-    /// The number of the latest change handed over.
+    /// The number of the latest change, and all that was changed since the
+    /// worker was last handed any. It gets them together, as a call finishes or
+    /// waits for a capture, or as a stepped fire burns on: so a piece that came
+    /// loose has a place, and is gone from the ground, once the fire has it.
     revision: u64,
+    changes: Changes,
     /// Whether it waits for tiles of open ground, and those it was given.
     open: bool,
     tiles: BTreeSet<[i32; 2]>,
@@ -311,20 +315,11 @@ struct Burns {
 }
 
 impl Burns {
-    /// Hands the worker a change, in effect from the next admitted time.
+    /// Changes it, in effect from the next admitted time.
     fn change(&mut self, apply: impl FnOnce(&mut Changes)) {
         self.revision += 1;
-        let revision = self.revision;
-        if let Some(stepped) = &mut self.stepped {
-            apply(&mut stepped.changes);
-            stepped.changes.revision = Some(revision);
-            return;
-        }
-        let mut pending = self.worker.lane.queue();
-        pending.change(|changes| {
-            apply(changes);
-            changes.revision = Some(revision);
-        });
+        apply(&mut self.changes);
+        self.changes.revision = Some(self.revision);
     }
 
     /// Has the worker capture it once it has done all that was changed.
@@ -727,8 +722,18 @@ impl Burns {
         self.change(|changes| changes.weather = Some(weather));
     }
 
-    /// Hands over the time a call admitted.
+    /// Hands over all that was changed.
+    fn hand_over_changes(&mut self) {
+        if !self.changes.is_empty() {
+            let changes = std::mem::take(&mut self.changes);
+            let mut pending = self.worker.lane.queue();
+            pending.change(|waiting| waiting.absorb(changes));
+        }
+    }
+
+    /// Hands over all that a call changed, and the time it admitted.
     fn admit(&mut self, seconds: f64) {
+        self.hand_over_changes();
         let waits = self.latest.revision != self.revision;
         let burns = seconds > 0.0 && (waits || !self.latest.rests || self.latest.weathers);
         if burns {
@@ -1010,6 +1015,7 @@ impl RuntimeFireBridge {
             captured: None,
             events: Vec::new(),
             revision: 0,
+            changes: Changes::default(),
             open: request.open_ground,
             tiles: BTreeSet::new(),
             given: BTreeSet::new(),
@@ -1568,6 +1574,10 @@ impl RuntimeFireBridge {
         let fire = (self.fires.get_mut(&request.fire.value)).expect("found above");
         fire.catch_up();
         if let (Some(asked), true) = (fire.asked, request.wait && !fire.has_captured()) {
+            // A stepped one was handed the question with all before it.
+            if fire.stepped.is_none() {
+                fire.hand_over_changes();
+            }
             let did = fire.worker.wait_for(asked);
             give(&mut self.gifts, fire.take(did));
         }

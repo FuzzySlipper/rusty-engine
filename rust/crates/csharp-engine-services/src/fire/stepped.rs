@@ -26,8 +26,6 @@ const STEPS_MISS: f64 = 1.0e-6;
 /// one before: so nothing it does depends on when a thread ran.
 #[derive(Default)]
 pub(super) struct Stepped {
-    /// What was changed since the worker was last handed anything.
-    pub(super) changes: Changes,
     /// The number of the last change it was handed.
     handed: u64,
     /// Seconds the product gave that the fire has yet to burn.
@@ -72,7 +70,7 @@ impl Burns {
         }
         self.revision += 1;
         stepped.handed = self.revision;
-        let mut changes = std::mem::take(&mut stepped.changes);
+        let mut changes = std::mem::take(&mut self.changes);
         changes.revision = Some(self.revision);
         let mut batch = VecDeque::new();
         let rested = std::mem::take(&mut stepped.rested);

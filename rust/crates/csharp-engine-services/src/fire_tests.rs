@@ -1335,23 +1335,7 @@ fn what_is_detached_burns_on() {
     world.torch(at(0.0, 0.0, 0.0), None);
     let before = world.run(0.2).burning;
     assert!(before > 20);
-    let body = world.call(|world, api| {
-        // SAFETY: as in `burn_body`.
-        let mut request: NativeVoxelBodyDetachRequest = unsafe { std::mem::zeroed() };
-        let region = NativeVoxelBodySceneRegion {
-            min: NativeVoxelAddress { x: 0, y: 1, z: 0 },
-            max: NativeVoxelAddress { x: 8, y: 13, z: 17 },
-        };
-        request.session = world.session;
-        request.regions = &region;
-        request.regions_len = 1;
-        let slots = [TIMBER, CHAR];
-        request.material_slots = slots.as_ptr();
-        request.material_slots_len = slots.len();
-        let mut receipt = NativeVoxelBodyDetachReceipt::default();
-        ask!(api.voxel_bodies, detach, &request, &mut receipt);
-        receipt.body.value
-    });
+    let body = world.call(cut_loose);
     world.moment();
     let at_once = world.read().burning;
     assert!(at_once * 10 > before * 7, "{at_once} of {before} at once");
@@ -1359,6 +1343,71 @@ fn what_is_detached_burns_on() {
     println!("{before} burnt, and {after} after it came loose");
     assert!(after * 10 > before * 7);
     assert!((world.burning().iter()).all(|spot| spot.body.value == body));
+}
+
+/// Has the timber of [`house`] come loose from it as one body.
+fn cut_loose(world: &mut World, api: &NativeEngineApi) -> u64 {
+    // SAFETY: as in `burn_body`.
+    let mut request: NativeVoxelBodyDetachRequest = unsafe { std::mem::zeroed() };
+    let region = NativeVoxelBodySceneRegion {
+        min: NativeVoxelAddress { x: 0, y: 1, z: 0 },
+        max: NativeVoxelAddress { x: 8, y: 13, z: 17 },
+    };
+    request.session = world.session;
+    request.regions = &region;
+    request.regions_len = 1;
+    let slots = [TIMBER, CHAR];
+    request.material_slots = slots.as_ptr();
+    request.material_slots_len = slots.len();
+    let mut receipt = NativeVoxelBodyDetachReceipt::default();
+    ask!(api.voxel_bodies, detach, &request, &mut receipt);
+    receipt.body.value
+}
+
+/// A worker that is at work while a call tells it of a piece that came loose,
+/// of where that stands and of the ground it left, never finds it dark: not if
+/// it looks for more to do after the first of them, nor after the second.
+#[test]
+fn what_is_detached_burns_on_whenever_the_worker_looks() {
+    for told in [1, 2] {
+        let (mut world, _) = house(true);
+        world.torch(at(0.4, 0.4, 0.4), Some(90_000.0));
+        while world.run(0.1).burning <= 20 {
+            assert!(world.step < 60 * 60, "the house never burns");
+        }
+        world.torch(at(0.0, 0.0, 0.0), None);
+        let before = world.run(0.2).burning;
+        world.call(|world, api| {
+            cut_loose(world, api);
+            let services = &mut world.services;
+            let bodies = services.fire.bodies().unwrap();
+            services.fire.part(bodies);
+            bodies.sync_place_bodies();
+            let scene = services.fire.spatial.scene(world.session).unwrap();
+            let frame = Frame::of(&scene);
+            let fire = services.fire.fires.get_mut(&world.fire.value).unwrap();
+            if told == 2 {
+                fire.hand_over_bodies(bodies, &frame);
+            }
+            fire.worker.wake();
+            for _ in 0..PATIENCE {
+                if fire.worker.lane.queue().segments.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        });
+        let revision = world.services.fire.fires[&world.fire.value].revision;
+        while world.services.fire.fires[&world.fire.value].latest.revision < revision {
+            std::thread::sleep(Duration::from_millis(1));
+            world.read();
+        }
+        let at_once = world.read().burning;
+        assert!(
+            at_once * 10 > before * 7,
+            "{at_once} of {before} at once, told {told}"
+        );
+    }
 }
 
 /// Bodies that nothing burns cost nothing, including ones with cells coarser
