@@ -63,7 +63,7 @@ use std::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
-    time::Instant,
+    time::{Duration, Instant},
 };
 use svc_pathfinding::{
     planar_nav_offsets, ColumnTable, NavEdgeAdmission, NavProjection, NavTraversalOverlay,
@@ -199,6 +199,8 @@ pub(crate) struct SpatialSession {
     /// The scene's levels taking in its changes on a worker thread. Nothing
     /// waits for it: what is far shows a change a little later.
     cube_levels: Option<engine_spatial::CubeLevelsRebuild>,
+    /// When the next of those may begin.
+    cube_levels_from: Option<Instant>,
     /// Deferred static collision and spatial content batches, prepared one
     /// at a time.
     static_deferred: static_deferred::StaticDeferred,
@@ -536,6 +538,7 @@ impl RuntimeSpatialBridge {
                 triggers: TriggerVolumeSystem::default(),
                 deferred: Default::default(),
                 cube_levels: None,
+                cube_levels_from: None,
                 static_deferred: Default::default(),
                 heightfield_colliders: Default::default(),
                 vegetation_colliders: Default::default(),

@@ -478,8 +478,9 @@ no scene of cubes leaves out. A change shows while playing.
   flicker far away. For one tone a cube, take it from
   `floor(surface.uv / surface.cube_width) * surface.cube_width`, and let it
   fade as `fwidth(surface.uv) / surface.cube_width` nears 1, a cube a pixel.
-- Levels take in a change on a worker thread, one batch at a time. What is
-  near shows it at once, and what is far when its level has it.
+- Levels take in a change on a worker thread, one batch at a time and at most
+  four a second. What is near shows it at once, and what is far when its level
+  has it. Ground that streams in is drawn by its small cubes until then.
 - A change of level is no change to the baked indirect light. What was baked
   from cubes wider than a fifth of the probes' spacing bakes again when smaller
   ones take their place: light leaks through walls that wide.

@@ -270,9 +270,7 @@ impl RuntimeSpatialBridge {
                     &mut session.scene,
                 )));
         }
-        if session.cube_levels.is_none() {
-            session.cube_levels = Arc::make_mut(&mut session.scene).rebuild_cube_levels();
-        }
+        session.begin_cube_levels();
         let scene = Arc::clone(&session.scene);
         self.publish_scene(handle, scene);
         Ok(result)
@@ -285,18 +283,44 @@ impl RuntimeSpatialBridge {
         let source = self.collision_source.clone();
         for (value, session) in &mut self.sessions {
             let built = |rebuild: &mut engine_spatial::CubeLevelsRebuild| rebuild.is_built();
-            let Some(rebuild) = session.cube_levels.take_if(built) else {
+            let built = session.cube_levels.take_if(built);
+            if built.is_none() && !session.cube_levels_due() {
                 continue;
-            };
+            }
             let handle = NativeSpatialSessionHandle { value: *value };
             let published = source.detach(handle);
-            let scene = Arc::make_mut(&mut session.scene);
-            rebuild.install(scene);
-            session.cube_levels = scene.rebuild_cube_levels();
+            if let Some(rebuild) = built {
+                rebuild.install(Arc::make_mut(&mut session.scene));
+            }
+            session.begin_cube_levels();
             source.restore(handle, Arc::clone(&session.scene), published);
         }
     }
 }
+
+impl SpatialSession {
+    /// Whether its levels have changes to take in and it is time to begin.
+    fn cube_levels_due(&self) -> bool {
+        self.cube_levels.is_none()
+            && self
+                .cube_levels_from
+                .is_none_or(|from| Instant::now() >= from)
+            && self.scene.chunks_ahead_of_levels().next().is_some()
+    }
+
+    fn begin_cube_levels(&mut self) {
+        if self.cube_levels_due() {
+            self.cube_levels = Arc::make_mut(&mut self.scene).rebuild_cube_levels();
+            self.cube_levels_from = Some(Instant::now() + CUBE_LEVELS_APART);
+        }
+    }
+}
+
+/// The least time from the start of one rebuild of a scene's levels to the next.
+/// Each hands the renderer new levels for all the chunks it reached, and ground
+/// that streams in would have it do so at every update. What is ahead of its
+/// levels is drawn by finer cubes meanwhile.
+const CUBE_LEVELS_APART: Duration = Duration::from_millis(250);
 
 /// A product's box as the readings of a scene take it.
 pub(super) fn turned_box(solid: &NativeSpatialBox) -> TurnedBox {
