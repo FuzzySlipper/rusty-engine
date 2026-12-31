@@ -1024,7 +1024,7 @@ impl Renderer {
             sources,
             groups: (rows.iter())
                 .map(|(row, first, count)| Group {
-                    material: row.bind_group.clone(),
+                    material: row.bind_group().clone(),
                     first: *first,
                     count: *count,
                 })

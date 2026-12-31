@@ -862,19 +862,20 @@ impl RenderMaterialDescriptor {
         }
     }
 
-    /// Every texture the material reads: its base texture, then its normal
-    /// map's, a product shader's and its terrain layers'.
+    /// Every texture the material reads.
     pub fn textures(&self) -> impl Iterator<Item = &String> {
+        let shader = self.shader.iter();
+        (self.own_textures()).chain(shader.flat_map(|shader| shader.textures.iter().flatten()))
+    }
+
+    /// Those the standard shader reads: its base texture, then its maps', its
+    /// water's and its terrain layers'.
+    pub fn own_textures(&self) -> impl Iterator<Item = &String> {
         self.texture
             .iter()
             .chain(self.normal_map.iter().map(|map| &map.texture))
             .chain(self.emission_map.iter().map(|map| &map.texture))
             .chain(self.occlusion_map.iter().map(|map| &map.texture))
-            .chain(
-                self.shader
-                    .iter()
-                    .flat_map(|shader| shader.textures.iter().flatten()),
-            )
             .chain(
                 self.water
                     .iter()

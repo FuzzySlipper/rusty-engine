@@ -341,12 +341,39 @@ enum Drawing {
     TintedCasters,
 }
 
+/// What a part's material binds.
+#[derive(Clone, Copy)]
+enum Paint<'a> {
+    /// What the row does, as it is bound.
+    Row(&'a crate::tables::MaterialRow),
+    Of(&'a wgpu::BindGroup),
+}
+
+impl PartialEq for Paint<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Row(row), Self::Row(other)) => std::ptr::eq(*row, *other),
+            (Self::Of(own), Self::Of(other)) => own == other,
+            _ => false,
+        }
+    }
+}
+
+impl Paint<'_> {
+    fn bind(self, pass: &mut wgpu::RenderPass<'_>) {
+        match self {
+            Self::Row(row) => pass.set_bind_group(1, &*row.bind_group(), &[]),
+            Self::Of(own) => pass.set_bind_group(1, own, &[]),
+        }
+    }
+}
+
 /// What a draw list left bound in its pass: its pipeline, material and
 /// which of the mesh arena's buffers (`Renderer::draw_list_from`).
 #[derive(Clone, Copy, Default)]
 struct Bound<'a> {
     pipeline: Option<&'a wgpu::RenderPipeline>,
-    material: Option<&'a wgpu::BindGroup>,
+    material: Option<Paint<'a>>,
     /// The mesh arena's buffers that are bound (`Place::buffers`), if they
     /// are.
     buffers: Option<crate::arena::Buffers>,
@@ -2333,7 +2360,7 @@ impl Renderer {
         let args = self.culling.args(layer);
         let batches = &candidates.list.batches;
         let mut current: Option<&wgpu::RenderPipeline> = None;
-        let mut material_bound: Option<&wgpu::BindGroup> = None;
+        let mut material_bound: Option<Paint<'_>> = None;
         let mut buffers_bound: Option<crate::arena::Buffers> = None;
         let mut encoded = Encoded::default();
         let mut multi_draws = 0;
@@ -2399,7 +2426,7 @@ impl Renderer {
                 encoded.pipeline_binds += 1;
             }
             if material_bound.is_none_or(|bound| reads_material && bound != material) {
-                pass.set_bind_group(1, material, &[]);
+                material.bind(pass);
                 material_bound = Some(material);
             }
             if let Some(place) = shared {
@@ -2832,18 +2859,18 @@ impl Renderer {
         }
     }
 
-    /// A listed part, its mesh, its material's bind group and the features
+    /// A listed part, its mesh, what its material binds and the features
     /// it draws with. A listed part is live, and holds what it draws, or an
     /// animated one's asset or instance does while it draws.
-    fn drawn_part(&self, part: PartId) -> (&Part, &wgpu::BindGroup, Features) {
+    fn drawn_part(&self, part: PartId) -> (&Part, Paint<'_>, Features) {
         let meta = self.tables.parts.meta[part as usize]
             .as_ref()
             .expect("a listed part is live");
         let material = match &meta.material {
-            MaterialRef::Retained(_, row) | MaterialRef::Cells(_, row) => &row.bind_group,
-            MaterialRef::Unlit => &self.unlit_material,
-            MaterialRef::LitFallback => &self.lit_fallback_material,
-            MaterialRef::Volume(_) => self.volumes.bind_group(),
+            MaterialRef::Retained(_, row) | MaterialRef::Cells(_, row) => Paint::Row(row),
+            MaterialRef::Unlit => Paint::Of(&self.unlit_material),
+            MaterialRef::LitFallback => Paint::Of(&self.lit_fallback_material),
+            MaterialRef::Volume(_) => Paint::Of(self.volumes.bind_group()),
         };
         let features = self.tables.parts.state[part as usize].class.features;
         (meta, material, features)
@@ -2906,7 +2933,7 @@ impl Renderer {
                 current = Some((draw_pass, features, closed));
                 encoded.pipeline_binds += 1;
             }
-            pass.set_bind_group(1, material, &[]);
+            material.bind(pass);
             if let Some(place) = selected.place {
                 if buffers_bound != Some(place.buffers()) {
                     self.drawn_mesh(part)
@@ -2955,7 +2982,7 @@ impl Renderer {
                     continue;
                 };
                 pass.set_pipeline(pipeline);
-                pass.set_bind_group(1, material, &[]);
+                material.bind(pass);
                 pass.set_index_buffer(grids.slice(..), wgpu::IndexFormat::Uint32);
                 encoded.pipeline_binds += 1;
                 last = Some(draw.part);
@@ -3168,7 +3195,7 @@ impl Renderer {
             };
             if material_bound.is_none_or(|bound| reads_material && bound != material) {
                 runs.end(self, pass, most, &mut encoded);
-                pass.set_bind_group(1, material, &[]);
+                material.bind(pass);
                 material_bound = Some(material);
             }
             encoded.draws += 1;

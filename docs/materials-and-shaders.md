@@ -160,7 +160,9 @@ fn shade(surface: Surface) -> vec4<f32> {
 - **Per material, and one vector per instance.** `MaterialShader`'s eight
   parameter vectors (`Parameter0` to `Parameter7`) and two textures belong
   to the material, like the standard shader's colour and maps
-  (`UpdateMaterial` changes them at runtime), and the per-instance factors
+  (`UpdateMaterial` changes them at runtime, at next to no cost where nothing
+  else of the material changes; any other change makes all that draws with it
+  anew), and the per-instance factors
   above (base colour, texture tint, emission) still apply over a
   product-shaded material. An animated instance also has one vector of its
   own, `Surface.instance_parameter`, which every part of its mesh reads

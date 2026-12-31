@@ -2863,7 +2863,18 @@ impl Renderer {
         params.soft = self.soft_ground(descriptor.product_id());
         params.soft_snow = (self.tables.environment.ground_marks.as_ref())
             .is_some_and(|marks| marks.snow_cover().is_some());
-        self.place_material(descriptor, &params, true)
+        let own = |id: &String| {
+            let texture = self.tables.textures.get(id);
+            texture.map(|texture| texture.view.clone())
+        };
+        let basis = crate::tables::MaterialBasis {
+            textures: descriptor.own_textures().map(own).collect(),
+            soft: params.soft,
+            soft_snow: params.soft_snow,
+            deepest: (self.tables.environment.ground_marks.as_ref())
+                .map_or(0.0, render_model::GroundMarksDescriptor::deepest),
+        };
+        self.place_material(descriptor, &params, Some(basis))
     }
 
     /// The soft ground of each layer of a material (`SetGroundMarks`).
@@ -3026,15 +3037,15 @@ impl Renderer {
         descriptor: RenderMaterialDescriptor,
         params: &MaterialParams,
     ) -> Result<(), String> {
-        self.place_material(descriptor, params, false)
+        self.place_material(descriptor, params, None)
     }
 
-    /// The same, for a material the product defined too (`defined`).
+    /// The same, for a material the product defined too, from its `basis`.
     fn place_material(
         &mut self,
         descriptor: RenderMaterialDescriptor,
         params: &MaterialParams,
-        defined: bool,
+        basis: Option<crate::tables::MaterialBasis>,
     ) -> Result<(), String> {
         let shader = self.product_of(&descriptor);
         let product = *shader.as_ref().unwrap_or(&0);
@@ -3042,31 +3053,38 @@ impl Renderer {
         let retained = self.retained_params(params);
         self.colours_sunlight |= params.shadow_transmission.iter().any(|share| *share > 0.0);
         let (bind_group, made) = self.material_bind_group(&descriptor, retained);
-        self.tables.materials.insert(
-            id,
-            MaterialRow {
-                texture_period: crate::texture_period::texture_period(
-                    descriptor.texture.as_deref(),
-                    params,
-                    |texture| self.tables.textures.get(texture).map(|held| held.repeat),
-                ),
-                mean: {
-                    let emissive = (params.maps.emissive.as_ref()).map(|map| map.texture.as_str());
-                    let thumbs = &self.tables.texture_thumbs;
-                    Some(match defined {
-                        true => crate::probes::material_mean(&descriptor, emissive, thumbs),
-                        false => crate::probes::MaterialMean {
-                            emission: crate::probes::emission_mean(emissive, thumbs),
-                            ..crate::probes::MaterialMean::WHITE
-                        },
-                    })
-                },
-                bind_group,
-                features: made.with_product(product),
-                maps: params.maps.clone(),
-                descriptor,
-            },
+        let features = made.with_product(product);
+        let materials = &mut self.tables.materials;
+        if materials.repaint(id, &descriptor, basis.as_ref(), features, &bind_group) {
+            // Cards baked with it bake again.
+            self.renew_impostors(&descriptor.id);
+            return shader.map(drop);
+        }
+        let texture_period = crate::texture_period::texture_period(
+            descriptor.texture.as_deref(),
+            params,
+            |texture| self.tables.textures.get(texture).map(|held| held.repeat),
         );
+        let emissive = (params.maps.emissive.as_ref()).map(|map| map.texture.as_str());
+        let thumbs = &self.tables.texture_thumbs;
+        let mean = match basis {
+            Some(_) => crate::probes::material_mean(&descriptor, emissive, thumbs),
+            None => crate::probes::MaterialMean {
+                emission: crate::probes::emission_mean(emissive, thumbs),
+                ..crate::probes::MaterialMean::WHITE
+            },
+        };
+        let maps = params.maps.clone();
+        let row = MaterialRow::new(
+            descriptor,
+            basis,
+            bind_group,
+            features,
+            maps,
+            texture_period,
+            mean,
+        );
+        self.tables.materials.insert(id, row);
         if product != 0 {
             self.preparation.expect(id);
         }
@@ -5474,6 +5492,87 @@ fn shade(surface: Surface) -> vec4<f32> {
         let changed = FLAT.replace("parameters[0]", "parameters[1]");
         let both = apply(&mut renderer, vec![shader(&changed)]);
         assert_eq!(both, two + 2, "both draw with the changed one");
+    }
+
+    /// A definition that is new only in what its product shader reads leaves
+    /// the parts that draw it as they are, and is the one that is defined
+    /// again with a texture. One new in anything else makes them anew.
+    #[test]
+    fn a_material_painted_again_keeps_its_parts() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        let mut pngs = Pngs::default();
+        let mut later = pngs.texture("texture/later", [0, 0, 255, 255]);
+        later.deferred = true;
+        let textures = [
+            pngs.texture("texture/base", [255; 4]),
+            pngs.texture("texture/first", [255, 0, 0, 255]),
+        ];
+        let painted = |light: f32, texture: &str, roughness: f32| RenderDiff::DefineMaterial {
+            material: RenderMaterialDescriptor {
+                shader: Some(render_model::MaterialShaderDescriptor {
+                    shader: "shader/flat".to_owned(),
+                    parameters: [[light; 4]; render_model::MATERIAL_SHADER_PARAMETERS],
+                    textures: [Some(texture.to_owned()), None],
+                    displacement_bound: 0.0,
+                    skinned: false,
+                }),
+                roughness,
+                ..textured("material/a", "texture/base")
+            },
+        };
+        let mut ops: Vec<_> = (textures.into_iter())
+            .map(|texture| RenderDiff::DefineTexture { texture })
+            .collect();
+        ops.extend([
+            RenderDiff::DefineShader {
+                shader: render_model::ShaderDescriptor {
+                    id: "shader/flat".to_owned(),
+                    path: "shaders/flat.wgsl".to_owned(),
+                    source: FLAT.to_owned(),
+                    keywords: Vec::new(),
+                },
+            },
+            painted(0.1, "texture/first", 1.0),
+            carded(&["material/a"; 3], card()),
+            card_instance(),
+        ]);
+        let apply = |renderer: &mut Renderer, ops: Vec<RenderDiff>| {
+            assert!(renderer.apply(&RenderFrameDiff { ops }, &pngs).is_empty());
+            assert!(renderer.settle_prepared().is_empty());
+            let id = renderer.tables.names.id("material/a");
+            let row = renderer.tables.materials.get(id).unwrap().clone();
+            let bound = row.bind_group().clone();
+            let made_parts = std::mem::take(&mut renderer.tables.parts.regrouped);
+            (row, bound, made_parts)
+        };
+        let made = apply(&mut renderer, ops);
+        let again = apply(
+            &mut renderer,
+            vec![
+                RenderDiff::DefineTexture { texture: later },
+                painted(0.9, "texture/later", 1.0),
+                RenderDiff::ReleaseTexture {
+                    id: "texture/first".to_owned(),
+                },
+            ],
+        );
+        assert!(Arc::ptr_eq(&made.0, &again.0), "one row");
+        assert_ne!(made.1, again.1, "that binds the new texture");
+        assert_eq!((made.2, again.2), (true, false), "and the same parts");
+        let sampling = |renderer: &Renderer, texture: &str| {
+            (renderer.tables.materials.sampling(texture).iter())
+                .map(|descriptor| descriptor.shader.as_ref().unwrap().parameters[0][0])
+                .collect::<Vec<_>>()
+        };
+        assert!(sampling(&renderer, "texture/first").is_empty());
+        assert_eq!(sampling(&renderer, "texture/later"), [0.9]);
+        assert_eq!(sampling(&renderer, "texture/base"), [0.9]);
+
+        let rougher = apply(&mut renderer, vec![painted(0.9, "texture/later", 0.5)]);
+        assert!(!Arc::ptr_eq(&made.0, &rougher.0), "another row");
+        assert!(rougher.2, "and parts");
+        assert_eq!(sampling(&renderer, "texture/later"), [0.9]);
     }
 
     /// A card of three triangles, one a slot.

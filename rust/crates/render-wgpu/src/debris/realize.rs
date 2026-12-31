@@ -159,7 +159,7 @@ impl Renderer {
             self.debris.wanted.insert((features, pass));
             shown.get_or_insert((color, emission));
             draws.push(LookDraw {
-                material: row.bind_group.clone(),
+                material: row.bind_group().clone(),
                 features,
                 pass,
                 faces: face..face + 1,

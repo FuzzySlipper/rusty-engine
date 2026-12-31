@@ -98,12 +98,17 @@ impl GpuTexture {
     }
 }
 
-/// A material as it was realized, never changed: a definition makes a new
-/// one. The parts drawing it share it with the table, so a part kept while
-/// its node's new ones wait draws the definition it drew with.
+/// A material as it was realized. A definition makes a new one, but for one
+/// that is new only in what its product shader reads (`Materials::repaint`).
+/// The parts drawing it share it with the table, so a part kept while its
+/// node's new ones wait draws the definition it drew with.
 pub(crate) struct MaterialRow {
+    /// The definition that made it: what its product shader reads since is in
+    /// `bind_group` alone.
     pub descriptor: RenderMaterialDescriptor,
-    pub bind_group: wgpu::BindGroup,
+    bind_group: Mutex<wgpu::BindGroup>,
+    /// None for one the renderer makes (a GLB's).
+    basis: Option<MaterialBasis>,
     /// The standard shader features its pipelines compile.
     pub features: crate::shaders::Features,
     /// A GLB material's maps, kept for variants (matte inspection).
@@ -116,6 +121,61 @@ pub(crate) struct MaterialRow {
     /// product material's, or for one the renderer makes (a GLB's) white
     /// albedo and its emission map's mean.
     pub mean: Option<crate::probes::MaterialMean>,
+}
+
+/// What a material a product defined was realized from besides its descriptor.
+#[derive(PartialEq)]
+pub(crate) struct MaterialBasis {
+    /// The textures it samples that are not its product shader's own.
+    pub textures: Vec<Option<wgpu::TextureView>>,
+    /// The soft ground of its layers and of snow, and how deep the deepest is.
+    pub soft: [u8; render_model::SOFT_LAYERS],
+    pub soft_snow: bool,
+    pub deepest: f32,
+}
+
+impl MaterialRow {
+    pub fn new(
+        descriptor: RenderMaterialDescriptor,
+        basis: Option<MaterialBasis>,
+        bind_group: wgpu::BindGroup,
+        features: crate::shaders::Features,
+        maps: crate::apply::MaterialMaps,
+        texture_period: Option<f64>,
+        mean: crate::probes::MaterialMean,
+    ) -> Self {
+        Self {
+            descriptor,
+            bind_group: Mutex::new(bind_group),
+            basis,
+            features,
+            maps,
+            texture_period,
+            mean: Some(mean),
+        }
+    }
+
+    /// What it binds now.
+    pub fn bind_group(&self) -> MutexGuard<'_, wgpu::BindGroup> {
+        (self.bind_group.lock()).unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether `descriptor` is its own but for what its product shader reads.
+    fn repaints(&self, descriptor: &RenderMaterialDescriptor) -> bool {
+        let (Some(own), Some(shader)) = (&self.descriptor.shader, &descriptor.shader) else {
+            return false;
+        };
+        let shader = render_model::MaterialShaderDescriptor {
+            parameters: own.parameters,
+            textures: own.textures.clone(),
+            ..shader.clone()
+        };
+        let as_own = RenderMaterialDescriptor {
+            shader: Some(shader),
+            ..descriptor.clone()
+        };
+        as_own == self.descriptor
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1024,6 +1084,8 @@ pub(crate) struct Materials {
     /// what names one draws its row meanwhile, the definition before, and
     /// waits itself without one.
     waiting: BTreeMap<u32, RenderMaterialDescriptor>,
+    /// The last definitions of those painted again since their rows were made.
+    repainted: BTreeMap<u32, RenderMaterialDescriptor>,
 }
 
 /// Reads go to the rows; writes go through `Materials`, which keeps the index.
@@ -1039,10 +1101,60 @@ impl Materials {
     /// Insert or replace the row: its last definition waits no more.
     pub fn insert(&mut self, id: u32, row: MaterialRow) {
         self.remove(id);
-        for texture in row.descriptor.textures() {
+        self.samples(id, &row.descriptor);
+        self.rows.insert(id, Arc::new(row));
+    }
+
+    fn samples(&mut self, id: u32, descriptor: &RenderMaterialDescriptor) {
+        for texture in descriptor.textures() {
             self.sampling.entry(texture.clone()).or_default().insert(id);
         }
-        self.rows.insert(id, Arc::new(row));
+    }
+
+    fn samples_no_more(&mut self, id: u32, descriptor: &RenderMaterialDescriptor) {
+        for texture in descriptor.textures() {
+            if let Some(materials) = self.sampling.get_mut(texture) {
+                materials.remove(&id);
+                if materials.is_empty() {
+                    self.sampling.remove(texture);
+                }
+            }
+        }
+    }
+
+    /// Have the row bind `bind_group`, if its last definition is new only in
+    /// what the product shader reads: nothing else is taken from that, so the
+    /// parts drawing it stay as they are. A game moves a light map over its
+    /// whole ground so, several times a second (#13337).
+    pub fn repaint(
+        &mut self,
+        id: u32,
+        descriptor: &RenderMaterialDescriptor,
+        basis: Option<&MaterialBasis>,
+        features: crate::shaders::Features,
+        bind_group: &wgpu::BindGroup,
+    ) -> bool {
+        let same = |row: &&Arc<MaterialRow>| {
+            basis.is_some()
+                && row.basis.as_ref() == basis
+                && row.features == features
+                && row.repaints(descriptor)
+        };
+        let Some(row) = self.rows.get(id).filter(same).cloned() else {
+            return false;
+        };
+        *row.bind_group() = bind_group.clone();
+        self.waiting.remove(&id);
+        let before = self.repainted.insert(id, descriptor.clone());
+        self.samples_no_more(id, before.as_ref().unwrap_or(&row.descriptor));
+        self.samples(id, descriptor);
+        true
+    }
+
+    /// The last definition of a row's.
+    fn last(&self, id: u32) -> Option<&RenderMaterialDescriptor> {
+        let row = self.rows.get(id)?;
+        Some(self.repainted.get(&id).unwrap_or(&row.descriptor))
     }
 
     /// Whether there was one, a row or a definition waiting to be one.
@@ -1051,14 +1163,8 @@ impl Materials {
         let Some(removed) = self.rows.remove(id) else {
             return waited;
         };
-        for texture in removed.descriptor.textures() {
-            if let Some(materials) = self.sampling.get_mut(texture) {
-                materials.remove(&id);
-                if materials.is_empty() {
-                    self.sampling.remove(texture);
-                }
-            }
-        }
+        let repainted = self.repainted.remove(&id);
+        self.samples_no_more(id, repainted.as_ref().unwrap_or(&removed.descriptor));
         true
     }
 
@@ -1080,9 +1186,8 @@ impl Materials {
         self.rows
             .ids()
             .filter(|id| !self.waiting.contains_key(id))
-            .filter_map(|id| self.rows.get(id))
-            .filter(|row| matching(row))
-            .map(|row| row.descriptor.clone())
+            .filter(|id| self.rows.get(*id).is_some_and(|row| matching(row)))
+            .filter_map(|id| self.last(id).cloned())
             .collect()
     }
 
@@ -1094,8 +1199,7 @@ impl Materials {
             .into_iter()
             .flatten()
             .filter(|id| !self.waiting.contains_key(id))
-            .filter_map(|id| self.rows.get(*id))
-            .map(|row| row.descriptor.clone())
+            .filter_map(|id| self.last(*id).cloned())
             .collect()
     }
 }
