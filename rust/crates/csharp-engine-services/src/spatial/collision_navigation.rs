@@ -270,17 +270,23 @@ impl ColumnBounds {
         (self.max_x - self.min_x + 1) as u64 * (self.max_z - self.min_z + 1) as u64
     }
 
-    /// Those of [`Self::columns`] that `other` has not.
+    /// Those of [`Self::columns`] that `other` has not. This goes over no
+    /// others.
     fn beyond(self, other: Self) -> impl Iterator<Item = Column> {
-        (self.min_x..=self.max_x).flat_map(move |x| {
-            let below = if (other.min_x..=other.max_x).contains(&x) {
-                self.max_z.min(other.min_z - 1)
-            } else {
-                self.max_z
-            };
-            let above = self.min_z.max(other.max_z + 1).max(below + 1);
-            let along = (self.min_z..=below).chain(above..=self.max_z);
-            along.map(move |z| (x, z))
+        let west = self.min_x..=self.max_x.min(other.min_x - 1);
+        let both = self.min_x.max(other.min_x)..=self.max_x.min(other.max_x);
+        let east = self.min_x.max(other.max_x + 1)..=self.max_x;
+        let below = self.min_z..=self.max_z.min(other.min_z - 1);
+        let above = self.min_z.max(other.max_z + 1)..=self.max_z;
+        let strips = [
+            (west, self.min_z..=self.max_z),
+            (both.clone(), below),
+            (both, above),
+            (east, self.min_z..=self.max_z),
+        ];
+        let strips = strips.into_iter().filter(|(_, along)| !along.is_empty());
+        strips.flat_map(|(across, along)| {
+            across.flat_map(move |x| along.clone().map(move |z| (x, z)))
         })
     }
 }
@@ -288,27 +294,39 @@ impl ColumnBounds {
 /// Some of a box's columns, a bit each in the order of
 /// [`ColumnBounds::columns`].
 #[derive(Debug, Clone)]
-struct ColumnSet(Vec<u64>);
+struct ColumnSet {
+    words: Vec<u64>,
+    /// The words with a column in them, so that a few in a large box are found
+    /// without going over it.
+    some: Vec<usize>,
+}
 
 impl ColumnSet {
     fn none_of(bounds: ColumnBounds) -> Self {
-        Self(vec![0; bounds.len().div_ceil(64) as usize])
+        Self {
+            words: vec![0; bounds.len().div_ceil(64) as usize],
+            some: Vec::new(),
+        }
     }
 
     fn insert(&mut self, index: usize) {
-        self.0[index / 64] |= 1 << (index % 64);
+        let at = index / 64;
+        if self.words[at] == 0 {
+            self.some.push(at);
+        }
+        self.words[at] |= 1 << (index % 64);
     }
 
     fn len(&self) -> u64 {
-        self.0.iter().map(|word| u64::from(word.count_ones())).sum()
+        let ones = |at: &usize| u64::from(self.words[*at].count_ones());
+        self.some.iter().map(ones).sum()
     }
 
-    /// Those in the set, which is one of `bounds`.
+    /// Those in the set, which is one of `bounds`, in no order.
     fn of(&self, bounds: ColumnBounds) -> impl Iterator<Item = Column> + '_ {
         let deep = (bounds.max_z - bounds.min_z + 1) as usize;
-        let words = self.0.iter().enumerate().filter(|(_, &word)| word != 0);
-        words.flat_map(move |(at, &word)| {
-            let set = (0..64).filter(move |bit| word >> bit & 1 == 1);
+        self.some.iter().flat_map(move |&at| {
+            let set = (0..64).filter(move |bit| self.words[at] >> bit & 1 == 1);
             set.map(move |bit| {
                 let index = at * 64 + bit;
                 let (across, along) = (index / deep, index % deep);
@@ -2140,6 +2158,35 @@ mod tests {
             most <= lane_threads(worker, cores),
             "{most} threads on {cores} cores"
         );
+    }
+
+    #[test]
+    fn what_one_box_has_beyond_another_is_each_column_once() {
+        let of = |[min_x, max_x, min_z, max_z]: [i64; 4]| ColumnBounds {
+            min_x,
+            max_x,
+            min_z,
+            max_z,
+        };
+        let one = of([-3, 4, -2, 5]);
+        for other in [
+            [-3, 4, -2, 5],
+            [-1, 6, -2, 5],
+            [-5, 2, -4, 3],
+            [-1, 1, 0, 1],
+            [-9, 9, -9, 9],
+            [-3, 4, 1, 9],
+            [5, 8, -2, 5],
+            [-9, -6, -2, 5],
+            [-3, 4, 8, 9],
+        ] {
+            let other = of(other);
+            let mut beyond: Vec<_> = one.beyond(other).collect();
+            beyond.sort_unstable();
+            let has_not = |column: &Column| !other.contains(*column);
+            let expected: Vec<_> = one.columns().filter(has_not).collect();
+            assert_eq!(beyond, expected, "{other:?}");
+        }
     }
 
     #[test]
