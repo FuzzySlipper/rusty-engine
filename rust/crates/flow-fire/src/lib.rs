@@ -182,6 +182,11 @@ struct Hot {
     /// them stays where it is. None but then.
     before: Flames,
     held: Rows,
+    /// The reach that flames had which are no longer in a cell, and in which
+    /// cells: the next that come there get it on top of their own. A fire in
+    /// narrow gaps lives by it.
+    trails: Box<[[f32; SIDE]; SIDE * SIDE]>,
+    trailed: Rows,
 }
 
 /// By rows of a chunk's cells, for that is how flames go.
@@ -205,6 +210,28 @@ impl Flame {
 }
 
 impl Hot {
+    /// Not where one is asked for: every call there would make room on the stack
+    /// for all of it.
+    #[cold]
+    #[inline(never)]
+    fn none() -> Box<Self> {
+        Box::new(Self {
+            stirred: [0; SIDE * SIDE],
+            burning: [0; SIDE * SIDE],
+            flaming: [0; SIDE * SIDE],
+            warm: [0.0; CELLS],
+            fire: [0.0; CELLS],
+            gain: [0.0; CELLS],
+            creep: [0.0; CELLS],
+            flames: Box::new([Flame::NONE; SIDE * SIDE]),
+            came: [0; SIDE * SIDE],
+            before: Box::new([Flame::NONE; SIDE * SIDE]),
+            held: [0; SIDE * SIDE],
+            trails: Box::new([[0.0; SIDE]; SIDE * SIDE]),
+            trailed: [0; SIDE * SIDE],
+        })
+    }
+
     /// Joules of flame in a cell.
     fn flame(&self, index: usize) -> f32 {
         self.flames[index / SIDE].joules[index % SIDE]
@@ -263,21 +290,7 @@ impl Plot {
     }
 
     fn hot(&mut self) -> &mut Hot {
-        self.hot.get_or_insert_with(|| {
-            Box::new(Hot {
-                stirred: [0; SIDE * SIDE],
-                burning: [0; SIDE * SIDE],
-                flaming: [0; SIDE * SIDE],
-                warm: [0.0; CELLS],
-                fire: [0.0; CELLS],
-                gain: [0.0; CELLS],
-                creep: [0.0; CELLS],
-                flames: Box::new([Flame::NONE; SIDE * SIDE]),
-                came: [0; SIDE * SIDE],
-                before: Box::new([Flame::NONE; SIDE * SIDE]),
-                held: [0; SIDE * SIDE],
-            })
-        })
+        self.hot.get_or_insert_with(Hot::none)
     }
 
     /// What of the cell would burn: its cover first.

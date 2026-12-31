@@ -192,23 +192,32 @@ impl Hot {
         std::mem::swap(&mut self.flames, &mut self.before);
         self.held = std::mem::replace(&mut self.flaming, [0; SIDE * SIDE]);
         self.came = [0; SIDE * SIDE];
-        for (held, before) in self.held.iter_mut().zip(self.before.iter_mut()) {
-            if *held == 0 {
+        for row in 0..SIDE * SIDE {
+            let held = self.held[row];
+            if held == 0 {
                 continue;
             }
+            let before = &mut self.before[row];
             // Some have less than none, by rounding.
             let some = which(&before.joules, |joules| joules > 0.0);
-            if some != *held {
-                *held = some;
-                before.joules = only(&before.joules, some);
-                before.reach = only(&before.reach, some);
+            if some == held && self.trailed[row] == 0 {
+                continue;
             }
+            self.held[row] = some;
+            self.trails[row] = only(&before.reach, !some);
+            self.trailed[row] = which(&self.trails[row], |reach| reach > 0.0);
+            before.joules = only(&before.joules, some);
+            before.reach = only(&before.reach, some);
         }
     }
 
     /// `reach` is for all of the joules.
     fn comes(&mut self, index: usize, joules: f32, reach: f32) {
-        let flame = &mut self.flames[index / SIDE];
+        let row = index / SIDE;
+        if self.trailed[row] != 0 && self.flaming[row] == 0 {
+            self.flames[row].reach = self.trails[row];
+        }
+        let flame = &mut self.flames[row];
         flame.joules[index % SIDE] += joules;
         flame.reach[index % SIDE] += reach;
         if joules > 0.0 {
@@ -237,10 +246,17 @@ impl Hot {
                 continue;
             }
             let (flame, before) = (&mut self.flames[row], &mut self.before[row]);
+            if self.trailed[row] != 0 {
+                for (reach, trail) in flame.reach.iter_mut().zip(&self.trails[row]) {
+                    *reach += trail;
+                }
+            }
             for x in 0..SIDE {
                 let came = flame.joules[x];
                 let reach = flame.reach[x] / came;
-                flame.reach[x] = if came > 0.0 { reach } else { before.reach[x] };
+                // Where none came: of what stays, or as it was left there.
+                let stays = flame.reach[x] + before.reach[x];
+                flame.reach[x] = if came > 0.0 { reach } else { stays };
                 flame.joules[x] = came + before.joules[x];
             }
             if held != 0 {
@@ -1247,5 +1263,39 @@ impl Fire {
                 self.wants.insert(beside);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Ground, Plot};
+
+    /// Else a fire in the gaps between bales and boards spreads half as wide in
+    /// a minute, though one in the open is the same.
+    #[test]
+    fn a_flame_gets_what_the_one_before_it_left_of_its_reach() {
+        let (row, x) = (40, 5);
+        let mut plot = Plot::new(Ground::air());
+        let hot = plot.hot();
+        let step = |hot: &mut Hot, joules: f32, reach: f32| {
+            hot.lift_flames();
+            hot.comes_far(row, x, joules, reach);
+            hot.meet_flames();
+            let flame = &hot.flames[row];
+            [flame.joules[x], flame.reach[x]]
+        };
+        assert_eq!(step(hot, 500.0, 3.0), [500.0, 3.0]);
+        // What it touches takes all of it.
+        *hot.flame_mut(row * SIDE + x) = 0.0;
+        // Steps without one there, but for one beside it.
+        for _ in 0..3 {
+            hot.lift_flames();
+            hot.comes_far(row, x + 1, 100.0, 1.0);
+            hot.meet_flames();
+            hot.lift_flames();
+            hot.meet_flames();
+        }
+        assert_eq!(step(hot, 4.0, 2.0), [4.0, 2.0 + 3.0 / 4.0]);
     }
 }
