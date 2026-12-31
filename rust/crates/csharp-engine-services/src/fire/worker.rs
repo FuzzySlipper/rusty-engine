@@ -4,7 +4,6 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    ops::Range,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -17,6 +16,7 @@ use flow_fire::{
 use svc_volume::VoxelChunk;
 
 use super::{
+    glare::Lights,
     ground::{self, Kinds, Land, Tile, PLAIN},
     kept::{Keepsake, Kept},
     refused,
@@ -356,14 +356,6 @@ pub(super) struct Spot {
     pub(super) slot: u16,
 }
 
-/// The spots of one chunk, and all of them as one.
-#[derive(Debug, Clone)]
-pub(super) struct Cluster {
-    pub(super) spots: Range<usize>,
-    pub(super) at: [f32; 3],
-    pub(super) watts: f32,
-}
-
 /// What the cells of a chunk look like: those that have something to show,
 /// one after another, and where each row of them starts.
 #[derive(Debug)]
@@ -406,7 +398,7 @@ impl Seen {
 #[derive(Debug, Default)]
 pub(super) struct Picture {
     pub(super) spots: Vec<Spot>,
-    pub(super) clusters: Vec<Cluster>,
+    pub(super) lights: Lights,
     /// Where water dries, and grams a second.
     pub(super) steams: Vec<(Cell, f32)>,
     seen: BTreeMap<Cell, Seen>,
@@ -1128,8 +1120,7 @@ impl Held {
 
     fn look(&self) -> Picture {
         let mut spots: Vec<Spot> = Vec::new();
-        let mut clusters: Vec<Cluster> = Vec::new();
-        let mut last = None;
+        let mut cells = Vec::new();
         let mut has_voxel = self.land.has_voxels();
         for burning in self.fire.all_burning() {
             let [x, y, z] = burning.cell;
@@ -1147,30 +1138,16 @@ impl Held {
                 warmth: burning.warmth,
                 slot: self.kinds.slot(burning.kind).unwrap_or_default(),
             };
-            let chunk = chunk_of(burning.cell);
-            if last.replace(chunk) != Some(chunk) {
-                clusters.push(Cluster {
-                    spots: spots.len()..spots.len(),
-                    at: [0.0; 3],
-                    watts: 0.0,
-                });
-            }
-            let cluster = clusters.last_mut().expect("pushed above");
-            cluster.spots.end += 1;
-            cluster.watts += spot.watts;
-            for axis in 0..3 {
-                cluster.at[axis] += spot.at[axis] * spot.watts;
-            }
+            cells.push(burning.cell);
             spots.push(spot);
         }
-        for cluster in &mut clusters {
-            let watts = cluster.watts.max(f32::MIN_POSITIVE);
-            cluster.at = cluster.at.map(|along| along / watts);
-        }
+        let lights =
+            (cells.into_iter().zip(&spots)).map(|(cell, spot)| (cell, spot.at, spot.watts));
+        let lights = Lights::of(lights);
         let seen = (self.fire.looks()).map(|look| (look.chunk, Seen::new(&look)));
         Picture {
             spots,
-            clusters,
+            lights,
             seen: seen.collect(),
             steams: self.fire.steaming().collect(),
         }

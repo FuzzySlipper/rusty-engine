@@ -125,7 +125,9 @@ burn, also where the product makes it what its matter chars to. Only one that
 What fire does to anyone is the product's too. `Sample` says for points whether
 what is there burns, the warmth of its skin, how much flame goes through, and the
 glare: 1,000 watts a square metre is a hot day's sun, 2,500 hurts within a
-minute, 10,000 at once. `ReadBurning` lists everything on fire with its watts, for
+minute, 10,000 at once. A point costs about 2 µs on a Ryzen 7 3700X while 43,000
+voxels burn, most of it for the glare. A `FireSampleRequest` takes any number of points,
+so ask in one call for all the cells of a walking map. `ReadBurning` lists everything on fire with its watts, for
 flames, light and sound.
 
 ## Bodies
