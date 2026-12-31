@@ -685,12 +685,39 @@ enum Triangles {
     Corners(usize),
 }
 
-/// What an instance is made of.
-#[derive(PartialEq, Eq)]
-enum Shape {
-    Range(BlasKey),
-    /// A voxel volume, in the box all volumes share.
-    Volume,
+/// Where a range's BLAS is among the addresses instances are written with.
+type Place = u32;
+
+/// The place of the box all voxel volumes share.
+const VOLUMES: Place = 0;
+
+/// The address of the BLAS at each place, or 0 while there is none: a frame's
+/// instances look up nothing else.
+struct Addresses {
+    at: Vec<u64>,
+    free: Vec<Place>,
+}
+
+impl Addresses {
+    fn take(&mut self) -> Place {
+        self.free.pop().unwrap_or_else(|| {
+            self.at.push(0);
+            self.at.len() as Place - 1
+        })
+    }
+
+    fn free(&mut self, place: Place) {
+        self.set(place, None);
+        self.free.push(place);
+    }
+
+    fn set(&mut self, place: Place, blas: Option<&wgpu::Blas>) {
+        self.at[place as usize] = blas.and_then(wgpu::Blas::handle).unwrap_or(0);
+    }
+
+    fn of(&self, place: Place) -> u64 {
+        self.at[place as usize]
+    }
 }
 
 /// A part as the last listing found it.
@@ -712,13 +739,14 @@ struct Users {
     levels: u32,
     /// The last to come, unless it has gone or takes another since.
     part: PartId,
+    place: Place,
 }
 
-/// A shown part's instance: its BLAS, transform (3×4, row-major), mask and
-/// its material's wind bend (0: no wind).
+/// A shown part's instance: where its BLAS is, transform (3×4, row-major),
+/// mask and its material's wind bend (0: no wind).
 #[derive(PartialEq)]
 struct Instance {
-    shape: Shape,
+    place: Place,
     part: PartId,
     transform: [f32; 12],
     mask: u8,
@@ -760,6 +788,7 @@ struct Built {
 pub(crate) struct RayScene {
     device: wgpu::Device,
     blases: HashMap<BlasKey, BlasEntry>,
+    addresses: Addresses,
     built: Option<Built>,
     /// The parts rays meet, by id, and where in `instances` each is.
     parts: Vec<Option<(Listed, Option<u32>)>>,
@@ -853,6 +882,10 @@ impl RayScene {
         Self {
             device: device.clone(),
             blases: HashMap::new(),
+            addresses: Addresses {
+                at: vec![0],
+                free: Vec::new(),
+            },
             built: None,
             parts: Vec::new(),
             instances: Vec::new(),
@@ -952,6 +985,7 @@ impl RayScene {
         }
         let was = self.parts[id as usize].take();
         let (now, instance) = now.unzip();
+        let mut instance = instance.flatten();
         let level = |listed: &Listed| Some((listed.level?, listed.key.clone()));
         self.runs_stale |=
             was.as_ref().and_then(|(was, _)| level(was)) != now.as_ref().and_then(level);
@@ -965,11 +999,15 @@ impl RayScene {
             .as_ref()
             .and_then(|now| Some((now.key.as_ref()?, now.level)))
         {
-            let users = self.users.entry(key.clone()).or_insert(Users {
+            let users = self.users.entry(key.clone()).or_insert_with(|| Users {
                 parts: 0,
                 levels: 0,
                 part: id,
+                place: self.addresses.take(),
             });
+            if let Some(instance) = &mut instance {
+                instance.place = users.place;
+            }
             users.parts += 1;
             users.levels += u32::from(level.is_some());
             // The parts made anew in the place of others come after those
@@ -990,7 +1028,7 @@ impl RayScene {
                 }
             }
         }
-        let at = match (at, instance.flatten()) {
+        let at = match (at, instance) {
             (Some(at), Some(instance)) => {
                 let prev = &mut self.instances[at as usize];
                 if *prev != instance {
@@ -1048,10 +1086,16 @@ impl RayScene {
         Some(users.part)
     }
 
-    /// The BLAS of `key` is another: the runs' tables that name it are out of
-    /// date.
+    /// The BLAS of `key` is another: instances are written with its address,
+    /// and the runs' tables that name it are out of date.
     fn replaced(&mut self, key: &BlasKey) {
-        self.runs_stale |= self.users.get(key).is_some_and(|users| users.levels > 0);
+        let Some(users) = self.users.get(key) else {
+            return;
+        };
+        let entry = self.blases.get(key);
+        (self.addresses).set(users.place, entry.map(|entry| &entry.blas));
+        self.runs_stale |= users.levels > 0;
+        self.tlas_dirty = true;
     }
 
     /// The TLAS to trace and its generation, once one has been built.
@@ -1414,7 +1458,9 @@ impl Renderer {
         left.retain(|key| {
             let gone = scene.users.get(key).is_some_and(|users| users.parts == 0);
             if gone {
-                scene.users.remove(key);
+                if let Some(users) = scene.users.remove(key) {
+                    scene.addresses.free(users.place);
+                }
             }
             gone
         });
@@ -1510,6 +1556,7 @@ impl Renderer {
         if features.contains(crate::shaders::Features::VOLUME) {
             if scene.volume_box.is_none() {
                 scene.volume_box = volume_box(&self.gpu);
+                scene.addresses.set(VOLUMES, scene.volume_box.as_ref());
             }
             let solid = &state.local_bounds;
             let stretched = glam::Mat4::from_cols_slice(model)
@@ -1521,7 +1568,7 @@ impl Renderer {
                 pooled: None,
             };
             let instance = Instance {
-                shape: Shape::Volume,
+                place: VOLUMES,
                 part: id,
                 transform: rows_of(&stretched.to_cols_array()),
                 mask,
@@ -1589,7 +1636,8 @@ impl Renderer {
         let mask = mask | if bowed { MASK_BOWED } else { 0 };
         let bend = self.wind_bend(&part.material, state);
         let instance = (!scattered).then(|| Instance {
-            shape: Shape::Range(key.clone()),
+            // `RayScene::list` knows where.
+            place: Place::MAX,
             part: id,
             transform: rows_of(model),
             mask,
@@ -1813,8 +1861,6 @@ impl Renderer {
                 scene.pending_compaction.push(key.clone());
             }
             scene.waiting_since.remove(key);
-            scene.replaced(key);
-            scene.tlas_dirty = true;
             let replaced = scene.blases.insert(
                 key.clone(),
                 BlasEntry {
@@ -1831,6 +1877,7 @@ impl Renderer {
                     },
                 },
             );
+            scene.replaced(key);
             if let Some(old) = replaced {
                 scene.retire(&gpu.queue, Retired::Blas(old.blas));
             }
@@ -1925,12 +1972,13 @@ impl Renderer {
         // The parts' rows, leaning in the wind where they sway.
         let mut rows: Vec<u32> = Vec::with_capacity(scene.instances.len() * INSTANCE_WORDS);
         for instance in &scene.instances {
-            let (blas, offset) = match &instance.shape {
-                Shape::Range(key) => (scene.blases.get(key).map(|entry| &entry.blas), 0),
-                Shape::Volume => (scene.volume_box.as_ref(), VOLUME_OFFSET),
-            };
-            let Some(address) = blas.and_then(wgpu::Blas::handle) else {
+            let address = scene.addresses.of(instance.place);
+            if address == 0 {
                 continue;
+            }
+            let offset = match instance.place {
+                VOLUMES => VOLUME_OFFSET,
+                _ => 0,
             };
             let transform = leaning(instance.transform, instance.bend, wind, time);
             rows.extend(transform.map(f32::to_bits));
@@ -2166,11 +2214,8 @@ impl Renderer {
                     let Some(part) = parts.meta[id as usize].as_ref() else {
                         continue;
                     };
-                    let address = scene
-                        .blases
-                        .get(&blas_key(part, state))
-                        .and_then(|entry| entry.blas.handle())
-                        .unwrap_or(0);
+                    let users = scene.users.get(&blas_key(part, state));
+                    let address = users.map_or(0, |users| scene.addresses.of(users.place));
                     let mut mask = part_mask(state);
                     if !run.casts {
                         mask &= !(MASK_SHADOW | MASK_TINTED_SHADOW);
@@ -2594,9 +2639,6 @@ fn compact(gpu: &Gpu, scene: &mut RayScene) {
     }
     still_pending.extend(iter);
     scene.pending_compaction = still_pending;
-    if !swapped.is_empty() {
-        scene.tlas_dirty = true;
-    }
     for (key, old) in swapped {
         scene.replaced(&key);
         scene.retire(&gpu.queue, Retired::Blas(old));
@@ -2630,7 +2672,7 @@ fn take_over(scene: &mut RayScene, gone: &[BlasKey]) {
                     scene.pending_compaction.push(next.clone());
                 }
                 scene.blases.insert(next.clone(), entry);
-                scene.tlas_dirty = true;
+                scene.replaced(next);
             }
         }
         if let Some(since) = scene.waiting_since.remove(key) {
@@ -2876,7 +2918,7 @@ mod tests {
                     pooled: None,
                 },
                 Some(Instance {
-                    shape: Shape::Volume,
+                    place: VOLUMES,
                     part: 0,
                     transform: [1.0, 0.0, 0.0, tx, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
                     mask: MASK_SHADOW | MASK_GI,
