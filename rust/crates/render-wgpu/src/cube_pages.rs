@@ -787,9 +787,7 @@ mod tests {
 
     #[test]
     fn overflow_is_counted_when_capacity_is_exhausted() {
-        let Ok(gpu) = Gpu::headless() else {
-            return;
-        };
+        let (_turn, gpu) = crate::gpu::test_device::shared();
         let mut pages = CubePages::new(&gpu);
         pages.max_blocks = pages.blocks;
         let held = pages

@@ -276,7 +276,11 @@ impl Gpu {
         &self.frames
     }
 
-    /// A device with no presentation surface, for offscreen rendering.
+    /// A device with no presentation surface, for offscreen rendering. This
+    /// crate's unit tests share `test_device`'s instead: a debug process in
+    /// which one thread makes a device beside others that draw may crash in the
+    /// Vulkan loader.
+    #[cfg(not(test))]
     pub fn headless() -> Result<Self, GpuError> {
         Self::headless_with(Caps::default(), false)
     }
@@ -286,6 +290,7 @@ impl Gpu {
     /// devices startup time and memory (an RTX 3080: about 52 ms and
     /// 37 MiB), so a device asks only when a ray-traced setting is selected
     /// as it is made; selected later, the setting is refused.
+    #[cfg(not(test))]
     pub fn headless_with_ray_queries() -> Result<Self, GpuError> {
         Self::headless_with(Caps::default(), true)
     }
@@ -507,6 +512,7 @@ impl Gpu {
     /// A headless device, with ray queries when `ray_queries`: for a
     /// renderer whose settings at startup trace rays
     /// (`RendererSettingsDescriptor::ray_traced`).
+    #[cfg(not(test))]
     pub fn headless_for(ray_queries: bool) -> Result<Self, GpuError> {
         if ray_queries {
             Self::headless_with_ray_queries()
@@ -1391,7 +1397,7 @@ mod allocation_tests {
 pub(crate) mod test_device {
     use std::sync::{OnceLock, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-    use super::Gpu;
+    use super::{Caps, Gpu};
     use crate::not_run;
 
     static GPU: OnceLock<Gpu> = OnceLock::new();
@@ -1399,7 +1405,7 @@ pub(crate) mod test_device {
 
     fn gpu() -> Gpu {
         GPU.get_or_init(|| {
-            let gpu = Gpu::headless_with_ray_queries().expect("a wgpu adapter");
+            let gpu = Gpu::headless_with(Caps::default(), true).expect("a wgpu adapter");
             not_run::drawn_with(&gpu);
             gpu
         })

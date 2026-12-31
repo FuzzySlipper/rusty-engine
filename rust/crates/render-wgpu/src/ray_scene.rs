@@ -2963,7 +2963,7 @@ mod tests {
         };
         use render_model::*;
 
-        let gpu = crate::Gpu::headless_with_ray_queries().expect("a wgpu device");
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
         if gpu.is_software() {
             return;
         }

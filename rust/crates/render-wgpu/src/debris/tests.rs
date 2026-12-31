@@ -173,7 +173,7 @@ fn fast_fine_debris_does_not_tunnel_through_thin_wall_or_floor() {
         PresentationFrameDiff, PresentationOp, PresentationOpMeta, PresentationWorld,
     };
 
-    let gpu = crate::Gpu::headless().expect("headless wgpu adapter");
+    let (_turn, gpu) = crate::gpu::test_device::shared();
     let mut renderer = crate::Renderer::new(&gpu, crate::RendererOptions::default());
     let resources = crate::NoResources;
     let mut world = PresentationWorld::default();
