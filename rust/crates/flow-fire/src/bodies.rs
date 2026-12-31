@@ -406,8 +406,9 @@ impl Fire {
         }
     }
 
-    /// Stands every body that moved where it is now.
-    pub(crate) fn stand_bodies(&mut self) {
+    /// Stands every body that moved, or was taken up to be told of, where it is
+    /// now. A step does so first; before that what was taken up burns nowhere.
+    pub fn stand_bodies(&mut self) {
         let moved = self.bodies.iter().filter(|(_, body)| body.moved);
         let moved: Vec<u64> = moved.map(|(id, _)| *id).collect();
         for id in &moved {

@@ -671,6 +671,7 @@ impl Held {
 
         // Bodies take over what the ground they are of was like before it is
         // told that they are gone from it.
+        let mut taken_up = !(changes.bodies.is_empty() && changes.back.is_empty());
         for (id, cells, origin) in changes.bodies {
             self.set_body(id, &cells, origin);
             self.bodies.insert(id, cells);
@@ -683,6 +684,7 @@ impl Held {
         let coarsen = self.coarsen;
         let all = self.kinds.len() != told_apart;
         if all {
+            taken_up = true;
             for (id, cells) in std::mem::take(&mut self.bodies) {
                 self.set_body(id, &cells, Origin::New);
                 self.bodies.insert(id, cells);
@@ -763,6 +765,10 @@ impl Held {
         }
         for back in changes.back {
             self.put_back(back);
+        }
+        // What is read before the next step has them burn where they are.
+        if taken_up {
+            self.fire.stand_bodies();
         }
 
         for (id, torch) in changes.torches {

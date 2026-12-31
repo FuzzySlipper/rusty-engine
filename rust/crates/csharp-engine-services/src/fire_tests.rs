@@ -188,6 +188,20 @@ impl World {
         readout
     }
 
+    /// One step of the game's, too short for a step of the fire's.
+    fn moment(&mut self) {
+        self.step += 1;
+        let facts = crate::ocean::tests::update(self.step, 1);
+        self.services.begin_update_call(binding(), facts);
+        self.services.finish_call().expect("a call");
+        let mut waited = 0;
+        while self.read().pending_seconds > 1e-6 {
+            assert!(waited < PATIENCE, "the fire never ran");
+            std::thread::sleep(Duration::from_millis(1));
+            waited += 1;
+        }
+    }
+
     /// The same in a place, whose smoke has moved after each tenth of a second
     /// too: only then has the air what the fire gave it and used up.
     fn run_in(&mut self, place: NativeVoxelPlaceHandle, seconds: f64) -> NativeFireReadout {
@@ -1264,6 +1278,48 @@ fn burns_through(finer: u32) {
     assert!(there.clone().count() > 0 && there.all(|spot| spot.position.x > 39.0));
 }
 
+/// An edit of a burning body leaves everything else of it on fire, before the
+/// fire has made its next step too.
+#[test]
+fn a_body_burns_on_through_an_edit() {
+    let mut world = World::new(0.125, false, &quick_timber());
+    let beam = world.beam([24, 2, 2], 0.125, turned(at(5.0, 3.0, 5.0), 0.0));
+    assert_eq!(world.set_bodies(beam), ABI_OK);
+    world.torch(at(6.5, 2.95, 5.12), Some(60_000.0));
+    while world.run(0.1).burning < 6 {
+        assert!(world.step < 60 * 60, "the beam never burns");
+    }
+    let burning = |world: &mut World| -> Vec<_> {
+        let spots = world.burning().into_iter();
+        spots
+            .map(|spot| {
+                (
+                    [spot.position.x, spot.position.y, spot.position.z],
+                    spot.watts,
+                )
+            })
+            .collect()
+    };
+    let before = burning(&mut world);
+    let edit = |world: &mut World, x: u32, y: u32, z: u32, slot: u32| {
+        let cell = NativeVoxelBodyCellEdit {
+            cell: NativeVoxelBodyCell { x, y, z },
+            material_slot: slot,
+            state: 0,
+        };
+        world.call(|world, api| world.burn_body(api, beam, &[cell]));
+        world.moment();
+    };
+    // The slot of a cell at its other end.
+    edit(&mut world, 23, 1, 1, CHAR);
+    assert_eq!(burning(&mut world), before);
+    // And one that burns, taken away.
+    let ([x, y, z], _) = before[0];
+    let [x, y, z] = [x - 5.0, y - 3.0, z - 5.0].map(|along| (along * 8.0) as u32);
+    edit(&mut world, x, y, z, 0);
+    assert_eq!(burning(&mut world), before[1..]);
+}
+
 /// Burning timber cut out of the house burns on as the body it now is, and the
 /// house has none of it.
 #[test]
@@ -1295,6 +1351,9 @@ fn what_is_detached_burns_on() {
         ask!(api.voxel_bodies, detach, &request, &mut receipt);
         receipt.body.value
     });
+    world.moment();
+    let at_once = world.read().burning;
+    assert!(at_once * 10 > before * 7, "{at_once} of {before} at once");
     let after = world.run(0.2).burning;
     println!("{before} burnt, and {after} after it came loose");
     assert!(after * 10 > before * 7);
@@ -1470,13 +1529,7 @@ fn a_fire_looks_the_same_between_its_steps() {
     let (mut kept, mut copied) = (0, 0);
     let mut was = picture(&mut world);
     for _ in 0..60 {
-        world.step += 1;
-        let facts = crate::ocean::tests::update(world.step, 1);
-        world.services.begin_update_call(binding(), facts);
-        world.services.finish_call().expect("a call");
-        while world.read().pending_seconds > 1e-6 {
-            std::thread::sleep(Duration::from_millis(1));
-        }
+        world.moment();
         let is = picture(&mut world);
         assert!(is.0 > was.0);
         let same = Arc::ptr_eq(&is.1, &was.1);
