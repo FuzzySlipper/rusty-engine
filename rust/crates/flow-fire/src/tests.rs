@@ -936,6 +936,28 @@ fn what_breaks_off_goes_on_burning_as_it_was() {
     world.run(5.0);
 }
 
+/// Cells said to be char are new, though that is what timber chars to, unless
+/// the voxel they stand for became it: those burn on.
+#[test]
+fn a_burning_cell_said_to_be_char_goes_out() {
+    let burning = |became: bool| {
+        let mut world = World::new(0.125, 6, |[_, y, _]| if y < 0 { STONE } else { 0 });
+        let size = [4, 4, 4];
+        world.fire.set_body(1, size, vec![TIMBER; 64], Origin::New);
+        world.fire.stand(1, upright([4.0, 0.0, 4.0]));
+        world.light(&[[3, 0, 5], [8, 0, 5], [5, 0, 3]], 25_000.0, 70.0);
+        assert!(world.fire.all_burning().count() > 8);
+        if became {
+            world.fire.retell_body(1, [[0; 3], size], CHAR, true);
+        }
+        world.fire.set_body(1, size, vec![CHAR; 64], Origin::New);
+        world.run(1.0);
+        world.fire.all_burning().count()
+    };
+    assert_eq!(burning(false), 0);
+    assert!(burning(true) > 8);
+}
+
 /// Something put down where it lay, as cells of the ground, burns on as ground.
 #[test]
 fn a_body_put_back_into_the_ground_stays_as_burnt_as_it_was() {

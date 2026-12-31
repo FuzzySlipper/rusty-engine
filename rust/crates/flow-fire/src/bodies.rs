@@ -215,9 +215,7 @@ impl Fire {
         self.lift(id);
         if let Some(body) = self.bodies.get_mut(&id).filter(|body| body.size == size) {
             for (index, is) in kinds.iter().enumerate() {
-                let charred_same = self.matter[usize::from(body.given[index])]
-                    .is_some_and(|matter| matter.chars == Some(*is));
-                if body.given[index] != *is && body.skins[index].kind != *is && !charred_same {
+                if body.given[index] != *is && body.skins[index].kind != *is {
                     body.skins[index] = Skin::new(*is);
                 }
             }
@@ -260,6 +258,30 @@ impl Fire {
             waits_hot: false,
         };
         self.bodies.insert(id, body);
+    }
+
+    /// Readies a box of a body's cells, from its first up to but not with its
+    /// last, to be said to be of this kind ([`Fire::set_body`]). They stand for
+    /// one voxel: they stay as they are if it became that while some of them had
+    /// not, and are all new otherwise, those that had too.
+    pub fn retell_body(&mut self, id: u64, [min, max]: [[u32; 3]; 2], kind: u8, stay: bool) {
+        self.lift(id);
+        let Some(body) = self.bodies.get_mut(&id) else {
+            return;
+        };
+        for z in min[2]..max[2] {
+            for y in min[1]..max[1] {
+                for x in min[0]..max[0] {
+                    let Some(index) = body.index([x, y, z]) else {
+                        continue;
+                    };
+                    body.given[index] = kind;
+                    if !stay {
+                        body.skins[index] = Skin::new(kind);
+                    }
+                }
+            }
+        }
     }
 
     /// Says how much of each of a body's cells there is, of 1: what is thin

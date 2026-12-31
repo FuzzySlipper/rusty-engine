@@ -9,6 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use core_space::LocalVoxelCoord;
 use csharp_engine_abi::{NativeFireCapturedPart, NativeFireMatter, NativeVoxelBodyReference};
 use flow_fire::{
     cell_of, chunk_of, index_of, Cell, Fire, Look, Origin, Skin, Stance, Torch, What, SIDE, STEP,
@@ -148,6 +149,9 @@ struct Harm {
     gone: usize,
     /// It was told that it is gone, and there is no more to tell.
     ended: bool,
+    /// The kind a voxel was told to have charred to, until the product says that
+    /// it has.
+    became: Option<u8>,
 }
 
 /// The kind of each block, that of most of its cells that fire does something
@@ -783,7 +787,49 @@ impl Held {
         self.fire.fireball(changes.flames);
     }
 
+    /// What the product says of voxels of several cells that the fire did
+    /// something to. Charred as they were told, those of their cells burn on
+    /// that had not charred yet; anything else is new.
+    fn settle_harms(&mut self, id: u64, cells: &Cells) {
+        let (Some(Cells::Voxels(was, _)), Cells::Voxels(is, blocks)) =
+            (self.bodies.get(&id), cells)
+        else {
+            return;
+        };
+        if blocks.split == 1 {
+            return;
+        }
+        let harmed = self
+            .body_harms
+            .range_mut((id, [0; 3])..=(id, [u32::MAX; 3]));
+        let mut anew = Vec::new();
+        for (&(_, cell), harm) in harmed {
+            let [x, y, z] = cell;
+            let of = |cells: &VoxelChunk| {
+                cells
+                    .get(LocalVoxelCoord::new(x, y, z))
+                    .and_then(|value| value.material())
+            };
+            let slot = of(is);
+            if of(was) == slot {
+                continue;
+            }
+            let kind = slot.map_or(0, |slot| self.kinds.known(slot.raw()));
+            let stay = harm.became.take() == Some(kind);
+            if !stay {
+                anew.push(cell);
+            }
+            let min = cell.map(|along| along * blocks.split);
+            let max = min.map(|along| along + blocks.split);
+            self.fire.retell_body(id, [min, max], kind, stay);
+        }
+        for cell in anew {
+            self.body_harms.remove(&(id, cell));
+        }
+    }
+
     fn set_body(&mut self, id: u64, cells: &Cells, origin: Origin) {
+        self.settle_harms(id, cells);
         let (cells, blocks) = match cells {
             Cells::Voxels(cells, blocks) => (cells, blocks),
             Cells::Solid(size, slot) => {
@@ -811,7 +857,6 @@ impl Held {
                         let kind = kinds[at];
                         at += 1;
                         if kind == 0 {
-                            self.body_harms.remove(&(id, [bx, by, bz]));
                             continue;
                         }
                         for dz in 0..s {
@@ -977,6 +1022,9 @@ impl Held {
                         else {
                             continue;
                         };
+                        if what == What::Charred {
+                            harm.became = Some(change.kind);
+                        }
                         change.what = what;
                         *own = cell.map(|along| along * blocks.split);
                     }

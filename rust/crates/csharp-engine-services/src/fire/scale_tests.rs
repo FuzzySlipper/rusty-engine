@@ -931,3 +931,108 @@ fn coarse_body_covers_physical_extent_ignites_and_emits_body_edits() {
         "burnt cells of coarse body should be cleared to air"
     );
 }
+
+impl FineWorld {
+    fn burning(&mut self) -> Vec<NativeFireSpot> {
+        self.call(|world, api| {
+            let mut burning = NativeFireSpotsResult {
+                spots: null_mut(),
+                spots_len: 0,
+            };
+            ask!(api.fire, read_burning, world.fire, &mut burning);
+            unsafe { borrowed_slice(burning.spots, burning.spots_len, "spots") }
+                .unwrap()
+                .to_vec()
+        })
+    }
+
+    fn edit_body(&mut self, body: u64, cells: &[[u32; 3]], slot: u32) {
+        let cells: Vec<_> = (cells.iter())
+            .map(|&[x, y, z]| NativeVoxelBodyCellEdit {
+                cell: NativeVoxelBodyCell { x, y, z },
+                material_slot: slot,
+                state: 0,
+            })
+            .collect();
+        self.call(|_, api| {
+            // SAFETY: a zeroed request or result is one of null arrays.
+            let (mut request, mut result): (NativeVoxelBodyEditRequest, NativeVoxelBodyEditResult) =
+                unsafe { (std::mem::zeroed(), std::mem::zeroed()) };
+            request.body.value = body;
+            request.cells = cells.as_ptr();
+            request.cells_len = cells.len();
+            ask!(api.voxel_bodies, edit, &request, &mut result);
+        });
+    }
+}
+
+/// Burning voxels that the product makes char go out, whether the fire's cells
+/// are as large as theirs or they are several each. Those the fire told of as
+/// charred burn on where they had not charred yet.
+#[test]
+fn a_burning_voxel_goes_out_when_the_product_chars_it() {
+    for (voxel, split) in [(0.25, 1), (0.03125, 2)] {
+        let mut world = FineWorld::new(voxel, 16, true);
+        let body = world.body([3, 3, 3], 0.25, at(0.0, 0.0, 0.0), TIMBER);
+        assert_eq!(world.add_bodies(&[body]), ABI_OK);
+        assert_eq!(
+            world.services.fire.fires[&world.fire.value].bodies[&body]
+                .blocks
+                .split,
+            split
+        );
+        let cells: Vec<_> = (0..27).map(|at| [at % 3, at / 3 % 3, at / 9]).collect();
+        world.torch(at(0.375, 0.1, 0.85), Some(120_000.0));
+
+        let voxel_of = |at: NativeVec3| [at.x, at.y, at.z].map(|along| (along / 0.25) as u32);
+
+        let charred = |world: &FineWorld| -> Vec<[u32; 3]> {
+            (world.changes.iter())
+                .filter(|change| change.event == NativeFireEvent::Charred)
+                .map(|change| [change.body_cell.x, change.body_cell.y, change.body_cell.z])
+                .collect()
+        };
+
+        // Until one that charred as a whole has timber that still burns.
+        let mut burns_on = false;
+        for _ in 0..200 {
+            world.run(0.1);
+            let told = charred(&world);
+            burns_on |= world.burning().iter().any(|spot| {
+                spot.material_slot == TIMBER && told.contains(&voxel_of(spot.position))
+            });
+            if !told.is_empty() && (burns_on || split == 1) {
+                break;
+            }
+        }
+        assert_eq!(burns_on, split > 1);
+        world.torch(at(0.0, 0.0, 0.0), None);
+        // Some charred before the edit and are told of after it.
+        let others = |world: &mut FineWorld| {
+            let mut burning = world.burning();
+            let told = charred(world);
+            burning.retain(|spot| !told.contains(&voxel_of(spot.position)));
+            burning.len()
+        };
+        assert!(others(&mut world) > 3);
+
+        world.edit_body(body, &cells, CHAR);
+        world.run(1.0);
+        assert_eq!(others(&mut world), 0, "{voxel}");
+
+        // Built anew, it catches, chars and is told of again.
+        world.edit_body(body, &cells, TIMBER);
+        world.changes.clear();
+        world.torch(at(0.375, 0.1, 0.85), Some(120_000.0));
+        for _ in 0..120 {
+            world.run(0.5);
+            if !charred(&world).is_empty() {
+                break;
+            }
+        }
+        let told: Vec<_> = world.changes.iter().map(|change| change.event).collect();
+        for event in [NativeFireEvent::Caught, NativeFireEvent::Charred] {
+            assert!(told.contains(&event), "{voxel}, {event:?}: {told:?}");
+        }
+    }
+}

@@ -85,7 +85,9 @@ makes its world so**.
 session and its bodies: it takes away what burnt, lets fall what that held up, and
 keeps collision and drawing in step. For a product that does otherwise, `AddEdits`
 turns the changes to voxels into edits, which leave all of the rest to it. A voxel
-edited by the product, burning or not, is read again by itself.
+edited by the product, burning or not, is read again by itself: it is new and does not
+burn, also where the product makes it what its matter chars to. Only one that
+`ReadChanges` said had charred burns on as that is written down.
 
 What fire does to anyone is the product's too. `Sample` says for points whether
 what is there burns, the warmth of its skin, how much flame goes through, and the
