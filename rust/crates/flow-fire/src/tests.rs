@@ -255,6 +255,41 @@ fn the_same_seed_gives_the_same_fire() {
     assert_ne!(story(3), story(4));
 }
 
+#[test]
+fn a_fire_is_the_same_by_one_thread_and_by_several() {
+    let story = |helpers| {
+        // Grass, and sheds of oily timber on it.
+        let mut world = World::new(0.25, 11, |[x, y, z]: Cell| {
+            let wall = x.rem_euclid(16) == 0 || z.rem_euclid(16) == 0;
+            match y {
+                ..0 => STONE,
+                0 => GRASS,
+                1..=12 if wall && x.rem_euclid(5) == 0 => OIL,
+                1..=12 if wall => TIMBER,
+                _ => 0,
+            }
+        });
+        world.fire.most_helpers = helpers;
+        world.fire.set_rain(0.0005);
+        world.wind = [3.0, 0.0, 1.0];
+        let lit: Vec<Cell> = (-2..=2)
+            .flat_map(|x| (-2..=2).map(move |z| [x * 16 + 3, 1, z * 16 + 1]))
+            .collect();
+        world.light(&lit, 400_000.0, 8.0);
+        world.run(12.0);
+        assert!(world.fire.chunks.slots().len() > 8 * step::CHUNKS_A_THREAD);
+        let looks: Vec<_> = (world.fire.looks())
+            .flat_map(|look| (0..CELLS).map(move |index| look.at(index).map(f32::to_bits)))
+            .collect();
+        (world.log, looks, format!("{:?}", world.fire.account))
+    };
+    let alone = story(0);
+    assert!(alone.0.len() > 1000);
+    for helpers in [1, 3] {
+        assert!(alone == story(helpers), "by {helpers} helpers");
+    }
+}
+
 /// Metres a second that a fire's front goes at down the wind, between two
 /// rows of cells, or nothing if it never gets there.
 fn front(wind: f32, wet: f32, rows: [i32; 2]) -> f32 {

@@ -81,8 +81,9 @@ impl<'a> Sky<'a> {
         found
     }
 
-    pub fn airs(&self, chunk: usize) -> &Airs {
-        &self.airs[chunk]
+    /// All asked for so far, by those numbers.
+    pub fn known(&self) -> &[Airs] {
+        &self.airs
     }
 
     pub fn at(&mut self, cell: Cell) -> Air {
@@ -98,8 +99,7 @@ impl<'a> Sky<'a> {
         }
     }
 
-    pub fn warm(&mut self, chunk: usize, index: usize, joules: f64) {
-        let part = usize::from(self.airs[chunk].of[index]);
+    pub fn warm_part(&mut self, chunk: usize, part: usize, joules: f64) {
         self.given[chunk][part][0] += joules;
     }
 

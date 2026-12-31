@@ -1488,6 +1488,9 @@ dependencies = [
 [[package]]
 name = "flow-fire"
 version = "0.1.0"
+dependencies = [
+ "core-threads",
+]
 
 [[package]]
 name = "flow-powder"

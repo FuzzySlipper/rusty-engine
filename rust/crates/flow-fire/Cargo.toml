@@ -6,6 +6,7 @@ edition.workspace = true
 # Fire over voxels or ground tiles. The Engine's fire service runs it on a
 # worker; it knows neither that, nor the smoke and water it lives beside.
 [dependencies]
+core-threads.workspace = true
 
 [lints]
 workspace = true

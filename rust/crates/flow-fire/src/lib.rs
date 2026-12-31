@@ -326,6 +326,10 @@ impl Plot {
     }
 }
 
+/// Threads that may help the fire's own with a step. Smoke, meshes and the game
+/// want the other processors.
+const HELPERS: usize = 3;
+
 /// All of one fire, however many places it burns in.
 #[derive(Debug, Clone)]
 pub struct Fire {
@@ -350,6 +354,8 @@ pub struct Fire {
     account: Account,
     owed: f64,
     steps: u64,
+    /// The fire is the same by any number.
+    most_helpers: usize,
 }
 
 /// Something put into a cell from outside.
@@ -386,6 +392,7 @@ impl Fire {
             account: Account::default(),
             owed: 0.0,
             steps: 0,
+            most_helpers: HELPERS,
         }
     }
 

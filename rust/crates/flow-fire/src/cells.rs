@@ -279,6 +279,7 @@ impl<T> Chunks<T> {
 
 /// Walks the cells a line goes through, from a point in cells, for at most
 /// `reach` cells: each cell after the first, and the face it is come to by.
+#[derive(Clone, Copy)]
 pub(crate) struct Walk {
     at: Cell,
     step: [i32; 3],

@@ -1,9 +1,12 @@
 //! One step of a fire.
 
-use std::collections::BTreeSet;
+use std::{
+    collections::BTreeSet,
+    sync::{Mutex, PoisonError},
+};
 
 use crate::{
-    airs::Sky,
+    airs::{Airs, Sky},
     beside,
     cells::{
         beyond, chunk_of, index_of, numbers, only, piece, row_of, which, Draws, Rows, Walk, DOWN,
@@ -84,6 +87,44 @@ const DOZE: u32 = 10;
 const DRIES: f32 = 1.5e-4;
 const PUDDLES: f32 = 1.5;
 
+/// Chunks and rays that a thread is worth waking for.
+pub(crate) const CHUNKS_A_THREAD: usize = 12;
+const RAYS_A_THREAD: usize = 200;
+
+/// What of the flames in a chunk left it as they moved, or burnt out.
+struct Gone {
+    /// By the face they went through: the cell they came into, their joules
+    /// and how far they reach.
+    out: [Vec<(u16, f32, f32)>; FACES],
+    /// Joules, by the parts of the chunk's air that got them.
+    air: Vec<f64>,
+}
+
+/// What the flames in a chunk warm, and what is left of them, by cells.
+#[derive(Default)]
+struct Licked {
+    strikes: Vec<(Spot, f32)>,
+    left: Vec<(u16, f32)>,
+}
+
+/// Light on its way from the cell beside one that burns.
+struct Ray {
+    from: Cell,
+    walk: Walk,
+    joules: f32,
+}
+
+/// What happened to the skins in a chunk, by its cells.
+#[derive(Default)]
+struct Skins {
+    /// How wet those are now that dried.
+    wet: Vec<(u16, f32)>,
+    /// Kilograms of water, by the cell whose air got it.
+    steams: Vec<(Cell, f32)>,
+    cracked: Vec<Spot>,
+    changed: Vec<(u16, What)>,
+}
+
 /// The shares of a flame that a wind and its own rise take through each face in
 /// a substep of `seconds`, before anything is in the way.
 fn ways(wind: [f32; 3], edge: f32, seconds: f32) -> [f32; FACES] {
@@ -134,6 +175,18 @@ fn cube_root(of: f32) -> f32 {
         root *= (cube + 2.0 * of) / (2.0 * cube + of);
     }
     root
+}
+
+/// How many cells of a row are worked out at once.
+const LANES: usize = 4;
+
+/// A row with each cell's a cell further down, or up.
+fn before_lane(row: &[f32; SIDE]) -> [f32; SIDE] {
+    std::array::from_fn(|x| if x < LAST { row[x + 1] } else { 0.0 })
+}
+
+fn after_lane(row: &[f32; SIDE]) -> [f32; SIDE] {
+    std::array::from_fn(|x| if x > 0 { row[x - 1] } else { 0.0 })
 }
 
 /// How flames go on that are of the same air and as open.
@@ -235,6 +288,17 @@ impl Hot {
             self.came[row] |= 1 << x;
             self.flaming[row] |= 1 << x;
         }
+    }
+
+    /// The same for a row of them: those of the cells `some`.
+    fn comes_row(&mut self, row: usize, joules: &[f32; SIDE], reach: &[f32; SIDE], some: u16) {
+        let flame = &mut self.flames[row];
+        for x in 0..SIDE {
+            flame.joules[x] += joules[x];
+            flame.reach[x] += joules[x] * reach[x];
+        }
+        self.came[row] |= some;
+        self.flaming[row] |= some;
     }
 
     /// Flames that meet are as long as they were on average: most are parts of
@@ -553,59 +617,118 @@ impl Fire {
         }
     }
 
+    /// How many threads help with work for so many.
+    fn helpers(&self, threads: usize) -> usize {
+        threads.saturating_sub(1).min(self.most_helpers)
+    }
+
+    /// `work` with what is hot in each of the chunks `awake`, by several
+    /// threads: it is out of its chunk meanwhile. What `work` says of each
+    /// comes in their order, whoever did it.
+    fn with_hot<T: Send>(
+        &mut self,
+        awake: &[u32],
+        work: impl Fn(&Self, usize, &mut Hot) -> T + Sync,
+    ) -> Vec<T> {
+        let hot: Vec<_> = (awake.iter())
+            .map(|slot| Mutex::new(self.chunks.get_mut(*slot).hot.take().expect("awake")))
+            .collect();
+        let numbers: Vec<usize> = (0..awake.len()).collect();
+        let fire = &*self;
+        let said = core_threads::share(
+            self.helpers(awake.len() / CHUNKS_A_THREAD),
+            &numbers,
+            |at| {
+                let mut hot = hot[*at].lock().unwrap_or_else(PoisonError::into_inner);
+                work(fire, *at, &mut hot)
+            },
+        );
+        for (slot, hot) in awake.iter().zip(hot) {
+            let hot = hot.into_inner().unwrap_or_else(PoisonError::into_inner);
+            self.chunks.get_mut(*slot).hot = Some(hot);
+        }
+        said
+    }
+
     /// Flames go up and with the wind, along what is over them, and burn out
     /// by the way they went. Substeps when `RISE * SECONDS > edge` so fine
     /// cells still rise at physical speed rather than clamping to 1 cell/step.
     fn move_flames_substep(&mut self, dt: f32, min_goes: f32, sky: &mut Sky) {
-        let edge = self.edge;
         let awake = self.awake_slots();
-        for slot in &awake {
-            self.chunks.get_mut(*slot).hot().lift_flames();
-        }
-        for slot in awake {
-            // It is out of its chunk while its flames go to others.
-            let mut hot = self.chunks.get_mut(slot).hot.take().expect("awake");
-            if hot.held.iter().any(|row| *row != 0) {
-                self.move_from(slot, &mut hot, edge, dt, min_goes, sky);
+        let here: Vec<usize> = (awake.iter())
+            .map(|slot| sky.find(self.chunks.at(*slot)))
+            .collect();
+        let airs = sky.known();
+        let gone = self.with_hot(&awake, |fire, at, hot| {
+            hot.lift_flames();
+            fire.move_from(awake[at], hot, &airs[here[at]], dt, min_goes)
+        });
+        // Whose flames they are, by the slot of the chunk they left.
+        let slots = awake.iter().max().map_or(0, |slot| *slot as usize + 1);
+        let mut left: Vec<Option<&Gone>> = vec![None; slots];
+        for ((slot, here), gone) in awake.iter().zip(&here).zip(&gone) {
+            for (part, joules) in gone.air.iter().enumerate() {
+                self.account.to_air += joules;
+                sky.warm_part(*here, part, *joules);
             }
-            self.chunks.get_mut(slot).hot = Some(hot);
+            let at = self.chunks.at(*slot);
+            let around = self.chunks.around(*slot);
+            for (face, out) in gone.out.iter().enumerate() {
+                if out.is_empty() {
+                    continue;
+                }
+                match around[face] {
+                    Some(slot) => self.wake(slot),
+                    None => {
+                        self.wants.insert(beside(at, face));
+                        let away = out.iter().map(|(_, joules, _)| f64::from(*joules));
+                        self.account.away += away.sum::<f64>();
+                    }
+                }
+            }
+            left[*slot as usize] = Some(gone);
         }
-        for slot in self.awake_slots() {
-            self.chunks.get_mut(slot).hot().meet_flames();
-        }
+        let awake = self.awake_slots();
+        self.with_hot(&awake, |fire, at, hot| {
+            let around = fire.chunks.around(awake[at]);
+            for (face, beside) in around.into_iter().enumerate() {
+                let gone = beside.and_then(|slot| *left.get(slot as usize)?);
+                // They came by the face across from the one they left by.
+                for (index, joules, reach) in gone.iter().flat_map(|gone| &gone.out[face ^ 1]) {
+                    let index = usize::from(*index);
+                    hot.comes_far(index / SIDE, index % SIDE, *joules, *reach);
+                }
+            }
+            hot.meet_flames();
+        });
     }
 
     /// Goes by rows: most flames of one are of the same air and as open, and
     /// lose and give alike.
-    fn move_from(
-        &mut self,
-        slot: u32,
-        hot: &mut Hot,
-        edge: f32,
-        dt: f32,
-        min_goes: f32,
-        sky: &mut Sky,
-    ) {
-        let at = self.chunks.at(slot);
+    fn move_from(&self, slot: u32, hot: &mut Hot, airs: &Airs, dt: f32, min_goes: f32) -> Gone {
+        let edge = self.edge;
+        let mut gone = Gone {
+            out: Default::default(),
+            air: vec![0.0; airs.airs.len()],
+        };
         let around = self.chunks.around(slot);
-        let here = sky.find(at);
         let faint = FAINT * edge * edge * (dt / SECONDS);
         let mut ways_on: Vec<WayOn> = Vec::new();
         for row in 0..SIDE * SIDE {
-            let mut flames = hot.held[row];
-            if flames == 0 {
+            let held = hot.held[row];
+            if held == 0 {
                 continue;
             }
-            let first = row * SIDE;
             let open = self.open_row(slot, &around, row);
-            let before = &mut hot.before[row];
-            // What of each flame there still is, by which shares of it go on.
+            let parts = row_of(&airs.of, row);
+            // Of each flame: metres it goes, and what of it stays and goes by
+            // which face.
+            let mut far = [0.0; SIDE];
             let mut stays = [0.0; SIDE];
-            let mut goes_by = [0; SIDE];
+            let mut shares_by = [[0.0; SIDE]; FACES];
+            let mut flames = held;
             while flames != 0 {
                 let x = flames.trailing_zeros() as usize;
-                let airs = sky.airs(here);
-                let parts = row_of(&airs.of, row);
                 let opens = open.map(|cells| cells >> x & 1 != 0);
                 let mut alike = flames;
                 for (cells, open) in open.iter().zip(opens) {
@@ -633,137 +756,174 @@ impl Fire {
                     ways_on.len() - 1
                 });
                 let way = &ways_on[by];
-                let mut cells = bits(alike);
-                let mut spent = 0.0;
-                loop {
-                    // As many at once as a processor takes.
-                    let at: [Option<usize>; 4] = std::array::from_fn(|_| cells.next());
-                    let of = |all: &[f32; SIDE]| at.map(|x| x.map_or(0.0, |x| all[x]));
-                    let (joules, reach) = (of(&before.joules), of(&before.reach));
-                    let left = reach.map(|reach| {
-                        let left = (1.0 - way.far / cube_root(reach * reach)).max(0.0);
-                        left * left.sqrt()
-                    });
-                    for (at, x) in at.iter().enumerate() {
-                        let Some(x) = *x else { continue };
-                        let kept = joules[at] * left[at];
-                        let kept = if kept < faint { 0.0 } else { kept };
-                        spent += f64::from(joules[at] - kept);
-                        if kept > 0.0 {
-                            stays[x] = kept;
-                            goes_by[x] = by;
-                            before.joules[x] = kept * way.stays;
-                            before.reach[x] = reach[at] * left[at];
-                        } else {
-                            hot.held[row] &= !(1 << x);
-                            before.joules[x] = 0.0;
-                            before.reach[x] = 0.0;
-                        }
+                let all = alike == held;
+                let put = |row: &mut [f32; SIDE], value: f32| {
+                    if all {
+                        *row = [value; SIDE];
+                    } else {
+                        bits(alike).for_each(|x| row[x] = value);
                     }
-                    if at[3].is_none() {
-                        break;
+                };
+                put(&mut far, way.far);
+                put(&mut stays, way.stays);
+                for (row, share) in shares_by.iter_mut().zip(way.shares) {
+                    if share != 0.0 {
+                        put(row, share);
                     }
                 }
-                self.account.to_air += spent;
-                sky.warm(here, first + x, spent);
             }
-            let (reach, some) = (before.reach, hot.held[row]);
+
+            let before = &mut hot.before[row];
+            // What of each there still is, and what burnt.
+            let mut kept = [0.0; SIDE];
+            let mut spent = [0.0; SIDE];
+            for first in (0..SIDE).step_by(LANES) {
+                if held >> first & ((1 << LANES) - 1) == 0 {
+                    continue;
+                }
+                let of = |all: &[f32; SIDE]| -> [f32; LANES] {
+                    std::array::from_fn(|lane| all[first + lane])
+                };
+                let (joules, reach) = (of(&before.joules), of(&before.reach));
+                let (far, stays) = (of(&far), of(&stays));
+                let left: [f32; LANES] = std::array::from_fn(|lane| {
+                    let left = 1.0 - far[lane] / cube_root(reach[lane] * reach[lane]);
+                    let left = left.max(0.0);
+                    left * left.sqrt()
+                });
+                let keeps: [f32; LANES] = std::array::from_fn(|lane| {
+                    let keeps = joules[lane] * left[lane];
+                    if keeps < faint {
+                        0.0
+                    } else {
+                        keeps
+                    }
+                });
+                for lane in 0..LANES {
+                    let x = first + lane;
+                    kept[x] = keeps[lane];
+                    spent[x] = joules[lane] - keeps[lane];
+                    before.joules[x] = keeps[lane] * stays[lane];
+                    let reaches = reach[lane] * left[lane];
+                    before.reach[x] = if keeps[lane] > 0.0 { reaches } else { 0.0 };
+                }
+            }
+            for x in bits(held) {
+                gone.air[usize::from(parts[x])] += f64::from(spent[x]);
+            }
+            let some = which(&kept, |kept| kept > 0.0);
+            hot.held[row] = some;
             if some == 0 {
                 continue;
             }
+            let reach = before.reach;
             // A cell gets what comes along its row from the low side first, as
             // from the rows beside it. None goes down.
             for face in [1, 0, 3, 4, 5] {
+                let share = &shares_by[face];
+                let joules: [f32; SIDE] = std::array::from_fn(|x| kept[x] * share[x]);
+                let goes = which(&joules, |joules| joules > 0.0);
+                if goes == 0 {
+                    continue;
+                }
                 // The row they come into, and which of them leave the chunk.
-                let (to, leave) = match face {
-                    0 => (row, some & 1),
-                    1 => (row, some & 1 << LAST),
-                    _ => match beyond(first, face) {
-                        (to, false) => (to / SIDE, 0),
-                        (to, true) => (to / SIDE, some),
+                let (to, leaves) = match face {
+                    0 => {
+                        hot.comes_row(row, &before_lane(&joules), &before_lane(&reach), goes >> 1);
+                        (row, goes & 1)
+                    }
+                    1 => {
+                        hot.comes_row(row, &after_lane(&joules), &after_lane(&reach), goes << 1);
+                        (row, goes & 1 << LAST)
+                    }
+                    _ => match beyond(row * SIDE, face) {
+                        (to, false) => {
+                            hot.comes_row(to / SIDE, &joules, &reach, goes);
+                            continue;
+                        }
+                        (to, true) => (to / SIDE, goes),
                     },
                 };
                 let to_cell = |x: usize| match face {
-                    0 => (x + LAST) % SIDE,
-                    1 => (x + 1) % SIDE,
+                    0 => LAST,
+                    1 => 0,
                     _ => x,
                 };
-                let joules = |x: usize| stays[x] * ways_on[goes_by[x]].shares[face];
-                for x in bits(some & !leave) {
-                    hot.comes_far(to, to_cell(x), joules(x), reach[x]);
-                }
-                if !bits(leave).any(|x| joules(x) > 0.0) {
-                    continue;
-                }
-                if let Some(slot) = around[face] {
-                    self.wake(slot);
-                    let hot = self.chunks.get_mut(slot).hot();
-                    for x in bits(leave) {
-                        hot.comes_far(to, to_cell(x), joules(x), reach[x]);
-                    }
-                } else {
-                    self.wants.insert(beside(at, face));
-                    let away = bits(leave).map(|x| f64::from(joules(x)));
-                    self.account.away += away.sum::<f64>();
-                }
+                let out =
+                    bits(leaves).map(|x| ((to * SIDE + to_cell(x)) as u16, joules[x], reach[x]));
+                gone.out[face].extend(out);
             }
         }
+        gone
     }
 
     /// Flames warm what they touch.
     fn lick(&mut self, dt: f32, sky: &mut Sky) {
-        let area = self.edge * self.edge;
-        for slot in self.awake_slots() {
-            let open = self.open(slot);
-            let hot = self.chunks.get(slot).hot.as_ref().expect("awake");
-            let mut flames = hot.flaming;
-            for (row, flames) in flames.iter_mut().enumerate() {
-                *flames &= !open.iter().fold(u16::MAX, |all, rows| all & rows[row]);
+        let awake = self.awake_slots();
+        let here: Vec<usize> = (awake.iter())
+            .map(|slot| sky.find(self.chunks.at(*slot)))
+            .collect();
+        let numbers: Vec<usize> = (0..awake.len()).collect();
+        let (fire, airs) = (&*self, sky.known());
+        let licked = core_threads::share(
+            self.helpers(awake.len() / CHUNKS_A_THREAD),
+            &numbers,
+            |at| fire.lick_from(awake[*at], &airs[here[*at]], dt),
+        );
+        for (slot, licked) in awake.into_iter().zip(licked) {
+            for (solid, joules) in licked.strikes {
+                self.strike(solid, joules, sky);
             }
-            if flames.iter().all(|row| *row == 0) {
-                continue;
-            }
-            let here = sky.find(self.chunks.at(slot));
-            for index in numbers(&flames) {
-                let joules = self
-                    .chunks
-                    .get(slot)
-                    .hot
-                    .as_ref()
-                    .expect("awake")
-                    .flame(index);
-                let touches = (joules / (dt * area * THICK)).min(1.0);
-                let most = (LICKS * touches * area * dt).min(joules * TAKES);
-                let mut left = joules;
-                for (face, open) in open.iter().enumerate() {
-                    if open[index / SIDE] >> (index % SIDE) & 1 != 0 {
-                        continue;
-                    }
-                    let spot = Spot {
-                        slot,
-                        index: index as u16,
-                    };
-                    let solid = self.chunks.beside(spot, face).expect("solid");
-                    // A flame stands off the ground it rises from until wind
-                    // lays it down.
-                    let each = if face == DOWN {
-                        let wind = sky.airs(here).at(index).wind;
-                        let blows = wind[0].hypot(wind[2]);
-                        most * (blows / (blows + RISE)).powi(2)
-                    } else {
-                        most
-                    };
-                    // The gas that comes out of a burning surface holds flames
-                    // off.
-                    let burns = (self.chunks.get(solid.slot).hot.as_ref())
-                        .map_or(0.0, |hot| hot.fire[usize::from(solid.index)]);
-                    let each = each * (1.0 - SHIELDS * burns);
-                    self.strike(solid, each, sky);
-                    left -= each;
-                }
-                *self.chunks.get_mut(slot).hot().flame_mut(index) = left.max(0.0);
+            let hot = self.chunks.get_mut(slot).hot();
+            for (index, joules) in licked.left {
+                *hot.flame_mut(usize::from(index)) = joules;
             }
         }
+    }
+
+    fn lick_from(&self, slot: u32, airs: &Airs, dt: f32) -> Licked {
+        let mut licked = Licked::default();
+        let area = self.edge * self.edge;
+        let open = self.open(slot);
+        let hot = self.chunks.get(slot).hot.as_ref().expect("awake");
+        let mut flames = hot.flaming;
+        for (row, flames) in flames.iter_mut().enumerate() {
+            *flames &= !open.iter().fold(u16::MAX, |all, rows| all & rows[row]);
+        }
+        for index in numbers(&flames) {
+            let joules = hot.flame(index);
+            let touches = (joules / (dt * area * THICK)).min(1.0);
+            let most = (LICKS * touches * area * dt).min(joules * TAKES);
+            let mut left = joules;
+            for (face, open) in open.iter().enumerate() {
+                if open[index / SIDE] >> (index % SIDE) & 1 != 0 {
+                    continue;
+                }
+                let spot = Spot {
+                    slot,
+                    index: index as u16,
+                };
+                let solid = self.chunks.beside(spot, face).expect("solid");
+                // A flame stands off the ground it rises from until wind
+                // lays it down.
+                let each = if face == DOWN {
+                    let wind = airs.at(index).wind;
+                    let blows = wind[0].hypot(wind[2]);
+                    most * (blows / (blows + RISE)).powi(2)
+                } else {
+                    most
+                };
+                // The gas that comes out of a burning surface holds flames
+                // off.
+                let burns = (self.chunks.get(solid.slot).hot.as_ref())
+                    .map_or(0.0, |hot| hot.fire[usize::from(solid.index)]);
+                let each = each * (1.0 - SHIELDS * burns);
+                licked.strikes.push((solid, each));
+                left -= each;
+            }
+            licked.left.push((index as u16, left.max(0.0)));
+        }
+        licked
     }
 
     /// Gives heat to a solid cell: to its skin if it can burn.
@@ -800,6 +960,7 @@ impl Fire {
             }
         }
         let rays = (RAYS as f32 / lit.len().max(1) as f32).min(RAYS_EACH as f32);
+        let mut light = Vec::new();
         let mut faces: Vec<(usize, Option<Spot>)> = Vec::with_capacity(FACES);
         for (spot, matter) in lit {
             let index = usize::from(spot.index);
@@ -869,21 +1030,32 @@ impl Fire {
                     }
                 }
             }
-            self.shine(cell, &faces, joules * SHINES, rays, sky);
+            self.shine(cell, &faces, joules * SHINES, rays, &mut light);
             self.creep(spot, matter.creeps * SECONDS / self.edge, around.wind);
             self.use_up(spot, matter, fire * SECONDS / matter.seconds);
+        }
+        // Past what has burnt away by now.
+        let fire = &*self;
+        let hits = core_threads::share(self.helpers(light.len() / RAYS_A_THREAD), &light, |ray| {
+            (fire.chunks).meet(ray.walk, ray.from, |plot, at| plot.is_solid(at))
+        });
+        for (ray, hit) in light.iter().zip(hits) {
+            match hit {
+                Some(spot) => self.strike(spot, ray.joules, sky),
+                None => self.account.away += f64::from(ray.joules),
+            }
         }
     }
 
     /// Sends a cell's light out, by as many rays as the fire can afford: a
     /// share of a ray is one that goes now and then, with more in it.
     fn shine(
-        &mut self,
+        &self,
         cell: Cell,
         faces: &[(usize, Option<Spot>)],
         joules: f32,
         rays: f32,
-        sky: &mut Sky,
+        light: &mut Vec<Ray>,
     ) {
         let mut draws = Draws::of(self.seed, self.steps, cell);
         let count = if rays >= 1.0 {
@@ -904,12 +1076,11 @@ impl Fire {
             if way[axis] * out < 0.0 && draws.draw() > LOOKS_BACK {
                 way[axis] = -way[axis];
             }
-            let walk = Walk::new(from, way, SIGHT / self.edge);
-            let hit = (self.chunks).meet(walk, beside(cell, face), |plot, at| plot.is_solid(at));
-            match hit {
-                Some(spot) => self.strike(spot, each, sky),
-                None => self.account.away += f64::from(each),
-            }
+            light.push(Ray {
+                from: beside(cell, face),
+                walk: Walk::new(from, way, SIGHT / self.edge),
+                joules: each,
+            });
         }
     }
 
@@ -1003,15 +1174,38 @@ impl Fire {
     /// Skins warm by what struck them and the air by them, dry, catch and
     /// cool.
     fn skins(&mut self, sky: &mut Sky) {
+        let awake = self.awake_slots();
+        if self.rain > 0.0 {
+            for slot in &awake {
+                self.rain_on(*slot, self.rain * SECONDS);
+            }
+        }
+        // The air of each, and of those beside it.
+        let near: Vec<[usize; FACES + 1]> = (awake.iter())
+            .map(|slot| {
+                let at = self.chunks.at(*slot);
+                std::array::from_fn(|face| match face {
+                    FACES => sky.find(at),
+                    face => sky.find(beside(at, face)),
+                })
+            })
+            .collect();
+        let airs = sky.known();
+        let skins = self.with_hot(&awake, |fire, at, hot| {
+            fire.skins_of(awake[at], hot, near[at].map(|near| &airs[near]))
+        });
         let mut cracked = Vec::new();
         let mut steams = Vec::new();
-        for slot in self.awake_slots() {
-            if self.rain > 0.0 {
-                self.rain_on(slot, self.rain * SECONDS);
+        for (slot, skins) in awake.into_iter().zip(skins) {
+            for (index, wet) in skins.wet {
+                self.chunks.get_mut(slot).wet[usize::from(index)] = wet;
             }
-            let mut plot = self.chunks.get_mut(slot).hot.take().expect("awake");
-            self.skins_of(slot, &mut plot, sky, &mut steams, &mut cracked);
-            self.chunks.get_mut(slot).hot = Some(plot);
+            for (index, what) in skins.changed {
+                let kind = self.chunks.get(slot).kinds[usize::from(index)];
+                self.happens(self.chunks.cell(Spot { slot, index }), what, kind);
+            }
+            steams.extend(skins.steams);
+            cracked.extend(skins.cracked);
         }
         for (cell, kilograms) in steams {
             self.steam(cell, kilograms, sky);
@@ -1019,23 +1213,14 @@ impl Fire {
         self.crack(cracked);
     }
 
-    fn skins_of(
-        &mut self,
-        slot: u32,
-        hot: &mut Hot,
-        sky: &mut Sky,
-        steams: &mut Vec<(Cell, f32)>,
-        cracked: &mut Vec<Spot>,
-    ) {
+    /// `near` is the air of the chunks beside it, by its faces, and its own.
+    fn skins_of(&self, slot: u32, hot: &mut Hot, near: [&Airs; FACES + 1]) -> Skins {
+        let mut skins = Skins::default();
         let area = self.edge * self.edge;
-        let at = self.chunks.at(slot);
         let open = self.open(slot);
-        let here = sky.find(at);
-        let around = [0, 1, 2, 3, 4, 5].map(|face| sky.find(beside(at, face)));
         // What is closed in all round and as cold as ever stays so.
         let mut cells = hot.stirred;
-        let near = around.iter().chain([&here]);
-        let hot_air = (near.flat_map(|at| &sky.airs(*at).airs)).any(|air| air.warmth >= HOT_AIR);
+        let hot_air = (near.iter().flat_map(|near| &near.airs)).any(|air| air.warmth >= HOT_AIR);
         let solid = &self.chunks.get(slot).solid;
         for (row, cells) in cells.iter_mut().enumerate() {
             if hot_air {
@@ -1068,7 +1253,7 @@ impl Fire {
                     continue;
                 }
                 let (next, leaves) = beyond(index, face);
-                let by = sky.airs(if leaves { around[face] } else { here }).at(next);
+                let by = near[if leaves { face } else { FACES }].at(next);
                 over = Some(match over {
                     Some(over) if over.warmth >= by.warmth => Air {
                         fresh: over.fresh.max(by.fresh),
@@ -1121,7 +1306,7 @@ impl Fire {
             let ignites = || matter.ignites * (1.0 + self.unlike(spot, matter, warm));
             let what = if matter.breaks {
                 if warm >= ignites() {
-                    cracked.push(spot);
+                    skins.cracked.push(spot);
                 }
                 None
             } else if burning {
@@ -1131,10 +1316,11 @@ impl Fire {
                 (may && warm >= ignites()).then_some(What::Caught)
             };
             if over.is_some() && dries > 0.0 {
-                steams.push((beside(self.chunks.cell(spot), warmest), dries * area));
+                let over = beside(self.chunks.cell(spot), warmest);
+                skins.steams.push((over, dries * area));
             }
             if dries > 0.0 {
-                self.chunks.get_mut(slot).wet[index] = wet - dries;
+                skins.wet.push((index as u16, wet - dries));
             }
             hot.gain[index] = 0.0;
             if burning || wet > WET || by.fresh < 0.2 {
@@ -1144,10 +1330,10 @@ impl Fire {
             mark(&mut hot.stirred, index);
             if let Some(what) = what {
                 hot.catches(index, if what == What::Out { 0.0 } else { SPARK });
-                let kind = self.chunks.get(slot).kinds[index];
-                self.happens(self.chunks.cell(spot), what, kind);
+                skins.changed.push((index as u16, what));
             }
         }
+        skins
     }
 
     /// How far the warmth a cell catches or cracks at is from its kind's, as a
