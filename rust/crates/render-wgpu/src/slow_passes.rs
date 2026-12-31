@@ -225,6 +225,7 @@ impl Renderer {
         if sun && self.volumetric_fog_reach().is_some() {
             by_sun(&mut wanted, SlowPass::FogLight);
         }
+        let bows = (self.ray_shadows.as_ref()).is_some_and(crate::ray_shadows::RayShadows::may_bow);
         self.make_ocean();
         let sea = self.ocean.is_some() && self.tables.environment.ocean.is_some();
         for (target, layers) in self.view_targets() {
@@ -234,6 +235,9 @@ impl Renderer {
             }
             if target.ray_gi {
                 by_sun(&mut wanted, SlowPass::Paths);
+                if bows {
+                    by_sun(&mut wanted, SlowPass::BowedPaths);
+                }
             }
             if sea {
                 wanted.push(SlowPass::Sea(target.for_sea()));

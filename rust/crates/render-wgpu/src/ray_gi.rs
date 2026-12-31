@@ -856,7 +856,12 @@ impl Renderer {
         gi.drew = traceable;
         self.ray_gi = Some(gi);
         if bows {
-            self.sun_pass_ready(SlowPass::BowedPaths);
+            // As the scene's other slow passes are asked for: a frame is the
+            // first to know that something bows.
+            self.slow_pass_ready(SlowPass::BowedPaths(false));
+            if self.colours_sunlight {
+                self.slow_pass_ready(SlowPass::BowedPaths(true));
+            }
         }
         traceable
     }

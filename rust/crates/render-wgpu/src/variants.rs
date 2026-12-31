@@ -1755,6 +1755,81 @@ mod tests {
         );
     }
 
+    /// The same of the paths of light that go by what the wind bows, which a
+    /// frame is the first to ask for.
+    #[test]
+    fn a_pane_beside_what_bows_is_traced_with_what_was_made_as_its_glass_was_defined() {
+        use crate::slow_passes::SlowPass;
+        use render_model::{EnvironmentOp, MaterialWindDescriptor, WindDescriptor};
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
+        if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
+            eprintln!("this device traces no rays ({refusal:?}): nothing to fill");
+            return;
+        }
+        let mut renderer = Renderer::new(
+            &gpu,
+            RendererOptions {
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    antialiasing: Antialiasing::Temporal,
+                    global_illumination: render_model::GlobalIllumination::RayTraced,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
+        );
+        renderer.set_ray_gi_without_denoiser(true);
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        let call = |renderer: &mut Renderer, ops: Vec<RenderDiff>| {
+            renderer.name_world_targets();
+            let ops = RenderFrameDiff { ops };
+            assert!(renderer.apply(&ops, &NoResources).is_empty());
+            renderer.name_world_targets();
+            renderer.end_call();
+            assert!(renderer.settle_prepared().is_empty());
+        };
+        let made = |renderer: &Renderer| {
+            [false, true]
+                .map(|glass| (renderer.slow_passes.get(SlowPass::BowedPaths(glass))).is_some())
+        };
+        let mut leaf = material(render_model::MaterialAlphaModeDescriptor::Opaque);
+        leaf.id = "leaf".to_owned();
+        leaf.wind = Some(MaterialWindDescriptor {
+            bend: 0.3,
+            flutter: 0.0,
+            bow: 0.5,
+        });
+        let wind = WindDescriptor {
+            direction: [1.0, 0.0],
+            strength: 1.0,
+            gust: 0.0,
+        };
+        let mut ops = level().ops;
+        ops.extend([
+            sun(),
+            RenderDiff::Environment(EnvironmentOp::SetWind { wind: Some(wind) }),
+            RenderDiff::DefineMaterial { material: leaf },
+            static_mesh("leaf", card(false), "leaf", false),
+            instance(200, "leaf"),
+        ]);
+        call(&mut renderer, ops);
+        for _ in 0..4 {
+            renderer.render_offscreen(&camera(), &target);
+            assert!(renderer.settle_prepared().is_empty());
+            call(&mut renderer, Vec::new());
+        }
+        assert_eq!(made(&renderer), [true, false]);
+
+        let mut glass = material(render_model::MaterialAlphaModeDescriptor::Blend);
+        glass.shadow_transmission = [0.9, 0.1, 0.1];
+        call(
+            &mut renderer,
+            vec![RenderDiff::DefineMaterial { material: glass }],
+        );
+        assert_eq!(made(&renderer), [true; 2], "made before there is a pane");
+        assert!(!renderer.glass_in_sun());
+    }
+
     /// An object that draws stays in the picture as it was when a change
     /// brings it a variant not made yet, and no frame makes that: a driver may
     /// take half a minute for one.
