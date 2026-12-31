@@ -6,6 +6,9 @@
 //! cargo run --release -p voxel-smoke-fixture --example cost -- [--places 1,4,16] [--sides 8,4] [--wind 5] [--water 1.2]
 //! ```
 //!
+//! The last column is a sum over all of the place, by which a faster step shows
+//! that it comes to the same.
+//!
 //! With `--wind` it blows along x at so many metres a second, and the first
 //! and the next setting of it are timed. With `--water` it stands so many
 //! metres high in every room, and rises and falls there by a few centimetres
@@ -37,7 +40,7 @@ fn main() {
             _ => panic!("unknown {flag}"),
         }
     }
-    println!("side places lit cells | read ms, first step ms | awake cells, bodies of air | ms a step, worst | ms to read out | ms a picture on cells of 1, 2 and 4 voxels");
+    println!("side places lit cells | read ms, first step ms | awake cells, bodies of air | ms a step, worst | ms to read out | ms a picture on cells of 1, 2 and 4 voxels | sum");
     for count in places.split(',') {
         let count: usize = count.parse().expect("places");
         for &side in &sides {
@@ -177,6 +180,17 @@ fn tiled(count: usize, lit: usize, side: usize, wind: Option<f64>, water: Option
         ms(steps[TIMED / 2]),
         ms(steps[TIMED - 1]),
         ms(told),
+    );
+    let drawn = readings.drawn(&pockets, 2, flow_smoke::Shows::Smoke);
+    let drawn: f64 = (drawn.iter().flat_map(|drawn| &drawn.values))
+        .map(|[x, y, z, smoke]| f64::from(x + 2.0 * y + 3.0 * z + 4.0 * smoke))
+        .sum();
+    let leaves: f64 = (smoke.leaving(&pockets).iter())
+        .map(|leaving| leaving.smoke + leaving.at[0] * leaving.velocity[1])
+        .sum();
+    println!(
+        "sum {:.12e} {:.12e} {drawn:.9e} {leaves:.12e}",
+        readings.smoke, readings.heat
     );
 }
 

@@ -835,6 +835,22 @@ impl Smoke {
         for (node, share) in wet.filter(|(node, _)| self.awake.has(node.cell)) {
             water[network.air_of.slot(node).expect("all air has a slot")] = share as f32;
         }
+        // By air and axis: what goes through its links, and their area.
+        let mut through = vec![[[0.0; 2]; 3]; network.air.len()];
+        for (link, speed) in network.links.iter().zip(&transport.speed) {
+            let axis = usize::from(link.axis);
+            if axis == usize::from(DUCT) {
+                continue;
+            }
+            let high = (link.high != link.low).then_some(link.high);
+            for end in [Some(link.low), high].into_iter().flatten() {
+                if end != OUTSIDE {
+                    let through = &mut through[end as usize][axis];
+                    through[0] += speed * link.area;
+                    through[1] += link.area;
+                }
+            }
+        }
         let airs = (0..network.air.len()).map(|slot| {
             if water[slot] == 1.0 {
                 return Reading {
@@ -843,23 +859,12 @@ impl Smoke {
                 };
             }
             let room = network.air[slot].room;
-            let mut through = [[0.0; 2]; 3];
-            for link in &network.around[network.at(slot)] {
-                let (link, speed) = (
-                    &network.links[*link as usize],
-                    transport.speed[*link as usize],
-                );
-                if let Some(through) = through.get_mut(usize::from(link.axis)) {
-                    through[0] += speed * link.area;
-                    through[1] += link.area;
-                }
-            }
             // Air that stands has no one way it goes; out of doors that is the
             // wind's.
             let state = network.air[slot].state;
             let wind = self.outdoors.as_ref().map(|all| all.weather.wind);
             let flow = match (state, wind) {
-                (network::State::Awake, _) | (_, None) => through.map(|[flow, area]| {
+                (network::State::Awake, _) | (_, None) => through[slot].map(|[flow, area]| {
                     if area > 0.0 {
                         (flow / area) as f32
                     } else {

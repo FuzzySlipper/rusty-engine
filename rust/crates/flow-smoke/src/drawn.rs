@@ -257,8 +257,26 @@ impl Readings {
                             (dry > 0.0).then_some([x, y, z, shows.of(air) * dry])
                         }));
                     }
-                    let mut found = pockets.pockets_in(cell);
                     let of = |cell: usize, voxel: usize| (cell * side + voxel) / per;
+                    // Open all through and dry, as most are: all of it is alike.
+                    let whole = own.len() == 1
+                        && own[0].voxels as usize == side.pow(3)
+                        && values.iter().all(|value| *value == values[0]);
+                    if whole && side % per == 0 {
+                        let Some(value) = values[0] else { continue };
+                        let voxels = per.pow(3) as u32;
+                        let value = value.map(|each| each * voxels as f32);
+                        for up in (0..side).step_by(per) {
+                            for along in (0..side).step_by(per) {
+                                let row = of(y, along) * strides[1] + of(z, up) * strides[2];
+                                let first = row + of(x, 0);
+                                airs[first..][..side / per].fill(voxels);
+                                drawn.values[first..][..side / per].fill(value);
+                            }
+                        }
+                        continue;
+                    }
+                    let mut found = pockets.pockets_in(cell);
                     for up in 0..side {
                         for along in 0..side {
                             let row = of(y, along) * strides[1] + of(z, up) * strides[2];

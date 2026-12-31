@@ -137,8 +137,21 @@ pub(crate) struct Transport {
     work: Work,
 }
 
+/// What the solving goes over many times a step of a link, a tenth of its size.
+#[derive(Debug, Clone, Copy)]
+struct Way {
+    low: u32,
+    high: u32,
+    area: f64,
+    /// Cubic metres that mix through it in a step.
+    mixes: f64,
+}
+
 #[derive(Debug, Clone, Default)]
 struct Work {
+    /// By link, as `gain` is, and the cubic metres that go through it in a step.
+    ways: Vec<Way>,
+    moves: Vec<f64>,
     gain: Vec<f64>,
     /// The links between two airs: from which to which, and how much goes for
     /// each pascal between them.
@@ -204,6 +217,13 @@ impl Transport {
     /// losses.
     fn push(&mut self, network: &Network, seconds: f64) {
         let work = &mut self.work;
+        work.ways.clear();
+        work.ways.extend(network.links.iter().map(|link| Way {
+            low: link.low,
+            high: link.high,
+            area: link.area,
+            mixes: link.area * MIXING / link.length * seconds,
+        }));
         // What streams through each node along an axis past either of its two
         // sides, spread over all of the node.
         work.stream.clear();
@@ -300,7 +320,7 @@ impl Transport {
             });
             work.wanted.push((held - air.room) / seconds);
         }
-        for ((link, speed), gain) in network.links.iter().zip(&self.speed).zip(&work.gain) {
+        for ((link, speed), gain) in work.ways.iter().zip(&self.speed).zip(&work.gain) {
             for (end, sign) in [(link.low, -1.0), (link.high, 1.0)] {
                 if end != OUTSIDE {
                     work.diagonal[end as usize] += link.area * gain;
@@ -309,7 +329,7 @@ impl Transport {
             }
         }
         work.between.clear();
-        let inner = network.links.iter().zip(&work.gain);
+        let inner = work.ways.iter().zip(&work.gain);
         let inner = inner.filter(|(link, _)| link.low != OUTSIDE && link.high != OUTSIDE);
         (work.between).extend(inner.map(|(link, gain)| (link.low, link.high, link.area * gain)));
         // Conjugate gradients from the last step's pressures. What it leaves
@@ -366,7 +386,7 @@ impl Transport {
                 self.pressure[end as usize]
             }
         };
-        for ((link, speed), gain) in network.links.iter().zip(&mut self.speed).zip(&work.gain) {
+        for ((link, speed), gain) in work.ways.iter().zip(&mut self.speed).zip(&work.gain) {
             *speed += gain * (pressure(link.low) - pressure(link.high));
         }
     }
@@ -377,19 +397,18 @@ impl Transport {
     fn carry_along(&mut self, network: &Network, seconds: f64) {
         let work = &mut self.work;
         let count = network.air.len();
-        let flow = |link: usize, speed: &[f64]| speed[link] * network.links[link].area * seconds;
-        let mixed =
-            |link: usize| network.links[link].area * MIXING / network.links[link].length * seconds;
+        work.moves.clear();
+        let speeds = work.ways.iter().zip(&self.speed);
+        (work.moves).extend(speeds.map(|(link, speed)| speed * link.area * seconds));
         // By node: its air after the step, and all that leaves or mixes.
         work.diagonal.clear();
         work.diagonal.extend_from_slice(&self.air);
-        for (index, link) in network.links.iter().enumerate() {
-            let moved = flow(index, &self.speed);
+        for (link, &moved) in work.ways.iter().zip(&work.moves) {
             for (end, out) in [(link.low, moved), (link.high, -moved)] {
                 if end != OUTSIDE {
                     self.air[end as usize] -= out;
                     // Room for what comes in, as a share of the end's level.
-                    work.diagonal[end as usize] += (-out).max(0.0) + mixed(index);
+                    work.diagonal[end as usize] += (-out).max(0.0) + link.mixes;
                 }
             }
         }
@@ -413,8 +432,7 @@ impl Transport {
         for node in 0..count {
             for at in network.at(node) {
                 let index = network.around[at] as usize;
-                let link = &network.links[index];
-                let moved = flow(index, &self.speed);
+                let (link, moved) = (&work.ways[index], work.moves[index]);
                 let (other, arrives) = if link.low == node as u32 {
                     (link.high, -moved)
                 } else {
@@ -423,7 +441,7 @@ impl Transport {
                 work.comes[at] = if other == OUTSIDE {
                     (node as u32, 0.0)
                 } else {
-                    (other, arrives.max(0.0) + mixed(index))
+                    (other, arrives.max(0.0) + link.mixes)
                 };
             }
         }
@@ -479,8 +497,7 @@ impl Transport {
         }
         // The exchange itself, link by link: what one side loses the other
         // gains, however well the levels were found.
-        for (index, link) in network.links.iter().enumerate() {
-            let moved = flow(index, &self.speed);
+        for (link, &moved) in work.ways.iter().zip(&work.moves) {
             let level = |end: u32| {
                 if end == OUTSIDE {
                     [0.0; 4]
@@ -492,7 +509,7 @@ impl Transport {
             let carried = [0, 1, 2, 3].map(|kind| {
                 moved.max(0.0) * low[kind]
                     + moved.min(0.0) * high[kind]
-                    + mixed(index) * (low[kind] - high[kind])
+                    + link.mixes * (low[kind] - high[kind])
             });
             for (end, sign) in [(link.low, -1.0), (link.high, 1.0)] {
                 if end == OUTSIDE {
