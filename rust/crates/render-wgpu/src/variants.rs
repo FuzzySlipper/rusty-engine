@@ -1685,6 +1685,96 @@ mod tests {
         assert_eq!(renderer.slow_passes.count(), made, "all were asked ahead");
     }
 
+    /// The first particle that is lit does not hold a frame up for the rays of
+    /// its shadow, which workers make.
+    #[test]
+    fn a_frame_with_the_first_lit_particle_does_not_make_what_shades_it() {
+        use crate::slow_passes::SlowPass;
+        use render_presentation::{
+            ParticleAnchor, ParticleBlendMode, ParticleColorKey, ParticleEmitterDescriptor,
+            ParticleEmitterHandle, ParticleProjectionOp, ParticleScalarKey, ParticleSizeMode,
+            ParticleVisual, PresentationFrameDiff, PresentationOp, PresentationOpMeta,
+        };
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
+        if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
+            eprintln!("this device traces no rays ({refusal:?}): nothing to shade with");
+            return;
+        }
+        let mut renderer = Renderer::new(
+            &gpu,
+            RendererOptions {
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    ray_traced_shadows: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
+        );
+        renderer.name_world_targets();
+        let mut level = level();
+        level.ops.push(sun());
+        assert!(renderer.apply(&level, &NoResources).is_empty());
+        renderer.name_world_targets();
+        renderer.end_call();
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        for _ in 0..3 {
+            assert!(renderer.settle_prepared().is_empty());
+            renderer.render_offscreen(&camera(), &target);
+        }
+        let made = |renderer: &Renderer| renderer.slow_passes.get(SlowPass::Particles).is_some();
+        assert!(!made(&renderer), "nothing is lit by it yet");
+        let curve = |value| vec![ParticleScalarKey { age: 0.0, value }];
+        let descriptor = ParticleEmitterDescriptor {
+            anchor: ParticleAnchor::World {
+                position: [0.0, 1.0, -4.0],
+            },
+            visual: ParticleVisual::Cube,
+            size_mode: ParticleSizeMode::World,
+            blend: ParticleBlendMode::Alpha,
+            softness_metres: 0.0,
+            lit: true,
+            rate_per_second: 0.0,
+            burst_count: 1,
+            lifetime_seconds: [1000.0; 2],
+            velocity_min: [0.0; 3],
+            velocity_max: [0.0; 3],
+            acceleration: [0.0; 3],
+            size_curve: curve(1.0),
+            color_curve: vec![ParticleColorKey {
+                age: 0.0,
+                color: [1.0; 4],
+            }],
+            flipbook_frames_per_second: 0.0,
+            seed: 5,
+            max_particles: 1,
+            visible: true,
+            collision: None,
+            backdrop: false,
+            motion: Default::default(),
+        };
+        let op = PresentationOp::Particle {
+            meta: PresentationOpMeta::new(1),
+            op: ParticleProjectionOp::Create {
+                handle: ParticleEmitterHandle::new(1),
+                descriptor,
+            },
+        };
+        let ops = PresentationFrameDiff::from_ops(vec![op]);
+        let issues = renderer.apply_presentation(&ops, &NoResources, &|_| None);
+        assert!(issues.is_empty(), "{issues:?}");
+        renderer.advance_effects(0.01, &|_| None);
+        renderer.render_offscreen(&camera(), &target);
+        assert!(!made(&renderer), "a frame made it");
+        assert!(renderer.settle_prepared().is_empty());
+        assert!(made(&renderer), "the frame asked for it");
+        renderer.render_offscreen(&camera(), &target);
+        assert!(
+            renderer.ray_particles.is_some(),
+            "and the next shades by it"
+        );
+    }
+
     /// The passes whose rays to the sun ask for coloured glass are made once a
     /// material is defined that colours it, not in the frame that shows the
     /// first pane. A scene with no such material has none.

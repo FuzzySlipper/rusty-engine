@@ -2,8 +2,13 @@
 //! rays trace the sun's shadows (`ray_shadows.rs`) there are no cascades for
 //! a particle to read, so each lit one a view draws sends rays of its own
 //! once its row is laid out, and draws by what they found.
+//!
+//! The first particle to be lit asks for what traces them (`slow_passes.rs`),
+//! which a driver may take a second and a half to compile; until it is made
+//! they draw in the open sun.
 
 use crate::shaders::{Entry, Features};
+use crate::slow_passes::{SlowPass, SlowPipelines, SlowWork};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::{Gpu, Renderer};
 
@@ -24,49 +29,62 @@ pub(crate) struct LitRun {
 
 pub(crate) struct RayParticles {
     layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::ComputePipeline,
     runs: wgpu::Buffer,
     timer: Option<PassTimer>,
 }
 
-impl RayParticles {
-    fn new(gpu: &Gpu, module: &wgpu::ShaderModule, rays: &wgpu::BindGroupLayout) -> Self {
-        let device = &gpu.device;
-        let entry = |binding, ty, dynamic| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty,
-                has_dynamic_offset: dynamic,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+/// Group 0 of the pass.
+fn pass_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    let entry = |binding, ty, dynamic| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::COMPUTE,
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: dynamic,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let storage = |read_only| wgpu::BufferBindingType::Storage { read_only };
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("render-wgpu ray particles"),
+        entries: &[
+            entry(0, wgpu::BufferBindingType::Uniform, true),
+            entry(1, storage(false), false),
+            entry(2, storage(true), false),
+        ],
+    })
+}
+
+/// How the pass is made.
+pub(crate) fn work(rays: wgpu::BindGroupLayout) -> SlowWork {
+    Box::new(move |device, shaders| {
+        let module = shaders
+            .module(device, Entry::RayParticles, Features::RAY_TRACE)
+            .expect("the particles' rays compose");
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu ray particles"),
-            entries: &[
-                entry(0, wgpu::BufferBindingType::Uniform, true),
-                entry(1, storage(false), false),
-                entry(2, storage(true), false),
-            ],
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("render-wgpu ray particles"),
-            bind_group_layouts: &[Some(&layout), None, None, None, Some(rays)],
+            bind_group_layouts: &[Some(&pass_layout(device)), None, None, None, Some(&rays)],
             immediate_size: 0,
         });
-        Self {
-            pipeline: device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        SlowPipelines::Compute(
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("render-wgpu ray particles"),
-                layout: Some(&pipeline_layout),
-                module,
+                layout: Some(&layout),
+                module: &module,
                 entry_point: Some("cs_sun"),
                 compilation_options: Default::default(),
                 cache: None,
             }),
-            layout,
-            runs: runs_buffer(device, 1),
+        )
+    })
+}
+
+impl RayParticles {
+    fn new(gpu: &Gpu) -> Self {
+        Self {
+            layout: pass_layout(&gpu.device),
+            runs: runs_buffer(&gpu.device, 1),
             timer: PassTimer::new(gpu, PASS),
         }
     }
@@ -105,24 +123,19 @@ impl Renderer {
         let Some(toward) = self.ray_sun_toward.filter(|_| count > 0) else {
             return false;
         };
-        if !self.refresh_ray_trace_group() {
+        if !self.slow_pass_ready(SlowPass::Particles) || !self.refresh_ray_trace_group() {
             return false;
         }
         let rays = (self.ray_shadows.as_ref())
             .and_then(crate::ray_shadows::RayShadows::trace_group)
             .cloned();
-        let (Some(rays), Some(rays_layout), Some(card)) =
-            (rays, &self.layouts.ray, &self.particles.card)
+        let pipeline = self.slow_passes.compute(SlowPass::Particles);
+        let (Some(rays), Some(pipeline), Some(card)) = (rays, pipeline, &self.particles.card)
         else {
             return false;
         };
         let device = &self.gpu.device;
-        let particles = self.ray_particles.get_or_insert_with(|| {
-            let module = (self.layouts.shaders)
-                .module(device, Entry::RayParticles, Features::RAY_TRACE)
-                .expect("the particles' rays compose");
-            RayParticles::new(&self.gpu, &module, rays_layout)
-        });
+        let particles = (self.ray_particles).get_or_insert_with(|| RayParticles::new(&self.gpu));
         if particles.runs.size() < count as u64 * SLOT {
             particles.runs = runs_buffer(device, (count as u64).next_power_of_two());
         }
@@ -145,7 +158,7 @@ impl Renderer {
             label: Some("render-wgpu ray particles"),
             timestamp_writes: (particles.timer.as_ref()).and_then(PassTimer::compute_writes),
         });
-        pass.set_pipeline(&particles.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(4, &rays, &[]);
         let mut slot = 0;
         for (submerged, runs) in [false, true].into_iter().zip(lit) {

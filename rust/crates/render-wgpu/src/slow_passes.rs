@@ -33,6 +33,8 @@ pub(crate) enum SlowPass {
     SunMask(bool),
     /// Ambient occlusion by rays (`ray_shadows.rs`).
     Occlusion,
+    /// The sun's shadow on lit particles (`ray_particles.rs`).
+    Particles,
     /// The volumetric fog's light, the sun's by rays.
     FogLight(bool),
     /// Global illumination (`ray_gi.rs`).
@@ -185,6 +187,7 @@ impl Renderer {
             SlowPass::Lamps(glass) => crate::ray_direct::work(frame, rays?, sun_rays(glass)),
             SlowPass::SunMask(glass) => crate::ray_shadows::mask_work(rays?, sun_rays(glass)),
             SlowPass::Occlusion => crate::ray_shadows::occlusion_work(rays?),
+            SlowPass::Particles => crate::ray_particles::work(rays?),
             SlowPass::FogLight(glass) => {
                 (self.volumetric_fog).traced_work(frame, rays?, sun_rays(glass))
             }
