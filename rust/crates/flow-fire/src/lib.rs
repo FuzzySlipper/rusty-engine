@@ -207,11 +207,6 @@ struct Hot {
     /// them stays where it is. None but then.
     before: Flames,
     held: Rows,
-    /// The reach that flames had which are no longer in a cell, and in which
-    /// cells: the next that come there get it on top of their own. A fire in
-    /// narrow gaps lives by it.
-    trails: Box<[[f32; SIDE]; SIDE * SIDE]>,
-    trailed: Rows,
 }
 
 /// By rows of a chunk's cells, for that is how flames go.
@@ -252,8 +247,6 @@ impl Hot {
             came: [0; SIDE * SIDE],
             before: Box::new([Flame::NONE; SIDE * SIDE]),
             held: [0; SIDE * SIDE],
-            trails: Box::new([[0.0; SIDE]; SIDE * SIDE]),
-            trailed: [0; SIDE * SIDE],
         })
     }
 

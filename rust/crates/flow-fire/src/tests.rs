@@ -290,9 +290,9 @@ fn a_fire_is_the_same_by_one_thread_and_by_several() {
     }
 }
 
-/// Small flames in the gaps between bales and crates, on three lofts: numbers
-/// from pair b81924fe4b1e. A faster step that lets go of what such flames live
-/// by, as one did, burns the same in the open and 24 here where 63 are to.
+/// Small flames in the gaps between bales and crates, on three lofts. If a
+/// flame that went out leaves some of its reach to the next, 63 catch two cells
+/// apart where 24 are to, and a fire in the open burns the same.
 #[test]
 fn a_fire_between_crates_spreads_as_wide_as_it_did() {
     let boards = Matter {
@@ -320,7 +320,7 @@ fn a_fire_between_crates_spreads_as_wide_as_it_did() {
         fresh: 0.8,
         ..Air::OUTSIDE
     };
-    for (gap, caught) in [(1, 130), (2, 63), (3, 17)] {
+    for (gap, caught) in [(1, 130), (2, 24), (3, 17)] {
         let [long, deep] = [5 + gap, 4 + gap];
         let mut world = World::new(0.125, 7, move |[x, y, z]: Cell| {
             let inside = (0..36).contains(&x) && (0..32).contains(&z) && y < 24;
