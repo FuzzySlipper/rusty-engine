@@ -3058,6 +3058,9 @@ impl Renderer {
         if materials.repaint(id, &descriptor, basis.as_ref(), features, &bind_group) {
             // Cards baked with it bake again.
             self.renew_impostors(&descriptor.id);
+            if features.caster().product() != 0 {
+                self.recast_users(id);
+            }
             return shader.map(drop);
         }
         let texture_period = crate::texture_period::texture_period(
@@ -3096,6 +3099,25 @@ impl Renderer {
         self.renew_impostors(&name);
         self.rebuild_users(&[id]);
         shader.map(drop)
+    }
+
+    /// The shadows of what draws material `id` are drawn again: its shader's
+    /// caster stage reads other values.
+    fn recast_users(&mut self, id: u32) {
+        for handle in self.users_of(id) {
+            for part in self.node_parts(handle) {
+                let drawn = self.tables.parts.meta[part as usize].as_ref();
+                let own = drawn.is_some_and(
+                    |part| matches!(&part.material, MaterialRef::Retained(held, _) if *held == id),
+                );
+                if own {
+                    let state = &self.tables.parts.state[part as usize];
+                    // The selection's copies cast from its runs.
+                    self.tables.scatter_runs_changed |= state.scatter_level.is_some();
+                    self.tables.parts.resurfaced.insert(part);
+                }
+            }
+        }
     }
 
     /// Expect again what `make_ahead` makes of every material with a product

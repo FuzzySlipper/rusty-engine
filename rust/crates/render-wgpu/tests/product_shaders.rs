@@ -451,6 +451,97 @@ fn a_keyword_variant_dissolves_a_material_and_its_caster_stage_cuts_the_shadow_a
     assert_screenshot("product-shader-dissolve", &dissolved);
 }
 
+/// A material defined again with other values for its shader alone keeps the
+/// parts that draw it, and what their caster stage cuts follows.
+#[test]
+fn a_shadow_follows_the_values_its_caster_stage_reads() {
+    let dissolving = |share: f32| {
+        let mut material = shaded("material/right", [0.8, 0.8, 0.8, 1.0], [share; 4], [0.0; 4]);
+        let shader = material.shader.as_mut().expect("it has one");
+        shader.shader = "shader/dissolve".to_owned();
+        material
+    };
+    let begun = |share: f32| {
+        let mut harness = Harness::new(RendererOptions {
+            default_world_lights: false,
+            settings: RendererSettingsDescriptor {
+                shadows: true,
+                ..RendererSettingsDescriptor::DEFAULT
+            },
+            ..RendererOptions::default()
+        });
+        harness.apply(vec![RenderDiff::DefineShader {
+            shader: ShaderDescriptor {
+                id: "shader/dissolve".to_owned(),
+                path: "shaders/dissolve.wgsl".to_owned(),
+                source: DISSOLVE.to_owned(),
+                keywords: vec!["DISSOLVE".to_owned()],
+            },
+        }]);
+        scene(&mut harness, dissolving(share));
+        harness
+    };
+    let view = camera(VIEW.0, VIEW.1, VIEW.2);
+    let wanted = begun(0.6).render(&view).1;
+    let mut harness = begun(0.0);
+    let whole = harness.render(&view).1;
+    harness.apply(vec![RenderDiff::DefineMaterial {
+        material: dissolving(0.6),
+    }]);
+    let cut = harness.render(&view).1;
+    assert!(shadowed(&wanted) * 10 < shadowed(&whole) * 7);
+    assert_eq!(shadowed(&cut), shadowed(&wanted));
+    assert!(cut == wanted, "it draws as one defined so from the start");
+}
+
+/// A matte inspection shades with the values a material's shader was given
+/// last, not with its first.
+#[test]
+fn a_matte_inspection_shows_what_a_shader_was_given_last() {
+    const BODY: u64 = 1;
+    let tinted = |colour: [f32; 4]| RenderDiff::DefineMaterial {
+        material: shaded("material/skin", [0.8, 0.8, 0.8, 1.0], colour, colour),
+    };
+    let (red, green) = ([0.8, 0.0, 0.0, 1.0], [0.0, 0.8, 0.0, 1.0]);
+    let matte = |colours: &[[f32; 4]]| {
+        let mut harness = Harness::new(RendererOptions::default());
+        let body = admit(&mut harness, "csharp-joint-attachments/content/body.glb");
+        let mut create = animated(BODY, None, &body, Transform::IDENTITY);
+        let RenderDiff::CreateAnimatedMeshInstance { instance, .. } = &mut create else {
+            panic!("an instance is created");
+        };
+        instance.material_overrides = (body.embedded_material_slots.iter())
+            .map(|slot| MeshMaterialSlot {
+                slot: slot.slot,
+                material: "material/skin".to_owned(),
+            })
+            .collect();
+        let view = camera([4.0, 3.0, 6.0], -33.690_067, -11.750_674);
+        harness.apply(vec![
+            shader("shader/flat", FLAT),
+            tinted(colours[0]),
+            RenderDiff::DefineAnimatedMesh { asset: body },
+            create,
+        ]);
+        harness.render(&view);
+        for colour in &colours[1..] {
+            harness.apply(vec![tinted(*colour)]);
+            harness.render(&view);
+        }
+        harness.apply(vec![RenderDiff::SetAnimatedMeshInspection {
+            handle: RenderHandle::new(BODY),
+            inspection: AnimatedMeshInspection {
+                matte: true,
+                ..Default::default()
+            },
+        }]);
+        harness.render(&view).1
+    };
+    let wanted = matte(&[green]);
+    assert_ne!(differing_pixels(&wanted, &matte(&[red])), 0);
+    assert_eq!(differing_pixels(&wanted, &matte(&[red, green])), 0);
+}
+
 /// Dark floor pixels in the right box's shadow, in front of it.
 fn shadowed(rgba: &[u8]) -> usize {
     (HEIGHT / 2 + 10..HEIGHT * 3 / 4)

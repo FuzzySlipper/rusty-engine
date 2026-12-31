@@ -2655,10 +2655,10 @@ impl Renderer {
             {
                 continue;
             }
-            if let Some((_, row)) =
-                crate::tables::named(&self.tables.names, &self.tables.materials, &id)
-            {
-                let mut descriptor = row.descriptor.clone();
+            let materials = &self.tables.materials;
+            let row = crate::tables::named(&self.tables.names, materials, &id);
+            if let Some((row, last)) = row.and_then(|(id, row)| Some((row, materials.last(id)?))) {
+                let mut descriptor = last.clone();
                 descriptor.id = matte_id;
                 descriptor.roughness = 1.0;
                 descriptor.metalness = 0.0;

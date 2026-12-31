@@ -1152,7 +1152,7 @@ impl Materials {
     }
 
     /// The last definition of a row's.
-    fn last(&self, id: u32) -> Option<&RenderMaterialDescriptor> {
+    pub fn last(&self, id: u32) -> Option<&RenderMaterialDescriptor> {
         let row = self.rows.get(id)?;
         Some(self.repainted.get(&id).unwrap_or(&row.descriptor))
     }
