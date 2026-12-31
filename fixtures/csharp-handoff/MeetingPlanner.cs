@@ -69,11 +69,14 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
     /// <summary>Points of a way on either side of one by which its direction there is told.</summary>
     private const int Around = 4;
     private static readonly float[] Aside = [0, 0.46f, -0.46f, 0.93f, -0.93f, 1.55f, -1.55f, 2.25f, -2.25f];
-    private static readonly float[] Between = [0.5f, 0.32f, 0.68f, 0.17f, 0.83f];
+    private static readonly float[] Parts = [0.5f, 0.32f, 0.68f, 0.17f, 0.83f];
     private static readonly float[] ReachedAcross = [0.25f, 0.5f, 0.75f];
     private const float SamePlace = 0.3f;
     /// <summary>Points of a way, from its end back, that are tried for a straight line.</summary>
     private const int Sights = 8;
+    /// <summary>Cells to either side in which one looks for an open one to step out to.</summary>
+    private const int StepsOut = 3;
+    private const float Level = 0.05f;
 
     private int queries;
 
@@ -87,7 +90,7 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
         int places = 0;
         Meeting? best = null;
         // Who cannot come to one another at all cannot meet anywhere between them either.
-        if (Way(giver.At, receiver.At) is Route between)
+        if (Out(receiver.At) is Vector3 there && Way(giver.At, there) is Route between)
         {
             int looks = 0;
             foreach ((Vector3 middle, float turn, float least) in Candidates(formation, giver, receiver, between))
@@ -107,16 +110,37 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
     public Meeting? Look(Formation formation, Comer giver, Comer receiver, Vector3 middle, float turn)
     {
         (Stance first, Stance second) = formation.At(middle, turn);
-        if (!Clear(first.At, Square.StandGrid) || !Clear(second.At, Square.StandGrid)) return null;
-        foreach (float part in ReachedAcross)
-            if (!Clear(Vector3.Lerp(first.At, second.At, part), Square.WalkGrid)) return null;
+        if (!Free(first, second)) return null;
         if (Way(giver.At, first.At) is not Route one || Way(receiver.At, second.At) is not Route other || !Apart(one, other)) return null;
         float a = Seconds(giver, first, one), b = Seconds(receiver, second, other);
         return new(middle, turn, first, second, one, other, a, b, Cost(a, b));
     }
 
-    /// <summary>The way between two points for one who walks, or none.</summary>
+    /// <summary>Whether both can stand there and nothing is between them where they reach.</summary>
+    public bool Free(Stance giver, Stance receiver) => Clear(giver.At, Square.StandGrid) && Clear(receiver.At, Square.StandGrid)
+        && ReachedAcross.All(part => Clear(Vector3.Lerp(giver.At, receiver.At, part), Square.WalkGrid));
+
+    /// <summary>
+    /// The way between two points for one who walks, or none. Who stands where something was put down close by, in a cell that is shut now,
+    /// first steps out to the nearest that is not, as the crowd does.
+    /// </summary>
     public Route? Way(Vector3 from, Vector3 to)
+    {
+        if (Out(from) is not Vector3 open || Between(open, to) is not Route rest) return null;
+        return open == from ? rest : new([from, .. rest.Points], Vector3.Distance(from, open) + rest.Length);
+    }
+
+    /// <summary>Where one stands with room on the floor: there, or in the nearest cell in which one does.</summary>
+    private Vector3? Out(Vector3 from)
+    {
+        if (Clear(from, Square.WalkGrid)) return from;
+        static float Middle(float along, int cells) => (MathF.Floor(along / Square.Cell) + cells + 0.5f) * Square.Cell;
+        IEnumerable<int> about = Enumerable.Range(-StepsOut, 2 * StepsOut + 1);
+        return about.SelectMany(x => about.Select(z => new Vector3(Middle(from.X, x), 0, Middle(from.Z, z))))
+            .OrderBy(one => Vector3.DistanceSquared(one, from)).Select(one => (Vector3?)one).FirstOrDefault(one => Clear(one!.Value, Square.WalkGrid));
+    }
+
+    private Route? Between(Vector3 from, Vector3 to)
     {
         queries++;
         NavigationStepResult found = engine.Spatial.EvaluateNavigationStep(new(square.Session, from, to, 1, Budget, Square.WalkGrid, ReadOnlyMemory<ulong>.Empty));
@@ -143,10 +167,12 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
         return way.Heading(yaw);
     }
 
+    /// <summary>Whether a body has room there and its feet on the floor: close by something low the grid may have it stand on the edge of that.</summary>
     private bool Clear(Vector3 at, ulong grid)
     {
         queries++;
-        return engine.Spatial.EvaluateNavigationWaypoint(new(square.Session, at, at, 1, Budget, grid, ReadOnlyMemory<ulong>.Empty)).Outcome == NavigationPathOutcome.Reached;
+        NavigationWaypointReadout found = engine.Spatial.EvaluateNavigationWaypoint(new(square.Session, at, at, 1, Budget, grid, ReadOnlyMemory<ulong>.Empty));
+        return found.Outcome == NavigationPathOutcome.Reached && MathF.Abs(found.Start.Y - at.Y) < Level;
     }
 
     private float Cost(float a, float b) => MathF.Max(a, b) + taste.BothWalk * (a + b) + taste.OneWaits * MathF.Abs(a - b);
@@ -157,7 +183,7 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
         // The formation's own direction from giver to receiver.
         float own = Stance.YawOf(formation.Receiver.At - formation.Giver.At);
         List<(Vector3, float, float)> all = [];
-        foreach (float part in (float[])[giver.Speed / (giver.Speed + receiver.Speed), .. Between])
+        foreach (float part in (float[])[giver.Speed / (giver.Speed + receiver.Speed), .. Parts])
         {
             (Vector3 on, Vector3 along) = Along(between, part * between.Length);
             foreach (float aside in Aside)
@@ -204,13 +230,24 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
             + taste.TurnsAtTheEnd * MathF.Abs(Stance.Turn(comes, stop.Yaw));
     }
 
-    /// <summary>Whether two ways keep out of one another's.</summary>
+    /// <summary>
+    /// Whether two ways keep out of one another's. Two who are closer than that already may walk apart: they need no more room than
+    /// they have now, and more with every metre they walk.
+    /// </summary>
     public bool Apart(Route one, Route other)
     {
-        float least = taste.WaysApart * taste.WaysApart;
-        foreach (Vector3 a in one.Points)
-        foreach (Vector3 b in other.Points)
-            if (Vector3.DistanceSquared(a, b) < least) return false;
+        float now = Vector3.Distance(one.Points[0], other.Points[0]), first = 0;
+        for (int a = 0; a < one.Points.Length; a++)
+        {
+            if (a > 0) first += Vector3.Distance(one.Points[a - 1], one.Points[a]);
+            float second = 0;
+            for (int b = 0; b < other.Points.Length; b++)
+            {
+                if (b > 0) second += Vector3.Distance(other.Points[b - 1], other.Points[b]);
+                float room = MathF.Min(taste.WaysApart, now + MathF.Max(first, second));
+                if (a + b > 0 && Vector3.DistanceSquared(one.Points[a], other.Points[b]) < room * room) return false;
+            }
+        }
         return true;
     }
 }

@@ -16,7 +16,10 @@ internal enum Phase
     Offering,
     /// <summary>The thing is the receiver's, and the hands part.</summary>
     Parting,
-    /// <summary>It comes to nothing. Both take their hands back, the thing still in the giver's.</summary>
+    /// <summary>
+    /// It comes to nothing, or not here: while the outcome is open they look for another place next. Both take their hands back, the
+    /// thing still in the giver's.
+    /// </summary>
     Withdrawing,
     Leaving,
     Done,
@@ -123,7 +126,7 @@ internal sealed class Handoff
     private readonly List<Vector3> failed = [];
     private readonly List<Happening> happenings = [];
     private readonly bool[] waits = new bool[2];
-    private int changes;
+    private int changes, changedAt;
     private bool lingers;
     private float inPhase, inPlace, alone, held;
 
@@ -167,21 +170,28 @@ internal sealed class Handoff
             if (one.Id == walker.Id) walker.Step(one, seconds);
         bool changed = square.Changes != changes;
         changes = square.Changes;
+        if (changed) changedAt = Steps;
+        // Who had something put down on them is out of it only once the crowd goes by the new ground.
+        bool settled = Steps == changedAt + Square.CrowdTakesOver + 1;
         switch (Phase)
         {
             case Phase.Approaching: Approach(changed, seconds); break;
             case Phase.Blocked:
-                if (changed) Seek();
+                if (changed || settled) Seek();
                 else if (inPhase > rules.HopesFor) End(Outcome.NoWay);
                 break;
-            case Phase.Offering: Offer(seconds); break;
+            case Phase.Offering: Offer(changed, seconds); break;
             case Phase.Parting:
                 Run(times.Apart, 1, seconds);
                 if (Clock >= times.Apart) Leave();
                 break;
             case Phase.Withdrawing:
                 Run(0, -1, seconds);
-                if (Clock <= 0 && (Outcome != Outcome.Declined || inPhase >= rules.SaysNoFor)) Leave();
+                if (Outcome == Outcome.Open)
+                {
+                    if (Clock <= 0) Seek();
+                }
+                else if (Clock <= 0 && (Outcome != Outcome.Declined || inPhase >= rules.SaysNoFor)) Leave();
                 break;
             case Phase.Leaving:
                 // A way that was shut when they left may have opened.
@@ -195,7 +205,7 @@ internal sealed class Handoff
     /// <summary>Calls the whole of it off, whenever it is not yet done. The thing stays whose it is.</summary>
     public void CallOff()
     {
-        if (Phase is Phase.Approaching or Phase.Blocked or Phase.Offering) End(Outcome.Declined);
+        if (Phase is Phase.Approaching or Phase.Blocked or Phase.Offering || Phase == Phase.Withdrawing && Outcome == Outcome.Open) End(Outcome.Declined);
     }
 
     private void Approach(bool changed, float seconds)
@@ -211,7 +221,7 @@ internal sealed class Handoff
         bool first = Stands(Role.Giver), second = Stands(Role.Receiver);
         if (first && second)
         {
-            Enter(Phase.Offering, $"both stand, the giver {Off(Role.Giver) * 1000:0.0} mm and the receiver {Off(Role.Receiver) * 1000:0.0} mm off");
+            Enter(Phase.Offering, $"both stand, the giver {Off(Role.Giver)} and the receiver {Off(Role.Receiver)} off");
             (Clock, Pace, held) = (0, 0, 0);
             return;
         }
@@ -269,10 +279,21 @@ internal sealed class Handoff
             && MathF.Abs(Stance.Turn(walker.Stance.Yaw, fitted.Yaw)) < rules.LooksWithin;
     }
 
-    private float Off(Role role) => Vector3.Distance(Of(role).Now.Position, role == Role.Giver ? Meeting!.Giver.At : Meeting!.Receiver.At);
-
-    private void Offer(float seconds)
+    /// <summary>How far one of them, as he or she is seen, is from the stance the hands were fitted for.</summary>
+    private string Off(Role role)
     {
+        Stance fitted = role == Role.Giver ? Meeting!.Giver : Meeting!.Receiver, stands = Of(role).Stance;
+        return $"{Vector3.Distance(stands.At, fitted.At) * 1000:0.0} mm and {float.RadiansToDegrees(MathF.Abs(Stance.Turn(stands.Yaw, fitted.Yaw))):0.00} degrees";
+    }
+
+    private void Offer(bool changed, float seconds)
+    {
+        // Something was put down where they reach or stand, or one of them was moved.
+        if (changed && !planner.Free(Meeting!.Giver, Meeting.Receiver) || !Stands(Role.Giver) || !Stands(Role.Receiver))
+        {
+            Lose();
+            return;
+        }
         if (!parties[(int)Role.Receiver].Willing && Clock >= rules.Answers)
         {
             End(Outcome.Declined);
@@ -291,6 +312,14 @@ internal sealed class Handoff
         else if (inPhase > times.Change + rules.OffersFor) End(Outcome.OutOfReach);
     }
 
+    /// <summary>The place is no good any more. The giver keeps the thing, and once their hands are back they look for another.</summary>
+    private void Lose()
+    {
+        (Meeting, held, Grip) = (null, 0, new(false, float.PositiveInfinity));
+        foreach (Walker walker in walkers) walker.Stop();
+        Enter(Phase.Withdrawing, "they cannot stay there");
+    }
+
     /// <summary>Runs the hands' clock towards a time and halts it there.</summary>
     private void Run(float until, float pace, float seconds)
     {
@@ -304,7 +333,7 @@ internal sealed class Handoff
     private void End(Outcome outcome)
     {
         Outcome = outcome;
-        bool reached = Phase == Phase.Offering;
+        bool reached = Phase is Phase.Offering or Phase.Withdrawing;
         foreach (Walker walker in walkers)
             if (walker.Going is not Going.IsThere) walker.Stop();
         Enter(Phase.Withdrawing, outcome switch

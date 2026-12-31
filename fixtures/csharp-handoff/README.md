@@ -69,7 +69,8 @@ this product's, in files that know nothing of how it looks and can be copied:
   sets of hands move by, and whose the thing is. `HandoffRules` has the times
   and tolerances. The hands begin when both stand, look and have both feet
   down. The receiver's hand has to have hold for 0.22 s without a break; until
-  then the giver keeps it, whatever happens.
+  then the giver keeps it, whatever happens. When something is put down where
+  they stand or reach, they take their hands back and look for another place.
 - `Scenes.cs`, `Play.cs`: the scenes, and one of them stepped.
 
 `csharp/Rusty.Engine.Handoff.Example` plays every scene with these files and
@@ -88,9 +89,11 @@ in 2048 texels, over 20 m and with the soft filter. At the default 1024 over
 ## Limits
 
 Two people on level ground. The step's rolls and lifts are written down in
-`Steps.cs` for a walk and do for no run. The woman's body has torn edges at the
-armholes and the belt; they are in her file.
+`Steps.cs` for a walk and do for no run. The clothes are skinned and not
+simulated: the woman's have torn edges at the armholes and the belt, the
+keeper's and the maid's at the apron, and the keeper's forearm comes through
+the edge of his cuff while he reaches.
 
-The crowd may move a body some 25 cm in one step where a barrel was taken away,
-and lets it run on at that speed (Den task 13312). The body is the crowd's, so
-nothing here corrects it: a foot is left behind and `handoff.inspect` says so.
+A barrel put down against somebody moves that body out of it in one step. The
+body is the crowd's, so nothing here corrects it: a foot is left behind for a
+moment and `handoff.inspect` says so.
