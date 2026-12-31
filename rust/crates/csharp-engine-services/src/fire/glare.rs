@@ -10,11 +10,25 @@ use flow_fire::{chunk_of, Cell, SIDE};
 const SHINES: f32 = 0.3;
 /// Cells along a side of the blocks a chunk's fires are in.
 const BLOCK: usize = 4;
-/// Widths of a chunk or a block to where it is one light. What it is off by
-/// falls with their cube, and is under a hundredth however its fires lie.
-const FAR: f32 = 3.3;
-const CHUNK_FAR: f32 = FAR * SIDE as f32;
-const BLOCK_FAR: f32 = FAR * BLOCK as f32;
+/// What a group's glare is off by as one light, of all of it, along each of the
+/// ways. Between two of them, and for what is not looked at, it can be twice
+/// that and more, so this keeps it under a hundredth.
+const OFF: f32 = 0.004;
+/// Times as far as its furthest fire that a group is one light from, at least:
+/// nearer, one small fire may outshine all the others.
+const APART: f32 = 2.75;
+/// Ways to look at a group from: along the axes, the diagonals of the faces
+/// and those of the cube. x, y and z of them.
+const WAYS: usize = 13;
+const LOOKS: [[f32; WAYS]; 3] = {
+    const A: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    const B: f32 = 0.577_350_26;
+    [
+        [1.0, 0.0, 0.0, A, A, A, A, 0.0, 0.0, B, B, B, B],
+        [0.0, 1.0, 0.0, A, -A, 0.0, 0.0, A, A, B, B, -B, -B],
+        [0.0, 0.0, 1.0, 0.0, 0.0, A, -A, A, -A, B, -B, B, -B],
+    ]
+};
 
 /// Where it is, in cells, and its watts.
 type Light = [f32; 4];
@@ -26,13 +40,18 @@ struct Group {
     /// How far they lie from there, in square cells: along x, y and z, and by
     /// two of these at once, xy, yz and zx.
     spread: [f32; 6],
+    /// Square cells from there to where they are as good as one light.
+    far: f32,
 }
 
 impl Group {
-    fn new(lights: impl Iterator<Item = Group> + Clone) -> Self {
+    fn new(lights: &[Light]) -> Self {
         let mut all = [0.0; 4];
-        for [x, y, z, watts] in lights.clone().map(|group| group.light) {
-            for (sum, add) in all.iter_mut().zip([x * watts, y * watts, z * watts, watts]) {
+        for [x, y, z, watts] in lights {
+            for (sum, add) in all
+                .iter_mut()
+                .zip([x * watts, y * watts, z * watts, *watts])
+            {
                 *sum += add;
             }
         }
@@ -40,15 +59,37 @@ impl Group {
         let share = 1.0 / watts.max(f32::MIN_POSITIVE);
         let light = [x * share, y * share, z * share, watts];
         let mut spread = [0.0; 6];
-        for group in lights {
-            let [x, y, z, watts] = group.light;
+        // What one light with this spread leaves out, by the cube and by the
+        // fourth power of how far it is, for each way to look at it.
+        let (mut cubes, mut fourths) = ([0.0_f32; WAYS], [0.0_f32; WAYS]);
+        let mut furthest = 0.0_f32;
+        for [x, y, z, watts] in lights {
             let [x, y, z] = [x - light[0], y - light[1], z - light[2]];
-            let away = [x * x, y * y, z * z, x * y, y * z, z * x];
-            for (sum, (away, own)) in spread.iter_mut().zip(away.iter().zip(group.spread)) {
-                *sum += (away + own) * watts * share;
+            let own = watts * share;
+            for (sum, away) in spread
+                .iter_mut()
+                .zip([x * x, y * y, z * z, x * y, y * z, z * x])
+            {
+                *sum += away * own;
+            }
+            let square = x * x + y * y + z * z;
+            furthest = furthest.max(square);
+            for way in 0..WAYS {
+                let along = x * LOOKS[0][way] + y * LOOKS[1][way] + z * LOOKS[2][way];
+                let twice = 4.0 * along * along;
+                cubes[way] += own * 2.0 * along * (twice - 2.0 * square);
+                fourths[way] += own * (twice * (twice - 3.0 * square) + square * square);
             }
         }
-        Self { light, spread }
+        let most = |of: [f32; WAYS]| of.iter().fold(0.0_f32, |most, one| most.max(one.abs())) / OFF;
+        let (cube, fourth) = (most(cubes), most(fourths));
+        let least = cube.cbrt().max(fourth.sqrt().sqrt());
+        let far = (cube + fourth / least.max(1.0)).cbrt();
+        Self {
+            light,
+            spread,
+            far: (far * far).max(APART * APART * furthest),
+        }
     }
 }
 
@@ -61,6 +102,7 @@ const LANES: usize = 8;
 struct Pack {
     lights: [[f32; LANES]; 4],
     spreads: [[f32; LANES]; 6],
+    fars: [f32; LANES],
     of: [Range<usize>; LANES],
 }
 
@@ -74,6 +116,7 @@ impl Pack {
             for (all, value) in pack.spreads.iter_mut().zip(group.spread) {
                 all[lane] = value;
             }
+            pack.fars[lane] = group.far;
             pack.of[lane] = of.clone();
         }
         pack
@@ -81,17 +124,18 @@ impl Pack {
 
     /// Watts over the square of how far each light of these groups is, all
     /// together: as from one a group, and what its spread adds or takes. None
-    /// of a group less than `far` cells away along each axis, which `near` is
+    /// of a group that is nearer than it is one light from, which `near` is
     /// told instead.
-    fn from(&self, at: [f32; 3], far: f32, mut near: impl FnMut(Range<usize>)) -> f32 {
+    fn from(&self, at: [f32; 3], mut near: impl FnMut(Range<usize>)) -> f32 {
         let [xs, ys, zs, watts] = &self.lights;
         let [xx, yy, zz, xy, yz, zx] = &self.spreads;
         let mut is_near = [0_u32; LANES];
         let mut all = [0.0; LANES];
         for lane in 0..LANES {
             let [x, y, z] = [xs[lane] - at[0], ys[lane] - at[1], zs[lane] - at[2]];
-            let close = (x.abs() < far) & (y.abs() < far) & (z.abs() < far);
-            let share = 1.0 / (x * x + y * y + z * z).max(1.0);
+            let square = x * x + y * y + z * z;
+            let close = square < self.fars[lane];
+            let share = 1.0 / square.max(1.0);
             let along = x * x * xx[lane] + y * y * yy[lane] + z * z * zz[lane];
             let across = x * y * xy[lane] + y * z * yz[lane] + z * x * zx[lane];
             let every = xx[lane] + yy[lane] + zz[lane];
@@ -150,21 +194,18 @@ impl Lights {
             return None;
         }
         added.sort_by_key(|(block, _)| *block);
+        let begins = self.fires.len();
         let blocks: Vec<_> = (added.chunk_by(|(one, _), (other, _)| one == other))
             .map(|block| {
                 let from = self.fires.len();
                 self.fires.extend(block.iter().map(|(_, light)| *light));
-                let fires = self.fires[from..].iter().map(|light| Group {
-                    light: *light,
-                    ..Group::default()
-                });
-                (Group::new(fires), from..self.fires.len())
+                (Group::new(&self.fires[from..]), from..self.fires.len())
             })
             .collect();
         added.clear();
         let first = self.blocks.len();
         self.blocks.extend(blocks.chunks(LANES).map(Pack::new));
-        let chunk = Group::new(blocks.iter().map(|(block, _)| *block));
+        let chunk = Group::new(&self.fires[begins..]);
         Some((chunk, first..self.blocks.len()))
     }
 
@@ -186,9 +227,9 @@ impl Lights {
         };
         let (mut blocks, mut fires) = (0.0, 0.0);
         let chunks = self.chunks.iter().map(|chunks| {
-            chunks.from(at, CHUNK_FAR, |of| {
+            chunks.from(at, |of| {
                 for pack in &self.blocks[of] {
-                    blocks += pack.from(at, BLOCK_FAR, |of| {
+                    blocks += pack.from(at, |of| {
                         fires += self.fires[of].iter().map(from).sum::<f32>();
                     });
                 }
@@ -297,6 +338,46 @@ mod tests {
                 }
                 assert!(worst < 0.01, "{beam:?} along {axis}: {worst}");
             }
+        }
+    }
+
+    /// Fires in the corners of a chunk or a block, seen from all round: the
+    /// arrangements a search found furthest off for one light.
+    #[test]
+    fn a_groups_glare_is_that_of_its_every_fire_from_all_round() {
+        type Fires = &'static [([i32; 3], f32)];
+        let groups: [Fires; 9] = [
+            &[
+                ([0, 0, 0], 1.0),
+                ([0, 0, 1], 1.0),
+                ([1, 0, 0], 1.0),
+                ([1, 0, 1], 1.0),
+                ([15, 0, 15], 1.0),
+            ],
+            &[([15, 0, 15], 0.2), ([0, 15, 0], 0.8)],
+            &[([15, 0, 0], 0.39), ([15, 15, 15], 0.37), ([0, 6, 7], 0.24)],
+            &[([15, 7, 7], 0.24), ([0, 15, 0], 0.37), ([0, 0, 15], 0.39)],
+            &[([15, 15, 15], 0.38), ([0, 0, 15], 0.39), ([8, 8, 0], 0.23)],
+            &[([0, 10, 6], 0.976), ([15, 15, 0], 0.024)],
+            &[([0, 5, 0], 0.972), ([2, 15, 4], 0.028)],
+            &[([0, 3, 0], 0.2), ([3, 0, 3], 0.8)],
+            &[([3, 3, 0], 0.32), ([1, 0, 2], 0.25), ([0, 3, 3], 0.43)],
+        ];
+        let edge = 0.125;
+        for fires in groups {
+            let burning: Vec<_> = (fires.iter())
+                .map(|(cell, watts)| (*cell, cell.map(|along| along as f32 + 0.5), watts * 5_000.0))
+                .collect();
+            let lights = Lights::of(burning.iter().copied());
+            let mut worst = 0.0_f64;
+            let along = || (-90..=105).step_by(3).map(|along| f64::from(along) + 0.5);
+            for at in
+                along().flat_map(|x| along().flat_map(move |y| along().map(move |z| [x, y, z])))
+            {
+                let whole = whole(&burning, at, edge);
+                worst = worst.max((f64::from(lights.glare(at, edge)) / whole - 1.0).abs());
+            }
+            assert!(worst < 0.01, "{fires:?}: {worst}");
         }
     }
 
