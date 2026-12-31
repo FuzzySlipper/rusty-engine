@@ -264,12 +264,18 @@ impl Hot {
         }
     }
 
-    /// `reach` is for all of the joules.
-    fn comes(&mut self, index: usize, joules: f32, reach: f32) {
-        let row = index / SIDE;
+    /// What earlier flames left of their reach is there before anything comes
+    /// to a row, so that a sum rounds as it always has.
+    fn trail_first(&mut self, row: usize) {
         if self.trailed[row] != 0 && self.flaming[row] == 0 {
             self.flames[row].reach = self.trails[row];
         }
+    }
+
+    /// `reach` is for all of the joules.
+    fn comes(&mut self, index: usize, joules: f32, reach: f32) {
+        let row = index / SIDE;
+        self.trail_first(row);
         let flame = &mut self.flames[row];
         flame.joules[index % SIDE] += joules;
         flame.reach[index % SIDE] += reach;
@@ -282,6 +288,7 @@ impl Hot {
     /// The same for flames on their way, that are to reach so much further.
     fn comes_far(&mut self, row: usize, x: usize, joules: f32, reach: f32) {
         if joules > 0.0 {
+            self.trail_first(row);
             let flame = &mut self.flames[row];
             flame.joules[x] += joules;
             flame.reach[x] += joules * reach;
@@ -292,6 +299,10 @@ impl Hot {
 
     /// The same for a row of them: those of the cells `some`.
     fn comes_row(&mut self, row: usize, joules: &[f32; SIDE], reach: &[f32; SIDE], some: u16) {
+        if some == 0 {
+            return;
+        }
+        self.trail_first(row);
         let flame = &mut self.flames[row];
         for x in 0..SIDE {
             flame.joules[x] += joules[x];
@@ -309,12 +320,8 @@ impl Hot {
             if self.flaming[row] | held == 0 {
                 continue;
             }
+            self.trail_first(row);
             let (flame, before) = (&mut self.flames[row], &mut self.before[row]);
-            if self.trailed[row] != 0 {
-                for (reach, trail) in flame.reach.iter_mut().zip(&self.trails[row]) {
-                    *reach += trail;
-                }
-            }
             for x in 0..SIDE {
                 let came = flame.joules[x];
                 let reach = flame.reach[x] / came;
@@ -1483,5 +1490,16 @@ mod tests {
             hot.meet_flames();
         }
         assert_eq!(step(hot, 4.0, 2.0), [4.0, 2.0 + 3.0 / 4.0]);
+        // Of two that come at once, the sum begins with what was left.
+        *hot.flame_mut(row * SIDE + x) = 0.0;
+        let (left, joules, reach) = (2.75_f32, 1.0_f32, 1.3_f32);
+        hot.lift_flames();
+        hot.comes_far(row, x, joules, reach);
+        hot.comes_far(row, x, joules, reach);
+        hot.meet_flames();
+        let (each, both) = (joules * reach, joules + joules);
+        let sum = left + each + each;
+        assert_ne!(sum, each + each + left);
+        assert_eq!(hot.flames[row].reach[x], sum / both);
     }
 }
