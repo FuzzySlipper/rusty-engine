@@ -2442,6 +2442,8 @@ struct Pace {
     updates: bool,
     steps: u32,
     away: fn(u32) -> u64,
+    /// The seconds of a step are worked out in single precision, as `1f / 60`.
+    single: bool,
 }
 
 impl World {
@@ -2484,10 +2486,14 @@ impl World {
             let api = self.services.api();
             for _ in 0..many {
                 each(self, &api, beat);
+                let step = match pace.single {
+                    true => f64::from(seconds as f32 / pace.steps as f32),
+                    false => seconds / f64::from(pace.steps),
+                };
                 for _ in 0..pace.steps {
                     let request = NativeFireStepRequest {
                         fire: self.fire,
-                        seconds: seconds / f64::from(pace.steps),
+                        seconds: step,
                     };
                     ask!(api.fire, step, &request);
                 }
@@ -2549,6 +2555,7 @@ const ONE_BY_ONE: Pace = Pace {
     beats: &[1],
     updates: true,
     steps: 1,
+    single: false,
     away: |_| 0,
 };
 
@@ -2621,7 +2628,9 @@ fn a_stepped_fire_burns_the_same_however_many_steps_an_update_makes() {
     assert_same(&all);
 }
 
-/// Half a second at a time is the same as thirty short steps of it.
+/// Half a second at a time is the same as thirty short steps of it, sixty or a
+/// hundred and forty-four a second, and as sixtieths in single precision, whose
+/// little too much is more than a sum may miss before the minute is over.
 #[test]
 fn a_stepped_fire_burns_the_same_in_long_steps_and_short_ones() {
     let burn = |pace: Pace| {
@@ -2639,9 +2648,11 @@ fn a_stepped_fire_burns_the_same_in_long_steps_and_short_ones() {
         (pace, told)
     };
     let all: Vec<_> = std::thread::scope(|scope| {
-        let runs = [1, 30, 7, 72].map(|steps| {
+        let runs = [(1, false), (30, false), (7, false), (72, false), (30, true)];
+        let runs = runs.map(|(steps, single)| {
             let pace = Pace {
                 steps,
+                single,
                 ..ONE_BY_ONE
             };
             scope.spawn(move || burn(pace))
