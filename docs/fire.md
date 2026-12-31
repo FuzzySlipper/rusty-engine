@@ -63,6 +63,8 @@ in a call without one, as in `EngineTestHost`. No time is dropped.
   A place named by two such fires goes with
   the first. What still goes by the updates is a [blast](blast.md) in such a place and
   the [water](place-water.md) that comes from outside it.
+- A capture between two `Step`s has all that was done since the first, and changes
+  nothing of how the fire goes on.
 - Where bodies stand is what it was at the `Step`. Bodies that physics moves go by
   the updates.
 

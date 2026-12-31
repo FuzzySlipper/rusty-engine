@@ -2,17 +2,21 @@
 //! steps with the same calls between them come out the same, on any machine and
 //! however many of them a call makes.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use csharp_engine_abi::NativeFireStepRequest;
-use flow_fire::STEP;
+use flow_fire::{Cell, STEP};
 
 use super::{
     give, refused,
-    worker::{Changes, Segment},
-    Burns, Frame, RuntimeFireBridge,
+    worker::{Ask, Changes, Segment},
+    Burns, Frame, RuntimeFireBridge, SpatialCollisionSource,
 };
-use crate::{voxel_place::Gift, CsharpEngineServicesError};
+use crate::{
+    voxel_bodies::RuntimeVoxelBodiesBridge,
+    voxel_place::{Gift, RuntimeVoxelPlaceBridge},
+    CsharpEngineServicesError,
+};
 
 /// Seconds by which the product's sums may miss a step of the fire's.
 const STEPS_MISS: f64 = 1.0e-6;
@@ -34,6 +38,10 @@ pub(super) struct Stepped {
     begun: bool,
     /// Seconds in which it was at rest and the worker had nothing to do.
     pub(super) rested: f64,
+    /// The chunks it asked for before a capture showed the worker changes that a
+    /// step was still to bring it: it gets those it asks for because of them no
+    /// sooner than without the capture.
+    pub(super) wants: Option<BTreeSet<Cell>>,
     /// What it gave places in its last step.
     gifts: BTreeMap<u64, Vec<Gift>>,
 }
@@ -76,7 +84,52 @@ impl Burns {
     }
 }
 
+impl Burns {
+    /// Hands over what became of the bodies, voxels and solids it burns in,
+    /// and as a step `begins` the chunks it asked for.
+    fn hand_over_world(
+        &mut self,
+        spatial: &SpatialCollisionSource,
+        bodies: &RuntimeVoxelBodiesBridge,
+        places: &RuntimeVoxelPlaceBridge,
+        begins: bool,
+    ) {
+        if let (Ok(scene), Ok(publication)) = (
+            spatial.scene(self.session),
+            spatial.cursor_identity(self.session),
+        ) {
+            self.hand_over_bodies(bodies, &Frame::of(&scene));
+            self.hand_over_ground(&scene, publication, begins);
+        }
+        self.hand_over_solids(places);
+    }
+}
+
 impl RuntimeFireBridge {
+    /// Has the worker of a fire of the product's stepping capture it with all
+    /// that was changed since the last step. That goes to it as the next step
+    /// would have brought it, the world before what is done to it, so the fire
+    /// burns on as without the capture.
+    pub(super) fn capture_stepped(
+        &mut self,
+        fire: u64,
+        ask: Ask,
+    ) -> Result<(), CsharpEngineServicesError> {
+        let (bodies, places) = (self.bodies()?, self.places()?);
+        self.part(bodies);
+        bodies.sync_place_bodies();
+        let fire = self.fires.get_mut(&fire).expect("the caller found it");
+        fire.catch_up();
+        let begins = !fire.stepped.as_ref().expect("the caller saw it").begun;
+        fire.hand_over_world(&self.spatial, bodies, places, begins);
+        let wants = fire.latest.wants.clone();
+        let stepped = fire.stepped.as_mut().expect("seen above");
+        stepped.wants.get_or_insert(wants);
+        fire.ask(ask);
+        fire.hand_over(0.0);
+        Ok(())
+    }
+
     /// Has a fire of the product's stepping burn on. It goes from one of the
     /// fire's own steps to the next, however the product cuts its time: only
     /// then does it get the ground it asked for and the air of its places, and
@@ -85,7 +138,6 @@ impl RuntimeFireBridge {
         &mut self,
         request: &NativeFireStepRequest,
     ) -> Result<(), CsharpEngineServicesError> {
-        let session = self.fire(request.fire)?.session;
         if self.fire(request.fire)?.stepped.is_none() {
             return Err(refused(
                 "this fire burns by the updates; make it with FireStepping.Product to step it",
@@ -118,19 +170,13 @@ impl RuntimeFireBridge {
                 true => std::mem::take(&mut stepped.gifts),
                 false => BTreeMap::new(),
             };
-            if let (Ok(scene), Ok(publication)) = (
-                self.spatial.scene(session),
-                self.spatial.cursor_identity(session),
-            ) {
-                fire.hand_over_bodies(bodies, &Frame::of(&scene));
-                fire.hand_over_ground(&scene, publication, begins);
-            }
-            fire.hand_over_solids(places);
+            fire.hand_over_world(&self.spatial, bodies, places, begins);
             if begins {
                 places.meet(request.fire.value);
                 fire.hand_over_air(places);
             }
             fire.hand_over_weather(places);
+            fire.stepped.as_mut().expect("seen above").wants = None;
             fire.hand_over(piece);
             if ends {
                 for (place, gifts) in gifts {

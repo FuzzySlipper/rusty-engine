@@ -2140,12 +2140,26 @@ impl World {
         bodies: &[u64],
         boxes: &[NativeFireVoxelBox],
     ) -> Vec<(NativeFireCapturedPart, Vec<u8>)> {
+        self.call(|world, api| {
+            let parts = world.look_at(api, bodies, boxes);
+            world.follow(api);
+            parts
+        })
+    }
+
+    /// The capture alone.
+    fn look_at(
+        &self,
+        api: &NativeEngineApi,
+        bodies: &[u64],
+        boxes: &[NativeFireVoxelBox],
+    ) -> Vec<(NativeFireCapturedPart, Vec<u8>)> {
         let bodies: Vec<_> = (bodies.iter())
             .map(|body| NativeVoxelBodyReference { value: *body })
             .collect();
-        self.call(|world, api| {
+        {
             let request = NativeFireCaptureRequest {
-                fire: world.fire,
+                fire: self.fire,
                 bodies: bodies.as_ptr(),
                 bodies_len: bodies.len(),
                 boxes: boxes.as_ptr(),
@@ -2153,7 +2167,7 @@ impl World {
             };
             ask!(api.fire, begin_capture, &request);
             let request = NativeFireCaptureReadRequest {
-                fire: world.fire,
+                fire: self.fire,
                 wait: true,
             };
             // SAFETY: a zeroed result is one of null arrays.
@@ -2170,9 +2184,8 @@ impl World {
             // It is read once.
             ask!(api.fire, read_capture, &request, &mut result);
             assert!(!result.ready);
-            world.follow(api);
             parts
-        })
+        }
     }
 
     fn restore(
@@ -2707,6 +2720,100 @@ fn a_step_that_ends_a_tenth_of_a_second_begins_no_other() {
         before = burnt;
     }
     assert!((before - 40.5).abs() < 0.02, "{before}");
+}
+
+/// Whoever captures only looks. Here a beam and a wall are cut and flames left
+/// on what stands after it, before the next step, and the fire is captured in
+/// between, once or in every beat: it burns on as without, and what was captured
+/// is as it was cut.
+#[test]
+fn a_capture_changes_nothing_of_a_stepped_fire() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Looks {
+        Never,
+        Once,
+        Always,
+    }
+    const CUT: u32 = 40;
+    let burn = |looks: Looks, steps: u32| {
+        let (mut world, place) = house(true);
+        let [timber, char] = quick_timber();
+        world.steps_itself(true, 0.25, &[timber, char]);
+        let beam = world.beam([10, 2, 2], 0.25, turned(at(1.0, 1.0, 1.0), 0.0));
+        assert_eq!(world.set_bodies(beam), ABI_OK);
+        let all = NativeFireVoxelBox {
+            corner: NativeVoxelAddress { x: 0, y: 0, z: 0 },
+            size: NativeVoxelBodyCell {
+                x: 22,
+                y: 14,
+                z: 18,
+            },
+        };
+        let pace = Pace {
+            steps,
+            ..ONE_BY_ONE
+        };
+        let cells = std::cell::Cell::new(0);
+        let told = world.play(pace, 350, 0.1, Some(place), |world, api, beat| {
+            if beat == 0 {
+                world.hold_torch(api, at(0.4, 0.4, 0.4), Some(90_000.0));
+            }
+            if beat == CUT {
+                let cut: Vec<_> = (0..4)
+                    .map(|at| NativeVoxelBodyCellEdit {
+                        cell: NativeVoxelBodyCell {
+                            x: 4,
+                            y: at % 2,
+                            z: at / 2,
+                        },
+                        material_slot: 0,
+                        state: 0,
+                    })
+                    .collect();
+                world.burn_body(api, beam, &cut);
+                let hole: Vec<_> = (3..6)
+                    .flat_map(|y| (3..6).map(move |z| (NativeVoxelAddress { x: 0, y, z }, None)))
+                    .collect();
+                world.edit(api, &hole);
+                // The last where it has not asked for the ground yet.
+                let flares =
+                    [at(2.1, 1.2, 1.2), at(0.2, 1.1, 1.1), at(0.1, 1.5, 4.2)].map(|center| {
+                        NativeFireFlare {
+                            center,
+                            half_extents: at(0.5, 0.5, 0.5),
+                            joules: 6.0e7,
+                        }
+                    });
+                let request = NativeFireFlaresRequest {
+                    fire: world.fire,
+                    flares: flares.as_ptr(),
+                    flares_len: flares.len(),
+                };
+                ask!(api.fire, flare, &request);
+            }
+            if looks == Looks::Always || looks == Looks::Once && beat == CUT {
+                let parts = world.look_at(api, &[beam], &[all]);
+                if beat == CUT {
+                    cells.set(parts[0].0.cells);
+                }
+            }
+        });
+        let caught = world.count(NativeFireEvent::Caught);
+        println!("{looks:?} {steps}: {caught} caught");
+        assert!(caught > 30, "{caught}");
+        (cells.get(), (pace, told))
+    };
+    for steps in [1, 6] {
+        let all: Vec<_> = std::thread::scope(|scope| {
+            let runs = [Looks::Never, Looks::Once, Looks::Always]
+                .map(|looks| scope.spawn(move || burn(looks, steps)));
+            runs.map(|run| run.join().expect("it burns")).into()
+        });
+        let (cells, all): (Vec<_>, Vec<_>) = all.into_iter().unzip();
+        assert_same(&all);
+        // Of 40, 4 were cut away and 16 beyond them are a body of their own.
+        assert_eq!(cells[1..], [20; 2]);
+    }
 }
 
 /// A game that waits until its place is read before it steps the fire gets

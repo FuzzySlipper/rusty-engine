@@ -327,6 +327,19 @@ impl Burns {
         });
     }
 
+    /// Has the worker capture it once it has done all that was changed.
+    fn ask(&mut self, ask: Ask) {
+        let revision = self.revision + 1;
+        self.change(|changes| changes.ask = Some(Ask { revision, ..ask }));
+        (self.asked, self.captured) = (Some(revision), None);
+    }
+
+    /// The chunks it asked for, as a step may answer.
+    fn wants(&self) -> &BTreeSet<Cell> {
+        let kept = self.stepped.as_ref().and_then(|of| of.wants.as_ref());
+        kept.unwrap_or(&self.latest.wants)
+    }
+
     /// Takes in what the worker did, and says what it gave places.
     fn take(&mut self, did: Vec<(Arc<Snapshot>, Done)>) -> BTreeMap<u64, Vec<Gift>> {
         let mut given: BTreeMap<u64, Vec<Gift>> = BTreeMap::new();
@@ -367,7 +380,7 @@ impl Burns {
         }
         let k = self.coarsen as i32;
         let mut tiles = BTreeSet::new();
-        for &[fx, _, fz] in &self.latest.wants {
+        for &[fx, _, fz] in self.wants() {
             for tz in 0..k {
                 for tx in 0..k {
                     let tile = [fx * k + tx, fz * k + tz];
@@ -386,7 +399,7 @@ impl Burns {
         let coarsen = self.coarsen;
         let (world, own) = (scene.voxel_world(), SIDE as i64 * i64::from(coarsen));
         let side = i64::from(scene.chunk_size());
-        let answers: BTreeSet<Cell> = (self.latest.wants.iter())
+        let answers: BTreeSet<Cell> = (self.wants().iter())
             .filter(|_| answers)
             .filter(|[x, _, z]| self.has_tiles([*x, *z]))
             .filter(|chunk| !self.given.contains(*chunk))
@@ -1534,16 +1547,16 @@ impl RuntimeFireBridge {
                 ([min, max], blocks)
             })
             .collect();
-        let fire = (self.fires.get_mut(&request.fire.value)).expect("found above");
-        let revision = fire.revision + 1;
         let ask = Ask {
-            revision,
+            revision: 0,
             bodies,
             boxes,
         };
-        fire.change(|changes| changes.ask = Some(ask));
-        (fire.asked, fire.captured) = (Some(revision), None);
-        fire.hand_over(0.0);
+        let fire = (self.fires.get_mut(&request.fire.value)).expect("found above");
+        if fire.stepped.is_some() {
+            return self.capture_stepped(request.fire.value, ask);
+        }
+        fire.ask(ask);
         Ok(())
     }
 
