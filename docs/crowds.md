@@ -133,7 +133,9 @@ engine.Crowd.SetGoal(crowd, CrowdGoal.Go(Wolf, reach, whom: Player, atFullSpeed:
 A body is there once it is within `within` metres, and one that slows down as people do stops
 as soon as it is. With the default of 0.3 m it stops 23 to 29 cm short; asked for 2 cm it still
 stops up to 7 cm short at a walk. With `atFullSpeed` and a `within` of 2 cm it stops within
-0.1 mm. So where another body, a door handle or a clip depends on where one stands, use both:
+0.1 mm at the end of a clear way; sent somewhere else shortly before, it may stand anywhere within
+the 2 cm. So where another body, a door handle or a clip depends on where one stands, use both, and
+let the reach make up for the rest:
 
 ```csharp
 engine.Crowd.SetGoal(crowd, CrowdGoal.GoAndFace(Giver, stop, yaw, within: 0.02f, whom: Receiver, atFullSpeed: true));

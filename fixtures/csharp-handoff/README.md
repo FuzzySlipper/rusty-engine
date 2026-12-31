@@ -90,3 +90,7 @@ in 2048 texels, over 20 m and with the soft filter. At the default 1024 over
 Two people on level ground. The step's rolls and lifts are written down in
 `Steps.cs` for a walk and do for no run. The woman's body has torn edges at the
 armholes and the belt; they are in her file.
+
+The crowd may move a body some 25 cm in one step where a barrel was taken away,
+and lets it run on at that speed (Den task 13312). The body is the crowd's, so
+nothing here corrects it: a foot is left behind and `handoff.inspect` says so.
