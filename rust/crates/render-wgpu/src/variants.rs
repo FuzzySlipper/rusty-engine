@@ -1755,11 +1755,11 @@ mod tests {
         );
     }
 
-    /// An object that draws stays in the picture when a change brings it
-    /// a variant not made yet: that one is made as the change is applied,
-    /// where a new object waits for the workers (above).
+    /// An object that draws stays in the picture as it was when a change
+    /// brings it a variant not made yet, and no frame makes that: a driver may
+    /// take half a minute for one.
     #[test]
-    fn an_object_that_draws_does_not_wait_for_a_variant_a_change_brings() {
+    fn an_object_that_draws_stays_as_it_was_until_the_variant_a_change_brings_is_made() {
         let (_turn, gpu) = crate::gpu::test_device::shared();
         let mut renderer = Renderer::new(&gpu, RendererOptions::default());
         renderer.name_world_targets();
@@ -1788,9 +1788,16 @@ mod tests {
         assert!(renderer.render_offscreen(&camera(), &target).instances > 0);
 
         apply(&mut renderer, vec![wireframe(1)]);
-        assert_eq!(renderer.preparation_readout().pending, 0);
+        assert_eq!(renderer.preparation_readout().pending, 1);
+        assert_eq!(renderer.waiting_for_variants.len(), 1);
+        let meanwhile = renderer.render_offscreen(&camera(), &target);
+        assert!(meanwhile.instances > 0, "the cube draws its sides");
+        assert_eq!(meanwhile.pipelines_created, 0);
+
+        assert!(renderer.settle_prepared().is_empty());
+        assert!(renderer.waiting_for_variants.is_empty());
         let changed = renderer.render_offscreen(&camera(), &target);
-        assert!(changed.instances > 0, "the cube draws its edges at once");
+        assert!(changed.instances > 0, "it draws its edges");
         assert_eq!(changed.pipelines_created, 0);
     }
 

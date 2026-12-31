@@ -1875,6 +1875,8 @@ fn copies_draw_the_level_before_until_their_cards_are_baked_over_frames() {
         assert!(bright(&still) > 0);
     }
     until_baked(&mut harness);
+    // The first cards of a mesh that drew wait for their pipeline too.
+    assert!(harness.renderer.settle_prepared().is_empty());
     let (_, after) = render(&mut harness);
     assert!(blue(&after) > 100, "{} blue card pixels", blue(&after));
 }
@@ -1937,9 +1939,10 @@ fn copies_too_heavy_to_draw_as_meshes_wait_for_their_cards_undrawn() {
         }
         render(&mut harness);
     }
+    assert!(harness.renderer.settle_prepared().is_empty());
     assert!(
         bright(&render(&mut harness).1) > 0,
-        "the cards draw once baked"
+        "the cards draw once baked and their pipeline is made"
     );
 }
 

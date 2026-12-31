@@ -2177,12 +2177,12 @@ impl Renderer {
                 features,
             };
             // A part drawing a variant not yet made waits for it, and the
-            // whole node with it (below). A node that drew does not wait
-            // on the standard shader: a material or mesh changed under it
-            // makes the variant here, as the part is noted, so the node
-            // never leaves the picture for a frame. A product shader's
-            // variant is never composed in a call (#10913), so its node
-            // waits either way.
+            // whole node with it (below), which goes on drawing with the
+            // parts it had: a driver may take half a minute for the first
+            // glass in a chunk. One made in place of what drew has none, and
+            // would leave the picture meanwhile, so the standard shader's
+            // variant is made here. A product shader's is never composed in
+            // a call (#10913), so its node waits either way.
             let patches = PartClass {
                 features: crate::ground_marks::patch_features(
                     class.features,
@@ -2204,7 +2204,7 @@ impl Renderer {
             let may_cast = crate::batch::may_cast(class, casts, layer);
             let selected_may_cast =
                 view_layer == ViewLayer::World && crate::batch::copies_may_cast(class, casts);
-            let may_wait = !drew || class.features.product() != 0;
+            let may_wait = !drew || !kept.is_empty() || class.features.product() != 0;
             let drawn = (class, view_layer, may_cast);
             let known = self.drawable.contains(&drawn);
             let ready = known || !may_wait || self.part_variant_ready(class, view_layer, may_cast);
