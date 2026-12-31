@@ -321,12 +321,21 @@ fn steps() {
             println!("  {name}, {shots} craters under it: {}", shown(times));
         }
     }
-    for (count, edge) in [(20, 4), (100, 4), (400, 4), (100, 8), (20, 16)] {
+    for (count, edge, across) in [
+        (20, 4, 5),
+        (100, 4, 5),
+        (400, 4, 5),
+        (1000, 4, 10),
+        (2000, 4, 10),
+        (100, 8, 5),
+        (20, 16, 5),
+    ] {
         let mut solver = solver();
         let mut rng = Rng(5);
         for at in 0..count {
             let size = f64::from(edge) * CELL * 1.3;
-            let place = [at % 5, at / 25, at / 5 % 5].map(|at| f64::from(at) * size);
+            let place = [at % across, at / (across * across), at / across % across]
+                .map(|at| f64::from(at) * size);
             let pose = VoxelBodyPose::at(WorldPos::new(
                 place[0] + 0.2 * rng.unit(),
                 place[1] + 0.3,

@@ -554,6 +554,10 @@ what is awake, a sleeping body is a wall until something wakes it:
 - the going of what carried it, or a load that changed by half its own weight and more;
 - what it lies on, as that wakes, or a body it is joined to.
 
+As a scale, pieces of 4 × 4 × 4 voxels falling into a heap, a step's middle and longest
+time on a Ryzen 7 3700X (`voxel_body_costs`): 0.9 and 1.8 ms for 400, 1.7 and 4.9 for
+1,000, 3.3 and 9.9 for 2,000. All of those 2,000 at rest take 0.04 ms.
+
 Bodies that are joined, by joints or as a chain, sleep and wake together, and so does all
 that touches a soft body.
 Ragdoll bones and soft bodies keep the defaults; chain beads take their
