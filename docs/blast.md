@@ -221,20 +221,21 @@ its windows has somewhere to go.
 
 ## What it costs
 
-The worker's time on a Ryzen AI Max+ 395 with four threads, in voxels of 12.5 cm:
+The worker's time with four threads, in voxels of 12.5 cm, on a Ryzen AI Max+ 395 and on
+a Ryzen 7 3700X:
 
-| | Cells | Most of them awake | All of it | The busiest 1/60 s |
-| --- | --- | --- | --- | --- |
-| At rest | | 0 | 0 | 0 |
-| 1 kg in a house of 2 rooms | 0.5 m | 2,200 | 0.15 s | 12 ms |
-| The same | 0.25 m | 14,700 | 0.7 s | 65 ms |
-| 0.2 kg there | 0.25 m | 12,800 | 0.3 s | 33 ms |
-| 1 kg there, with eight metres of ground about the house | 0.5 m | 6,400 | 0.2 s | 22 ms |
-| 6 kg there, which breaks 10,600 voxels | 0.5 m | 13,500 | 0.6 s | 119 ms |
-| 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 0.3 s | 12 ms |
-| 10 kg there, which breaks 11,200 voxels | 1 m | 1,500 | 0.1 s | 20 ms |
-| 1 kg on open ground | 0.5 m | 13,400 | 0.1 s | 22 ms |
-| 0.2 kg on open ground | 0.25 m | 26,900 | 0.3 s | 78 ms |
+| | Cells | Most of them awake | All of it | The busiest 1/60 s | All of it, 3700X | The busiest, 3700X |
+| --- | --- | --- | --- | --- | --- | --- |
+| At rest | | 0 | 0 | 0 | 0 | 0 |
+| 1 kg in a house of 2 rooms | 0.5 m | 2,200 | 0.15 s | 12 ms | 0.20 s | 16 ms |
+| The same | 0.25 m | 14,700 | 0.7 s | 65 ms | 1.2 s | 105 ms |
+| 0.2 kg there | 0.25 m | 12,800 | 0.3 s | 33 ms | 0.45 s | 48 ms |
+| 1 kg there, with eight metres of ground about the house | 0.5 m | 6,400 | 0.2 s | 22 ms | 0.27 s | 33 ms |
+| 6 kg there, which breaks 10,600 voxels | 0.5 m | 13,500 | 0.6 s | 119 ms | 0.8 s | 219 ms |
+| 1 kg in a house of 12 rooms | 0.5 m | 3,100 | 0.3 s | 12 ms | 0.34 s | 16 ms |
+| 10 kg there, which breaks 11,200 voxels | 1 m | 1,500 | 0.1 s | 20 ms | 0.1 s | 36 ms |
+| 1 kg on open ground | 0.5 m | 13,400 | 0.1 s | 22 ms | 0.2 s | 38 ms |
+| 0.2 kg on open ground | 0.25 m | 26,900 | 0.3 s | 78 ms | 0.5 s | 152 ms |
 
 The worker shares a step with up to three more threads, together at most a quarter of
 what the processor runs at once. They are busy while it runs and a millisecond longer,

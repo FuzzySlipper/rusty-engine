@@ -102,6 +102,17 @@ thread of the Radeon's machine. The new meshes then add about 0.015 ms each and 
 to 0.5 ms to the frame, in a wall of 5,000 chunks. Larger chunks draw no faster, and
 an edit meshes more cells: 1.1 ms and 1.6 ms in chunks of 60.
 
+A rock with rooms and corridors in it, on a Ryzen 7 3700X: the calls' time in the middle
+and the 95th of 100, from the voxels to what the renderer is given
+([`cube_world_edits`](#measuring)). It depends on the cells of a chunk, not on their size:
+
+| | Chunks of 16 | Chunks of 32 |
+| --- | ---: | ---: |
+| A cell or a small ball inside a chunk | 0.09, 0.11 ms | 0.3, 0.4 ms |
+| A ball where eight chunks meet | 0.2, 0.3 ms | 0.9, 1.0 ms |
+| A chunk evicted and admitted again | 0.2, 0.3 ms | 0.7, 0.9 ms |
+| Eight chunks admitted in one call | 0.5, 0.7 ms | 1.6, 1.6 ms |
+
 Relief costs more than small cells do, because its faces do not merge. A hall of
 28 × 28 m, flat and with plates, rivets, vents, pipes and beams built from cells, at
 1920×1080 with 4× MSAA; the shadows are those of four lamps, all drawn again in one
@@ -109,9 +120,9 @@ frame:
 
 | Hall | Faces | Meshes | RTX 3080: view, shadows | Radeon 8060S: view, shadows |
 | --- | ---: | ---: | ---: | ---: |
-| Flat, 6.25 cm | 3,900 | 1 MB | 1.7 ms, 0.4 ms | 2.1 ms, 0.4 ms |
-| Relief, 6.25 cm | 143,000 | 31 MB | 2.5 ms, 0.9 ms | 3.9 ms, 2.3 ms |
-| Relief, 3.1 cm | 1,145,000 | 247 MB | 3.7 ms, 2.7 ms | 6.6 ms, 7.9 ms |
+| Flat, 6.25 cm | 3,900 | 0.03 MB | 1.7 ms, 0.4 ms | 2.1 ms, 0.4 ms |
+| Relief, 6.25 cm | 143,000 | 1.1 MB | 2.5 ms, 0.9 ms | 3.9 ms, 2.3 ms |
+| Relief, 3.1 cm | 1,145,000 | 9 MB | 3.7 ms, 2.7 ms | 6.6 ms, 7.9 ms |
 
 Half cubes that a material's picture cuts out of 6.25 cm cubes
 ([cube relief](smooth-voxel-surfaces.md#relief-of-half-cubes)) cost less than cubes of
@@ -147,9 +158,9 @@ temporal anti-aliasing,
 
 | Scene | Faces | Meshes | RTX 3080: GPU, CPU | Radeon 8060S: GPU, CPU |
 | --- | ---: | ---: | ---: | ---: |
-| Foundry hall | 144,000 | 31 MB | 2.6 ms, 1.5 ms | 4.2 ms, 1.0 ms |
-| Cave that opens on a valley | 2,512,000 | 543 MB | 2.8 ms, 3.3 ms | 6.1 ms, 2.0 ms |
-| Cottage in the woods | 9,071,000 | 1,959 MB | 6.7 ms, 5.1 ms | 14.2 ms, 3.9 ms |
+| Foundry hall | 144,000 | 1.2 MB | 2.6 ms, 1.5 ms | 4.2 ms, 1.0 ms |
+| Cave that opens on a valley | 2,512,000 | 20 MB | 2.8 ms, 3.3 ms | 6.1 ms, 2.0 ms |
+| Cottage in the woods | 9,071,000 | 73 MB | 6.7 ms, 5.1 ms | 14.2 ms, 3.9 ms |
 
 Cells are 6.25 cm where someone can get to. Beyond, each is still about two pixels
 wide: 12.5 and 50 cm in the valley, 12.5 cm to 1 m in the woods. Without the two
@@ -158,12 +169,14 @@ and 36.7 ms of the GPU.
 
 A blast that takes 1,000 to 2,000 cubes out of them costs its update 3 to 5 ms. Where
 rock or a tree comes loose with it, 2 to 39 ms: the demo looks for what has lost its
-hold itself. The hall opens in 0.3 s, the cave in 3 to 4 s and the cottage in 3 to 5 s.
+hold itself. On a Ryzen 7 3700X the hall opens in 0.3 s, the cave in 1.2 s and the
+cottage, its woods planted, in 1.7 s.
 Bounced light is baked on workers and follows after 0.3 to 0.7 s, 2 to 4 s and 18 to
 37 s.
 
-The process holds 0.5 GB for the hall, about 2 GB for the cave and 2.7 GB for the
-cottage, and the graphics card 0.6, 1.5 and 3.2 GB.
+On that machine, which runs Windows and has an RTX 3080, the process has 1.5 GB of its
+own for the hall, 2.7 GB for the cave and 3.6 GB for the cottage, and 0.6, 0.7 and 0.8 GB
+on the graphics card.
 
 Every tree of the cottage's woods is cubes of its own there, as `cubes.planted false`
 still has it. The demo plants them instead, from

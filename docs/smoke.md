@@ -208,17 +208,18 @@ Steam is a twentieth to a tenth of a step, whether there is any or not. While so
 has a picture of its own, which costs what the smoke's does.
 
 Wind wakes more cells, as it carries smoke past what stands downwind, and each
-costs up to twice as much. On the same Ryzen, for burning houses of 520 cells in
+costs up to half as much again. On the same Ryzen, for burning houses of 520 cells in
 a row, a step took by itself and in a wind of 5 m/s along the row:
 
 | | Cells of 1 m, still | In the wind | Cells of 0.5 m, still | In the wind |
 | --- | --- | --- | --- | --- |
-| 1 house | 0.16 ms | 0.15 ms | 0.9 ms | 1.3 ms |
-| 4 houses | 0.7 ms | 1.6 ms | 4.2 ms | 9 ms |
-| 16 houses | 3.5 ms | 7 ms | 36 ms | 118 ms |
+| 1 house | 0.16 ms | 0.13 ms | 0.6 ms | 0.8 ms |
+| 4 houses | 0.5 ms | 0.8 ms | 2.7 ms | 5 ms |
+| 16 houses | 2.4 ms | 4.1 ms | 16 ms | 29 ms |
 
-A step is a tenth of a second, so the last is more than the worker has: it drops
-time. The first `SetWeather` of a place reads its sky and the way round its
+A step is a tenth of a second, and a picture is made four times a second: 6 ms for those
+16 houses on cells of a metre, and 11 to 12 on cells of half a metre. The largest of them
+in the wind is a third of what a worker has. The first `SetWeather` of a place reads its sky and the way round its
 walls, 1 ms for the house and 30 ms for the 16; a gust costs a fifth of a
 millisecond and 2 to 3 ms.
 

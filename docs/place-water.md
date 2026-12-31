@@ -207,10 +207,15 @@ after about every tenth of a second of work, so the water moves slowly then and 
 in jumps.
 
 As a scale: a cistern of 17 by 11 by 4 m emptying through four floors, in cells
-of a metre, took 5 ms of a worker for a simulated second and half a
-millisecond for its largest surface, on a busy machine. Cells of half a metre
+of a metre, takes 6 ms of a Ryzen 7 3700X for a simulated second and 0.7 ms
+for its largest surface, of 10,200 triangles. Cells of half a metre
 took thirteen times as much. The game's thread does nothing but hand over a
 finished surface.
+
+In the [quarter](../fixtures/csharp-quarter/README.md), with a flood, fire, blasts and
+smoke at once, 2,500 cells of a metre move. A Ryzen 7 3700X takes about 1 ms for a step of
+them and 3 to 5 ms for a surface: a load of 30 to 60 %, so some 4,000 moving cells are the
+most for such a PC. Water at rest does not count.
 
 The [flood demo](../fixtures/csharp-flood/README.md), 22 by 10 by 5 m with some
 450 cells moving, takes 2 to 8% of one core and up to a millisecond for a surface
