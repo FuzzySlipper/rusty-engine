@@ -58,6 +58,8 @@ pub(crate) struct Look {
     pub draws: Vec<LookDraw>,
     pub color: [f32; 4],
     pub emission: [f32; 3],
+    /// What it is drawn as until what it draws with is made.
+    pub before: Option<Arc<Look>>,
 }
 
 /// Pieces side by side in the pool that look alike.
@@ -350,6 +352,28 @@ impl Debris {
             .map(|batch| batch.look.clone())
     }
 
+    /// The living looks with a face of `material`.
+    pub fn looks_of(&self, material: &str) -> Vec<Arc<Look>> {
+        let mut looks: Vec<Arc<Look>> = Vec::new();
+        for Batch { look, .. } in self.batches.iter().flatten() {
+            let of = (look.descriptor.materials.iter()).any(|name| **name == *material);
+            if of && !looks.iter().any(|held| Arc::ptr_eq(held, look)) {
+                looks.push(look.clone());
+            }
+        }
+        looks
+    }
+
+    /// What looks like `before` looks like `now`.
+    pub fn show_as(&mut self, before: &Arc<Look>, now: &Arc<Look>) {
+        for batch in self.batches.iter_mut().flatten() {
+            if Arc::ptr_eq(&batch.look, before) {
+                batch.look = now.clone();
+                self.rebatched = true;
+            }
+        }
+    }
+
     /// The words of a piece (`debris.wgsl` `Piece`), and how long it is there.
     fn piece(
         &self,
@@ -398,11 +422,23 @@ impl Debris {
         (words, seconds)
     }
 
+    /// `look`, or the one before while what it draws with is made.
+    pub fn drawn_look<'a>(&self, look: &'a Arc<Look>) -> &'a Arc<Look> {
+        let before = look.before.as_ref();
+        before.filter(|_| !self.drawable(look)).unwrap_or(look)
+    }
+
+    /// Whether what `look` draws with is made.
+    pub fn drawable(&self, look: &Look) -> bool {
+        let made = |draw: &LookDraw| self.drawable.contains(&(draw.features, draw.pass));
+        look.draws.iter().all(made)
+    }
+
     /// What draws the living pieces: those that blend, or the others.
     pub fn draws(&self, blended: bool) -> impl Iterator<Item = DebrisDraw<'_>> {
         self.lots.iter().flat_map(move |lot| {
             let batch = self.batches[lot.batch as usize].as_ref();
-            let draws = batch.map_or(&[][..], |batch| &batch.look.draws);
+            let draws = batch.map_or(&[][..], |batch| &self.drawn_look(&batch.look).draws);
             draws
                 .iter()
                 .filter(move |draw| draw.pass.blends() == blended)

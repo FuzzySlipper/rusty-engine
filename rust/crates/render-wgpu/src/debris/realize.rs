@@ -104,9 +104,23 @@ impl Renderer {
     /// `look` with the scene's materials bound; none where it has none of
     /// them.
     pub(crate) fn debris_look(&mut self, look: &DebrisLook) -> Option<Arc<Look>> {
-        if let Some(same) = self.debris.look_like(look) {
-            return Some(same);
+        self.debris
+            .look_like(look)
+            .or_else(|| self.bind_debris_look(look).map(Arc::new))
+    }
+
+    /// Debris that is there looks as `material` is defined now.
+    pub(crate) fn rebind_debris(&mut self, material: &str) {
+        for look in self.debris.looks_of(material) {
+            if let Some(mut now) = self.bind_debris_look(&look.descriptor) {
+                now.before =
+                    (!self.debris.drawable(&now)).then(|| self.debris.drawn_look(&look).clone());
+                self.debris.show_as(&look, &Arc::new(now));
+            }
         }
+    }
+
+    fn bind_debris_look(&mut self, look: &DebrisLook) -> Option<Look> {
         let mut draws: Vec<LookDraw> = Vec::new();
         let mut shown = None;
         let mut last = None;
@@ -166,12 +180,13 @@ impl Renderer {
             });
         }
         let (color, emission) = shown?;
-        Some(Arc::new(Look {
+        Some(Look {
             descriptor: look.clone(),
             draws,
             color,
             emission,
-        }))
+            before: None,
+        })
     }
 
     /// Whether everything that drawing `features` in `pass` needs is made.

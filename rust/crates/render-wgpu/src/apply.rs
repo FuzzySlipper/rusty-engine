@@ -3058,6 +3058,7 @@ impl Renderer {
         if materials.repaint(id, &descriptor, basis.as_ref(), features, &bind_group) {
             // Cards baked with it bake again.
             self.renew_impostors(&descriptor.id);
+            self.rebind_debris(&descriptor.id);
             if features.caster().product() != 0 {
                 self.recast_users(id);
             }
@@ -3097,6 +3098,7 @@ impl Renderer {
         let name = self.tables.names.name(id).to_owned();
         self.volumes_material_changed(&name);
         self.renew_impostors(&name);
+        self.rebind_debris(&name);
         self.rebuild_users(&[id]);
         shader.map(drop)
     }

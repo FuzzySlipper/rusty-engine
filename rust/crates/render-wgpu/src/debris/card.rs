@@ -209,7 +209,7 @@ impl Debris {
         let seconds = std::mem::take(&mut self.waits);
         let shift = std::mem::take(&mut self.shift);
         let moves = seconds > 0.0 || !self.born.is_empty() || shift != glam::Vec3::ZERO;
-        if !(moves || std::mem::take(&mut self.moved) || refaced) {
+        if !(moves || std::mem::take(&mut self.moved) || refaced || self.rebatched) {
             return;
         }
         self.moved = moves;

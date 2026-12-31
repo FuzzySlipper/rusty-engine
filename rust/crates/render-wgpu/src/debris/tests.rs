@@ -18,6 +18,7 @@ fn look(name: &str) -> Arc<Look> {
         draws: Vec::new(),
         color: [1.0; 4],
         emission: [0.0; 3],
+        before: None,
     })
 }
 

@@ -337,6 +337,129 @@ fn glass_flies_in_front_of_water_and_panes() {
     }
 }
 
+/// Shows a material's first parameter.
+const PLAIN: &str = "#import rusty::types::Surface
+#import rusty::material::material
+#import rusty::finish::finish
+
+fn shade(surface: Surface) -> vec4<f32> {
+    return finish(vec4<f32>(material.parameters[0].rgb, surface.base.a), surface.world_position);
+}
+";
+
+/// A material defined again while debris of it flies: that debris, and what
+/// is thrown after, look as it is defined last, also while no time passes.
+#[test]
+fn debris_looks_as_its_material_is_defined_last() {
+    const STONE: u16 = 4;
+    let id = voxel_material_id(STONE);
+    let plain = |tint, texture| material(&id, tint, texture);
+    let shaded = |colour: [f32; 4]| {
+        let mut material = plain([1.0; 4], None);
+        material.shader = Some(MaterialShaderDescriptor {
+            shader: "shader/plain".to_owned(),
+            parameters: [colour; 8],
+            textures: [None, None],
+            displacement_bound: 0.0,
+            skinned: false,
+        });
+        material
+    };
+    let (red, green) = ([0.8, 0.1, 0.1, 1.0], [0.1, 0.8, 0.1, 1.0]);
+    for (case, first, last) in [
+        ("colour", plain(red, None), plain(green, None)),
+        (
+            "texture",
+            plain([1.0; 4], Some("texture/bark")),
+            plain([1.0; 4], Some("texture/moss")),
+        ),
+        ("shader", shaded(red), shaded(green)),
+    ] {
+        // A piece is thrown after each definition.
+        let shown = |definitions: [&RenderMaterialDescriptor; 2]| {
+            let mut harness = stage(1);
+            let moss = [[40, 160, 60, 255], [20, 70, 30, 255]]
+                .as_flattened()
+                .repeat(32 * 16);
+            let moss =
+                (harness.resources).texture("texture/moss", 32, 32, &moss, TextureWrap::Repeat);
+            harness.apply(vec![
+                RenderDiff::DefineTexture { texture: moss },
+                RenderDiff::DefineShader {
+                    shader: ShaderDescriptor {
+                        id: "shader/plain".to_owned(),
+                        path: "shaders/plain.wgsl".to_owned(),
+                        source: PLAIN.to_owned(),
+                        keywords: Vec::new(),
+                    },
+                },
+            ]);
+            let mut pictures = Vec::new();
+            for (material, throw) in definitions.into_iter().zip(1..) {
+                harness.apply(vec![RenderDiff::DefineMaterial {
+                    material: material.clone(),
+                }]);
+                pictures.push(harness.render(&eye()).1);
+                told(
+                    &mut harness,
+                    vec![DebrisProjectionOp::Throw(DebrisThrow {
+                        throw,
+                        pose: POSE,
+                        cell_size: CELL,
+                        seed: 1,
+                        spin: [0.0; 3],
+                        tumble: 0.0,
+                        gravity: [0.0; 3],
+                        seconds: [9.0; 2],
+                        looks: vec![look(STONE, 0)],
+                        pieces: vec![DebrisPiece {
+                            cell: [throw as i16 * 2, 0, 0],
+                            look: 0,
+                            velocity: [0.0; 3],
+                            half: None,
+                        }
+                        .pack()],
+                    })],
+                );
+                pictures.push(harness.render(&eye()).1);
+                // From this frame on nothing moves.
+                harness.render(&eye());
+            }
+            pictures
+        };
+        let (wanted, followed) = (shown([&last, &last]), shown([&first, &last]));
+        let differ = |at: usize| differing_pixels(&wanted[at], &followed[at]);
+        assert!(differ(1) > 1_000, "{case}: both definitions look alike");
+        assert_eq!(differ(2), 0, "{case}: what flies");
+        assert_eq!(differ(3), 0, "{case}: and what is thrown after");
+    }
+}
+
+/// Debris whose material is given what no pipeline is made for yet is there
+/// all the while, as it was until then.
+#[test]
+fn debris_stays_while_what_its_material_needs_is_made() {
+    let mut harness = stage(1);
+    let empty = harness.render(&eye()).1;
+    let flies = picture(&mut harness, true);
+    let shown = differing_pixels(&empty, &flies);
+    let ops = (1..=4)
+        .map(|slot| {
+            let mut glass = material(&voxel_material_id(slot), [0.9, 0.2, 0.9, 0.9], None);
+            glass.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+            glass.double_sided = true;
+            RenderDiff::DefineMaterial { material: glass }
+        })
+        .collect();
+    harness.settle = false;
+    harness.apply(ops);
+    let meanwhile = harness.render(&eye()).1;
+    harness.renderer.settle_prepared();
+    let then = harness.render(&eye()).1;
+    assert!(differing_pixels(&empty, &meanwhile) * 10 > shown * 9);
+    assert!(differing_pixels(&flies, &then) * 10 > shown * 9);
+}
+
 /// A floor of one brick a voxel thick on each side of the middle, its top at
 /// y = 0, with a wall a metre high along x = 1.
 fn ground() -> DebrisProjectionOp {
