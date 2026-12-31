@@ -26,7 +26,7 @@ pub(super) struct Stepped {
     pub(super) changes: Changes,
     /// The number of the last change it was handed.
     handed: u64,
-    /// Seconds the product gave that are less than a piece.
+    /// Seconds the product gave that the fire has yet to burn.
     left: f64,
     /// How far it is on the way from one of the fire's steps to the next, and
     /// whether it has just begun that way.
@@ -137,6 +137,12 @@ impl RuntimeFireBridge {
                     places.give(place, &gifts);
                 }
                 places.run_on(request.fire.value, STEP);
+                // To begin another now is to wait for the one just handed over.
+                // The fire changes only as one ends, so that is left to the next
+                // call, and the worker has the time between.
+                if left < STEP - STEPS_MISS {
+                    break;
+                }
             }
         }
         fire.stepped.as_mut().expect("seen above").left = left;

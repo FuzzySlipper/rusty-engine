@@ -2626,7 +2626,7 @@ fn a_stepped_fire_burns_the_same_in_long_steps_and_short_ones() {
         (pace, told)
     };
     let all: Vec<_> = std::thread::scope(|scope| {
-        let runs = [1, 30, 7].map(|steps| {
+        let runs = [1, 30, 7, 72].map(|steps| {
             let pace = Pace {
                 steps,
                 ..ONE_BY_ONE
@@ -2668,6 +2668,45 @@ fn only_a_fire_of_the_products_stepping_is_stepped() {
     assert_eq!(world.read().time, 0.0);
     assert_eq!(step(&mut world, own, 1.0), ABI_OK);
     assert!((world.read().time - 1.0).abs() < 1e-9);
+}
+
+/// To begin another tenth of a second in the call that ended one is to wait for
+/// it there. What a step has left over then goes with the next.
+#[test]
+fn a_step_that_ends_a_tenth_of_a_second_begins_no_other() {
+    let mut world = World::new(0.25, false, &[timber()]);
+    world.steps_itself(true, 0.25, &[timber()]);
+    world.torch(at(0.1, 0.1, 0.1), Some(3_000.0));
+    let own = world.fire;
+    let step = |world: &mut World, seconds| {
+        world.call(|_, api| {
+            let request = NativeFireStepRequest { fire: own, seconds };
+            ask!(api.fire, step, &request);
+        });
+        world.read().time
+    };
+    for (seconds, time) in [
+        (0.15, 0.1),
+        (0.05, 0.2),
+        (0.25, 0.4),
+        (0.03, 0.48),
+        (0.02, 0.5),
+    ] {
+        let burnt = step(&mut world, seconds);
+        assert!((burnt - time).abs() < 1e-9, "{burnt} and not {time}");
+    }
+    // A sixtieth in single precision is a little long, which adds up.
+    let mut before = 0.5;
+    for _ in 0..60 * 40 {
+        let burnt = step(&mut world, f64::from(1.0_f32 / 60.0));
+        let tenth = (burnt * 10.0 + 1e-6).floor() / 10.0;
+        assert!(
+            tenth <= before || burnt - tenth < 1e-9,
+            "{before} to {burnt}"
+        );
+        before = burnt;
+    }
+    assert!((before - 40.5).abs() < 0.02, "{before}");
 }
 
 /// A game that waits until its place is read before it steps the fire gets

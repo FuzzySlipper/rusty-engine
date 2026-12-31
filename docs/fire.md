@@ -54,6 +54,8 @@ in a call without one, as in `EngineTestHost`. No time is dropped.
 - The fire still goes by tenths of a second of its own. One `Step` may be as long as
   you like, but what the game does about it comes after: a wall that burnt through
   in the middle stands until then, and a field spreads only over the tiles it has.
+  What a `Step` has left over when a tenth ends goes with the next one, so the worker
+  always has the time between two steps, whether they divide a tenth or not.
 - The voxel places it is given run with it: their air, smoke and water take their
   time from its `Step`s and not from the updates, and come out the same too. `Step`
   waits for them at each tenth of a second. They are read before the first `Step`, so a
