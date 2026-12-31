@@ -405,6 +405,11 @@ struct Walker {
     afloat: bool,
     /// Put somewhere, and not yet on the ground there: it may be in water.
     put: bool,
+    /// Where it comes out of what was put down on it, or of a wall or somebody it was
+    /// pressed into. Until it is there it goes nowhere else, and nobody moves it.
+    out: Option<[f32; 3]>,
+    /// Its ground changed under it, and its walls have not been asked for since.
+    pressed: bool,
     /// Where it came in, until its side is known.
     lands: Option<[f32; 3]>,
     /// From where its cell is looked for next.
@@ -1294,8 +1299,13 @@ impl Crowd {
                     .map_or(0, |floor| floor.faces_of(self.walkers[index].view));
                 self.walkers[index].leaves = None;
                 self.walkers[index].looked = (id, faces_id, NONE);
-                self.locate(index);
-                self.walkers[index].fresh = true;
+                self.relocate(index);
+                let walker = &mut self.walkers[index];
+                // Out of a leaf it goes to the side of it that it is on.
+                if walker.out.is_some() {
+                    walker.lands = Some(walker.at);
+                }
+                walker.fresh = true;
                 if !same {
                     self.walkers[index].lost = NONE;
                 }
@@ -1475,6 +1485,7 @@ impl Crowd {
                 walker.goal_side = Side::Here;
                 walker.side = Side::Here;
                 walker.lands = Some(walker.at);
+                walker.pressed = true;
                 if walker.goal != Goal::Stand
                     && matches!(walker.state, State::NoWay | State::Stands)
                 {
@@ -1487,7 +1498,7 @@ impl Crowd {
             }
         }
         for index in relocate {
-            self.locate(index);
+            self.relocate(index);
         }
         reopened
     }
@@ -1646,6 +1657,7 @@ impl Crowd {
             walker.at = moved(walker.at);
             walker.spot = moved(walker.spot);
             walker.lands = walker.lands.map(moved);
+            walker.out = walker.out.map(moved);
             walker.side.shift(by);
             walker.goal_side.shift(by);
             match &mut walker.goal {
@@ -1760,6 +1772,8 @@ impl Crowd {
                         feels: Feeling::default(),
                         afloat: false,
                         put: false,
+                        out: None,
+                        pressed: false,
                         lands: Some(at),
                         side: Side::Here,
                         asks: Asks::Now,
@@ -1842,6 +1856,8 @@ impl Crowd {
             walker.lands = Some(at);
         }
         walker.at = at;
+        walker.out = None;
+        walker.pressed = false;
         walker.velocity = velocity;
         walker.yaw = yaw;
         if walker.body.mover == Mover::Crowd || far {
@@ -1913,6 +1929,24 @@ impl Crowd {
         walker.cell = cell.unwrap_or(NONE);
         walker.at = at;
         walker.side = Side::Here;
+        walker.out = None;
+        walker.pressed = false;
+    }
+
+    /// Finds the cell of a body whose ground changed. It is not there at once if it
+    /// has to leave where it is, but who was only put there is.
+    fn relocate(&mut self, index: usize) {
+        let walker = &self.walkers[index];
+        let from = walker.at;
+        let only_put = walker.cell == NONE || walker.lands.is_some() && !walker.pressed;
+        self.locate(index);
+        if only_put {
+            return;
+        }
+        let walker = &mut self.walkers[index];
+        let to = std::mem::replace(&mut walker.at, from);
+        walker.pressed = true;
+        walker.comes_out(to);
     }
 
     pub fn len(&self) -> usize {
@@ -2056,7 +2090,7 @@ impl Crowd {
                 continue;
             };
             let walker = &self.walkers[index];
-            let Some(floor) = self.view_of(walker) else {
+            let Some(floor) = self.view_of(walker).filter(|_| walker.out.is_none()) else {
                 continue;
             };
             let landing = landing.get_or_insert_with(|| {
@@ -3410,7 +3444,8 @@ impl Crowd {
                 fixed: walker.body.mover != Mover::Crowd
                     || walker.cell == NONE
                     || walker.flies.is_some()
-                    || walker.afloat,
+                    || walker.afloat
+                    || walker.out.is_some(),
                 alone: walker.flies.is_some() || self.every(walker) == 8,
             };
             if stand.fixed {
@@ -3865,12 +3900,61 @@ impl Thought {
     }
 }
 
+/// How many times its own speed somebody comes out of what it is in, and the metres a
+/// second it does so at least. That is as fast as somebody steps aside, so it can be
+/// drawn, and it is out from under a box of 2 m in 0.4 s.
+const COMES_OUT: f32 = 2.0;
+const COMES_OUT_LEAST: f32 = 2.0;
+
+/// Metres by which a changed ground may move somebody at once: less than one walks in
+/// a step.
+const BARELY: f32 = 0.01;
+
 /// How much of how fast one came along in a step it takes on as its pace.
 fn takes_on(dt: f32) -> f32 {
     1.0 - KEEPS.powf(dt * 60.0)
 }
 
 impl Walker {
+    /// Has it leave where it is for a point of its cell.
+    fn comes_out(&mut self, to: [f32; 3]) {
+        let far = apart(flat(self.at), flat(to));
+        self.out = (far > BARELY).then_some(to);
+        if self.out.is_none() {
+            self.at = to;
+        }
+    }
+
+    /// Metres a second at which it comes out.
+    fn comes_out_at(&self) -> f32 {
+        (self.body.speed * COMES_OUT).max(COMES_OUT_LEAST)
+    }
+
+    /// Takes it on to where it comes out, and says whether it was not there yet.
+    fn come_out(&mut self, dt: f32) -> bool {
+        let walks = self.body.mover == Mover::Crowd && !self.afloat;
+        let Some(out) = self.out.filter(|_| walks) else {
+            self.out = None;
+            return false;
+        };
+        let off = [0, 1, 2].map(|axis| out[axis] - self.at[axis]);
+        let far = off[0].hypot(off[2]);
+        if self.pressed {
+            // Its walls may say it is another way.
+            self.velocity = [0.0; 2];
+            return true;
+        }
+        let step = self.comes_out_at() * dt;
+        if far <= step {
+            // It goes on from there as if it had stood: that pace was not its own.
+            (self.at, self.out, self.velocity) = (out, None, [0.0; 2]);
+        } else {
+            self.at = [0, 1, 2].map(|axis| self.at[axis] + off[axis] * (step / far));
+            self.velocity = [off[0], off[2]].map(|off| off * (step / far) / dt);
+        }
+        true
+    }
+
     /// The point it comes to at full speed.
     fn goes_at_full_speed(&self) -> Option<[f32; 3]> {
         match self.goal {
@@ -3985,6 +4069,19 @@ impl Walker {
             self.fly(flies, floors, dt);
             return;
         }
+        let ground = floors.iter().find(|floor| floor.id == self.body.ground);
+        // Who was knocked goes on as fast as that.
+        let own = (self.velocity[0].hypot(self.velocity[1])).max(self.comes_out_at());
+        let thrown = !stand.fixed && apart(flat(self.at), stand.at) > own * dt;
+        if let Some(floor) = ground.filter(|_| thrown) {
+            let [x, z] = stand.at;
+            self.cell = stand.cell;
+            let y = floor.view(self.view).ground.floor(stand.cell, [x, z]);
+            self.comes_out([x, y, z]);
+        }
+        if self.come_out(dt) {
+            return;
+        }
         let mut went = self.velocity;
         if !stand.fixed {
             went = [
@@ -3995,7 +4092,6 @@ impl Walker {
             if self.wanted == [0.0; 2] && dot(self.velocity, self.velocity) < 1e-4 {
                 self.velocity = [0.0; 2];
             }
-            let ground = floors.iter().find(|floor| floor.id == self.body.ground);
             if let Some(floor) = ground {
                 self.at = [
                     stand.at[0],

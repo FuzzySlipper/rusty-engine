@@ -397,7 +397,7 @@ impl Crowd {
     pub(super) fn mind_faces(&mut self, walls: &mut dyn Collision) {
         let mut asks = ASKS;
         let mut asked: Vec<(u64, u32, u32)> = Vec::new();
-        let mut put = Vec::new();
+        let (mut put, mut pressed) = (Vec::new(), Vec::new());
         for (index, walker) in self.walkers.iter_mut().enumerate() {
             let (ground, view, cell) = (walker.body.ground, walker.view, walker.cell);
             if walker.body.mover != Mover::Crowd
@@ -445,10 +445,24 @@ impl Crowd {
                 }
                 faces.cells.insert(cell, known);
             }
-            if walker.looked.2 == NONE {
+            if std::mem::take(&mut walker.pressed) {
+                pressed.push(index);
+            } else if walker.looked.2 == NONE {
                 put.push(index);
             }
             walker.looked = (ground, faces_id, cell);
+        }
+        for index in pressed {
+            let walker = &self.walkers[index];
+            let (cell, at) = (walker.cell, walker.out.unwrap_or(walker.at));
+            if walker.flies.is_some() || walker.afloat {
+                continue;
+            }
+            if let Some(view) = self.view_of(walker) {
+                let [x, z] = view.within(cell, flat(at), walker.radius());
+                let to = [x, view.ground.floor(cell, [x, z]), z];
+                self.walkers[index].comes_out(to);
+            }
         }
         if asked.is_empty() {
             return;
@@ -456,7 +470,11 @@ impl Crowd {
         // Who only stands there is moved by nothing else.
         for index in 0..self.walkers.len() {
             let walker = &self.walkers[index];
-            if walker.body.mover != Mover::Crowd || walker.flies.is_some() || walker.afloat {
+            if walker.body.mover != Mover::Crowd
+                || walker.flies.is_some()
+                || walker.afloat
+                || walker.out.is_some()
+            {
                 continue;
             }
             let Some(floor) = self.floor(walker.body.ground) else {
@@ -474,8 +492,10 @@ impl Crowd {
                 view.go(on.2, at, at, radius).1
             };
             let at = [x, view.ground.floor(on.2, [x, z]), z];
-            if flat(walker.at) != [x, z] {
+            if put.contains(&index) {
                 self.walkers[index].at = at;
+            } else if flat(walker.at) != [x, z] {
+                self.walkers[index].comes_out(at);
             }
         }
     }

@@ -92,6 +92,13 @@ cells: a body keeps its radius from it, or what `Narrows` leaves of that turned 
 the grid's own body does on its ways. The walls of a cell are looked for when somebody first
 comes into it. For a long body this holds for its middle alone.
 
+Whoever a solid is put down on, or a door shut on, comes out of it over some steps, at twice its own
+speed or 2 m/s if that is more, and goes on from there as if it had stood. From beside a leaf it goes
+to the side it is on; from inside something solid, to the nearest open cell. The same pace
+bounds how fast a press parts, or a wall pushes somebody off. Until it is out it stands in the
+solid, so a product that must not show that looks for people before it puts something down. Who is
+placed with `Crowd.Place` is there at once.
+
 The grid may have [`DiagonalNeighbors`](csharp-lifecycle.md) or not. Without them the crowd
 steps over a corner by itself where both ways round it are open. With them it also takes the
 steps the grid admits past the corner of a wall or between two, as a route does.

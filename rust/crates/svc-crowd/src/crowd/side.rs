@@ -176,7 +176,9 @@ impl Crowd {
                 if walker.side != Side::Here || was != Side::Here {
                     walker.at = at;
                     walker.fresh = true;
-                    if !walker.put {
+                    if walker.pressed {
+                        self.relocate(index);
+                    } else if !walker.put {
                         self.locate(index);
                     }
                 }

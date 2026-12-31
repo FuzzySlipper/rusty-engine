@@ -3752,3 +3752,282 @@ fn a_press(seed: u64, cell: f64, half: f32, wide: f32, many: usize) -> [[f32; 2]
     place.set_areas(2, &[], &[1]);
     [shut, opens, shuts, watch(&mut place, 5.0)]
 }
+
+/// A solid of `half` metres to each side of a point.
+fn solid([x, z]: [f32; 2], [across, along]: [f32; 2]) -> NativeNavigationArea {
+    NativeNavigationArea {
+        id: 1,
+        min: at(x - across, z - along),
+        max: NativeVec3 {
+            y: 2.0,
+            ..at(x + across, z + along)
+        },
+        kind: NativeNavigationAreaKind::Solid,
+        ..Default::default()
+    }
+}
+
+/// How far a point is outside of such a solid, less than nothing inside.
+fn outside([x, z]: [f32; 2], [across, along]: [f32; 2], one: &NativeCrowdWalker) -> f32 {
+    let off = [
+        (one.position.x - x).abs() - across,
+        (one.position.z - z).abs() - along,
+    ];
+    let out = off[0].max(0.0).hypot(off[1].max(0.0));
+    out + off[0].max(off[1]).min(0.0)
+}
+
+fn metres(one: &NativeCrowdWalker, was: &NativeCrowdWalker) -> f32 {
+    (one.position.x - was.position.x).hypot(one.position.z - was.position.z)
+}
+
+/// The way of one for some steps, from where it is.
+fn way(place: &mut Place, steps: u32) -> Vec<NativeCrowdWalker> {
+    let was = place.read()[0];
+    let after = (0..steps).map(|_| place.run(1.0 / 60.0)[0]);
+    std::iter::once(was).chain(after).collect()
+}
+
+#[test]
+fn who_a_solid_is_put_down_on_comes_out_of_it_at_a_pace_that_can_be_drawn() {
+    const PACE: f32 = 2.8;
+    let barrel = [0.3, 0.3];
+    for (off, walks) in [
+        ([0.1, 0.05], false),
+        ([0.0, 0.0], false),
+        ([0.1, 0.05], true),
+    ] {
+        let floor = block([0.0, -0.5, 0.0], [12.0, 0.0, 12.0]);
+        let (mut place, _) = laid(&floor, [12.0, 12.0], |config| {
+            config.cell_size = 0.25;
+            config.character.shape.radius = 0.3;
+        });
+        let to = if walks { 10.0 } else { 6.0 };
+        place.set(&[body(1, 6.0, 6.0)], &[go(1, to, 6.0)]);
+        let one = place.run(0.5)[0].position;
+        let on = [one.x + off[0], one.z + off[1]];
+        place.set_areas(2, &[solid(on, barrel)], &[]);
+        let went = way(&mut place, 60);
+        for pair in went.windows(2) {
+            assert!(metres(&pair[1], &pair[0]) * 60.0 < PACE + 0.01, "{pair:?}");
+        }
+        let there = &went[40..];
+        assert!(
+            there.iter().all(|one| outside(on, barrel, one) > 0.17),
+            "{there:?}"
+        );
+        if !walks {
+            // It did not keep that pace.
+            assert!(metres(&there[0], &there[20]) < 0.01, "{there:?}");
+        }
+        // Who is put somewhere is there at once.
+        place.put(1, [2.0, 2.0]);
+        let one = place.run(1.0 / 60.0)[0];
+        assert!(
+            (one.position.x - 2.0).hypot(one.position.z - 2.0) < 0.05,
+            "{one:?}"
+        );
+    }
+}
+
+#[test]
+fn who_stands_beside_a_leaf_that_shuts_leaves_it_on_the_side_it_is_on() {
+    const LEAF: [f32; 2] = [0.6, 0.05];
+    for middle in [6.0f32, 6.06, 6.12, 6.18] {
+        for cell in [0.25, 0.5] {
+            for side in [-0.12f32, -0.08, 0.08, 0.12] {
+                let mut faces = block([0.0, -0.5, 0.0], [12.0, 0.0, 12.0]).to_vec();
+                for [low, high] in [[0.0, 5.4], [6.6, 12.0]] {
+                    faces.extend(block(
+                        [low, 0.0, middle - LEAF[1]],
+                        [high, 2.5, middle + LEAF[1]],
+                    ));
+                }
+                let (mut place, _) = laid(&faces, [12.0, 12.0], |config| {
+                    config.cell_size = cell;
+                    config.diagonal_neighbors = true;
+                    config.character.shape.radius = 0.3;
+                });
+                place.set(&[body(1, 6.0, middle + side)], &[]);
+                place.run(0.2);
+                place.set_areas(2, &[solid([6.0, middle], LEAF)], &[]);
+                for one in way(&mut place, 60) {
+                    let off = one.position.z - middle;
+                    assert!(
+                        off * side > 0.0,
+                        "{side} by {middle}, cells {cell}: {one:?}"
+                    );
+                }
+                let off = place.read()[0].position.z - middle;
+                assert!(off.abs() > 0.2, "{side} by {middle}, cells {cell}: {off}");
+            }
+        }
+    }
+}
+
+#[test]
+fn who_is_knocked_goes_on_faster_than_one_comes_out_of_a_solid() {
+    let mut place = Place::new();
+    place.set(&[body(1, 6.0, 6.0)], &[]);
+    place.run(0.2);
+    let to = NativeCrowdPlace {
+        id: 1,
+        position: at(6.0, 6.0),
+        velocity: at(6.0, 0.0),
+        yaw_radians: 0.0,
+    };
+    place.call(|place, api| {
+        let request = NativeCrowdPlacesRequest {
+            crowd: place.crowd,
+            places: &to,
+            places_len: 1,
+        };
+        ask!(api.crowd, place, &request);
+    });
+    let went = way(&mut place, 4);
+    let fast = (went.windows(2)).map(|pair| metres(&pair[1], &pair[0]) * 60.0);
+    assert!(fast.fold(0.0, f32::max) > 4.0, "{went:?}");
+}
+
+/// A barrel put down on people who stand or walk about, and a door shut on people who
+/// come through it: the fastest step, how long somebody is still in there, and how many
+/// leave a door on the side they were not on.
+#[test]
+#[ignore = "a measurement"]
+fn measure_what_is_put_down_on_people() {
+    const RUNS: u64 = 64;
+    std::thread::scope(|scope| {
+        for cell in [0.25, 0.5] {
+            for half in [0.15f32, 0.3, 0.5, 1.0] {
+                for (many, walks) in [(1usize, false), (1, true), (12, false), (12, true)] {
+                    scope.spawn(move || {
+                let (mut fast, mut long, mut deeper) = (0.0f32, 0.0f32, 0.0f32);
+                for seed in 0..RUNS {
+                    let mut random = DotNetRandom::new(seed as i32 + 7);
+                    let floor = block([0.0, -0.5, 0.0], [12.0, 0.0, 12.0]);
+                    let (mut place, _) = laid(&floor, [12.0, 12.0], |config| {
+                        config.cell_size = cell;
+                        config.diagonal_neighbors = true;
+                        config.character.shape.radius = 0.3;
+                    });
+                    let bodies: Vec<_> = (0..many as u64)
+                        .map(|id| {
+                            let (x, z) = ((id % 4) as f32 * 0.7, (id / 4) as f32 * 0.7);
+                            let off = [0; 2].map(|_| random.between(-0.2, 0.2));
+                            body(id + 1, 5.0 + x + off[0], 5.0 + z + off[1])
+                        })
+                        .collect();
+                    let to = |id: u64| match walks {
+                        true => go(id, if id.is_multiple_of(2) { 1.0 } else { 11.0 }, 6.0),
+                        false => go(
+                            id,
+                            bodies[id as usize - 1].position.x,
+                            bodies[id as usize - 1].position.z,
+                        ),
+                    };
+                    let goals: Vec<_> = bodies.iter().map(|one| to(one.id)).collect();
+                    place.set(&bodies, &goals);
+                    let mut was = place.run(0.5 + random.between(0.0, 0.5));
+                    let on = was[seed as usize % many].position;
+                    let on = [
+                        on.x + random.between(-half, half),
+                        on.z + random.between(-half, half),
+                    ];
+                    place.set_areas(2, &[solid(on, [half, half])], &[]);
+                    let mut least = vec![f32::NEG_INFINITY; many];
+                    for step in 1..=180 {
+                        let now = place.run(1.0 / 60.0);
+                        for (index, (one, was)) in now.iter().zip(&was).enumerate() {
+                            fast = fast.max(metres(one, was) * 60.0);
+                            let out = outside(on, [half, half], one);
+                            // The grid's change counts after some steps.
+                            if step > 8 && out < 0.17 {
+                                long = long.max((step - 8) as f32 / 60.0);
+                                deeper = deeper.max(least[index].min(0.17) - out);
+                            }
+                            if step > 8 {
+                                least[index] = least[index].max(out);
+                            }
+                        }
+                        was = now;
+                    }
+                }
+                println!(
+                    "PUT cell {cell} box {:.1} on {many} {}: {fast:.2} m/s, in there {long:.2} s, back in by {deeper:.3} m",
+                    half * 2.0,
+                    if walks { "who walk" } else { "who stand" },
+                );
+                });
+                }
+            }
+            for thin in [0.05f32, 0.2] {
+                scope.spawn(move || {
+            let (mut fast, mut long, mut caught, mut across, mut far, mut beside) =
+                (0.0f32, 0.0f32, 0, 0, 0.0f32, 0u32);
+            for seed in 0..RUNS * 2 {
+                let mut random = DotNetRandom::new(seed as i32 + 7);
+                let middle = [6.0, 6.0].map(|at: f32| at + random.between(-0.25, 0.25));
+                let mut faces = block([0.0, -0.5, 0.0], [12.0, 0.0, 12.0]).to_vec();
+                for [low, high] in [[0.0, middle[0] - 0.6], [middle[0] + 0.6, 12.0]] {
+                    faces.extend(block(
+                        [low, 0.0, middle[1] - thin],
+                        [high, 2.5, middle[1] + thin],
+                    ));
+                }
+                let (mut place, _) = laid(&faces, [12.0, 12.0], |config| {
+                    config.cell_size = cell;
+                    config.diagonal_neighbors = true;
+                    config.character.shape.radius = 0.3;
+                });
+                let side = |id: u64| if id.is_multiple_of(2) { 1.0f32 } else { -1.0 };
+                let bodies: Vec<_> = (1..=8u64)
+                    .map(|id| {
+                        body(
+                            id,
+                            middle[0],
+                            middle[1] + side(id) * (1.0 + id as f32 * 0.35),
+                        )
+                    })
+                    .collect();
+                let goals: Vec<_> = bodies
+                    .iter()
+                    .map(|one| go(one.id, middle[0], middle[1] - side(one.id) * 4.0))
+                    .collect();
+                place.set(&bodies, &goals);
+                let mut was = place.run(1.0 + random.between(0.0, 3.0));
+                place.set_areas(2, &[solid(middle, [0.6, thin])], &[]);
+                let mut stood = was.clone();
+                for step in 1..=180 {
+                    let now = place.run(1.0 / 60.0);
+                    for (one, was) in now.iter().zip(&was) {
+                        fast = fast.max(metres(one, was) * 60.0);
+                        if step > 8 && outside(middle, [0.6, thin], one) < 0.17 {
+                            long = long.max((step - 8) as f32 / 60.0);
+                        }
+                    }
+                    if step == 8 {
+                        stood.clone_from(&now);
+                    }
+                    was = now;
+                }
+                for (one, stood) in was.iter().zip(&stood) {
+                    let off = [one, stood].map(|one| one.position.z - middle[1]);
+                    if outside(middle, [0.6, thin], stood) < 0.3 {
+                        caught += 1;
+                        if off[0] * off[1] < 0.0 {
+                            beside += u32::from(off[1].abs() > thin);
+                            across += 1;
+                            far = far.max(off[1].abs());
+                        }
+                    }
+                }
+            }
+            println!(
+                "SHUT cell {cell} leaf {:.1}: {fast:.2} m/s, in there {long:.2} s, {caught} caught, {across} leave on the other side, from {far:.3} m off its middle at most, {beside} of them not in the leaf",
+                thin * 2.0
+            );
+            });
+            }
+        }
+    });
+}
