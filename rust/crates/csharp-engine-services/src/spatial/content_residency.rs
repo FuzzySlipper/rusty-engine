@@ -432,9 +432,8 @@ impl SpatialSession {
             self.navigation_revision,
             touched,
         );
-        let cache = None;
         self.grids
-            .insert(navigation.grid_id(), NavigationGrid { navigation, cache });
+            .insert(navigation.grid_id(), NavigationGrid::new(navigation, None));
     }
 
     /// A content residency receipt for the composition live now.

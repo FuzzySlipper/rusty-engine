@@ -15,6 +15,21 @@ pub(super) struct NavigationGrid {
     /// What a collision-derived grid was derived from, kept so the next
     /// derivation derives only what moved or changed.
     pub(super) cache: Option<CollisionNavigationCache>,
+    /// What a collision-derived grid changed of the one before it.
+    changes: GridChanges,
+}
+
+impl NavigationGrid {
+    pub(super) fn new(
+        navigation: NavigationState,
+        cache: Option<CollisionNavigationCache>,
+    ) -> Self {
+        Self {
+            navigation,
+            cache,
+            changes: GridChanges::default(),
+        }
+    }
 }
 
 /// What a publication took, as its receipt says.
@@ -209,7 +224,7 @@ impl SpatialSession {
         let grid_id = navigation.grid_id();
         self.latest_grid = Some(grid_id);
         self.grids
-            .insert(grid_id, NavigationGrid { navigation, cache })
+            .insert(grid_id, NavigationGrid::new(navigation, cache))
     }
 
     /// Publishes a grid of the product's own cells beside those under other
@@ -306,7 +321,9 @@ impl SpatialSession {
 
     /// The collision-derived grid of an id.
     fn collision_grid(&self, grid_id: u64) -> Option<Previous<'_>> {
-        let NavigationGrid { navigation, cache } = self.grids.get(&grid_id)?;
+        let NavigationGrid {
+            navigation, cache, ..
+        } = self.grids.get(&grid_id)?;
         let cache = cache.as_ref()?;
         Some(Previous { cache, navigation })
     }
@@ -328,6 +345,7 @@ impl SpatialSession {
         &mut self,
         grid_id: u64,
         derived: DerivedGrid,
+        changes: GridChanges,
     ) -> (NativeCollisionNavigationReplaceReceipt, ReplacedGrid) {
         let DerivedGrid {
             cache,
@@ -350,6 +368,8 @@ impl SpatialSession {
             _ => SpatialContentComposition::default(),
         };
         let replaced = (self.publish(navigation, Some(cache)), content);
+        let grid = self.grids.get_mut(&grid_id).expect("just published");
+        grid.changes = changes;
         self.drop_lone_grid();
         (receipt, replaced)
     }
@@ -378,7 +398,14 @@ impl SpatialSession {
             match outcome {
                 Ok(Some(mut derived)) => {
                     derived.cache = cache;
-                    let (_, replaced) = self.install_collision_grid(grid_id, derived);
+                    // The grid there recorded what changed near it up to now,
+                    // so also what the new one has not seen.
+                    let (cache, bounds) = (&derived.cache, derived.cache.bounds());
+                    let changes = (self.collision_grid(grid_id))
+                        .filter(|previous| previous.describes(cache.key(), cache.scene()))
+                        .map(|previous| previous.changes(&previous.stale(bounds), bounds));
+                    let changes = changes.unwrap_or_default();
+                    let (_, replaced) = self.install_collision_grid(grid_id, derived, changes);
                     // Freeing a large grid takes an update milliseconds; when
                     // no thread can be spawned, it drops here.
                     let _ = std::thread::Builder::new()
@@ -415,7 +442,9 @@ impl SpatialSession {
     }
 
     fn grid_info(&self, grid: &NavigationGrid, latest: bool) -> NativeNavigationGridInfo {
-        let NavigationGrid { navigation, cache } = grid;
+        let NavigationGrid {
+            navigation, cache, ..
+        } = grid;
         let cache = cache.as_ref();
         let bounds = cache.map(CollisionNavigationCache::bounds);
         let shape = cache.map(|cache| cache.key().policy.character.shape);
@@ -1202,6 +1231,7 @@ impl RuntimeSpatialBridge {
             .filter(|previous| previous.describes(&whole.key, revisions))
             .map(|previous| (previous, previous.stale(bounds)));
         let unchanged = (previous.as_ref()).is_some_and(|(_, stale)| stale.is_nothing());
+        let changes = (previous.as_ref()).map(|(previous, stale)| previous.changes(stale, bounds));
         let found = (!unchanged).then(|| whole.find(&scene, started)).flatten();
         let derived = if let Some(found) = found {
             Ok(Some(found))
@@ -1225,7 +1255,8 @@ impl RuntimeSpatialBridge {
                 )
             })?
             .expect("a derivation in the call is never cancelled");
-        let (receipt, _) = session.install_collision_grid(grid_id, derived);
+        let (receipt, _) =
+            session.install_collision_grid(grid_id, derived, changes.unwrap_or_default());
         Ok(receipt)
     }
 
@@ -1322,6 +1353,43 @@ impl RuntimeSpatialBridge {
                 cache.changed_columns(SceneRevisions::of(&session.scene))
             }),
         })
+    }
+
+    /// The columns to ask for again, for a caller who knows those of another
+    /// publication.
+    pub(super) fn read_collision_navigation_changes(
+        &mut self,
+        request: NativeCollisionNavigationChangesRequest,
+    ) -> Result<NativeCollisionNavigationChangesResult, CsharpEngineServicesError> {
+        let session = self.planar_session(request.session, request.grid_id)?;
+        let grid = session.grids.get(&session.named(request.grid_id));
+        let Some((grid, receipt)) = grid.and_then(|grid| match &grid.navigation.source {
+            NavigationSource::CollisionDerived(receipt) => Some((grid, receipt)),
+            _ => None,
+        }) else {
+            return Ok(NativeCollisionNavigationChangesResult {
+                everything: true,
+                ..Default::default()
+            });
+        };
+        let navigation_revision = receipt.navigation_revision;
+        let columns = if request.since_revision == navigation_revision {
+            Some(Default::default())
+        } else {
+            let changes = &grid.changes;
+            let known = changes.since == request.since_revision;
+            changes.columns.clone().filter(|_| known)
+        };
+        let everything = columns.is_none();
+        let columns = columns.unwrap_or_default();
+        let result = NativeCollisionNavigationChangesResult {
+            columns: columns.as_ptr(),
+            columns_len: columns.len(),
+            everything,
+            navigation_revision,
+        };
+        self.borrowed.hold(columns);
+        Ok(result)
     }
 
     pub(super) fn replace_navigation_traversal(
@@ -1592,6 +1660,20 @@ pub(super) unsafe extern "C" fn read_spatial_collision_navigation(
         output,
         error,
         |bridge: &mut RuntimeSpatialBridge| bridge.read_collision_navigation(request),
+    )
+}
+
+pub(super) unsafe extern "C" fn read_spatial_collision_navigation_changes(
+    context: *mut c_void,
+    request: NativeCollisionNavigationChangesRequest,
+    result: *mut NativeCollisionNavigationChangesResult,
+    error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        error,
+        |bridge: &mut RuntimeSpatialBridge| bridge.read_collision_navigation_changes(request),
     )
 }
 

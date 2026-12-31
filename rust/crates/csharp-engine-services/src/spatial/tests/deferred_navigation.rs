@@ -388,6 +388,233 @@ fn a_grid_says_how_many_of_its_columns_the_ground_changed_near() {
     assert_eq!(changed(&mut bridge), (BOX * BOX) as u64);
 }
 
+/// Lays a stand of 4 by 4 m with its corner here, 9 m up, or moves it there.
+fn stand(bridge: &mut RuntimeSpatialBridge, session: NativeSpatialSessionHandle, at: [f32; 2]) {
+    let one = |x, y, z| NativeVec3 { x, y, z };
+    let vertices = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]].map(|[x, z]| one(x, 0.0, z));
+    let triangles = [
+        NativeTriangle { a: 0, b: 2, c: 1 },
+        NativeTriangle { a: 0, b: 3, c: 2 },
+    ];
+    let asset = NativeStaticMeshAsset {
+        id: 1,
+        mesh_resource: NativeMeshResourceReference { value: 0 },
+        first_vertex: 0,
+        vertex_count: vertices.len() as u32,
+        first_triangle: 0,
+        triangle_count: triangles.len() as u32,
+    };
+    let instance = NativeStaticMeshInstance {
+        id: 100,
+        asset: 1,
+        transform: NativeTransform {
+            translation: one(at[0], 9.0, at[1]),
+            rotation: NativeQuat {
+                x: 0.0,
+                y: 0.0,
+                z: 0.0,
+                w: 1.0,
+            },
+            scale: one(1.0, 1.0, 1.0),
+        },
+    };
+    let request = NativeCollisionResidencyRequest {
+        session,
+        assets: &asset,
+        assets_len: 1,
+        vertices: vertices.as_ptr(),
+        vertices_len: vertices.len(),
+        triangles: triangles.as_ptr(),
+        triangles_len: triangles.len(),
+        instances: &instance,
+        instances_len: 1,
+        removed_assets: std::ptr::null(),
+        removed_assets_len: 0,
+        removed_instances: std::ptr::null(),
+        removed_instances_len: 0,
+        deferred: false,
+    };
+    bridge.apply_collision_residency(&request).unwrap();
+}
+
+/// Moves the world's origin this many cells along X.
+fn move_origin(bridge: &mut RuntimeSpatialBridge, session: NativeSpatialSessionHandle, to: i64) {
+    let api = crate::world_origin::api(bridge);
+    let request = NativeWorldOriginPrepareRequest {
+        session,
+        target_cell_x: to,
+        target_cell_y: 0,
+        target_cell_z: 0,
+        entities: std::ptr::null(),
+        entities_len: 0,
+        exclude_outside_envelope: false,
+    };
+    let mut prepared = NativeWorldOriginPreparedHandle::default();
+    let mut moved = NativeWorldOriginCommitReceipt::default();
+    // SAFETY: the requests and what they are answered in outlive the calls.
+    unsafe {
+        let status = (api.prepare)(api.context, &request, &mut prepared, std::ptr::null_mut());
+        assert_eq!(status, ABI_OK);
+        let request = NativeWorldOriginCommitRequest { prepared };
+        let status = (api.commit)(api.context, request, &mut moved, std::ptr::null_mut());
+        assert_eq!(status, ABI_OK);
+    }
+}
+
+/// A game that keeps what it was told of a grid's columns.
+#[derive(Default)]
+struct Knows {
+    revision: u64,
+    columns: BTreeMap<[i64; 2], Vec<(VoxelCoord, u64)>>,
+}
+
+impl Knows {
+    fn ask(
+        bridge: &mut RuntimeSpatialBridge,
+        session: NativeSpatialSessionHandle,
+        [x, z]: [i64; 2],
+    ) -> Vec<(VoxelCoord, u64)> {
+        let spatial = api(bridge);
+        let request = NativeCollisionNavigationColumnRequest {
+            session,
+            x,
+            z,
+            grid_id: GRID,
+        };
+        let mut column = NativeCollisionNavigationColumnResult::default();
+        let samples = unsafe {
+            let status = (spatial.explain_collision_navigation_column)(
+                spatial.context,
+                &request,
+                &mut column,
+                std::ptr::null_mut(),
+            );
+            assert_eq!(status, ABI_OK);
+            borrowed_slice(column.samples, column.samples_len, "samples").unwrap()
+        };
+        let stood = (samples.iter())
+            .filter(|sample| sample.outcome == NativeCollisionNavigationSampleOutcome::Support);
+        stood
+            .map(|sample| (nav_cell(sample.cell), sample.standing_y.to_bits()))
+            .collect()
+    }
+
+    /// Asks for all it does not know, in the box and around it.
+    fn fill(&mut self, bridge: &mut RuntimeSpatialBridge, session: NativeSpatialSessionHandle) {
+        for at in (-4..32).flat_map(|x| (-4..32).map(move |z| [x, z])) {
+            let known = self.columns.entry(at);
+            known.or_insert_with(|| Self::ask(bridge, session, at));
+        }
+    }
+
+    /// Forgets what the grid's last publication changed, and finds the rest as
+    /// it knows it. How many columns were named, or `None` for all of them.
+    fn follow(
+        &mut self,
+        bridge: &mut RuntimeSpatialBridge,
+        session: NativeSpatialSessionHandle,
+    ) -> Option<usize> {
+        let request = NativeCollisionNavigationChangesRequest {
+            session,
+            since_revision: self.revision,
+            grid_id: GRID,
+        };
+        let changes = bridge.read_collision_navigation_changes(request).unwrap();
+        let named = unsafe { borrowed_slice(changes.columns, changes.columns_len, "columns") };
+        let named = named.unwrap().to_vec();
+        self.revision = changes.navigation_revision;
+        for column in &named {
+            self.columns.remove(&[column.x, column.z]);
+        }
+        if changes.everything {
+            assert!(named.is_empty());
+            self.columns.clear();
+        }
+        let of_the_box = |[x, z]: [i64; 2]| (0..24).contains(&x) && (0..24).contains(&z);
+        for (&at, known) in self.columns.iter().filter(|(at, _)| of_the_box(**at)) {
+            assert_eq!(*known, Self::ask(bridge, session, at), "{at:?}");
+        }
+        self.fill(bridge, session);
+        (!changes.everything).then_some(named.len())
+    }
+}
+
+#[test]
+fn a_grid_names_the_columns_that_a_publication_changed() {
+    const BOX: i64 = 24;
+    let (mut bridge, session) = bridge_with(terrain());
+    let publish_at = |bridge: &mut RuntimeSpatialBridge, x: f32, deferred| {
+        let mut request = request(session, BOX, deferred);
+        request.world_min.x += x;
+        request.world_max.x += x;
+        bridge.replace_collision_navigation(&request).unwrap()
+    };
+    let publish = |bridge: &mut _, deferred| publish_at(bridge, 0.0, deferred);
+    stand(&mut bridge, session, [16.0, 16.0]);
+    publish(&mut bridge, false);
+    let mut knows = Knows::default();
+    assert_eq!(knows.follow(&mut bridge, session), None, "it knew of none");
+    assert_eq!(knows.follow(&mut bridge, session), Some(0), "it has these");
+    publish(&mut bridge, false);
+    assert_eq!(knows.follow(&mut bridge, session), Some(0), "none changed");
+
+    // A voxel, of which the game asks before the grid is derived again.
+    dig(&mut bridge, session, [8, 1, 8]);
+    dig(&mut bridge, session, [8, 2, 8]);
+    knows.columns.clear();
+    knows.fill(&mut bridge, session);
+    dig(&mut bridge, session, [8, 0, 8]);
+    let derived = publish(&mut bridge, false).derived_column_count as usize;
+    assert!((1..=25).contains(&derived), "{derived} columns");
+    assert_eq!(knows.follow(&mut bridge, session), Some(derived));
+
+    // A static mesh that moves, from where it was to where it is.
+    stand(&mut bridge, session, [4.0, 16.0]);
+    publish(&mut bridge, false);
+    let named = knows.follow(&mut bridge, session).expect("some");
+    assert!((32..=128).contains(&named), "{named} columns");
+
+    // Derived on a worker, with a change before it was asked for, one between
+    // two that were, and one that it has not seen.
+    dig(&mut bridge, session, [2, 1, 2]);
+    publish(&mut bridge, true);
+    dig(&mut bridge, session, [12, 1, 2]);
+    publish(&mut bridge, true);
+    dig(&mut bridge, session, [20, 1, 2]);
+    settle(&mut bridge, session);
+    let named = knows.follow(&mut bridge, session).expect("some");
+    assert!((3..=75).contains(&named), "{named} columns");
+    let left = publish(&mut bridge, false).derived_column_count as usize;
+    assert_eq!(knows.follow(&mut bridge, session), Some(left));
+
+    // The box moves with who walks in it: a strip comes and a strip goes.
+    for (x, deferred) in [(3.0, false), (0.0, true)] {
+        publish_at(&mut bridge, x, deferred);
+        settle(&mut bridge, session);
+        let named = knows.follow(&mut bridge, session);
+        assert_eq!(named, Some(2 * 3 * BOX as usize), "to {x}");
+    }
+
+    // Whoever missed a publication hears that it may be anything.
+    dig(&mut bridge, session, [8, 1, 12]);
+    publish(&mut bridge, false);
+    publish(&mut bridge, false);
+    assert_eq!(knows.follow(&mut bridge, session), None);
+
+    // So does everyone once the origin moved, which numbers all columns anew.
+    move_origin(&mut bridge, session, 8);
+    publish_at(&mut bridge, -8.0, false);
+    assert_eq!(knows.follow(&mut bridge, session), None);
+
+    let request = NativeCollisionNavigationChangesRequest {
+        session,
+        since_revision: 0,
+        grid_id: GRID + 1,
+    };
+    let none = bridge.read_collision_navigation_changes(request).unwrap();
+    assert!(none.everything && none.navigation_revision == 0);
+}
+
 #[test]
 fn a_collision_edit_while_deriving_is_rederived_by_the_next_publication() {
     let (mut bridge, session) = bridge_with(terrain());

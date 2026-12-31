@@ -1470,6 +1470,55 @@ pub struct NativeCollisionNavigationReadout {
 }
 
 #[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeCollisionNavigationChangesRequest {
+    pub session: NativeSpatialSessionHandle,
+    /// The publication whose columns the caller knows: the
+    /// `navigation_revision` of its receipt.
+    pub since_revision: u64,
+    /// The grid to read; 0 is the one published last.
+    pub grid_id: u64,
+}
+
+/// One X/Z column of a planar navigation grid.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NativeNavigationColumn {
+    pub x: i64,
+    pub z: i64,
+}
+
+/// The columns of a collision-derived grid to ask for again. Borrowed until
+/// the next Spatial call.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeCollisionNavigationChangesResult {
+    /// The columns that collision changed in or within about a cell of, and
+    /// those that came into the grid's box or left it, each once. Their
+    /// supports may be the same as before; those of every other column are.
+    pub columns: *const NativeNavigationColumn,
+    pub columns_len: usize,
+    /// Every column may be different, and `columns` is empty: another
+    /// publication came between, the world's origin moved, or the change is
+    /// not known to lie anywhere.
+    pub everything: bool,
+    /// The publication they are the columns of; 0 where the grid has no
+    /// collision-derived one.
+    pub navigation_revision: u64,
+}
+
+impl Default for NativeCollisionNavigationChangesResult {
+    fn default() -> Self {
+        Self {
+            columns: std::ptr::null(),
+            columns_len: 0,
+            everything: false,
+            navigation_revision: 0,
+        }
+    }
+}
+
+#[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeNavigationProjectionReadRequest {
     pub session: NativeSpatialSessionHandle,

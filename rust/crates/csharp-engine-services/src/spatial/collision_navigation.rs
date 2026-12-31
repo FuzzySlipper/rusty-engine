@@ -520,6 +520,10 @@ impl CollisionNavigationCache {
         self.scene = after;
     }
 
+    pub(super) fn scene(&self) -> SceneRevisions {
+        self.scene
+    }
+
     pub(super) fn bounds(&self) -> ColumnBounds {
         self.bounds
     }
@@ -545,6 +549,15 @@ impl CollisionNavigationCache {
 pub(super) struct Previous<'a> {
     pub(super) cache: &'a CollisionNavigationCache,
     pub(super) navigation: &'a NavigationState,
+}
+
+/// The columns a collision-derived publication changed.
+#[derive(Default)]
+pub(super) struct GridChanges {
+    /// The revision of the publication it replaced.
+    pub(super) since: u64,
+    /// `None` where any may be different.
+    pub(super) columns: Option<Box<[NativeNavigationColumn]>>,
 }
 
 /// What of a box is to be derived.
@@ -583,6 +596,23 @@ impl<'a> Previous<'a> {
         columns.sort_unstable();
         let removed = cache.bounds.beyond(bounds).collect();
         Stale { columns, removed }
+    }
+
+    /// Which columns a publication that cannot keep `stale` of it changes.
+    pub(super) fn changes(self, stale: &Stale, bounds: ColumnBounds) -> GridChanges {
+        let NavigationSource::CollisionDerived(receipt) = &self.navigation.source else {
+            return GridChanges::default();
+        };
+        let known = self.cache.moved.is_none() && !stale.is_all(bounds);
+        let columns = stale.columns.iter().chain(&stale.removed);
+        GridChanges {
+            since: receipt.navigation_revision,
+            columns: known.then(|| {
+                columns
+                    .map(|&(x, z)| NativeNavigationColumn { x, z })
+                    .collect()
+            }),
+        }
     }
 
     /// Whether it still holds for `key` but for the changes it recorded.

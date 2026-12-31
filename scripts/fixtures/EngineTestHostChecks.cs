@@ -771,6 +771,12 @@ internal static class EngineTestHostChecks
                 $"The deferred grid {installed} is not the synchronous one {synchronous}.");
             Require(engine.Spatial.RequestNavigationPath(new(session!, new(1, 0, 1), new(Quads - 2, 0, Quads - 2), 100_000, 1)).Outcome
                     == NavigationPathOutcome.Reached, "The deferred grid does not route across the floor.");
+            engine.Spatial.ReplaceCollisionNavigation(new CollisionNavigationReplaceRequest(session!, new(1, -1, 0), new(Quads + 1, 3, Quads),
+                Grid(engine, 2).Config, false));
+            CollisionNavigationChangesResult moved = engine.Spatial.ReadCollisionNavigationChanges(new(session!, synchronous.NavigationRevision, 2));
+            Require(!moved.Everything && moved.Columns.Length == 2 * Quads && moved.NavigationRevision > synchronous.NavigationRevision
+                    && moved.Columns.ToArray().All(column => column.X is 0 or Quads) && engine.Spatial.ReadCollisionNavigationChanges(new(session!, 0, 2)).Everything,
+                $"A box that moved a cell names {moved.Columns.Length} columns of {moved}.");
             session!.Dispose();
         });
     }

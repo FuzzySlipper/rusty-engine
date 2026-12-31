@@ -79,8 +79,8 @@ use character::{
 };
 use collision_navigation::{
     derive_collision_navigation, CollisionNavigationCache, CollisionNavigationDelta,
-    CollisionNavigationGraph, CollisionNavigationPolicy, ColumnBounds, DerivationKey, Lane,
-    Previous, SceneRevisions, SupportSnap,
+    CollisionNavigationGraph, CollisionNavigationPolicy, ColumnBounds, DerivationKey, GridChanges,
+    Lane, Previous, SceneRevisions, SupportSnap,
 };
 use collision_residency::{
     apply_collision_residency, read_collision_residency, replace_spatial_collision,
@@ -102,11 +102,12 @@ use navigation_grids::{
     clear_navigation, clear_spatial_navigation_traversal,
     clear_spatial_volumetric_navigation_traversal, native_nav_cell, nav_cell, navigation_grid,
     read_navigation_grids, read_navigation_projection, read_spatial_collision_navigation,
-    replace_spatial_collision_navigation, replace_spatial_navigation,
-    replace_spatial_navigation_traversal, replace_spatial_volumetric_navigation_traversal,
-    replace_spatial_voxel_navigation, volumetric_config, CancelOnDrop, NavigationGrid,
-    NavigationSource, NavigationState, NavigationVerticalMapping, PendingDerivation, Stand,
-    COLLISION_NAVIGATION_CLEARANCE_EPSILON, COLLISION_NAVIGATION_EPSILON,
+    read_spatial_collision_navigation_changes, replace_spatial_collision_navigation,
+    replace_spatial_navigation, replace_spatial_navigation_traversal,
+    replace_spatial_volumetric_navigation_traversal, replace_spatial_voxel_navigation,
+    volumetric_config, CancelOnDrop, NavigationGrid, NavigationSource, NavigationState,
+    NavigationVerticalMapping, PendingDerivation, Stand, COLLISION_NAVIGATION_CLEARANCE_EPSILON,
+    COLLISION_NAVIGATION_EPSILON,
 };
 #[cfg(test)]
 use navigation_paths::evaluate_navigation_step_facts;
@@ -671,6 +672,7 @@ pub(crate) fn api(bridge: &mut RuntimeSpatialBridge) -> NativeSpatialApi {
         replace_voxel_navigation: replace_spatial_voxel_navigation,
         replace_collision_navigation: replace_spatial_collision_navigation,
         read_collision_navigation: read_spatial_collision_navigation,
+        read_collision_navigation_changes: read_spatial_collision_navigation_changes,
         replace_navigation_traversal: replace_spatial_navigation_traversal,
         clear_navigation_traversal: clear_spatial_navigation_traversal,
         set_navigation_areas: navigation_areas::set_areas,
