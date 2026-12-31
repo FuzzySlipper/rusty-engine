@@ -150,9 +150,12 @@ impl Features {
     /// RAY_SHADOWS the blended pipelines, which the mask does not hold. The
     /// opaque ones ran three to five times slower with a ray in them.
     pub const RAY_TRACE: Self = Self::bit(33554432);
+    /// A pass that traces rays and is made one way: those it sends toward
+    /// the sun always ask for glass (TINTED_RAYS).
+    pub const GLASS_RAYS: Self = Self::bit(33554432 | 1 << 56);
     /// What blends into a target with RAY_SHADOWS: each fragment sends a ray
     /// of its own toward the sun.
-    pub const OWN_SUN: Self = Self::bit(16777216 | 33554432);
+    pub const OWN_SUN: Self = Self::bit(16777216 | 33554432 | 1 << 56);
     /// The opaque world draws direct light alone: rays bring the indirect
     /// light after it (render-wgpu `ray_gi.rs`). A target's feature, as
     /// RAY_SHADOWS, on the opaque pipelines; blended parts keep the probes
@@ -304,15 +307,21 @@ impl Features {
     /// `fs_shadow_tint` to multiply glass transmittance into the cascade
     /// sun-tint atlas.
     pub const SHADOW_TINT: Self = Self::bit(1 << 55);
+    /// A ray toward the sun asks what coloured glass it comes through
+    /// (`rusty::ray` `ray_sun_transmittance`), not only whether it is
+    /// stopped. Only being in the traced direct light it takes an RTX 3080
+    /// twice as long, so a pass that render-wgpu makes with and without it
+    /// has it where the scene has such glass (`slow_passes.rs`).
+    pub const TINTED_RAYS: Self = Self::bit(1 << 56);
     /// Every material and mesh feature's bit: all but MOTION, GUIDES,
     /// RAY_SHADOWS, RAY_TRACE, RAY_GI, RAY_DIRECT, RAY_REFLECTION, REFERENCE,
     /// EARLY_DEPTH, SUBMERGED, ONE_SAMPLE, REFLECTS_APART, PRODUCT_CELLS,
-    /// BLENDED_GROUND, FOG_APART, HELD, INDOORS, TINTED_SHADOWS and
-    /// SHADOW_TINT.
+    /// BLENDED_GROUND, FOG_APART, HELD, INDOORS, TINTED_SHADOWS,
+    /// SHADOW_TINT and TINTED_RAYS.
     #[cfg(test)]
     const ALL_BITS: u64 = 4194303;
 
-    const DEFS: [(Self, &'static str); 56] = [
+    const DEFS: [(Self, &'static str); 57] = [
         (Self::UNLIT, "UNLIT"),
         (Self::MASK, "MASK"),
         (Self::VOXEL_SURFACE, "VOXEL_SURFACE"),
@@ -369,6 +378,7 @@ impl Features {
         (Self::GLASS_REFRACTION, "GLASS_REFRACTION"),
         (Self::TINTED_SHADOWS, "TINTED_SHADOWS"),
         (Self::SHADOW_TINT, "SHADOW_TINT"),
+        (Self::TINTED_RAYS, "TINTED_RAYS"),
     ];
 
     const fn bit(bits: u64) -> Self {
@@ -2082,11 +2092,7 @@ mod tests {
                 Entry::World,
                 features | Features::MOTION | Features::RAY_SHADOWS,
             );
-            compose_case(
-                &mut shaders,
-                Entry::World,
-                features | Features::RAY_SHADOWS | Features::RAY_TRACE,
-            );
+            compose_case(&mut shaders, Entry::World, features | Features::OWN_SUN);
             compose_case(
                 &mut shaders,
                 Entry::World,
@@ -2150,7 +2156,7 @@ mod tests {
                 Features::MOTION,
                 Features::MOTION | Features::GUIDES | Features::RAY_DIRECT,
                 Features::RAY_SHADOWS,
-                Features::RAY_SHADOWS | Features::RAY_TRACE,
+                Features::OWN_SUN,
             ] {
                 compose_case(
                     &mut shaders,
@@ -2186,7 +2192,7 @@ mod tests {
                 Features::MOTION,
                 Features::FOG_APART,
                 Features::TINTED_SHADOWS,
-                Features::RAY_SHADOWS | Features::RAY_TRACE,
+                Features::OWN_SUN,
                 Features::MOTION | Features::FOG_APART | Features::INDOORS,
             ] {
                 compose_case(&mut shaders, Entry::World, features | target);
@@ -2281,6 +2287,7 @@ mod tests {
             Entry::RayReference,
         ] {
             compose_case(&mut shaders, entry, Features::RAY_TRACE);
+            compose_case(&mut shaders, entry, Features::GLASS_RAYS);
         }
         // What blends into a world target sends a ray toward the sun itself.
         for (entry, features) in [
@@ -2325,7 +2332,7 @@ mod tests {
             Features::WATER,
             Features::WATER | Features::MOTION,
             Features::WATER | Features::MOTION | Features::GUIDES,
-            Features::WATER | Features::MOTION | Features::RAY_SHADOWS | Features::RAY_TRACE,
+            Features::WATER | Features::MOTION | Features::OWN_SUN,
             Features::WATER | Features::RAY_REFLECTION,
             Features::WATER | Features::MOTION | Features::RAY_REFLECTION,
             Features::WATER | Features::MOTION | Features::GUIDES | Features::RAY_REFLECTION,
@@ -2477,7 +2484,7 @@ fn shade(surface: Surface) -> vec4<f32> {
             Features::MOTION,
             Features::MOTION | Features::GUIDES,
             Features::RAY_SHADOWS,
-            Features::RAY_SHADOWS | Features::RAY_TRACE,
+            Features::OWN_SUN,
             Features::MOTION | Features::GUIDES | Features::RAY_GI,
             Features::MOTION | Features::GUIDES | Features::RAY_GI | Features::RAY_DIRECT,
         ];
@@ -2606,8 +2613,8 @@ fn shade(surface: Surface) -> vec4<f32> {
                     Features::RAY_SHADOWS,
                 ];
                 if draw.contains(blended) {
-                    targets.push(Features::RAY_SHADOWS | Features::RAY_TRACE);
-                    targets.push(Features::MOTION | Features::RAY_SHADOWS | Features::RAY_TRACE);
+                    targets.push(Features::OWN_SUN);
+                    targets.push(Features::MOTION | Features::OWN_SUN);
                     if !draw.contains(Features::GLASS_REFRACTION) {
                         targets.push(Features::SUBMERGED);
                     }

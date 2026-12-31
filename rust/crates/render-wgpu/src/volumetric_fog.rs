@@ -421,11 +421,12 @@ impl VolumetricFog {
         &self,
         frame: wgpu::BindGroupLayout,
         rays: wgpu::BindGroupLayout,
+        features: Features,
     ) -> SlowWork {
         let light = self.light_layout.clone();
         Box::new(move |device, shaders| {
             let module = shaders
-                .module(device, Entry::VolumetricFog, Features::RAY_TRACE)
+                .module(device, Entry::VolumetricFog, features)
                 .expect("the fog's rays compose");
             SlowPipelines::Compute(pipeline(
                 device,

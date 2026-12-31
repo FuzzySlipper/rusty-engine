@@ -406,7 +406,7 @@ impl Lit {
     ) -> Option<Self> {
         let rays = scene.rays.as_ref()?;
         let [cells, view] = [Entry::PowderCells, Entry::PowderView]
-            .map(|entry| standard(shaders.module(device, entry, Features::RAY_TRACE)));
+            .map(|entry| standard(shaders.module(device, entry, Features::GLASS_RAYS)));
         Some(Self::new(device, [&cells, &view], scene, own, Some(rays)))
     }
 }

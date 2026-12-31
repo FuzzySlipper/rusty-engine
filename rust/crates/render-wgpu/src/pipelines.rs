@@ -1930,7 +1930,7 @@ pub(crate) fn compiled(
     )
     .with(Features::RAY_DIRECT, target.ray_direct && !pass.blends())
     .with(Features::RAY_GI, target.ray_gi && !pass.blends())
-    .with(Features::RAY_TRACE, target.ray_shadows && pass.blends())
+    .with(Features::GLASS_RAYS, target.ray_shadows && pass.blends())
     .with(
         Features::RAY_REFLECTION,
         target.ray_reflections

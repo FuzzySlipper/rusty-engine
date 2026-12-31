@@ -943,7 +943,7 @@ impl Ocean {
                 .with(Features::MOTION, target.motion)
                 .with(Features::GUIDES, target.guides)
                 .with(Features::RAY_SHADOWS, target.ray_shadows)
-                .with(Features::RAY_TRACE, target.ray_shadows)
+                .with(Features::GLASS_RAYS, target.ray_shadows)
                 .with(Features::RAY_REFLECTION, target.ray_reflections);
             let shader = standard(shaders.module(device, Entry::OceanSurface, features));
             // Either takes a driver ten seconds where it traces rays.

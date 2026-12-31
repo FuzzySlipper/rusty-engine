@@ -3040,6 +3040,7 @@ impl Renderer {
         let product = *shader.as_ref().unwrap_or(&0);
         let id = self.tables.names.id(&descriptor.id);
         let retained = self.retained_params(params);
+        self.colours_sunlight |= params.shadow_transmission.iter().any(|share| *share > 0.0);
         let (bind_group, made) = self.material_bind_group(&descriptor, retained);
         self.tables.materials.insert(
             id,

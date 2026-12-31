@@ -16,7 +16,7 @@
 
 use crate::pipelines::Background;
 use crate::prepare::{Definition, Prepared};
-use crate::shaders::Shaders;
+use crate::shaders::{Features, Shaders};
 use crate::target::ColorTarget;
 use crate::Renderer;
 
@@ -25,18 +25,20 @@ pub(crate) enum SlowPass {
     /// The sea's surface and what lies under it in this target, and the rays
     /// its surface mirrors by where the target has those.
     Sea(ColorTarget),
-    /// The direct light of every lamp that casts (`ray_direct.rs`).
-    Lamps,
+    /// The direct light of every lamp that casts (`ray_direct.rs`), and
+    /// whether its rays to the sun ask for coloured glass
+    /// (`Features::TINTED_RAYS`), as those of the passes below that say so.
+    Lamps(bool),
     /// The sun's shadows (`ray_shadows.rs`).
-    SunMask,
+    SunMask(bool),
     /// Ambient occlusion by rays (`ray_shadows.rs`).
     Occlusion,
     /// The volumetric fog's light, the sun's by rays.
-    FogLight,
+    FogLight(bool),
     /// Global illumination (`ray_gi.rs`).
-    Paths,
+    Paths(bool),
     /// Its paths where something bows in the wind.
-    BowedPaths,
+    BowedPaths(bool),
     /// The finish of an image, by its key (`Finish::made`).
     Finish(ColorTarget),
     /// The clouds of a background, flat or marched, in its target.
@@ -81,11 +83,23 @@ impl SlowPasses {
         }
     }
 
-    pub fn paths(&self) -> Option<&crate::ray_gi::Pipelines> {
-        match self.get(SlowPass::Paths)? {
-            SlowPipelines::Paths(pipelines) => Some(pipelines),
-            _ => None,
-        }
+    /// One whose rays to the sun ask for glass or not: as `glass`, or the
+    /// other until that is made.
+    pub fn by_sun(
+        &self,
+        glass: bool,
+        pass: fn(bool) -> SlowPass,
+    ) -> Option<&wgpu::ComputePipeline> {
+        (self.compute(pass(glass))).or_else(|| self.compute(pass(!glass)))
+    }
+
+    pub fn paths(&self, glass: bool) -> Option<&crate::ray_gi::Pipelines> {
+        [glass, !glass]
+            .into_iter()
+            .find_map(|glass| match self.get(SlowPass::Paths(glass))? {
+                SlowPipelines::Paths(pipelines) => Some(&**pipelines),
+                _ => None,
+            })
     }
 
     pub fn keep(&mut self, pass: SlowPass, pipelines: SlowPipelines) {
@@ -93,6 +107,11 @@ impl SlowPasses {
             self.0.push((pass, pipelines));
         }
     }
+}
+
+/// What a pass that traces rays compiles, whose rays to the sun ask for glass.
+fn sun_rays(glass: bool) -> Features {
+    Features::RAY_TRACE.with(Features::TINTED_RAYS, glass)
 }
 
 impl Renderer {
@@ -124,6 +143,18 @@ impl Renderer {
         false
     }
 
+    /// Whether one whose rays to the sun ask for glass or not can draw,
+    /// asked for as the scene has some.
+    pub(crate) fn sun_pass_ready(&mut self, pass: fn(bool) -> SlowPass) -> bool {
+        let glass = self.glass_in_sun();
+        self.slow_pass_ready(pass(glass)) || self.slow_pass_made(pass(!glass))
+    }
+
+    /// Whether something that rays meet colours the sunlight through it.
+    pub(crate) fn glass_in_sun(&self) -> bool {
+        (self.ray_scene.as_ref()).is_some_and(crate::ray_scene::RayScene::has_tinted_shadows)
+    }
+
     fn slow_pass_made(&self, pass: SlowPass) -> bool {
         match pass {
             SlowPass::Finish(key) => self.finish.made(key),
@@ -151,12 +182,14 @@ impl Renderer {
         let rays = self.layouts.ray.clone();
         Some(match pass {
             SlowPass::Sea(target) => self.ocean.as_ref()?.work(target),
-            SlowPass::Lamps => crate::ray_direct::work(frame, rays?),
-            SlowPass::SunMask => crate::ray_shadows::mask_work(rays?),
+            SlowPass::Lamps(glass) => crate::ray_direct::work(frame, rays?, sun_rays(glass)),
+            SlowPass::SunMask(glass) => crate::ray_shadows::mask_work(rays?, sun_rays(glass)),
             SlowPass::Occlusion => crate::ray_shadows::occlusion_work(rays?),
-            SlowPass::FogLight => self.volumetric_fog.traced_work(frame, rays?),
-            SlowPass::Paths => crate::ray_gi::work(frame, rays?),
-            SlowPass::BowedPaths => crate::ray_gi::bowed_work(frame, rays?),
+            SlowPass::FogLight(glass) => {
+                (self.volumetric_fog).traced_work(frame, rays?, sun_rays(glass))
+            }
+            SlowPass::Paths(glass) => crate::ray_gi::work(frame, rays?, sun_rays(glass)),
+            SlowPass::BowedPaths(glass) => crate::ray_gi::bowed_work(frame, rays?, sun_rays(glass)),
             SlowPass::Finish(key) => {
                 let work = self.finish.work(key);
                 Box::new(move |device, _| SlowPipelines::Draw(work(device)))
@@ -173,18 +206,24 @@ impl Renderer {
     /// there.
     pub(crate) fn ask_slow_passes(&mut self) -> bool {
         let mut wanted = Vec::new();
+        // A scene with a material that colours sunlight draws with either.
+        let glass = self.colours_sunlight;
+        let by_sun = |wanted: &mut Vec<SlowPass>, pass: fn(bool) -> SlowPass| {
+            wanted.push(pass(false));
+            wanted.extend(glass.then(|| pass(true)));
+        };
         let sun = self.ray_shadows_drawn() && self.world_sun_casts();
         let lamps = self.ray_direct_drawn();
         if lamps {
-            wanted.push(SlowPass::Lamps);
+            by_sun(&mut wanted, SlowPass::Lamps);
         } else if sun {
-            wanted.push(SlowPass::SunMask);
+            by_sun(&mut wanted, SlowPass::SunMask);
         }
         if self.ray_occlusion_drawn() {
             wanted.push(SlowPass::Occlusion);
         }
         if sun && self.volumetric_fog_reach().is_some() {
-            wanted.push(SlowPass::FogLight);
+            by_sun(&mut wanted, SlowPass::FogLight);
         }
         self.make_ocean();
         let sea = self.ocean.is_some() && self.tables.environment.ocean.is_some();
@@ -194,7 +233,7 @@ impl Renderer {
                 continue;
             }
             if target.ray_gi {
-                wanted.push(SlowPass::Paths);
+                by_sun(&mut wanted, SlowPass::Paths);
             }
             if sea {
                 wanted.push(SlowPass::Sea(target.for_sea()));

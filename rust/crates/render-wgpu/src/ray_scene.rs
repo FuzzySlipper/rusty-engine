@@ -725,6 +725,13 @@ struct Instance {
     bend: f32,
 }
 
+impl Instance {
+    /// Whether it colours the sunlight through it.
+    fn tints(&self) -> bool {
+        self.mask & MASK_TINTED_SHADOW != 0
+    }
+}
+
 /// What a submitted TLAS build may still be reading, kept until the GPU
 /// has finished the work submitted before it was retired.
 enum Retired {
@@ -766,8 +773,6 @@ pub(crate) struct RayScene {
     generation: u64,
     /// The TLAS has been built, so a ray may trace it.
     traceable: bool,
-    /// Whether any live instance in the current TLAS casts a tinted sun shadow.
-    has_tinted: bool,
     /// The scatter runs' tables, and whether something they hold changed.
     runs: Option<Runs>,
     runs_stale: bool,
@@ -814,6 +819,8 @@ pub(crate) struct RayScene {
     scatter_unmeasured: bool,
     /// Number of live part instances with `bend > 0.0` (sway in wind).
     swaying_instances: u32,
+    /// Those that colour the sunlight through them (`MASK_TINTED_SHADOW`).
+    tinted_instances: u32,
     /// Environment/camera inputs of the last TLAS build for static-frame skip.
     last_wind: [f32; 4],
     last_time: f32,
@@ -854,7 +861,6 @@ impl RayScene {
             volume_box: None,
             generation: 0,
             traceable: false,
-            has_tinted: false,
             runs: None,
             runs_stale: true,
             run_tables: 0,
@@ -897,6 +903,7 @@ impl RayScene {
             tlas_dirty: true,
             scatter_unmeasured: false,
             swaying_instances: 0,
+            tinted_instances: 0,
             last_wind: [0.0; 4],
             last_time: 0.0,
             last_eye: glam::Vec3::ZERO,
@@ -990,6 +997,8 @@ impl RayScene {
                     if instance.bend > 0.0 {
                         self.swaying_instances += 1;
                     }
+                    self.tinted_instances -= u32::from(prev.tints());
+                    self.tinted_instances += u32::from(instance.tints());
                     *prev = instance;
                     self.tlas_dirty = true;
                 }
@@ -999,6 +1008,7 @@ impl RayScene {
                 if instance.bend > 0.0 {
                     self.swaying_instances += 1;
                 }
+                self.tinted_instances += u32::from(instance.tints());
                 self.instances.push(instance);
                 self.tlas_dirty = true;
                 Some(self.instances.len() as u32 - 1)
@@ -1008,6 +1018,7 @@ impl RayScene {
                 if removed.bend > 0.0 {
                     self.swaying_instances -= 1;
                 }
+                self.tinted_instances -= u32::from(removed.tints());
                 // The last one is in its place now.
                 if let Some(moved) = self.instances.get(at as usize) {
                     if let Some((_, place)) = &mut self.parts[moved.part as usize] {
@@ -1093,9 +1104,9 @@ impl RayScene {
                     || wind_moved))
     }
 
-    /// Whether the built TLAS holds any tinted-shadow caster (`MASK_TINTED_SHADOW`).
+    /// Whether something in it colours the sunlight through it.
     pub fn has_tinted_shadows(&self) -> bool {
-        self.has_tinted
+        self.tinted_instances > 0
     }
 
     pub fn readout(&self) -> RaySceneReadout {
@@ -1910,7 +1921,6 @@ impl Renderer {
         let started = Instant::now();
         // The parts' rows, leaning in the wind where they sway.
         let mut rows: Vec<u32> = Vec::with_capacity(scene.instances.len() * INSTANCE_WORDS);
-        let mut has_tinted = false;
         for instance in &scene.instances {
             let (blas, offset) = match &instance.shape {
                 Shape::Range(key) => (scene.blases.get(key).map(|entry| &entry.blas), 0),
@@ -1919,7 +1929,6 @@ impl Renderer {
             let Some(address) = blas.and_then(wgpu::Blas::handle) else {
                 continue;
             };
-            has_tinted |= instance.mask & MASK_TINTED_SHADOW != 0;
             let transform = leaning(instance.transform, instance.bend, wind, time);
             rows.extend(transform.map(f32::to_bits));
             rows.extend_from_slice(&[
@@ -1929,7 +1938,6 @@ impl Renderer {
                 (address >> 32) as u32,
             ]);
         }
-        scene.has_tinted = has_tinted;
         let part_rows = (rows.len() / INSTANCE_WORDS) as u32;
         scene.part_rows = part_rows;
         // Room for the parts and the copies the last read-back build wrote

@@ -730,6 +730,8 @@ pub struct Renderer {
     /// such water on (`eye_water.rs`).
     eye_water: Option<eye_water::EyeWater>,
     slow_passes: slow_passes::SlowPasses,
+    /// A material that colours the sunlight through it was defined.
+    colours_sunlight: bool,
     /// The sea (`ocean.rs`), made when a scene first has one.
     ocean: Option<ocean::Ocean>,
     /// Why the device draws none, once a scene had one.
@@ -1133,6 +1135,7 @@ impl Renderer {
             powder: None,
             eye_water: None,
             slow_passes: Default::default(),
+            colours_sunlight: false,
             volumetric_fog,
             image_effect: image_effect::ImageEffect::new(gpu),
             particles: particles::Particles::new(gpu.is_software()),

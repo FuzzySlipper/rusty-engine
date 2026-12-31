@@ -23,7 +23,7 @@
 
 use crate::frame::PixelRect;
 use crate::ray_glow::RayGlow;
-use crate::slow_passes::{SlowPipelines, SlowWork};
+use crate::slow_passes::{SlowPass, SlowPipelines, SlowWork};
 use crate::Renderer;
 
 /// Two light rows a word, the last one's share, the distance to the surface
@@ -485,6 +485,8 @@ impl Renderer {
             return None;
         }
         self.refresh_ray_trace_group().then_some(())?;
+        // The parts are listed since the frame asked for it: with glass now.
+        self.sun_pass_ready(SlowPass::Lamps).then_some(())?;
         if glow {
             self.prepare_ray_glow();
         }
@@ -511,10 +513,7 @@ impl Renderer {
                 direct.glow_group = Some((list.made, group));
             }
         }
-        let tinted = self
-            .ray_scene
-            .as_ref()
-            .is_some_and(crate::ray_scene::RayScene::has_tinted_shadows);
+        let tinted = self.glass_in_sun();
         let at = direct.view(&self.gpu.device, size, samples, glowing > 0, tinted);
         let group = self.ray_shadows.as_ref().and_then(|shadows| {
             let bound = shadows.bound()?;
@@ -605,14 +604,14 @@ impl Renderer {
 }
 
 /// How the pass is made.
-pub(crate) fn work(frame: wgpu::BindGroupLayout, rays: wgpu::BindGroupLayout) -> SlowWork {
+pub(crate) fn work(
+    frame: wgpu::BindGroupLayout,
+    rays: wgpu::BindGroupLayout,
+    features: crate::shaders::Features,
+) -> SlowWork {
     Box::new(move |device, shaders| {
         let module = shaders
-            .module(
-                device,
-                crate::shaders::Entry::RayDirect,
-                crate::shaders::Features::RAY_TRACE,
-            )
+            .module(device, crate::shaders::Entry::RayDirect, features)
             .expect("the traced direct light composes");
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu ray direct light"),

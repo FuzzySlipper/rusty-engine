@@ -576,7 +576,8 @@ Material stainedGlass = engine.Graphics.CreateMaterial(
   and ~0.10 ms to `world`; tinted shadows add ~0.014 ms to `world` and
   ~0.041 ms to dirty-cascade `shadows` (or ~0.067 ms to `ray-mask` under
   ray-traced sun shadows, ~0.19 ms to `ray-direct` under ray-traced direct
-  light).
+  light; on an RTX 3080 that last is about 1.9 ms in a street). Rays pay from
+  when something with such a material is in the scene.
 
 ## Projected decals
 

@@ -697,13 +697,20 @@ fn blue_noise_words() -> Vec<u32> {
 
 /// Group 0 of the mask pass (`ray_mask.wgsl`).
 /// How the sun's mask is made, and ambient occlusion by rays.
-pub(crate) fn mask_work(rays: wgpu::BindGroupLayout) -> SlowWork {
-    traced_work("render-wgpu ray mask", "cs_mask", pass_layout, rays)
+pub(crate) fn mask_work(rays: wgpu::BindGroupLayout, features: Features) -> SlowWork {
+    traced_work(
+        "render-wgpu ray mask",
+        "cs_mask",
+        pass_layout,
+        rays,
+        features,
+    )
 }
 
 pub(crate) fn occlusion_work(rays: wgpu::BindGroupLayout) -> SlowWork {
     let label = "render-wgpu ray occlusion";
-    traced_work(label, "cs_occlusion", occlusion_layout, rays)
+    let features = Features::RAY_TRACE;
+    traced_work(label, "cs_occlusion", occlusion_layout, rays, features)
 }
 
 fn traced_work(
@@ -711,10 +718,11 @@ fn traced_work(
     entry_point: &'static str,
     layout: fn(&wgpu::Device) -> wgpu::BindGroupLayout,
     rays: wgpu::BindGroupLayout,
+    features: Features,
 ) -> SlowWork {
     Box::new(move |device, shaders| {
         let module = shaders
-            .module(device, crate::shaders::Entry::RayMask, Features::RAY_TRACE)
+            .module(device, crate::shaders::Entry::RayMask, features)
             .expect("the ray mask composes");
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some(label),
@@ -1915,7 +1923,7 @@ impl Renderer {
             }
         };
         self.ray_shadows = Some(shadows);
-        ready && self.slow_pass_ready(SlowPass::SunMask)
+        ready && self.sun_pass_ready(SlowPass::SunMask)
     }
 
     /// Trace a world view's mask from the depth its pre-pass drew, then
@@ -1926,12 +1934,13 @@ impl Renderer {
         size: (u32, u32),
         viewport: crate::frame::PixelRect,
     ) {
+        let glass = self.glass_in_sun();
         let Some(shadows) = self.ray_shadows.as_mut() else {
             return;
         };
         let (Some(mask), Some(pipeline), Some((_, trace))) = (
             shadows.masks.iter().find(|mask| mask.size == size),
-            self.slow_passes.compute(SlowPass::SunMask),
+            self.slow_passes.by_sun(glass, SlowPass::SunMask),
             &shadows.trace_group,
         ) else {
             return;

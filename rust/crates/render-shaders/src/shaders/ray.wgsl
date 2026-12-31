@@ -475,6 +475,7 @@ fn ray_sun_transmittance(origin: vec3<f32>, direction: vec3<f32>, reach: f32) ->
     if ray_trace(RAY_FLAG_TERMINATE_ON_FIRST_HIT, RAY_MASK_SHADOW, origin, direction, reach).hit {
         return vec3<f32>(0.0);
     }
+#ifdef TINTED_RAYS
     if ray_params.sway.z <= 0.0 {
         return vec3<f32>(1.0);
     }
@@ -494,6 +495,9 @@ fn ray_sun_transmittance(origin: vec3<f32>, direction: vec3<f32>, reach: f32) ->
         }
     }
     return transmittance;
+#else
+    return vec3<f32>(1.0);
+#endif
 }
 
 // Coloured share of the sun reaching `position` (normal `normal`, at `pixel`)

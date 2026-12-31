@@ -1685,6 +1685,76 @@ mod tests {
         assert_eq!(renderer.slow_passes.count(), made, "all were asked ahead");
     }
 
+    /// The passes whose rays to the sun ask for coloured glass are made once a
+    /// material is defined that colours it, not in the frame that shows the
+    /// first pane. A scene with no such material has none.
+    #[test]
+    fn a_pane_is_traced_with_what_was_made_as_its_glass_was_defined() {
+        use crate::slow_passes::SlowPass;
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
+        if let Some((refusal, _)) = crate::ray_scene::refusal(&gpu) {
+            eprintln!("this device traces no rays ({refusal:?}): nothing to fill");
+            return;
+        }
+        let mut renderer = Renderer::new(
+            &gpu,
+            RendererOptions {
+                settings: RendererSettingsDescriptor {
+                    shadows: true,
+                    ray_traced_direct_light: true,
+                    ..RendererSettingsDescriptor::DEFAULT
+                },
+                ..RendererOptions::default()
+            },
+        );
+        let target = OffscreenTarget::new(&gpu, 128, 72, renderer.samples());
+        let call = |renderer: &mut Renderer, ops: Vec<RenderDiff>| {
+            renderer.name_world_targets();
+            let ops = RenderFrameDiff { ops };
+            assert!(renderer.apply(&ops, &NoResources).is_empty());
+            renderer.name_world_targets();
+            renderer.end_call();
+            assert!(renderer.settle_prepared().is_empty());
+        };
+        let mut ops = level().ops;
+        ops.push(sun());
+        call(&mut renderer, ops);
+        renderer.render_offscreen(&camera(), &target);
+        assert!(renderer.settle_prepared().is_empty());
+        let made = |renderer: &Renderer, glass| {
+            (renderer.slow_passes.get(SlowPass::Lamps(glass))).is_some()
+        };
+        assert_eq!(
+            [false, true].map(|glass| made(&renderer, glass)),
+            [true, false]
+        );
+
+        let mut glass = material(render_model::MaterialAlphaModeDescriptor::Blend);
+        glass.shadow_transmission = [0.9, 0.1, 0.1];
+        call(
+            &mut renderer,
+            vec![RenderDiff::DefineMaterial { material: glass }],
+        );
+        assert!(made(&renderer, true), "made before there is a pane");
+        assert!(!renderer.glass_in_sun());
+
+        let count = renderer.slow_passes.count();
+        let pane = static_mesh("pane", card(false), "material", false);
+        call(&mut renderer, vec![pane, instance(200, "pane")]);
+        renderer.render_offscreen(&camera(), &target);
+        // What blends draws into a target of its own, which the next call
+        // names; shadow maps light the world until the workers have filled it.
+        call(&mut renderer, Vec::new());
+        renderer.render_offscreen(&camera(), &target);
+        assert!(renderer.glass_in_sun(), "the pane is there");
+        assert!(renderer.traces_direct);
+        assert_eq!(
+            renderer.slow_passes.count(),
+            count,
+            "a frame asked for more"
+        );
+    }
+
     /// An object that draws stays in the picture when a change brings it
     /// a variant not made yet: that one is made as the change is applied,
     /// where a new object waits for the workers (above).

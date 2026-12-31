@@ -262,7 +262,7 @@ impl EyeWater {
             return;
         }
         let module = shaders
-            .module(&gpu.device, Entry::EyeWaterLight, Features::RAY_TRACE)
+            .module(&gpu.device, Entry::EyeWaterLight, Features::GLASS_RAYS)
             .expect("the light's rays compose");
         let groups = [Some(frame), Some(&self.layout), None, None, Some(rays)];
         self.traced = Some(light_pipeline(&gpu.device, &module, &groups));

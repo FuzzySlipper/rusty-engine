@@ -42,7 +42,7 @@ use crate::beside::beside;
 use crate::frame::PixelRect;
 use crate::ray_glow::RayGlow;
 use crate::readback::CounterReadback;
-use crate::shaders::Entry;
+use crate::shaders::{Entry, Features};
 use crate::slow_passes::{SlowPass, SlowPipelines, SlowWork};
 use crate::timing::{untimed, GpuPassTiming, PassTimer};
 use crate::{Renderer, SettingRefusal};
@@ -755,7 +755,7 @@ impl Renderer {
         region: PixelRect,
         surfaces: ViewSurfaces<'_>,
     ) -> bool {
-        if !self.slow_pass_ready(SlowPass::Paths) {
+        if !self.sun_pass_ready(SlowPass::Paths) {
             return false;
         }
         let Some(mut gi) = self.ray_gi.take() else {
@@ -856,7 +856,7 @@ impl Renderer {
         gi.drew = traceable;
         self.ray_gi = Some(gi);
         if bows {
-            self.slow_pass_ready(SlowPass::BowedPaths);
+            self.sun_pass_ready(SlowPass::BowedPaths);
         }
         traceable
     }
@@ -875,6 +875,7 @@ fn path_layouts(
     shaders: &mut crate::shaders::Shaders,
     frame: &wgpu::BindGroupLayout,
     rays: &wgpu::BindGroupLayout,
+    features: Features,
 ) -> PathLayouts {
     let layout = |dispatch: Option<&wgpu::BindGroupLayout>| {
         device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -891,7 +892,7 @@ fn path_layouts(
     };
     PathLayouts {
         module: shaders
-            .module(device, Entry::RayGi, crate::shaders::Features::RAY_TRACE)
+            .module(device, Entry::RayGi, features)
             .expect("ray-traced global illumination composes"),
         plain: layout(None),
         compacting: layout(Some(&dispatch_layout(device))),
@@ -917,21 +918,30 @@ fn path_pipeline(
 /// How the paths are made where something bows in the wind: the ray that looks
 /// for it costs a calm frame time by being in the shader. Asked for once the
 /// scene has something that may bow, not when a wind rises.
-pub(crate) fn bowed_work(frame: wgpu::BindGroupLayout, rays: wgpu::BindGroupLayout) -> SlowWork {
+pub(crate) fn bowed_work(
+    frame: wgpu::BindGroupLayout,
+    rays: wgpu::BindGroupLayout,
+    features: Features,
+) -> SlowWork {
     Box::new(move |device, shaders| {
-        let PathLayouts { module, plain, .. } = path_layouts(device, shaders, &frame, &rays);
+        let PathLayouts { module, plain, .. } =
+            path_layouts(device, shaders, &frame, &rays, features);
         SlowPipelines::Compute(path_pipeline(device, &module, &plain, "trace_pixels_bowed"))
     })
 }
 
 /// How the light's passes are made.
-pub(crate) fn work(frame: wgpu::BindGroupLayout, rays: wgpu::BindGroupLayout) -> SlowWork {
+pub(crate) fn work(
+    frame: wgpu::BindGroupLayout,
+    rays: wgpu::BindGroupLayout,
+    features: Features,
+) -> SlowWork {
     Box::new(move |device, shaders| {
         let PathLayouts {
             module,
             plain,
             compacting,
-        } = path_layouts(device, shaders, &frame, &rays);
+        } = path_layouts(device, shaders, &frame, &rays, features);
         let resolving = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu ray gi guides"),
             bind_group_layouts: &[None, None, None, Some(&resolve_layout(device))],

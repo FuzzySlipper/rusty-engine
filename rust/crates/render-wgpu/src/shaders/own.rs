@@ -93,18 +93,20 @@ pub(crate) fn own(rays: bool) -> Vec<(Entry, Features)> {
         Entry::OceanRays,
         Entry::RayGiComposite,
     ]));
+    // With and without the glass on the way to the sun (`slow_passes.rs`).
     for entry in [
         Entry::RayMask,
         Entry::RayDirect,
         Entry::RayGi,
-        Entry::RayGlow,
-        Entry::RayParticles,
         Entry::VolumetricFog,
-        Entry::EyeWaterLight,
-        Entry::PowderCells,
-        Entry::PowderView,
     ] {
+        own.extend(each(entry, &[Features::RAY_TRACE, Features::GLASS_RAYS]));
+    }
+    for entry in [Entry::RayGlow, Entry::RayParticles] {
         own.push((entry, Features::RAY_TRACE));
+    }
+    for entry in [Entry::EyeWaterLight, Entry::PowderCells, Entry::PowderView] {
+        own.push((entry, Features::GLASS_RAYS));
     }
     own.push((Entry::Effects, Features::OWN_SUN));
     own.push((Entry::SplatLight, Features::OWN_SUN));

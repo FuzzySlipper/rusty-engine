@@ -1092,7 +1092,7 @@ impl Renderer {
         let module = self
             .layouts
             .shaders
-            .module(device, Entry::RayReference, Features::RAY_TRACE)
+            .module(device, Entry::RayReference, Features::GLASS_RAYS)
             .expect("the offline reference composes");
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("render-wgpu reference"),

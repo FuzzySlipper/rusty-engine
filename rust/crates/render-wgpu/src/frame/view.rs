@@ -434,7 +434,8 @@ impl Renderer {
         self.encode_soft_effects(&mut encoder, view, &plan, hdr, powder);
         self.encode_ocean_under(&mut encoder, view, &plan, hdr);
         let gi = self.ray_gi.as_ref().filter(|_| plan.rays.gi);
-        if let Some((gi, pipelines)) = gi.zip(self.slow_passes.paths()) {
+        let glass = self.glass_in_sun();
+        if let Some((gi, pipelines)) = gi.zip(self.slow_passes.paths(glass)) {
             gi.resolve(&mut encoder, pipelines);
         }
 
@@ -1902,10 +1903,11 @@ impl Renderer {
         let Some(shadows) = &self.ray_shadows else {
             return;
         };
+        let glass = self.glass_in_sun();
         if let (Some(direct), Some(rays), Some(pipeline)) = (
             self.ray_direct.as_mut(),
             shadows.trace_group(),
-            self.slow_passes.compute(SlowPass::Lamps),
+            self.slow_passes.by_sun(glass, SlowPass::Lamps),
         ) {
             let (frame, area) = (&self.frame_bind_group, view.viewport);
             direct.encode(
@@ -2449,12 +2451,13 @@ impl Renderer {
         let Some(shadows) = &self.ray_shadows else {
             return;
         };
+        let glass = self.glass_in_sun();
         if let (Some(gi), Some(rays), Some(pipelines)) = (
             self.ray_gi.as_mut(),
             shadows.trace_group(),
-            self.slow_passes.paths(),
+            self.slow_passes.paths(glass),
         ) {
-            let bowed = self.slow_passes.compute(SlowPass::BowedPaths);
+            let bowed = self.slow_passes.by_sun(glass, SlowPass::BowedPaths);
             let frame = &self.frame_bind_group;
             gi.encode(encoder, frame, rays, &shadows.glow, pipelines, bowed);
             if !self.ray_gi_withheld {
@@ -3158,8 +3161,9 @@ impl Renderer {
         let area = view.viewport;
         let traced = self.ray_sun_toward.is_some()
             && self.refresh_ray_trace_group()
-            && self.slow_pass_ready(SlowPass::FogLight);
-        let rays = (self.slow_passes.compute(SlowPass::FogLight))
+            && self.sun_pass_ready(SlowPass::FogLight);
+        let glass = self.glass_in_sun();
+        let rays = (self.slow_passes.by_sun(glass, SlowPass::FogLight))
             .filter(|_| traced)
             .zip((self.ray_shadows.as_ref()).and_then(crate::ray_shadows::RayShadows::trace_group));
         self.volumetric_fog.encode(
