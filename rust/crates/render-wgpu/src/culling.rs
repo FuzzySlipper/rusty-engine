@@ -321,11 +321,10 @@ fn list_base(list: &DrawList) -> u32 {
     list.batches.first().map_or(0, |batch| batch.first_instance)
 }
 
-/// Bytes needed in `stats` for the 4 summary counters plus two words
-/// `(visible, occluded)` per cull workgroup.
+/// Bytes needed in `stats` for the 4 summary counters plus one per-candidate
+/// outcome flag word (`0 = outside, 1 = visible, 2 = occluded`).
 fn stats_buffer_bytes(candidates: u64) -> u64 {
-    let groups = candidates.max(1).div_ceil(u64::from(WORKGROUP));
-    ((STATS as u64 + groups * 2) * 4).next_power_of_two()
+    ((STATS as u64 + candidates.max(1)) * 4).next_power_of_two()
 }
 
 impl GpuCulling {

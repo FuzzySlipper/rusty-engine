@@ -2977,29 +2977,42 @@ fn shade(surface: Surface) -> vec4<f32> {
 
     #[test]
     fn cull_entry_has_no_atomics() {
-        fn block_has_atomic(block: &naga::Block) -> bool {
+        fn block_matches(block: &naga::Block, pred: &impl Fn(&naga::Statement) -> bool) -> bool {
             for stmt in block.iter() {
+                if pred(stmt) {
+                    return true;
+                }
                 match stmt {
-                    naga::Statement::Atomic { .. } => return true,
-                    naga::Statement::Block(inner) if block_has_atomic(inner) => return true,
+                    naga::Statement::Block(inner) if block_matches(inner, pred) => return true,
                     naga::Statement::If { accept, reject, .. }
-                        if block_has_atomic(accept) || block_has_atomic(reject) =>
+                        if block_matches(accept, pred) || block_matches(reject, pred) =>
                     {
                         return true;
                     }
                     naga::Statement::Switch { cases, .. }
-                        if cases.iter().any(|case| block_has_atomic(&case.body)) =>
+                        if cases.iter().any(|case| block_matches(&case.body, pred)) =>
                     {
                         return true;
                     }
                     naga::Statement::Loop {
                         body, continuing, ..
-                    } if block_has_atomic(body) || block_has_atomic(continuing) => return true,
+                    } if block_matches(body, pred) || block_matches(continuing, pred) => {
+                        return true;
+                    }
                     _ => {}
                 }
             }
             false
         }
+        let is_atomic = |stmt: &naga::Statement| matches!(stmt, naga::Statement::Atomic { .. });
+        let is_barrier = |stmt: &naga::Statement| {
+            matches!(
+                stmt,
+                naga::Statement::ControlBarrier(_)
+                    | naga::Statement::MemoryBarrier(_)
+                    | naga::Statement::WorkGroupUniformLoad { .. }
+            )
+        };
 
         let mut shaders = Shaders::new();
         let module = shaders
@@ -3013,18 +3026,36 @@ fn shade(surface: Surface) -> vec4<f32> {
         }
         for (_, func) in module.functions.iter() {
             assert!(
-                !block_has_atomic(&func.body),
+                !block_matches(&func.body, &is_atomic),
                 "Entry::Cull helper {:?} must not emit atomic statements",
                 func.name
             );
+            assert!(
+                !block_matches(&func.body, &is_barrier),
+                "Entry::Cull helper {:?} must not emit barrier statements",
+                func.name
+            );
         }
+        let mut checked_cull_eps = 0;
         for ep in &module.entry_points {
             assert!(
-                !block_has_atomic(&ep.function.body),
+                !block_matches(&ep.function.body, &is_atomic),
                 "Entry::Cull entry point {} must not emit atomic statements",
                 ep.name
             );
+            if matches!(ep.name.as_str(), "cs_cull" | "cs_cull_occluded") {
+                checked_cull_eps += 1;
+                assert!(
+                    !block_matches(&ep.function.body, &is_barrier),
+                    "Entry::Cull entry point {} must not emit workgroup barriers",
+                    ep.name
+                );
+            }
         }
+        assert_eq!(
+            checked_cull_eps, 2,
+            "expected both cs_cull and cs_cull_occluded entry points"
+        );
     }
 
     #[test]

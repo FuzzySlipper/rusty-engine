@@ -68,9 +68,9 @@ struct DrawArgs {
 // Visible part ids, one run per batch at its `first_instance`.
 @group(0) @binding(5) var<storage, read_write> visible: array<u32>;
 // 0: visible instances, 1: inside the frustum but occluded, 2: occluders
-// selected, 3: unused; 4 + 2 * workgroup: per-workgroup (visible, occluded)
-// written non-atomically by `cs_cull` / `cs_cull_occluded` and summed into
-// words 0..2 by `cs_sum_stats`.
+// selected, 3: unused; 4 + candidate: per-candidate outcome (0 = outside,
+// 1 = visible, 2 = occluded) written with zero atomics and zero barriers by
+// `cs_cull` / `cs_cull_occluded` and summed into words 0..2 by `cs_sum_stats`.
 #ifdef CULL_OCCLUDERS
 @group(0) @binding(6) var<storage, read_write> stats: array<atomic<u32>, 4>;
 #else
@@ -147,115 +147,86 @@ fn occluded(bounds: Bounds) -> bool {
     return hiz_occluded(params.view_proj, params.occlusion, bounds.min.xyz, bounds.max.xyz);
 }
 
-var<workgroup> cull_visible: array<u32, 64>;
-var<workgroup> cull_occluded: array<u32, 64>;
-
 @compute @workgroup_size(64)
-fn cs_cull(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
-    let candidate = group.x * WORKGROUP + lane;
-    var vis = 0u;
-    if candidate < params.counts.x {
-        let part = candidates[candidate];
-        let seen = inside(bounds[part]);
-        shown[part] = select(0u, SEEN, seen);
-        if seen {
-            let word = candidate_batches[candidate];
-            if (word & SINGLE_INSTANCE) != 0u {
-                let batch = word & BATCH_MASK;
-                visible[draws[batch].first_instance] = part;
-                draws[batch].instance_count = 1u;
-            }
-            vis = 1u;
-        }
+fn cs_cull(@builtin(global_invocation_id) id: vec3<u32>) {
+    let candidate = id.x;
+    if candidate >= params.counts.x {
+        return;
     }
-    cull_visible[lane] = vis;
-    workgroupBarrier();
-    for (var stride = WORKGROUP >> 1u; stride > 0u; stride >>= 1u) {
-        if lane < stride {
-            cull_visible[lane] += cull_visible[lane + stride];
+    let part = candidates[candidate];
+    let seen = inside(bounds[part]);
+    shown[part] = select(0u, SEEN, seen);
+    if seen {
+        let word = candidate_batches[candidate];
+        if (word & SINGLE_INSTANCE) != 0u {
+            let batch = word & BATCH_MASK;
+            visible[draws[batch].first_instance] = part;
+            draws[batch].instance_count = 1u;
         }
-        workgroupBarrier();
-    }
-    if lane == 0u {
-        let base = 4u + group.x * 2u;
-        stats[base] = cull_visible[0];
-        stats[base + 1u] = 0u;
+        stats[4u + candidate] = 1u;
+    } else {
+        stats[4u + candidate] = 0u;
     }
 }
 
 @compute @workgroup_size(64)
-fn cs_cull_occluded(
-    @builtin(workgroup_id) group: vec3<u32>,
-    @builtin(local_invocation_index) lane: u32,
-) {
-    let candidate = group.x * WORKGROUP + lane;
-    var vis = 0u;
-    var occ = 0u;
-    if candidate < params.counts.x {
-        let part = candidates[candidate];
-        let box = bounds[part];
-        let drawn = shown[part] & DRAWN;
-        if !inside(box) {
-            shown[part] = drawn;
-        } else if occluded(box) {
-            shown[part] = drawn;
-            occ = 1u;
-        } else {
-            shown[part] = drawn | SEEN;
-            let word = candidate_batches[candidate];
-            if (word & SINGLE_INSTANCE) != 0u {
-                let batch = word & BATCH_MASK;
-                visible[draws[batch].first_instance] = part;
-                draws[batch].instance_count = 1u;
-            }
-            vis = 1u;
-        }
+fn cs_cull_occluded(@builtin(global_invocation_id) id: vec3<u32>) {
+    let candidate = id.x;
+    if candidate >= params.counts.x {
+        return;
     }
-    cull_visible[lane] = vis;
-    cull_occluded[lane] = occ;
-    workgroupBarrier();
-    for (var stride = WORKGROUP >> 1u; stride > 0u; stride >>= 1u) {
-        if lane < stride {
-            cull_visible[lane] += cull_visible[lane + stride];
-            cull_occluded[lane] += cull_occluded[lane + stride];
-        }
-        workgroupBarrier();
+    let part = candidates[candidate];
+    let box = bounds[part];
+    let drawn = shown[part] & DRAWN;
+    if !inside(box) {
+        shown[part] = drawn;
+        stats[4u + candidate] = 0u;
+        return;
     }
-    if lane == 0u {
-        let base = 4u + group.x * 2u;
-        stats[base] = cull_visible[0];
-        stats[base + 1u] = cull_occluded[0];
+    if occluded(box) {
+        shown[part] = drawn;
+        stats[4u + candidate] = 2u;
+        return;
     }
+    shown[part] = drawn | SEEN;
+    let word = candidate_batches[candidate];
+    if (word & SINGLE_INSTANCE) != 0u {
+        let batch = word & BATCH_MASK;
+        visible[draws[batch].first_instance] = part;
+        draws[batch].instance_count = 1u;
+    }
+    stats[4u + candidate] = 1u;
 }
 
-// Sum the per-workgroup (visible, occluded) counts into `stats[0..2]`,
-// leaving `stats[2]` (selected occluders) untouched.
+var<workgroup> sum_visible: array<u32, 64>;
+var<workgroup> sum_occluded: array<u32, 64>;
+
+// Sum per-candidate outcome flags (`stats[4 + candidate]`) into `stats[0..2]`,
+// leaving `stats[2]` (selected occluders) untouched so `cs_cull` and
+// `cs_cull_occluded` stay free of both atomics and workgroup barriers.
 @compute @workgroup_size(64)
 fn cs_sum_stats(@builtin(local_invocation_index) lane: u32) {
-    let groups = (params.counts.x + WORKGROUP - 1u) / WORKGROUP;
+    let count = params.counts.x;
     var vis = 0u;
     var occ = 0u;
-    for (var g = lane; g < groups; g += WORKGROUP) {
-        let base = 4u + g * 2u;
-        vis += stats[base];
-        occ += stats[base + 1u];
+    for (var i = lane; i < count; i += WORKGROUP) {
+        let flag = stats[4u + i];
+        vis += u32(flag == 1u);
+        occ += u32(flag == 2u);
     }
-    cull_visible[lane] = vis;
-    cull_occluded[lane] = occ;
+    sum_visible[lane] = vis;
+    sum_occluded[lane] = occ;
     workgroupBarrier();
     for (var stride = WORKGROUP >> 1u; stride > 0u; stride >>= 1u) {
         if lane < stride {
-            cull_visible[lane] += cull_visible[lane + stride];
-            cull_occluded[lane] += cull_occluded[lane + stride];
+            sum_visible[lane] += sum_visible[lane + stride];
+            sum_occluded[lane] += sum_occluded[lane + stride];
         }
         workgroupBarrier();
     }
     if lane == 0u {
-        stats[0] = cull_visible[0];
-        stats[1] = cull_occluded[0];
+        stats[0] = sum_visible[0];
+        stats[1] = sum_occluded[0];
     }
 }
 
