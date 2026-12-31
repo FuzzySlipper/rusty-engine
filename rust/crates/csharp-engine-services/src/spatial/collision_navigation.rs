@@ -1517,8 +1517,8 @@ pub(super) fn edge_outcome(
 
 /// Where a standing capsule above `standing_y` comes to rest when lowered
 /// onto the surface, searching up to one step height above it or as high as
-/// the ceiling lets it; `None` when it rests no higher than `standing_y` or
-/// something is in its way at every height.
+/// the ceiling lets it; `None` when it rests no higher than `standing_y`, on
+/// something no walk leads up to, or something is in its way at every height.
 fn rest_height(
     ground: CharacterGround<'_>,
     center: core_space::WorldPos,
@@ -1541,7 +1541,16 @@ fn rest_height(
         return Ok(None);
     };
     let rest = standing_y + lift * (1.0 - hit.time_of_impact);
-    Ok((rest > standing_y).then_some(rest))
+    // Nothing leads up to what is higher than a step, or than a slope it could
+    // stand on comes to there: the rim of a barrel would only hold it up.
+    let mut up = f64::from(config.surface.maximum_step_height);
+    let slope = f64::from(config.surface.maximum_slope_radians);
+    if hit.normal.y >= slope.cos() {
+        let across = (hit.point.x - center.x).hypot(hit.point.z - center.z);
+        up = up.max(across * slope.tan());
+    }
+    let is_led_to = hit.point.y <= standing_y + up + COLLISION_NAVIGATION_EPSILON;
+    Ok((rest > standing_y && is_led_to).then_some(rest))
 }
 
 /// How far up to one step height a capsule standing at `standing_y` rises

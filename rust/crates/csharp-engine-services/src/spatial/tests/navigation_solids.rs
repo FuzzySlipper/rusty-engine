@@ -959,3 +959,35 @@ fn a_slope_parts_no_place_from_its_cell() {
         }
     }
 }
+
+/// Two boxes, one turned by an eighth: a barrel.
+fn barrel([x, z]: [f32; 2], radius: f32, height: f32) -> [Leaf; 2] {
+    [0.0, std::f32::consts::FRAC_PI_4].map(|turn| Leaf {
+        middle: [x, height * 0.5, z],
+        half: [radius, height * 0.5, radius],
+        turn,
+    })
+}
+
+#[test]
+fn nobody_is_stood_on_the_rim_of_what_is_higher_than_a_step() {
+    // The default step is 0.4 m. By either barrel the body's round foot could rest
+    // on the edge while its middle is over the floor.
+    let is_on_the_rim = |y: i64, height: f32| 5 < y && y < (height * 1000.0) as i64 - 5;
+    let places = [3.0f32, 3.05, 3.1, 3.15, 3.2].map(|x| [x, 2.0]);
+    let mut stood_on = 0;
+    for place in places {
+        let low = barrel(place, 0.2, 0.38);
+        let (mut bridge, session) = laid(rooms(8..16, &[]), 0.25, 0.3);
+        set(&mut bridge, session, &[low[0].area(1), low[1].area(2)], &[]);
+        let (cells, steps) = open(&bridge, session);
+        for (cell, _) in (cells.iter()).filter(|(_, [_, y, _])| is_on_the_rim(*y, 0.38)) {
+            let up = |(from, to): &(VoxelCoord, VoxelCoord)| to == cell && cells[from][1] <= 5;
+            assert!(steps.iter().any(up), "no way up to {cell:?}");
+            stood_on += 1;
+        }
+        let high = assert_as_solid(8..16, &barrel(place, 0.2, 0.48), 0.25, 0.3);
+        assert!(high.0.values().all(|[_, y, _]| !is_on_the_rim(*y, 0.48)));
+    }
+    assert!(stood_on > 0, "a low one is still stepped onto");
+}

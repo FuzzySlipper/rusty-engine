@@ -76,7 +76,6 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
     private const int Sights = 8;
     /// <summary>Cells to either side in which one looks for an open one to step out to.</summary>
     private const int StepsOut = 3;
-    private const float Level = 0.05f;
 
     private int queries;
 
@@ -167,12 +166,10 @@ internal sealed class MeetingPlanner(IEngineContext engine, Square square, Meeti
         return way.Heading(yaw);
     }
 
-    /// <summary>Whether a body has room there and its feet on the floor: close by something low the grid may have it stand on the edge of that.</summary>
     private bool Clear(Vector3 at, ulong grid)
     {
         queries++;
-        NavigationWaypointReadout found = engine.Spatial.EvaluateNavigationWaypoint(new(square.Session, at, at, 1, Budget, grid, ReadOnlyMemory<ulong>.Empty));
-        return found.Outcome == NavigationPathOutcome.Reached && MathF.Abs(found.Start.Y - at.Y) < Level;
+        return engine.Spatial.EvaluateNavigationWaypoint(new(square.Session, at, at, 1, Budget, grid, ReadOnlyMemory<ulong>.Empty)).Outcome == NavigationPathOutcome.Reached;
     }
 
     private float Cost(float a, float b) => MathF.Max(a, b) + taste.BothWalk * (a + b) + taste.OneWaits * MathF.Abs(a - b);
