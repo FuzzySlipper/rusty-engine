@@ -335,15 +335,17 @@ The demo at 1920 by 1080. The steps are a Ryzen 7 3700X's:
 | --- | --- | --- | --- | --- | --- |
 | The house, 12.5 cm voxels, at rest | nothing | 0 | 0 | 1.2 ms | 0.4 ms |
 | a bookcase burns | 150 to 460 voxels | 1.4 ms | 2 % | 2.1 ms | 1.6 ms |
-| both floors burn | 2,100 voxels | 2.8 ms | 3 % | 1.8 ms | 1.4 ms |
-| the floor has come down | 1,400 voxels | 3.9 ms | 5 % | 2.4 ms | 1.8 ms |
+| at its height, after two and a half minutes | 4,000 voxels | 3.7 ms | 6 % | | |
+| it has broken into a dozen pieces | 3,300 to 1,600 voxels | 4.3 ms | 8 % | | |
 | The field, half-metre columns, at rest | nothing | 0 | 0 | 5.6 ms | 4.0 ms |
 | a patch | 90 columns | 0.7 ms | 1 % | 7.0 ms | 5.9 ms |
 | a wide front | 1,300 columns | 2.0 ms | 3 % | 7.9 ms | 8.4 ms |
 | a front all round and the trees | 10,400 cells | 8.8 ms | 14 % | 9.0 ms | 9.8 ms |
 
 The frame's part is the demo's own look: its particles, lamps and fog, and the
-ground that is drawn again where it burnt. The table counts a frame that draws
-ground again, and most don't: that is 3.3 ms of the RTX 3080's last two rows.
+ground that is drawn again where it burnt. In the house it hardly depends on how much
+burns: at its height a frame without the particles takes 0.2 ms longer on the Radeon
+than with only the bookcase on fire. The field's rows count a frame that draws ground
+again, and most don't: that is 3.3 ms of the RTX 3080's last two rows.
 In a window of that size on a Ryzen 7 3700X and an RTX 3080 the field keeps 60 frames
 a second with 10,400 cells on fire.
