@@ -616,17 +616,17 @@ fn outer_coast_and_clamp_edge_keep_sea_off_distant_inland_beyond_the_local_windo
         !is_red(outer_sea),
         "outer coast draws sea past seaward edge: {outer_sea:?}"
     );
-    // Also verify high coastal hill looking far inland toward the horizon (no ocean over backdrop).
-    let high_inland_horizon = camera([20.0, 80.0, 0.0], -90.0, -8.0);
-    let horizon_mid = pixel(
-        &harness.render(&high_inland_horizon).1,
-        WIDTH / 2,
-        HEIGHT / 2,
-    );
-    assert!(
-        is_red(horizon_mid),
-        "looking far inland from a coastal hill shows backdrop, not open sea: {horizon_mid:?}"
-    );
+    // From a high coastal hill toward the horizon: inland the backdrop shows as
+    // it does above the horizon, and out to sea it does not.
+    let mut from_hill = |yaw: f64| {
+        let view = harness.render(&camera([20.0, 80.0, 0.0], yaw, -8.0)).1;
+        [HEIGHT / 2, 0].map(|y| pixel(&view, WIDTH / 2, y))
+    };
+    let [far_inland, above_land] = from_hill(90.0);
+    assert_eq!(far_inland, above_land, "no sea far inland");
+    let [far_out, above_sea] = from_hill(-90.0);
+    assert_eq!(above_sea, above_land, "the backdrop above both horizons");
+    assert_ne!(far_out, above_sea, "sea out from the coast");
     // Underwater pass (`Ocean::wets` / `ocean_under`): eye below sea level at x = 150 is dry.
     let under_inland = camera([150.0, -2.0, 0.0], 0.0, 0.0);
     let under_mid = pixel(&harness.render(&under_inland).1, WIDTH / 2, HEIGHT / 2);

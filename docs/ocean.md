@@ -77,7 +77,11 @@ world terrain, such as under a [backdrop](skies.md#the-backdrop) — give the
 grid the sea's `Share` of the water: 1 at sea, 0 where there is no sea, and
 between them where waters mingle. The sea's waves die out toward 0, so it meets
 another water level, and it has no water and draws nothing at 0. A sample
-reports its place's `Share`.
+reports its place's `Share`. From one grid point to the next the share changes
+evenly, and between about 0.9 and 0.1 the surface breaks up into tongues and
+specks. On a coarse grid that is a wide strip: with points 200 m apart, 160 m of
+specks inland of the last point at sea. Where drawn ground doesn't cover it, put
+the points closer together.
 
 Low ground is the sea's only where the sea can get to it. Water spreads in
 from the grid's edge over the lowest ground, so a marsh behind a bank stays
