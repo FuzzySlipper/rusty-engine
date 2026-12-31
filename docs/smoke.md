@@ -241,8 +241,8 @@ chimneys, walls and radiators:
 - **Smoke that goes round a bend comes down too far.** On cells of a metre the
   corridor past a corner has about 0.04 g in a cubic metre at head height where
   the solver has 0.01: thin haze where there should be clear air under a
-  ceiling layer. Cells of half a metre keep the layer up, for about ten times
-  the work.
+  ceiling layer. Cells of half a metre keep the layer up, for four to seven
+  times the work.
 - Smoke has no swirl or jet of its own: a cell's air moves as a whole. What is
   drawn takes its curl from the [fog region](weather.md#fog-regions-and-stirrers)
   that shows it.

@@ -398,7 +398,7 @@ Three things to know before it surprises you:
 | Rain that matters indoors | `SetWeather`'s rain: 60 mm an hour is a downpour and still only puddles |
 | Shocks that reach farther | `VoxelPlaceShockRequest.Reach`, `Touch`, `WaterDepth` |
 | Louder, duller, hollower things | `ImpactMaterial.Volume`, `Brightness`, `Hollow`; `ImpactSoundsRequest.Volume` for all |
-| Finer rooms, truer smoke and water | `VoxelPlaceCreateRequest.Cell` down: half as wide costs ten times as much and more |
+| Finer rooms, truer smoke and water | `VoxelPlaceCreateRequest.Cell` down: half as wide costs smoke four to seven times as much, and water nine |
 | Finer or cheaper blasts | `BlastCreateRequest.CellSize`: 0.5 m by itself, 1 m for large charges |
 
 ## What it costs

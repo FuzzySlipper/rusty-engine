@@ -208,9 +208,9 @@ in jumps.
 
 As a scale: a cistern of 17 by 11 by 4 m emptying through four floors, in cells
 of a metre, takes 6 ms of a Ryzen 7 3700X for a simulated second and 0.7 ms
-for its largest surface, of 10,200 triangles. Cells of half a metre
-took thirteen times as much. The game's thread does nothing but hand over a
-finished surface.
+for its largest surface, of 10,200 triangles. In cells of half a metre it takes
+52 ms, nearly nine times as much, and 0.9 ms for a surface of 15,900. The game's
+thread does nothing but hand over a finished surface.
 
 In the [quarter](../fixtures/csharp-quarter/README.md), with a flood, fire, blasts and
 smoke at once, 2,500 cells of a metre move. A Ryzen 7 3700X takes about 1 ms for a step of
