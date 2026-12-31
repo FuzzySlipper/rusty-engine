@@ -1,0 +1,5 @@
+# The people and the clips fitted to them are never committed.
+/content/
+/bin/
+/obj/
+__pycache__/

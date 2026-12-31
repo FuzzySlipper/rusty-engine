@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpHandoff.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-handoff</RustyEngineProductId>
+    <RustyEngineProductTitle>C# Hand-over</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductUiProjectionStream>handoff</RustyEngineProductUiProjectionStream>
+    <RustyEngineProductUiProjectionContract>handoff.hud.v1</RustyEngineProductUiProjectionContract>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineProductFixedStepMaxCatchUpSteps>4</RustyEngineProductFixedStepMaxCatchUpSteps>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)" />
+  </ItemGroup>
+
+  <!-- The houses, their textures and the sky are the city demo's. -->
+  <ItemGroup>
+    <Compile Include="../csharp-city/Buildings.cs;../csharp-city/Shapes.cs" LinkBase="City" />
+  </ItemGroup>
+  <Target Name="CopyCityTextures" BeforeTargets="StageRustyEngineProductAssets">
+    <ItemGroup>
+      <CityTexture Include="$(MSBuildProjectDirectory)/../csharp-city/content/*.png" />
+    </ItemGroup>
+    <Copy SourceFiles="@(CityTexture)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

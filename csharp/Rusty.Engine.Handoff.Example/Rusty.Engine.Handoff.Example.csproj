@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../EngineTestHost.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Description>Two walkers of a crowd meet and hand one thing over, without anybody drawn: the coordination of fixtures/csharp-handoff against the Engine's real services.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Rusty.Engine/Rusty.Engine.csproj" />
+    <Compile Include="../../fixtures/csharp-handoff/Square.cs;../../fixtures/csharp-handoff/MeetingPlanner.cs;../../fixtures/csharp-handoff/Walker.cs;../../fixtures/csharp-handoff/Handoff.cs;../../fixtures/csharp-handoff/Scenes.cs;../../fixtures/csharp-handoff/Play.cs" LinkBase="Handoff" />
+  </ItemGroup>
+</Project>
