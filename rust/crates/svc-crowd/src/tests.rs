@@ -738,6 +738,123 @@ fn a_walker_goes_on_when_its_grid_changes_behind_a_door() {
     assert!(walker.at[0] > 24.0, "{walker:?}");
 }
 
+/// A barrel as two boxes make one, eight walls about its middle, or none.
+struct Barrel(Option<[f32; 2]>);
+
+impl Barrel {
+    const HALF: f32 = 0.375;
+
+    /// Level ground of `size` cells, those the ground's own body has no room in
+    /// closed.
+    fn ground(&self, size: f32) -> Ground {
+        let [wide, deep] = [10.0, 5.0].map(|metres: f32| (metres / size) as i32);
+        let mut ground = plan(size, wide, deep, |_, _| false);
+        let near = |at: [f32; 3], to: [f32; 2]| (at[0] - to[0]).hypot(at[2] - to[1]);
+        let cost = (0..ground.len() as u32).map(|cell| match self.0 {
+            Some(at) if near(ground.middle(cell), at) < Self::HALF + 0.3 => f32::INFINITY,
+            _ => 1.0,
+        });
+        let cost = cost.collect();
+        ground.set_costs(cost, Shut::default());
+        ground
+    }
+}
+
+impl Collision for Barrel {
+    fn side(&mut self, _: u64, _: [f32; 3], _: f32, _: &[u64]) -> Side {
+        Side::Here
+    }
+
+    fn faces(
+        &mut self,
+        _: u64,
+        [x, _, z]: [i32; 3],
+        open: &[[i32; 3]],
+        faces: &mut Vec<Face>,
+    ) -> [f32; 2] {
+        let size = 0.25;
+        let Some(at) = self.0 else { return [0.0; 2] };
+        let off = [
+            at[0] - (x as f32 + 0.5) * size,
+            at[1] - (z as f32 + 0.5) * size,
+        ];
+        let to =
+            |[tx, _, tz]: &[i32; 3]| [[0.0; 2], [(tx - x) as f32 * size, (tz - z) as f32 * size]];
+        let ways: Vec<_> = open.iter().map(to).collect();
+        let corner = |turn: i32| {
+            let round = (turn as f32 + 0.5) * std::f32::consts::FRAC_PI_4;
+            let far = Self::HALF / (std::f32::consts::PI / 8.0).cos();
+            [off[0] + far * round.cos(), off[1] + far * round.sin()]
+        };
+        for turn in 0..8 {
+            let ends = [corner(turn), corner(turn + 1)];
+            if ends.iter().any(|end| end[0].hypot(end[1]) < 0.8) {
+                faces.push(Face::new(ends, &ways));
+            }
+        }
+        [0.0; 2]
+    }
+}
+
+#[test]
+fn nobody_is_held_off_a_wall_that_is_gone() {
+    let body = Body {
+        speed: 1.2,
+        acceleration: 1.6,
+        narrows: 1.0,
+        ..Body::default()
+    };
+    // Off the grid: some of its walls reach into cells all of whose ways are open.
+    let middle = [5.12, 2.5];
+    let mut others = Vec::new();
+    for lane in 0..12 {
+        let z = 1.6 + lane as f32 * 0.15;
+        let mut barrel = Barrel(Some(middle));
+        let mut crowd = Crowd::default();
+        crowd.set_ground(0, Plan::new(barrel.ground(0.25)));
+        // Some stand close about it.
+        for id in 1..=32 {
+            let round = id as f32 * std::f32::consts::FRAC_PI_8;
+            let off = if id > 16 { 1.0 } else { 0.75 };
+            let at = [
+                middle[0] + off * round.cos(),
+                0.0,
+                middle[1] + off * round.sin(),
+            ];
+            crowd.set(id, body, at, 0.0);
+        }
+        let run = |crowd: &mut Crowd, barrel: &mut Barrel, steps: usize| {
+            let mut most = 0.0f32;
+            for _ in 0..steps {
+                let was: Vec<_> = crowd.read().map(|one| one.at).collect();
+                crowd.mind_walls(&[], barrel);
+                crowd.step(DT, &Alone);
+                for (one, was) in crowd.read().zip(was) {
+                    most = most.max((one.at[0] - was[0]).hypot(one.at[2] - was[2]) / DT);
+                }
+            }
+            most
+        };
+        run(&mut crowd, &mut barrel, 10);
+        barrel.0 = None;
+        crowd.set_ground(0, Plan::new(barrel.ground(0.25)));
+        for id in 1..=32 {
+            crowd.remove(id);
+        }
+        crowd.set(40, body, [3.5, 0.0, z], 0.0);
+        crowd.set_goal(40, go(6.5, 4.8 - z));
+        let most = run(&mut crowd, &mut barrel, 300);
+        let comes = first(&crowd).state == State::Stands;
+        if !comes || most > body.speed * 1.05 {
+            others.push((z, most, comes));
+        }
+    }
+    assert!(
+        others.is_empty(),
+        "from z at up to m/s, and whether it came: {others:?}"
+    );
+}
+
 #[test]
 fn walkers_find_their_ways_on_grids_of_different_sizes() {
     let wall = |x: i32, z: i32| x == 10 && z != 1;

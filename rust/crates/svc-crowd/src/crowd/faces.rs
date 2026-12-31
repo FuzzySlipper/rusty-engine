@@ -138,9 +138,12 @@ struct Known {
 }
 
 impl Faces {
-    /// Others stand there now. Those known count until they are asked again.
-    pub(super) fn renew(&mut self) {
+    /// Others stand there now. Those known count until they are asked again, so that
+    /// nobody is pushed into one meanwhile, but not where the ground opened: who came
+    /// in where a wall is gone would be held off it.
+    pub(super) fn renew(&mut self, was: &Ground, is: &Ground) {
         self.walls += 1;
+        self.cells.retain(|cell, _| !is.opened_about(was, *cell));
     }
 
     /// Where a body may be in a cell that is to be at `at`. Who is put there

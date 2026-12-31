@@ -393,6 +393,22 @@ impl Ground {
                 .all(|(one, other)| one.is_infinite() == other.is_infinite())
     }
 
+    /// Whether anything opened, in a cell or in one beside it, since the ground of
+    /// the same cells it `was`: a wall that is gone may have reached into the cell.
+    pub(crate) fn opened_about(&self, was: &Self, cell: u32) -> bool {
+        let opened = |cell: u32| {
+            let stood = was.stand(cell);
+            was.closed(cell) && !self.closed(cell)
+                || stood != [0.0; 2] && stood != self.stand(cell)
+                || (0..WAYS.len()).any(|way| {
+                    let to = self.step(cell, way);
+                    to != NONE && to != was.step(cell, way)
+                })
+        };
+        let [x, _, z] = self.cells.at[cell as usize];
+        opened(cell) || (WAYS.iter()).any(|(dx, dz)| self.column(x + dx, z + dz).any(opened))
+    }
+
     /// The same ground with other cell costs and the same shut steps. Says
     /// whether any cell opened or closed.
     pub(crate) fn with_costs(&self, cost: Vec<f32>) -> (Self, bool) {

@@ -3616,3 +3616,139 @@ fn an_ignoring_walker_follows_traversal_row_changes_beneath_a_closed_area() {
     assert_eq!(w2.state, NativeCrowdState::NoWay, "{w2:?}");
     assert!(w2.position.x < 6.0, "{w2:?}");
 }
+
+/// A press on both sides of a door that a solid shuts: the solid goes, and comes back.
+/// For each stretch of time the fastest step in m/s, and the nearest a middle comes to
+/// the wall that stays.
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_press_at_a_door_that_opens() {
+    const RUNS: u64 = 48;
+    let cases = [0.25, 0.5].into_iter().flat_map(|cell| {
+        [0.05f32, 0.2].into_iter().flat_map(move |half| {
+            [1.0f32, 1.25, 1.5]
+                .into_iter()
+                .flat_map(move |wide| [24usize, 40].map(|many| (cell, half, wide, many)))
+        })
+    });
+    for (cell, half, wide, many) in cases {
+        let runs: Vec<[[f32; 2]; 4]> = std::thread::scope(|scope| {
+            let parts = [0, 1, 2, 3, 4, 5, 6, 7].map(|part| {
+                scope.spawn(move || {
+                    (0..RUNS)
+                        .filter(|run| run % 8 == part)
+                        .map(|run| a_press(run, cell, half, wide, many))
+                        .collect::<Vec<_>>()
+                })
+            });
+            parts
+                .into_iter()
+                .flat_map(|part| part.join().unwrap())
+                .collect()
+        });
+        let said: Vec<String> = ["shut", "opens", "shuts", "opens again"]
+            .iter()
+            .enumerate()
+            .map(|(at, name)| {
+                let worst = runs.iter().map(|run| run[at][0]).fold(0.0, f32::max);
+                let mean = runs.iter().map(|run| run[at][0]).sum::<f32>() / RUNS as f32;
+                let near = runs
+                    .iter()
+                    .map(|run| run[at][1])
+                    .fold(f32::INFINITY, f32::min);
+                let nears = runs.iter().map(|run| run[at][1]).sum::<f32>() / RUNS as f32;
+                format!("{name} {worst:.2} ({mean:.2}) m/s {near:.3} ({nears:.3}) m")
+            })
+            .collect();
+        println!(
+            "PRESS cell {cell} wall {} door {wide} of {many}: {}",
+            half * 2.0,
+            said.join("; ")
+        );
+    }
+}
+
+fn a_press(seed: u64, cell: f64, half: f32, wide: f32, many: usize) -> [[f32; 2]; 4] {
+    const LONG: f32 = 12.0;
+    let mut random = DotNetRandom::new(seed as i32 + 90);
+    let middle = [
+        6.0 + random.between(-0.25, 0.25),
+        6.0 + random.between(-0.25, 0.25),
+    ];
+    let walls = [
+        [0.0, middle[0] - wide * 0.5],
+        [middle[0] + wide * 0.5, LONG],
+    ];
+    let mut faces = block([0.0, -0.5, 0.0], [LONG, 0.0, LONG]).to_vec();
+    for [low, high] in walls {
+        faces.extend(block(
+            [low, 0.0, middle[1] - half],
+            [high, 2.5, middle[1] + half],
+        ));
+    }
+    let (mut place, _) = laid(&faces, [LONG, LONG], |config| {
+        config.cell_size = cell;
+        config.diagonal_neighbors = true;
+        config.character.shape.radius = 0.3;
+    });
+    let door = NativeNavigationArea {
+        id: 1,
+        min: at(walls[0][1], middle[1] - half),
+        max: NativeVec3 {
+            y: 2.0,
+            ..at(walls[1][0], middle[1] + half)
+        },
+        kind: NativeNavigationAreaKind::Solid,
+        ..Default::default()
+    };
+    place.set_areas(2, &[door], &[]);
+    let side = |id: u64| if id.is_multiple_of(2) { 1.0f32 } else { -1.0 };
+    let bodies: Vec<_> = (1..=many as u64)
+        .map(|id| {
+            let (row, column) = ((id - 1) / 2 / 5, (id - 1) / 2 % 5);
+            let x = middle[0] + (column as f32 - 2.0) * 0.7 + random.between(-0.04, 0.04);
+            let z = middle[1] + side(id) * (0.8 + row as f32 * 0.7 + random.between(-0.04, 0.04));
+            body(id, x, z)
+        })
+        .collect();
+    let goals = |across: f32, far: f32| -> Vec<_> {
+        bodies
+            .iter()
+            .map(|one| NativeCrowdGoal {
+                distance: 0.05,
+                at_full_speed: true,
+                ..go(one.id, middle[0], middle[1] + side(one.id) * across * far)
+            })
+            .collect()
+    };
+    place.set(&bodies, &goals(1.0, half + 0.35));
+    place.run(3.0);
+    let mut was = place.read();
+    let mut watch = |place: &mut Place, seconds: f32| {
+        let (mut fast, mut near) = (0.0f32, f32::INFINITY);
+        for _ in 0..(seconds * 60.0) as u32 {
+            let now = place.run(1.0 / 60.0);
+            for (one, was) in now.iter().zip(&was) {
+                let [x, z] = [one.position.x, one.position.z];
+                fast = fast.max((x - was.position.x).hypot(z - was.position.z) * 60.0);
+                for [low, high] in walls {
+                    let off = [
+                        (low - x).max(x - high).max(0.0),
+                        ((z - middle[1]).abs() - half).max(0.0),
+                    ];
+                    near = near.min(off[0].hypot(off[1]));
+                }
+            }
+            was = now;
+        }
+        [fast, near]
+    };
+    let shut = watch(&mut place, 1.0);
+    place.set_areas(2, &[], &[1]);
+    place.set(&[], &goals(-1.0, 4.0));
+    let opens = watch(&mut place, 5.0);
+    place.set_areas(2, &[door], &[]);
+    let shuts = watch(&mut place, 5.0);
+    place.set_areas(2, &[], &[1]);
+    [shut, opens, shuts, watch(&mut place, 5.0)]
+}

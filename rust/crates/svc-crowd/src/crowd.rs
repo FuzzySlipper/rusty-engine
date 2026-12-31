@@ -1210,7 +1210,7 @@ impl Crowd {
                 let same = floor.default.ground.cells() == ground.cells();
                 let mut faces = std::mem::take(&mut floor.default.faces);
                 if same {
-                    faces.renew();
+                    faces.renew(&floor.default.ground, &ground);
                 } else {
                     faces = Faces::default();
                 }
@@ -1429,7 +1429,7 @@ impl Crowd {
                             let faces = if closed_vs_default {
                                 let mut faces = old.faces.unwrap_or_default();
                                 if !same_open || default_topology_changed {
-                                    faces.renew();
+                                    faces.renew(&old.ground, &ground);
                                 }
                                 Some(faces)
                             } else {
