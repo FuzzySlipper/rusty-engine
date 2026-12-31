@@ -795,6 +795,7 @@ fn only_what_changes_is_listed_again() {
     const PATCH: u64 = 10;
     const FLAG: u64 = 20;
     const GUEST: u64 = 21;
+    const CROWD: std::ops::Range<u64> = 1000..1200;
     let (_turn, gpu) = ray_gpu();
     if gpu.is_software() {
         return;
@@ -909,6 +910,25 @@ fn only_what_changes_is_listed_again() {
         ray_scene_readout(&harness.renderer)
     };
     assert_eq!(still.parts_listed, 0, "{still:?}");
+
+    // More parts than there are rows for: the rows move to a larger buffer,
+    // and nothing is laid out again.
+    harness.apply(
+        CROWD
+            .map(|node| {
+                let at = (node - CROWD.start) as f32;
+                let place = [at % 20.0 * 0.6 - 6.0, 0.0, -14.0 - (at / 20.0).floor()];
+                let place = transform(place, 0.0, [1.0; 3]);
+                instance(node, None, "mesh/leaves", place)
+            })
+            .collect(),
+    );
+    frame(&mut harness);
+    let crowded = ray_scene_readout(&harness.renderer);
+    assert!(
+        crowded.parts_listed >= 200 && crowded.full_layouts == still.full_layouts,
+        "{crowded:?}"
+    );
 
     // As it is, and with every part listed anew.
     let compared = |harness: &mut Harness, what: &str| {

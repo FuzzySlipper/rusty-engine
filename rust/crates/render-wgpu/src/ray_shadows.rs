@@ -48,6 +48,7 @@ use std::sync::{Arc, Weak};
 
 use svc_cube_faces::FACE_INDICES;
 
+use crate::gpu::Writes;
 use crate::ocean::rays::{SeaMap, LIVE, REFERENCE};
 use crate::ray_glow::{EmissivePart, Lamp, RayGlow};
 use crate::shaders::Features;
@@ -428,6 +429,8 @@ pub(crate) struct RayShadows {
     parts: wgpu::Buffer,
     /// Each pooled part's row as last written.
     rows: HashMap<PartId, [u32; PART_WORDS]>,
+    /// Those of them that `parts` does not have yet.
+    writes: Writes,
     /// The most `sway_gap` of them, or of any since all was last laid out.
     sway_gap: f32,
     /// Whether the frame's wind blows.
@@ -492,6 +495,15 @@ impl RayShadows {
         self.windy && self.may_bow()
     }
 
+    /// A buffer with room for `part`'s row in place of the one there is. It
+    /// starts cleared: every row is to be written into it.
+    fn renew_rows(&mut self, gpu: &crate::Gpu, part: PartId) {
+        let rows = (u64::from(part) + 1).next_power_of_two();
+        self.parts = parts_buffer(&gpu.device, rows);
+        self.writes.clear();
+        self.changes += 1;
+    }
+
     /// `page`: the most bytes of one of the pool's buffers.
     pub fn new(gpu: &crate::Gpu, page: u64) -> Self {
         let device = &gpu.device;
@@ -531,6 +543,7 @@ impl RayShadows {
             page,
             parts: parts_buffer(device, 1),
             rows: HashMap::new(),
+            writes: Writes::default(),
             sway_gap: 0.0,
             windy: false,
             glow: RayGlow::new(device),
@@ -1055,7 +1068,6 @@ impl Renderer {
         parts: &[PartId],
         encoder: &mut Option<wgpu::CommandEncoder>,
     ) -> bool {
-        let queue = &self.gpu.queue;
         let mut glowing = false;
         for &part in parts {
             let Some((mut row, emissive)) = self.lay_out_part(shadows, scene, part, encoder) else {
@@ -1069,7 +1081,11 @@ impl Renderer {
             }
             let at = u64::from(part) * PART_BYTES;
             if row.is_some() && at + PART_BYTES > shadows.parts.size() {
-                return false;
+                shadows.renew_rows(&self.gpu, part);
+                for (&part, row) in &shadows.rows {
+                    let at = u64::from(part) * PART_BYTES;
+                    shadows.writes.put(at, bytemuck::cast_slice(row));
+                }
             }
             shadows.sway_gap = shadows.sway_gap.max(row.map_or(0.0, |row| row_gap(&row)));
             let was = match row {
@@ -1078,7 +1094,7 @@ impl Renderer {
             };
             if was != row {
                 let words = row.unwrap_or([0; PART_WORDS]);
-                queue.write_buffer(&shadows.parts, at, bytemuck::cast_slice(&words));
+                shadows.writes.put(at, bytemuck::cast_slice(&words));
             }
             if emissive.is_some() || was.is_some_and(|was| was[AIMED] != [0; 2]) {
                 shadows.glow.parts.retain(|held| held.part != part);
@@ -1103,10 +1119,11 @@ impl Renderer {
                 if row[AIMED] != aimed.words() {
                     row[AIMED].copy_from_slice(&aimed.words());
                     let at = u64::from(part) * PART_BYTES;
-                    queue.write_buffer(&shadows.parts, at, bytemuck::cast_slice(&row[..]));
+                    shadows.writes.put(at, bytemuck::cast_slice(&row[..]));
                 }
             }
         }
+        shadows.writes.flush(&self.gpu, &shadows.parts);
         shadows.pool.vertex_end <= POOL_VERTICES.max(2 * shadows.pool.live)
             && (parts.is_empty() || shadows.bare.is_empty() || !self.bare_fit(shadows, scene))
     }
@@ -1521,30 +1538,23 @@ impl Renderer {
     /// Write the rows that changed, and clear those of parts no longer
     /// masked.
     fn write_ray_rows(&self, shadows: &mut RayShadows, rows: HashMap<PartId, [u32; PART_WORDS]>) {
-        let queue = &self.gpu.queue;
-        let needed = rows.keys().max().map_or(1, |part| u64::from(*part) + 1);
-        if needed * PART_BYTES > shadows.parts.size() {
-            // A new buffer starts cleared; every row is written into it.
-            shadows.parts = parts_buffer(&self.gpu.device, needed.next_power_of_two());
+        let last = rows.keys().max().copied().unwrap_or(0);
+        if (u64::from(last) + 1) * PART_BYTES > shadows.parts.size() {
+            shadows.renew_rows(&self.gpu, last);
             shadows.rows.clear();
-            shadows.changes += 1;
         }
-        for (part, row) in &rows {
-            if shadows.rows.get(part) != Some(row) {
-                queue.write_buffer(
-                    &shadows.parts,
-                    u64::from(*part) * PART_BYTES,
-                    bytemuck::cast_slice(row),
-                );
-            }
+        let changed = rows
+            .iter()
+            .filter(|(part, row)| shadows.rows.get(part) != Some(row));
+        let mut changed: Vec<_> = changed.map(|(part, row)| (*part, *row)).collect();
+        let gone = shadows.rows.keys().filter(|part| !rows.contains_key(part));
+        changed.extend(gone.map(|part| (*part, [0; PART_WORDS])));
+        changed.sort_unstable_by_key(|(part, _)| *part);
+        for (part, row) in changed {
+            let at = u64::from(part) * PART_BYTES;
+            shadows.writes.put(at, bytemuck::cast_slice(&row));
         }
-        for part in shadows.rows.keys().filter(|part| !rows.contains_key(part)) {
-            queue.write_buffer(
-                &shadows.parts,
-                u64::from(*part) * PART_BYTES,
-                bytemuck::cast_slice(&[0u32; PART_WORDS]),
-            );
-        }
+        shadows.writes.flush(&self.gpu, &shadows.parts);
         shadows.sway_gap = rows.values().map(row_gap).fold(0.0, f32::max);
         shadows.rows = rows;
     }

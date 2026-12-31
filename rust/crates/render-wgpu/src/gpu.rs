@@ -1341,6 +1341,70 @@ pub(crate) fn buffer_init(
     buffer
 }
 
+/// What is to be written into one buffer, put down together: a queue's write
+/// makes a buffer of its own to hold it, 12 us each on a Ryzen 7 3700X, and a
+/// frame may have thousands.
+#[derive(Default)]
+pub(crate) struct Writes {
+    bytes: Vec<u8>,
+    /// Where in the buffer each run of them goes, and where they end.
+    runs: Vec<(u64, usize)>,
+}
+
+impl Writes {
+    /// So few runs are written by themselves.
+    const FEW: usize = 4;
+
+    /// `at` and the bytes' length are multiples of four. What comes later is
+    /// written over what came before.
+    pub fn put(&mut self, at: u64, bytes: &[u8]) {
+        let held = self.bytes.len();
+        let start = self.runs.iter().rev().nth(1).map_or(0, |run| run.1);
+        self.bytes.extend_from_slice(bytes);
+        match self.runs.last_mut() {
+            Some((first, end)) if *first + (held - start) as u64 == at => *end = self.bytes.len(),
+            _ => self.runs.push((at, self.bytes.len())),
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.bytes.clear();
+        self.runs.clear();
+    }
+
+    /// Before anything reads or copies what is written.
+    pub fn flush(&mut self, gpu: &Gpu, to: &wgpu::Buffer) {
+        let mut start = 0;
+        if self.runs.len() <= Self::FEW {
+            for (at, end) in &self.runs {
+                gpu.queue.write_buffer(to, *at, &self.bytes[start..*end]);
+                start = *end;
+            }
+        } else {
+            let from = buffer_init(
+                &gpu.device,
+                &wgpu::util::BufferInitDescriptor {
+                    label: Some("render-wgpu writes"),
+                    contents: &self.bytes,
+                    usage: wgpu::BufferUsages::COPY_SRC,
+                },
+            );
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            for (at, end) in &self.runs {
+                let bytes = (*end - start) as u64;
+                encoder.copy_buffer_to_buffer(&from, start as u64, to, *at, bytes);
+                start = *end;
+            }
+            gpu.queue.submit([encoder.finish()]);
+        }
+        self.clear();
+    }
+}
+
 #[cfg(test)]
 mod allocation_tests {
     use super::{buffer_over, texture_over};

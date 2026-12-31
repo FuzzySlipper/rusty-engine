@@ -28,6 +28,7 @@ use render_model::{CubeFaceRun, CubeFacesPayload};
 use svc_cube_faces::FACE_INDICES;
 
 use crate::arena::{BufferRange, Place, Streams};
+use crate::gpu::Writes;
 use crate::ids::IdSet;
 use crate::terrain_pages::TerrainPages;
 use crate::texel_runs::{TexelRunsReadout, TEXEL_BYTES};
@@ -48,6 +49,8 @@ const BLOCK_BYTES: u64 = BLOCK_TEXELS as u64 * TEXEL_BYTES;
 const FIRST_BLOCKS: u32 = 1 << 16;
 const LARGE_BLOCKS: u32 = 1 << 19;
 const MAX_GROW_BLOCKS: u32 = 1 << 22;
+/// So many bytes of meshes are held back to be written together.
+const MOST_WAITING: usize = 4 << 20;
 /// How long capacity may sit spare before compacting and shrinking.
 const ROOMY: Duration = Duration::from_secs(5);
 /// Per-frame compaction cap: runs and blocks (4 MiB).
@@ -298,6 +301,8 @@ pub(crate) struct CubePages {
     moved_blocks: u64,
     overflowed: u64,
     reported_overflow: bool,
+    /// Meshes' texels that are not in `data` yet.
+    writes: Writes,
 }
 
 /// What draws a mesh from its faces.
@@ -340,6 +345,7 @@ impl CubePages {
             moved_blocks: 0,
             overflowed: 0,
             reported_overflow: false,
+            writes: Writes::default(),
         }
     }
 
@@ -368,9 +374,10 @@ impl CubePages {
         std::mem::take(&mut lock(&self.room).left)
     }
 
-    /// Compact in-place when fragmented or spare, and shrink when capacity has
-    /// been spare for `ROOMY`.
+    /// Write what came since the last frame. Compact in-place when fragmented
+    /// or spare, and shrink when capacity has been spare for `ROOMY`.
     pub fn prepare(&mut self, gpu: &Gpu) {
+        self.writes.flush(gpu, &self.data);
         let now = crate::Instant::now();
         let held = self.room.clone();
         let mut room = lock(&held);
@@ -487,6 +494,7 @@ impl CubePages {
     }
 
     fn carry(&mut self, gpu: &Gpu, between: &wgpu::Buffer, moves: &[Move]) {
+        self.writes.flush(gpu, &self.data);
         let mut encoder = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -572,6 +580,7 @@ impl CubePages {
         let Some(next) = allocate_buffer(gpu, new_blocks) else {
             return false;
         };
+        self.writes.flush(gpu, &self.data);
         let copy_bytes = self.data.size().min(next.size());
         let mut encoder = gpu
             .device
@@ -644,17 +653,20 @@ impl CubePages {
             self.note_overflow(faces);
             return None;
         };
-        let mut texels = Vec::with_capacity(count);
+        let whole = (blocks * BLOCK_TEXELS) as usize;
+        let mut texels = Vec::with_capacity(whole);
         texels.push([x, y, z, (shape.cell_size as f32).to_bits()]);
         texels.push(light.map(f32::to_bits));
         let (pairs, last) = cubes.faces.as_chunks::<2>();
         texels.extend_from_slice(bytemuck::cast_slice(pairs));
         texels.extend(last.iter().map(|[low, high]| [*low, *high, 0, 0]));
-        gpu.queue.write_buffer(
-            &self.data,
-            u64::from(slot.first()) * BLOCK_BYTES,
-            bytemuck::cast_slice(&texels),
-        );
+        // To the end of its last block, where the next mesh's often begin.
+        texels.resize(whole, [0; 4]);
+        let at = u64::from(slot.first()) * BLOCK_BYTES;
+        self.writes.put(at, bytemuck::cast_slice(&texels));
+        if self.writes.bytes() > MOST_WAITING {
+            self.writes.flush(gpu, &self.data);
+        }
         let flag = |has: bool, flag: u32| if has { flag } else { 0 };
         Some(CubeRanges {
             vertices: pages.no_vertices(),
@@ -868,19 +880,23 @@ mod tests {
             room.free.give(0, cap);
         }
 
-        // Fill all 64 blocks with 16 runs of 4 blocks, writing a distinct u32
-        // tag per block so we can verify bit-exact GPU copy integrity.
+        // Fill all 64 blocks with 16 runs of 4 blocks, a distinct u32 tag for
+        // each so we can verify bit-exact GPU copy integrity.
         let mut slots: Vec<Option<(CubeSlot, u32)>> = Vec::new();
         for i in 0..16u32 {
             let slot = pages.take(&gpu, 4).expect("initial fill");
             let tag = 0x1000_0000 + i;
-            let data = vec![tag; (4 * BLOCK_BYTES / 4) as usize];
-            gpu.queue.write_buffer(
-                &pages.data,
-                u64::from(slot.first()) * BLOCK_BYTES,
-                bytemuck::cast_slice(&data),
-            );
             slots.push(Some((slot, tag)));
+        }
+        // They are put down as meshes are: every other one and then the rest,
+        // each first with what is written over, and still wait as the pages
+        // move.
+        for (tags, odd) in [(0, 0), (1, 1), (1, 0)] {
+            for (slot, tag) in slots.iter().flatten().filter(|(_, tag)| tag % 2 == odd) {
+                let data = vec![tag * tags; (4 * BLOCK_BYTES / 4) as usize];
+                let at = u64::from(slot.first()) * BLOCK_BYTES;
+                pages.writes.put(at, bytemuck::cast_slice(&data));
+            }
         }
         // Free two non-adjacent 4-block runs (blocks 4..8 and 24..28) -> 87.5%
         // occupied (56/64 blocks taken), max contiguous hole is only 4 blocks!
