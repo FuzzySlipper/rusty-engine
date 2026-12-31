@@ -1,5 +1,6 @@
 //! Fire (`engine.Fire`, #12372): each fire's cells live on a worker of their
-//! own, which runs [`flow_fire`] in admitted time. As a call finishes, the
+//! own, which runs [`flow_fire`] in admitted time, or by the product's steps
+//! ([`stepped`]). As a call finishes, the
 //! bridge hands over what the product changed, the chunks of the session that
 //! the fire asked for or that changed since, and the air of the places it burns
 //! in, and their weather; the heat and smoke it gave go to those places. Calls read what the
@@ -30,9 +31,11 @@ use crate::{
 mod ground;
 mod kept;
 mod skies;
+mod stepped;
 mod worker;
 use ground::{Tile, Under};
 use kept::{Keepsake, Kept};
+use stepped::Stepped;
 use worker::{
     fire_coarsen, Ask, Back, Blocks, Captured, Cells, Changes, Done, Event, Picture, Put, Snapshot,
     Spot, Weather, Worker, COLUMNS, SOLID,
@@ -288,6 +291,8 @@ impl RuntimeFireBridge {
 }
 
 struct Burns {
+    /// None for one that takes its time from the updates.
+    stepped: Option<Stepped>,
     session: NativeSpatialSessionHandle,
     coarsen: u32,
     worker: Worker,
@@ -341,6 +346,11 @@ impl Burns {
     fn change(&mut self, apply: impl FnOnce(&mut Changes)) {
         self.revision += 1;
         let revision = self.revision;
+        if let Some(stepped) = &mut self.stepped {
+            apply(&mut stepped.changes);
+            stepped.changes.revision = Some(revision);
+            return;
+        }
         let mut pending = self.worker.lane.queue();
         pending.change(|changes| {
             apply(changes);
@@ -401,12 +411,14 @@ impl Burns {
         tiles
     }
 
-    /// Hands over the chunks it asked for, and those that were edited since.
-    fn hand_over_ground(&mut self, scene: &VoxelCollisionScene, publication: u64) {
+    /// Hands over the chunks it asked for if it `answers`, and those that were
+    /// edited since.
+    fn hand_over_ground(&mut self, scene: &VoxelCollisionScene, publication: u64, answers: bool) {
         let coarsen = self.coarsen;
         let (world, own) = (scene.voxel_world(), SIDE as i64 * i64::from(coarsen));
         let side = i64::from(scene.chunk_size());
         let answers: BTreeSet<Cell> = (self.latest.wants.iter())
+            .filter(|_| answers)
             .filter(|[x, _, z]| self.has_tiles([*x, *z]))
             .filter(|chunk| !self.given.contains(*chunk))
             .copied()
@@ -772,7 +784,7 @@ impl Burns {
             steam: account.steam,
             chunks: latest.chunks,
             awake: latest.awake(),
-            time: latest.ran,
+            time: latest.ran + self.stepped.as_ref().map_or(0.0, |stepped| stepped.rested),
             pending_seconds: still_pending(self.admitted - latest.ran - dropped),
             dropped_seconds: dropped,
             step_microseconds: runtime_replay::value("fire step", latest.step.as_micros() as u64),
@@ -791,6 +803,8 @@ pub(crate) struct RuntimeFireBridge {
     spatial: SpatialCollisionSource,
     /// The sibling voxel bodies (`bind_bodies`).
     bodies: Option<*mut RuntimeVoxelBodiesBridge>,
+    /// The sibling voxel places (`bind_places`).
+    places: Option<*mut RuntimeVoxelPlaceBridge>,
     fires: BTreeMap<u64, Burns>,
     next: u64,
     /// Simulated seconds this call admitted.
@@ -805,6 +819,7 @@ impl RuntimeFireBridge {
         Self {
             spatial,
             bodies: None,
+            places: None,
             fires: BTreeMap::new(),
             next: 1,
             admitted: 0.0,
@@ -826,6 +841,17 @@ impl RuntimeFireBridge {
             .ok_or_else(|| refused("the host has no voxel bodies"))
     }
 
+    pub(crate) fn bind_places(&mut self, places: &mut RuntimeVoxelPlaceBridge) {
+        // As `bind_bodies`.
+        self.places = Some(places as *mut RuntimeVoxelPlaceBridge);
+    }
+
+    fn places<'a>(&self) -> Result<&'a mut RuntimeVoxelPlaceBridge, CsharpEngineServicesError> {
+        // SAFETY: as `bind_places` says; nothing else uses the places meanwhile.
+        (self.places.map(|places| unsafe { &mut *places }))
+            .ok_or_else(|| refused("the host has no voxel places"))
+    }
+
     /// A call begins: it admits `update`'s steps (none without an update), and
     /// reads what the workers have published since the last.
     pub(crate) fn begin_call(&mut self, update: Option<NativeProductUpdateFacts>) {
@@ -833,8 +859,22 @@ impl RuntimeFireBridge {
             facts.fixed_delta_seconds * f64::from(facts.admitted_step_count)
         });
         for fire in self.fires.values_mut() {
+            if fire.stepped.is_some() {
+                fire.catch_up();
+                continue;
+            }
             let did = fire.worker.lane.read();
             give(&mut self.gifts, fire.take(did));
+        }
+    }
+
+    /// Tells each fire of the bodies that came of its session or of its own.
+    fn part(&mut self, bodies: &mut RuntimeVoxelBodiesBridge) {
+        let parted = bodies.take_parted();
+        for fire in self.fires.values_mut() {
+            if let Ok(scene) = self.spatial.scene(fire.session) {
+                fire.part(bodies, &parted, &Frame::of(&scene));
+            }
         }
     }
 
@@ -849,7 +889,7 @@ impl RuntimeFireBridge {
         for (place, gifts) in std::mem::take(&mut self.gifts) {
             places.give(place, &gifts);
         }
-        let parted = bodies.take_parted();
+        self.part(bodies);
         let needs_body_sync = self
             .fires
             .values()
@@ -858,6 +898,9 @@ impl RuntimeFireBridge {
             bodies.sync_place_bodies();
         }
         for fire in self.fires.values_mut() {
+            if fire.stepped.is_some() {
+                continue;
+            }
             // A session that went leaves its fire the ground it knew.
             let session = fire.session;
             if let (Ok(scene), Ok(publication)) = (
@@ -865,9 +908,8 @@ impl RuntimeFireBridge {
                 self.spatial.cursor_identity(session),
             ) {
                 let frame = Frame::of(&scene);
-                fire.part(bodies, &parted, &frame);
                 fire.hand_over_bodies(bodies, &frame);
-                fire.hand_over_ground(&scene, publication);
+                fire.hand_over_ground(&scene, publication, true);
             }
             fire.hand_over_solids(places);
             fire.hand_over_air(places);
@@ -947,6 +989,14 @@ impl RuntimeFireBridge {
         Ok(Frame::of(&*self.spatial.scene(fire.session)?))
     }
 
+    /// A fire to read, once it has done all that the product had it do.
+    fn caught_up(&mut self, handle: NativeFireHandle) -> Result<&Burns, CsharpEngineServicesError> {
+        self.fire(handle)?;
+        let fire = self.fires.get_mut(&handle.value).expect("found above");
+        fire.catch_up();
+        Ok(fire)
+    }
+
     /// Hands a fire's worker a change, in effect from the next admitted time.
     fn change(
         &mut self,
@@ -969,6 +1019,7 @@ impl RuntimeFireBridge {
         let value = self.next;
         self.next += 1;
         let fire = Burns {
+            stepped: (request.stepping == NativeFireStepping::Product).then(Stepped::default),
             session: request.session,
             coarsen,
             worker: Worker::new(crate::job::WORKERS, scene.voxel_size(), chunk, request.seed)?,
@@ -1003,7 +1054,10 @@ impl RuntimeFireBridge {
     }
 
     fn destroy(&mut self, handle: NativeFireHandle) -> Result<(), CsharpEngineServicesError> {
-        self.fires.remove(&handle.value);
+        let fire = self.fires.remove(&handle.value);
+        if fire.is_some_and(|fire| fire.stepped.is_some()) {
+            self.places()?.run_with(handle.value, &[]);
+        }
         Ok(())
     }
 
@@ -1070,6 +1124,10 @@ impl RuntimeFireBridge {
         let places = unsafe { borrowed_slice(request.places, request.places_len, "fire places")? };
         let fire = self.change(request.fire, |_, _| ())?;
         fire.places = places.iter().map(|place| place.value).collect();
+        if fire.stepped.is_some() {
+            let named = fire.places.clone();
+            self.places()?.run_with(request.fire.value, &named);
+        }
         Ok(())
     }
 
@@ -1150,7 +1208,7 @@ impl RuntimeFireBridge {
         &mut self,
         fire: NativeFireHandle,
     ) -> Result<NativeFireTilesResult, CsharpEngineServicesError> {
-        let wanted = self.fire(fire)?.wanted().into_iter();
+        let wanted = self.caught_up(fire)?.wanted().into_iter();
         let tiles: Vec<_> = wanted.map(|[x, z]| NativeFireTile { x, z }).collect();
         let result = NativeFireTilesResult {
             tiles: tiles.as_ptr(),
@@ -1202,7 +1260,7 @@ impl RuntimeFireBridge {
         &mut self,
         fire: NativeFireHandle,
     ) -> Result<NativeFireChangesResult, CsharpEngineServicesError> {
-        let session = self.fire(fire)?.session;
+        let session = self.caught_up(fire)?.session;
         let scene = self.spatial.scene(session)?;
         let world = scene.voxel_world();
         let frame = Frame::of(&scene);
@@ -1380,6 +1438,7 @@ impl RuntimeFireBridge {
         &mut self,
         fire: NativeFireHandle,
     ) -> Result<NativeFireSpotsResult, CsharpEngineServicesError> {
+        self.caught_up(fire)?;
         let fire = self.fire(fire)?;
         let frame = self.frame(fire)?;
         let mut bodies = self.bodies().ok();
@@ -1426,6 +1485,7 @@ impl RuntimeFireBridge {
         &mut self,
         fire: NativeFireHandle,
     ) -> Result<NativeFireSteamsResult, CsharpEngineServicesError> {
+        self.caught_up(fire)?;
         let fire = self.fire(fire)?;
         let frame = self.frame(fire)?;
         let steams: Vec<_> = (fire.latest.picture.steams.iter())
@@ -1448,6 +1508,7 @@ impl RuntimeFireBridge {
     ) -> Result<NativeFireSamplesResult, CsharpEngineServicesError> {
         let points =
             unsafe { borrowed_slice(request.points, request.points_len, "fire sample points")? };
+        self.caught_up(request.fire)?;
         let fire = self.fire(request.fire)?;
         let frame = self.frame(fire)?;
         let samples: Vec<_> = (points.iter())
@@ -1513,6 +1574,7 @@ impl RuntimeFireBridge {
         };
         fire.change(|changes| changes.ask = Some(ask));
         (fire.asked, fire.captured) = (Some(revision), None);
+        fire.hand_over(0.0);
         Ok(())
     }
 
@@ -1522,6 +1584,7 @@ impl RuntimeFireBridge {
     ) -> Result<NativeFireCaptureResult, CsharpEngineServicesError> {
         self.fire(request.fire)?;
         let fire = (self.fires.get_mut(&request.fire.value)).expect("found above");
+        fire.catch_up();
         if let (Some(asked), true) = (fire.asked, request.wait && !fire.has_captured()) {
             let did = fire.worker.wait_for(asked);
             give(&mut self.gifts, fire.take(did));
@@ -1653,6 +1716,7 @@ pub(crate) fn api(bridge: &mut RuntimeFireBridge) -> NativeFireApi {
         begin_capture,
         read_capture,
         restore,
+        step,
     }
 }
 
@@ -1688,6 +1752,7 @@ calls! {
     cover(NativeFireCoversRequest);
     set_ground(NativeFireGroundRequest);
     sample(NativeFireSampleRequest) -> NativeFireSamplesResult;
+    step(NativeFireStepRequest);
     begin_capture(NativeFireCaptureRequest);
     read_capture(NativeFireCaptureReadRequest) -> NativeFireCaptureResult;
     restore(NativeFireRestoreRequest) -> NativeFireRestoreResult;
@@ -1754,7 +1819,7 @@ unsafe extern "C" fn read(
     error: *mut NativeOperationErrorReceipt,
 ) -> i32 {
     serve(context, readout, error, |bridge: &mut RuntimeFireBridge| {
-        bridge.fire(fire).map(Burns::readout)
+        bridge.caught_up(fire).map(Burns::readout)
     })
 }
 

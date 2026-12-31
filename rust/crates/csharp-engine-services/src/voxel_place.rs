@@ -11,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::c_void,
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use core_math::Vec3;
@@ -62,6 +63,8 @@ const DEFAULT_CELL_METRES: f64 = 1.0;
 /// pool session voxels by powers of two (`AnySolid`) so cells stay near 1 m
 /// without multiplying RAM and `TraceShock` cost.
 const TARGET_FINE_METRES: f64 = 0.06;
+/// How long a call waits for the workers of a place that runs with a fire.
+const PATIENCE: Duration = Duration::from_secs(10);
 /// Simulated seconds from one reading of a place to the next at the least,
 /// while its voxels go on changing: a fire takes some away many times a second.
 const BETWEEN_READINGS: f64 = 0.1;
@@ -81,6 +84,12 @@ fn refused(message: impl Into<String>) -> CsharpEngineServicesError {
 
 struct Place {
     session: NativeSpatialSessionHandle,
+    /// The fire of the product's stepping that it takes its time from, instead
+    /// of the updates.
+    runs_with: Option<u64>,
+    /// Whether that has yet to begin: until then it is read as the calls finish,
+    /// but no time goes by in it.
+    meets: bool,
     area: Area,
     shared: Arc<Shared>,
     /// The latest reading of its voxels; none until the first.
@@ -160,7 +169,37 @@ impl ReadingLoad {
 impl Place {
     /// Takes in what its workers published.
     fn read(&mut self, warnings: &mut crate::diagnostics::RequestWarnings) {
-        for reading in self.shared.voxels.read() {
+        self.take_in(self.shared.voxels.read(), warnings);
+        self.smoke.read(|_| {});
+        let breaks = &mut self.breaks;
+        (self.water).read(|water| breaks.extend_from_slice(&water.breaks));
+    }
+
+    /// As [`Self::read`], once they have done all they were given.
+    fn catch_up(&mut self, warnings: &mut crate::diagnostics::RequestWarnings) {
+        // Its session went before it was ever read, so nothing flows there.
+        if self.asked == 0 {
+            return;
+        }
+        if self.unread() > 0 {
+            let asked = self.asked;
+            let read = (self.shared.voxels).read_until(PATIENCE, |last| last.number == asked);
+            self.take_in(read, warnings);
+        }
+        // Said after the time they were given, so that that is done too.
+        self.smoke.change(|_| {});
+        self.smoke.catch_up(PATIENCE, |_| {});
+        self.water.change(|_| {});
+        let breaks = &mut self.breaks;
+        (self.water).catch_up(PATIENCE, |water| breaks.extend_from_slice(&water.breaks));
+    }
+
+    fn take_in(
+        &mut self,
+        readings: Vec<Arc<Reading>>,
+        warnings: &mut crate::diagnostics::RequestWarnings,
+    ) {
+        for reading in readings {
             let reads = self.reading.as_ref().map_or(0, |last| last.reads);
             if reading.reads != reads {
                 self.load.microseconds += reading.microseconds;
@@ -174,9 +213,21 @@ impl Place {
             }
             self.reading = Some(reading);
         }
-        self.smoke.read(|_| {});
-        let breaks = &mut self.breaks;
-        (self.water).read(|water| breaks.extend_from_slice(&water.breaks));
+    }
+
+    /// Gives what flows in it time to run: all of it, unless it `drops` what its
+    /// workers are too slow for.
+    fn flow(&mut self, seconds: f64, drops: bool) {
+        let ran = (seconds > 0.0).then_some(seconds);
+        self.flood_smoke(seconds);
+        let load = self.smoke.of().filter(|_| drops);
+        let load = runtime_replay::value("smoke admits", load.map_or(0.0, |smoke| smoke.load));
+        let smoked = ran.filter(|_| self.smokes());
+        self.smoke.settle(smoked, load);
+        let load = self.water.of().filter(|_| drops);
+        let load = runtime_replay::value("water admits", load.map_or(0.0, |water| water.load));
+        let flooded = ran.filter(|_| self.floods());
+        self.water.settle(flooded, load);
     }
 
     /// The readings that were asked for and are not there yet.
@@ -577,7 +628,10 @@ impl RuntimeVoxelPlaceBridge {
         let handles: Vec<u64> = self.places.keys().copied().collect();
         let mut due_handles = Vec::new();
         for &handle in &handles {
-            let due = |place: &mut Place| place.is_due(seconds);
+            let due = |place: &mut Place| match place.runs_with {
+                None => place.is_due(seconds),
+                Some(_) => place.meets && place.is_due(0.0),
+            };
             if self.places.get_mut(&handle).is_some_and(due) {
                 due_handles.push(handle);
             }
@@ -596,16 +650,65 @@ impl RuntimeVoxelPlaceBridge {
         }
         self.settle_water(fields, oceans);
         for place in self.places.values_mut() {
-            let ran = (seconds > 0.0).then_some(seconds);
-            place.flood_smoke(seconds);
-            let load = place.smoke.of().map_or(0.0, |smoke| smoke.load);
-            let load = runtime_replay::value("smoke admits", load);
-            let smoked = ran.filter(|_| place.smokes());
-            place.smoke.settle(smoked, load);
-            let load = place.water.of().map_or(0.0, |water| water.load);
-            let load = runtime_replay::value("water admits", load);
-            let flooded = ran.filter(|_| place.floods());
-            place.water.settle(flooded, load);
+            match place.runs_with {
+                None => place.flow(seconds, true),
+                Some(_) if place.meets => place.flow(0.0, true),
+                Some(_) => {}
+            }
+        }
+    }
+
+    /// Has places take their time from a fire from now on, those that take it
+    /// from no other yet, and the rest of its own from the updates again.
+    pub(crate) fn run_with(&mut self, fire: u64, places: &[u64]) {
+        for (handle, place) in &mut self.places {
+            let named = places.contains(handle);
+            match place.runs_with {
+                None if named => (place.runs_with, place.meets) = (Some(fire), true),
+                Some(of) if of == fire && !named => place.runs_with = None,
+                _ => {}
+            }
+        }
+    }
+
+    /// Reads the places that a fire was given since it last ran as they are now,
+    /// and waits for them.
+    pub(crate) fn meet(&mut self, fire: u64) {
+        let new = |(_, place): &(&u64, &Place)| place.runs_with == Some(fire) && place.meets;
+        let handles: Vec<u64> = (self.places.iter().filter(new))
+            .map(|(handle, _)| *handle)
+            .collect();
+        for handle in handles {
+            self.look_over(handle);
+            let place = self.places.get_mut(&handle).expect("listed above");
+            place.meets = false;
+            place.flow(0.0, false);
+            place.catch_up(&mut self.warnings);
+        }
+    }
+
+    /// Runs the places that take their time from a fire, and waits for them.
+    pub(crate) fn run_on(&mut self, fire: u64, seconds: f64) {
+        let with_it = |(_, place): &(&u64, &Place)| place.runs_with == Some(fire);
+        let handles: Vec<u64> = (self.places.iter().filter(with_it))
+            .map(|(handle, _)| *handle)
+            .collect();
+        if handles.is_empty() {
+            return;
+        }
+        self.sync_bodies();
+        for handle in &handles {
+            let place = self.places.get_mut(handle).expect("listed above");
+            if place.is_due(seconds) {
+                self.look_over(*handle);
+            }
+        }
+        self.prune_body_events();
+        for handle in &handles {
+            (self.places.get_mut(handle).expect("listed above")).flow(seconds, false);
+        }
+        for handle in &handles {
+            (self.places.get_mut(handle).expect("listed above")).catch_up(&mut self.warnings);
         }
     }
 
@@ -709,6 +812,8 @@ impl RuntimeVoxelPlaceBridge {
             value,
             Place {
                 session: request.session,
+                runs_with: None,
+                meets: false,
                 area,
                 shared,
                 reading: None,

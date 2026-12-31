@@ -141,6 +141,7 @@ impl World {
                 session: world.session,
                 seed: 7,
                 open_ground,
+                stepping: NativeFireStepping::Updates,
             };
             ask!(api.fire, create, &request, &mut world.fire);
             let request = NativeFireMattersRequest {
@@ -2417,4 +2418,284 @@ fn oil_captured_on_stone_burns_on() {
         let bared = other.count(NativeFireEvent::Bared) as u32;
         assert_eq!(bared, cells - out);
     }
+}
+
+/// How a game goes through its beats: how many of them a call makes at a time,
+/// turn by turn, whether those calls are updates, how many `Step`s a beat takes,
+/// and how long the machine is at something else after a call.
+#[derive(Debug, Clone, Copy)]
+struct Pace {
+    beats: &'static [u32],
+    updates: bool,
+    steps: u32,
+    away: fn(u32) -> u64,
+}
+
+impl World {
+    /// Has its fire burn by `Step` from now on, with nothing set yet but its
+    /// places.
+    fn steps_itself(&mut self, threads: bool, voxel: f64, matters: &[NativeFireMatter]) {
+        let fire = (self.services.fire.fires.get_mut(&self.fire.value)).expect("it lives");
+        fire.stepped = Some(Default::default());
+        let places = fire.places.clone();
+        let all = self.services.fire.places().expect("a call bound them");
+        all.run_with(self.fire.value, &places);
+        self.runs_on(threads, voxel, matters);
+    }
+
+    /// Beats of a game, in each of which the fire burns on for so many seconds
+    /// and the game does what `each` does and what the fire says. What there was
+    /// to read after every one of them.
+    fn play(
+        &mut self,
+        pace: Pace,
+        beats: u32,
+        seconds: f64,
+        place: Option<NativeVoxelPlaceHandle>,
+        each: impl Fn(&mut Self, &NativeEngineApi, u32),
+    ) -> Vec<String> {
+        let mut told = Vec::new();
+        let mut beat = 0;
+        for call in 0.. {
+            let many = pace.beats[call % pace.beats.len()].min(beats - beat);
+            if many == 0 {
+                break;
+            }
+            if pace.updates {
+                self.step += u64::from(many);
+                let facts = crate::ocean::tests::update(self.step, many);
+                self.services.begin_update_call(binding(), facts);
+            } else {
+                self.services.begin_call(binding());
+            }
+            let api = self.services.api();
+            for _ in 0..many {
+                each(self, &api, beat);
+                for _ in 0..pace.steps {
+                    let request = NativeFireStepRequest {
+                        fire: self.fire,
+                        seconds: seconds / f64::from(pace.steps),
+                    };
+                    ask!(api.fire, step, &request);
+                }
+                let mut burning = NativeFireSpotsResult {
+                    spots: std::ptr::null(),
+                    spots_len: 0,
+                };
+                ask!(api.fire, read_burning, self.fire, &mut burning);
+                let spots = unsafe { borrowed_slice(burning.spots, burning.spots_len, "spots") };
+                let spots: Vec<_> = (spots.unwrap().iter())
+                    .map(|spot| (spot.position, spot.watts, spot.warmth))
+                    .collect();
+                let mut line = format!("beat {beat}: {spots:?}");
+                if let Some(place) = place {
+                    let mut smoke = NativeSmokeReadout::default();
+                    ask!(api.smoke, read, place, &mut smoke);
+                    line += &format!(" smoke {} joules {}", smoke.smoke, smoke.heat);
+                }
+                let known = self.changes.len();
+                self.follow(&api);
+                line += &format!(" {:?}", &self.changes[known..]);
+                told.push(line);
+                beat += 1;
+            }
+            self.services.finish_call().expect("a call");
+            std::thread::sleep(Duration::from_micros((pace.away)(call as u32)));
+        }
+        told
+    }
+
+    fn hold_torch(&self, api: &NativeEngineApi, position: NativeVec3, watts: Option<f32>) {
+        let torch = NativeFireTorch {
+            id: 1,
+            position,
+            watts: watts.unwrap_or_default(),
+        };
+        let request = NativeFireTorchesRequest {
+            fire: self.fire,
+            torches: &torch,
+            torches_len: usize::from(watts.is_some()),
+            removed: &torch.id,
+            removed_len: usize::from(watts.is_none()),
+        };
+        ask!(api.fire, set_torches, &request);
+    }
+}
+
+fn assert_same(all: &[(Pace, Vec<String>)]) {
+    let (_, first) = &all[0];
+    for (pace, told) in &all[1..] {
+        assert_eq!(told.len(), first.len());
+        for (is, was) in told.iter().zip(first) {
+            assert_eq!(is, was, "{pace:?}");
+        }
+    }
+}
+
+const ONE_BY_ONE: Pace = Pace {
+    beats: &[1],
+    updates: true,
+    steps: 1,
+    away: |_| 0,
+};
+
+/// The beats of a game come out the same one an update, twenty of them in one,
+/// some of each, and in calls that are no updates; by a worker that has long
+/// done them or is still at it. Here a beam that chars, falls in two and is
+/// moved about, in a place whose air it warms and fills with smoke.
+#[test]
+fn a_stepped_fire_burns_the_same_however_many_steps_an_update_makes() {
+    let burn = |threads: bool, pace: Pace| {
+        let (mut world, place) = house(true);
+        let [timber, char] = quick_timber();
+        world.steps_itself(threads, 0.25, &[timber, char]);
+        let beam = world.beam([10, 1, 1], 0.25, turned(at(1.0, 1.0, 1.0), 0.0));
+        assert_eq!(world.set_bodies(beam), ABI_OK);
+        let told = world.play(
+            pace,
+            60 * 60,
+            1.0 / 60.0,
+            Some(place),
+            |world, api, beat| {
+                match beat {
+                    0 => world.hold_torch(api, at(0.4, 0.4, 0.4), Some(90_000.0)),
+                    1200 => world.hold_torch(api, at(2.1, 0.9, 1.1), Some(150_000.0)),
+                    _ => {}
+                }
+                if beat % 7 == 0 && beat > 1200 {
+                    let along = 1.0 + (beat - 1200) as f32 * 0.0002;
+                    let request = NativeVoxelBodyPoseRequest {
+                        body: NativeVoxelBodyReference { value: beam },
+                        transform: turned(at(along, 1.0, 1.0), 0.0),
+                    };
+                    let mut readout = NativeVoxelBodyReadout::default();
+                    ask!(api.voxel_bodies, set_pose, request, &mut readout);
+                }
+            },
+        );
+        let readout = world.read();
+        let smoke = smoke(&mut world, place);
+        println!("{} pieces, {readout:?}\n{smoke:?}", world.pieces.len());
+        assert_eq!(
+            (readout.pending_seconds, readout.dropped_seconds),
+            (0.0, 0.0)
+        );
+        assert!((readout.time - 60.0).abs() < 1e-3);
+        let charred = world.count(NativeFireEvent::Charred);
+        println!("{charred} charred");
+        assert!(charred > 20 && !world.pieces.is_empty());
+        assert!(smoke.smoke > 0.0);
+        (pace, told)
+    };
+    let paces = [
+        ONE_BY_ONE,
+        Pace {
+            beats: &[20],
+            ..ONE_BY_ONE
+        },
+        Pace {
+            beats: &[1, 4, 2, 3],
+            updates: false,
+            away: |call| u64::from(call % 5) * 700,
+            ..ONE_BY_ONE
+        },
+    ];
+    let mut all: Vec<_> = std::thread::scope(|scope| {
+        let runs = paces.map(|pace| scope.spawn(move || burn(true, pace)));
+        runs.map(|run| run.join().expect("it burns")).into()
+    });
+    all.push(burn(false, ONE_BY_ONE));
+    assert_same(&all);
+}
+
+/// Half a second at a time is the same as thirty short steps of it.
+#[test]
+fn a_stepped_fire_burns_the_same_in_long_steps_and_short_ones() {
+    let burn = |pace: Pace| {
+        let (mut world, place) = house(true);
+        let [timber, char] = quick_timber();
+        world.steps_itself(true, 0.25, &[oil(), timber, char]);
+        world.spill();
+        let told = world.play(pace, 120, 0.5, Some(place), |world, api, beat| match beat {
+            0 => world.hold_torch(api, at(0.4, 0.4, 0.4), Some(90_000.0)),
+            80 => world.hold_torch(api, at(0.0, 0.0, 0.0), None),
+            _ => {}
+        });
+        let charred = world.count(NativeFireEvent::Charred);
+        assert!(charred > 20, "{charred} charred, {:?}", world.read());
+        (pace, told)
+    };
+    let all: Vec<_> = std::thread::scope(|scope| {
+        let runs = [1, 30, 7].map(|steps| {
+            let pace = Pace {
+                steps,
+                ..ONE_BY_ONE
+            };
+            scope.spawn(move || burn(pace))
+        });
+        runs.map(|run| run.join().expect("it burns")).into()
+    });
+    assert_same(&all);
+}
+
+/// One that is stepped goes by nothing else, and one that isn't can't be.
+#[test]
+fn only_a_fire_of_the_products_stepping_is_stepped() {
+    let mut world = World::new(0.25, false, &[timber()]);
+    let step = |world: &mut World, fire, seconds| {
+        world.call(|_, api| {
+            let request = NativeFireStepRequest { fire, seconds };
+            unsafe { (api.fire.step)(api.fire.context, &request, null_mut()) }
+        })
+    };
+    let by_updates = world.fire;
+    assert_ne!(step(&mut world, by_updates, 0.1), ABI_OK);
+    world.call(|world, api| {
+        let request = NativeFireCreateRequest {
+            session: world.session,
+            seed: 7,
+            open_ground: false,
+            stepping: NativeFireStepping::Product,
+        };
+        ask!(api.fire, create, &request, &mut world.fire);
+    });
+    let own = world.fire;
+    for seconds in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_ne!(step(&mut world, own, seconds), ABI_OK);
+    }
+    world.torch(at(0.1, 0.1, 0.1), Some(3_000.0));
+    world.run(1.0);
+    assert_eq!(world.read().time, 0.0);
+    assert_eq!(step(&mut world, own, 1.0), ABI_OK);
+    assert!((world.read().time - 1.0).abs() < 1e-9);
+}
+
+/// A game that waits until its place is read before it steps the fire gets
+/// there, and burns as one that begins at once.
+#[test]
+fn a_place_is_read_before_its_fire_is_stepped() {
+    let burn = |waits: bool| {
+        let (mut world, place) = house(true);
+        let [timber, char] = quick_timber();
+        world.steps_itself(true, 0.25, &[timber, char]);
+        for waited in 0.. {
+            let mut readout = NativeVoxelPlaceReadout::default();
+            world.call(|_, api| ask!(api.voxel_place, read, place, &mut readout));
+            if !waits || readout.reads > 0 && !readout.pending {
+                break;
+            }
+            assert!(waited < PATIENCE, "the place was never read");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        if waits {
+            world.run(3.0);
+            assert_eq!(smoke(&mut world, place).time, 0.0);
+        }
+        world.play(ONE_BY_ONE, 200, 0.1, Some(place), |world, api, beat| {
+            if beat == 0 {
+                world.hold_torch(api, at(0.4, 0.4, 0.4), Some(90_000.0));
+            }
+        })
+    };
+    assert_same(&[(ONE_BY_ONE, burn(true)), (ONE_BY_ONE, burn(false))]);
 }

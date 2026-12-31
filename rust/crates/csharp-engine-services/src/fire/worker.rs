@@ -290,7 +290,7 @@ pub(super) struct Changes {
 /// Between the bridge and the worker: what it is to do, and what each batch
 /// of it left and did.
 pub(super) type Lane = admitted_work::Lane<Changes, (Arc<Snapshot>, Done)>;
-type Segment = admitted_work::Segment<Changes>;
+pub(super) type Segment = admitted_work::Segment<Changes>;
 
 impl Absorb for Changes {
     fn absorb(&mut self, later: Self) {

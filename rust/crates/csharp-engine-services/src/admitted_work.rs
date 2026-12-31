@@ -337,13 +337,17 @@ impl<C: Absorb, S> Lane<C, S> {
     /// Changes that are a batch of their own, whatever else waits. Where the
     /// worker takes it depends on nothing, so the tape does not tell of it.
     pub(crate) fn hand(&self, changes: C) {
-        let segment = Segment {
+        self.hand_batch(VecDeque::from([Segment {
             changes,
             seconds: 0.0,
-        };
+        }]));
+    }
+
+    /// As [`Self::hand`], for changes with the time that runs under them.
+    pub(crate) fn hand_batch(&self, batch: VecDeque<Segment<C>>) {
         let mut queue = self.queue.lock().expect("a worker's queue");
         queue.unread += 1;
-        queue.batches.push_back(VecDeque::from([segment]));
+        queue.batches.push_back(batch);
         drop(queue);
         self.bell.ring();
     }

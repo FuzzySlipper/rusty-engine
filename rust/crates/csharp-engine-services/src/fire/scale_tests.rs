@@ -106,6 +106,7 @@ impl FineWorld {
                 session: world.session,
                 seed: 7,
                 open_ground,
+                stepping: NativeFireStepping::Updates,
             };
             ask!(api.fire, create, &request, &mut world.fire);
         });

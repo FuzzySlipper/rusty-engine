@@ -451,6 +451,7 @@ fn coarsened_blast_fireball_ignites_coarsened_fire() {
             session: house.session,
             seed: 11,
             open_ground: false,
+            stepping: NativeFireStepping::Updates,
         };
         ask!(api.fire, create, &freq, &mut fire);
         let timber = NativeFireMatter {

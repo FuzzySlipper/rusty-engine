@@ -10,6 +10,18 @@ pub struct NativeFireHandle {
     pub value: u64,
 }
 
+/// When a fire burns on.
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeFireStepping {
+    /// By the time that each update admitted, beside what the product does.
+    #[default]
+    Updates = 0,
+    /// By `Step` alone. The same steps with the same calls between them burn
+    /// the same way, on any machine and however many an update makes.
+    Product = 1,
+}
+
 /// Makes a fire that nothing burns in yet. Its cells are the session's voxels.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default)]
@@ -20,6 +32,16 @@ pub struct NativeFireCreateRequest {
     /// Whether there is ground beside the voxels: the fire then asks for tiles
     /// of it (`ReadWanted`) and waits at their edge until it is given them.
     pub open_ground: bool,
+    pub stepping: NativeFireStepping,
+}
+
+/// Has a fire whose stepping is `Product` burn on for so many seconds, above 0,
+/// with everything done before in the call. No time is dropped.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeFireStepRequest {
+    pub fire: NativeFireHandle,
+    pub seconds: f64,
 }
 
 /// What is left where something burnt out.
@@ -561,6 +583,12 @@ pub type NativeCoverFire = unsafe extern "C" fn(
     operation_error: *mut NativeOperationErrorReceipt,
 ) -> i32;
 
+pub type NativeStepFire = unsafe extern "C" fn(
+    context: *mut c_void,
+    request: *const NativeFireStepRequest,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32;
+
 pub type NativeReadFireWanted = unsafe extern "C" fn(
     context: *mut c_void,
     fire: NativeFireHandle,
@@ -633,7 +661,8 @@ pub type NativeRestoreFire = unsafe extern "C" fn(
 /// meet, light crosses gaps, and what gets hot enough catches, burns down,
 /// chars and goes out. The product says what burns and lights it, and makes
 /// what burnt away so in its world; what fire does to anyone is the product's.
-/// It runs on a worker of its own in admitted time, near fires only.
+/// It runs on a worker of its own, near fires only, in admitted time or by the
+/// product's steps.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct NativeFireApi {
@@ -664,4 +693,6 @@ pub struct NativeFireApi {
     pub begin_capture: NativeBeginFireCapture,
     pub read_capture: NativeReadFireCapture,
     pub restore: NativeRestoreFire,
+    /// The fire burns on beside the call; what is read next waits for it.
+    pub step: NativeStepFire,
 }

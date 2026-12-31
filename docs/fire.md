@@ -31,6 +31,39 @@ same seed, world and calls burn the same way. In a voxel place they burn nearly 
 the fire and the place's air run on two workers, and each reads what the other last
 finished. A [replayed session](replay.md) burns exactly as the recorded one.
 
+### By the game's own steps
+
+A game that counts its own steps, and wants the same ones to end the same way each
+time, runs the fire itself:
+
+```csharp
+Fire fire = engine.Fire.Create(new FireCreateRequest(session) with { Stepping = FireStepping.Product });
+
+// Each step of the game:
+engine.Fire.Step(fire, 1.0 / 60);
+var burning = engine.Fire.ReadBurning(fire);        // as it is after that step
+```
+
+Such a fire never burns by itself. The same `Step`s with the same calls between them
+come out the same on any machine, whether an update makes one of them or twenty, and
+in a call without one, as in `EngineTestHost`. No time is dropped.
+
+- `Step` leaves the worker to it. The next read, or the next `Step`, waits until it is
+  done. A game that reads at the start of its next step gives the worker the time
+  between. A fire that is [too much for its worker](#what-it-costs) holds the game up.
+- The fire still goes by tenths of a second of its own. One `Step` may be as long as
+  you like, but what the game does about it comes after: a wall that burnt through
+  in the middle stands until then, and a field spreads only over the tiles it has.
+- The voxel places it is given run with it: their air, smoke and water take their
+  time from its `Step`s and not from the updates, and come out the same too. `Step`
+  waits for them at each tenth of a second. They are read before the first `Step`, so a
+  loading screen can wait for that; later a change to one is `Pending` until a `Step`.
+  A place named by two such fires goes with
+  the first. What still goes by the updates is a [blast](blast.md) in such a place and
+  the [water](place-water.md) that comes from outside it.
+- Where bodies stand is what it was at the `Step`. Bodies that physics moves go by
+  the updates.
+
 ## What burns
 
 A **matter** is a table of numbers for a material slot: the warmth it catches at,
@@ -260,7 +293,8 @@ the fire gives way first. It then burns more slowly, but still step by step.
 A [browser page](../web/README.md) has one thread, so there the update runs the fire,
 step by step and with the same result. A step is not cut up, so the update it falls in
 is that much longer. A fire gets at most a quarter of a page's time: one that needs more
-drops the rest and burns more slowly. Nothing of this holds where there are threads.
+drops the rest and burns more slowly. One that the game steps drops nothing, and the
+read after a `Step` takes as long as that. Nothing of this holds where there are threads.
 The demo's field on a page (Chromium at 1920 by 1080, a Core i7-12700K that had much else
 to do, an RX 9070 XT) keeps 55 to 60 frames a second. All of its fire is on time with
 1,200 columns alight; with 5,000 it had dropped 14 of 250 seconds.

@@ -6,9 +6,12 @@ namespace Rusty.Engine;
 
 public readonly partial record struct FireCreateRequest
 {
-    /// <summary>A fire over the session's voxels. Use <c>with</c> for open ground beside them or another seed.</summary>
+    /// <summary>
+    /// A fire over the session's voxels. Use <c>with</c> for open ground beside them, another seed or
+    /// <see cref="FireStepping.Product"/>.
+    /// </summary>
     public FireCreateRequest(SpatialSession Session)
-        : this(Session, 1, false)
+        : this(Session, 1, false, FireStepping.Updates)
     {
     }
 }
@@ -79,6 +82,14 @@ public static class FireConvenience
     /// </summary>
     public static void SetWeather(this IFireService fires, Fire fire, Vector3 wind, float rain = 0) =>
         fires.SetWeather(new FireWeatherRequest(fire, wind, rain));
+
+    /// <summary>
+    /// Has a fire made with <see cref="FireStepping.Product"/> burn on by so many seconds, after all that was done before this
+    /// call. What is read of it next is how it then is. The same steps with the same calls between them come out the same,
+    /// however many an update makes.
+    /// </summary>
+    public static void Step(this IFireService fires, Fire fire, double seconds) =>
+        fires.Step(new FireStepRequest(fire, seconds));
 
     /// <summary>Holds a flame to what is at a point, or moves the one with its id.</summary>
     public static void SetTorch(this IFireService fires, Fire fire, ulong id, Vector3 position, float watts = 3_000) =>

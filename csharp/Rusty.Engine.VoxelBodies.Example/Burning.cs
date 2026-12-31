@@ -20,6 +20,7 @@ internal static class Burning
         Check.That(once.SequenceEqual(again), "the same seed burns the same way");
         Console.WriteLine($"A wall burnt for two minutes, {once.Count} changes, the same twice.");
         Save(host);
+        Step(host);
     }
 
     private static List<FireChange> Burn(EngineTestHost host)
@@ -31,6 +32,38 @@ internal static class Burning
         FireReadout read = host.Call(engine => engine.Fire.Read(site.Fire));
         Check.That(read.DroppedSeconds == 0 && Math.Abs(read.Time - 120) < 0.2, "none of its time is lost");
         return all;
+    }
+
+    /// <summary>
+    /// The wall burns by a game's own steps: all of them in one call that is no update, and some in each of many updates.
+    /// </summary>
+    private static void Step(EngineTestHost host)
+    {
+        const int Steps = 45 * 60, Many = 4;
+        List<FireChange>[] ways = [[], []];
+        foreach (List<FireChange> all in ways)
+        {
+            using Site site = host.Call(engine => new Site(engine, stepping: FireStepping.Product));
+            void Go(IEngineContext engine, int steps)
+            {
+                for (int step = 0; step < steps; step++)
+                {
+                    engine.Fire.Step(site.Fire, 1.0 / 60);
+                    FireChange[] changes = engine.Fire.ReadChanges(site.Fire).ToArray();
+                    site.Make(engine, changes);
+                    all.AddRange(changes);
+                }
+            }
+
+            host.Call(engine => engine.Fire.SetTorch(site.Fire, Torch, Site.Foot, 90_000));
+            if (all == ways[0]) host.Call(engine => Go(engine, Steps));
+            else for (int step = 0; step < Steps; step += Many) host.Update(1, (engine, _) => Go(engine, Many));
+            FireReadout read = host.Call(engine => engine.Fire.Read(site.Fire));
+            Check.That(read is { PendingSeconds: 0, DroppedSeconds: 0 } && Math.Abs(read.Time - 45) < 1e-6, "it burnt for as long as it was told");
+        }
+        Check.That(ways[0].Exists(change => change.Event == FireEvent.Charred), "some of the wall chars");
+        Check.That(ways[0].SequenceEqual(ways[1]), "however many steps a call makes, it burns the same way");
+        Console.WriteLine($"By a game's own steps {ways[0].Count} changes, the same in one call and in {Steps / Many} updates.");
     }
 
     private static void Save(EngineTestHost host)
@@ -65,14 +98,14 @@ internal static class Burning
         public static readonly Vector3 Foot = new(1.5f, 0.3f, 0.3f);
         private readonly SpatialSession _session;
 
-        public Site(IEngineContext engine, Dictionary<VoxelAddress, uint>? slots = null)
+        public Site(IEngineContext engine, Dictionary<VoxelAddress, uint>? slots = null, FireStepping stepping = FireStepping.Updates)
         {
             Slots = slots ?? (from x in Enumerable.Range(0, (int)Wall.X)
                               from y in Enumerable.Range(0, (int)Wall.Y)
                               select new VoxelAddress(x, y, 0)).ToDictionary(at => at, _ => Timber);
             _session = engine.Spatial.CreateSession(new(VoxelSize, 16, VoxelSurfaceMode.GreedyCubes));
             engine.Voxel.ApplyEdits(new(_session, Slots.Select(at => new VoxelEdit(VoxelEditKind.Set, at.Key, at.Value)).ToArray()));
-            Fire = engine.Fire.Create(new FireCreateRequest(_session) with { Seed = Seed });
+            Fire = engine.Fire.Create(new FireCreateRequest(_session) with { Seed = Seed, Stepping = stepping });
             FireMatter timber = FireMatters.Timber(Timber, Char) with { Seconds = 30 };
             engine.Fire.SetMatters(Fire, timber, FireMatters.Char(Char) with { Seconds = 30 });
         }
