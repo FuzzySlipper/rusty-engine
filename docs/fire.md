@@ -25,9 +25,10 @@ kept.Follow();                                      // a VoxelUpkeep: what burnt
 flames.Update(seconds);                             // a FirePresentation: flames, sparks, light
 ```
 
-Time is the simulation's admitted time, run on a worker of the fire's own, so it
-stops with the game. A call reads what the worker last finished. In the open, the
-same seed, world and calls burn the same way. In a voxel place they burn nearly so:
+Time is the simulation's admitted time, so it stops with the game. A worker of the
+fire's own runs it, with [up to three threads more](#what-it-costs) while much burns, and
+a call reads what that last finished. In the open, the same seed, world and calls burn
+the same way. In a voxel place they burn nearly so:
 the fire and the place's air run on two workers, and each reads what the other last
 finished. A [replayed session](replay.md) burns exactly as the recorded one.
 
@@ -129,8 +130,8 @@ burn, also where the product makes it what its matter chars to. Only one that
 What fire does to anyone is the product's too. `Sample` says for points whether
 what is there burns, the warmth of its skin, how much flame goes through, and the
 glare: 1,000 watts a square metre is a hot day's sun, 2,500 hurts within a
-minute, 10,000 at once. A point costs about 2 µs on a Ryzen 7 3700X while 43,000
-voxels burn, most of it for the glare. A `FireSampleRequest` takes any number of points,
+minute, 10,000 at once. A point costs 1.3 µs on a Ryzen 7 3700X while 43,000
+voxels burn and 2.5 µs while 107,000 do, most of it for the glare. A `FireSampleRequest` takes any number of points,
 so ask in one call for all the cells of a walking map. `ReadBurning` lists everything on fire with its watts, for
 flames, light and sound.
 
@@ -305,28 +306,44 @@ The demo's field on a page (Chromium at 1920 by 1080, a Core i7-12700K that had 
 to do, an RX 9070 XT) keeps 55 to 60 frames a second. All of its fire is on time with
 1,200 columns alight; with 5,000 it had dropped 14 of 250 seconds.
 
-One worker carries a large house: up to 34,000 voxels of the
-[quarter](../fixtures/csharp-quarter/README.md)'s warehouse burn at once, a load of
-65 % on a Ryzen 7 3700X and of 45 % on a Ryzen AI Max+ 395. With the storm at the end
-the first comes to 84 %, so about 40,000 are the most for such a PC. Beyond that only
-the fire is slower. Fewer cells burn at once if the voxels are coarser, or if what
-burns is gone sooner (`FireMatter.Seconds`).
+A small fire is worked out by its worker alone. From two dozen chunks of 16 cells that
+are awake on, a few hundred to a few thousand voxels on fire, helper threads of the
+Engine's join in, up to three, for the flames, for what they reach and for the picture
+of it all. The result is the same whoever worked on what. On a Ryzen 7 3700X, beside
+games that draw 60 frames a second:
 
-The demo at 1920 by 1080. The steps are a Ryzen AI Max+ 395's:
+| On fire at once | In the [quarter](../fixtures/csharp-quarter/README.md)'s warehouse | In a street of wooden houses, in the open |
+| --- | --- | --- |
+| 3,600 to 5,000 voxels of 12.5 cm | 12 % | 10 to 16 % |
+| 10,400 | 31 % | |
+| 17,000 to 18,000 | | 26 to 56 % |
+| 27,000 | 71 %, 51 ms a step | |
+| 34,000 | | 48 to 72 % |
+| 48,000 | | 74 to 113 % |
+| 63,000 | | 94 to 132 % |
+| 91,000 | | 116 to 264 % |
+
+These are the load: seconds of work for a second of the fire. So such a PC carries about
+35,000 voxels at once indoors and 50,000 in the open. Beyond that only the fire is
+slower, half as fast at twice the load, and the game's frames and updates go on. Fewer
+cells burn at once if the voxels are coarser, or if what burns is gone sooner
+(`FireMatter.Seconds`).
+
+The demo at 1920 by 1080. The steps are a Ryzen 7 3700X's:
 
 | | On fire | A step | Load | GPU, whole frame: Radeon 8060S | RTX 3080 |
 | --- | --- | --- | --- | --- | --- |
 | The house, 12.5 cm voxels, at rest | nothing | 0 | 0 | 1.2 ms | 0.4 ms |
-| a bookcase burns | 200 voxels | 1.4 ms | 2 % | 2.1 ms | 1.6 ms |
-| both floors burn | 2,000 voxels | 3.5 ms | 4 % | 1.8 ms | 1.4 ms |
-| the floor has come down | 1,300 voxels | 3.5 ms | 6 % | 2.4 ms | 1.8 ms |
+| a bookcase burns | 150 to 460 voxels | 1.4 ms | 2 % | 2.1 ms | 1.6 ms |
+| both floors burn | 2,100 voxels | 2.8 ms | 3 % | 1.8 ms | 1.4 ms |
+| the floor has come down | 1,400 voxels | 3.9 ms | 5 % | 2.4 ms | 1.8 ms |
 | The field, half-metre columns, at rest | nothing | 0 | 0 | 5.6 ms | 4.0 ms |
-| a patch | 140 columns | 1.3 ms | 1 % | 7.0 ms | 5.9 ms |
-| a wide front | 1,200 columns | 3.1 ms | 4 % | 7.9 ms | 8.4 ms |
-| a front all round and the trees | 13,100 cells | 25 ms | 35 % | 9.0 ms | 9.8 ms |
+| a patch | 90 columns | 0.7 ms | 1 % | 7.0 ms | 5.9 ms |
+| a wide front | 1,300 columns | 2.0 ms | 3 % | 7.9 ms | 8.4 ms |
+| a front all round and the trees | 10,400 cells | 8.8 ms | 14 % | 9.0 ms | 9.8 ms |
 
 The frame's part is the demo's own look: its particles, lamps and fog, and the
 ground that is drawn again where it burnt. The table counts a frame that draws
 ground again, and most don't: that is 3.3 ms of the RTX 3080's last two rows.
 In a window of that size on a Ryzen 7 3700X and an RTX 3080 the field keeps 60 frames
-a second with 4,300 cells on fire.
+a second with 10,400 cells on fire.
