@@ -12,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use core_space::{ChunkCoord, Direction6, VoxelGridSpec};
-use svc_mesh::{chunks_around, SurfaceMeshOptions};
+use svc_mesh::{chunks_around, chunks_reached, CellBox, Coarser, SurfaceMeshOptions};
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
@@ -95,9 +95,10 @@ impl CubeLevels {
     fn rebuild<'a>(
         &'a self,
         world: &'a VoxelWorld,
-        mut changed: BTreeSet<ChunkCoord>,
+        changed: BTreeSet<ChunkCoord>,
         options: &SurfaceMeshOptions,
     ) -> Rebuilt {
+        let dims = world.grid().chunk_dims();
         let mut rebuilt = Vec::with_capacity(self.levels.len());
         // The sections of the level below that came, went or stayed.
         let mut there: BTreeMap<ChunkCoord, bool> = changed
@@ -109,6 +110,12 @@ impl CubeLevels {
                 )
             })
             .collect();
+        // Where the level below changed. Of a chunk that comes in all may
+        // have, and of a level's section a cube or two: a level further, it
+        // is a corner of one.
+        let whole = CellBox::whole(dims);
+        let mut changed: BTreeMap<ChunkCoord, CellBox> =
+            changed.into_iter().map(|chunk| (chunk, whole)).collect();
         let mut finer: Cow<'a, VoxelWorld> = Cow::Borrowed(world);
         for (index, level) in self.levels.iter().enumerate() {
             if changed.is_empty() && there.is_empty() {
@@ -121,9 +128,10 @@ impl CubeLevels {
                 })
             };
             // A cube takes its look from what is around it too, so those near
-            // a changed chunk may change theirs.
-            let around = changed.iter().copied().flat_map(chunks_around);
-            let reached: BTreeSet<_> = around.collect();
+            // a change may change theirs.
+            let reached: BTreeSet<_> = (changed.iter())
+                .flat_map(|(chunk, cells)| chunks_reached(*chunk, *cells, dims))
+                .collect();
             let over: BTreeSet<_> = reached
                 .iter()
                 .chain(there.keys())
@@ -133,31 +141,33 @@ impl CubeLevels {
             let made = in_parallel(&over, |section| {
                 let stands = sections_within(section).any(is_there);
                 let held = level.world.get(section);
-                let child_reached = sections_within(section).any(|child| reached.contains(&child));
-                if !child_reached {
-                    return (stands, None, None);
+                if !sections_within(section).any(|child| reached.contains(&child)) {
+                    return (stands, None);
                 }
-                let cells = svc_mesh::coarser_chunk(
-                    &finer,
-                    section,
-                    held,
-                    |chunk| changed.contains(&chunk),
-                    options,
-                );
-                let differs = cells.as_ref() != held;
-                let borders = differs.then(|| borders_changed(held, cells.as_ref()));
-                (stands, cells.filter(|_| differs).map(Arc::new), borders)
+                let changed = |chunk| changed.get(&chunk).copied();
+                let made = svc_mesh::coarser_chunk(&finer, section, held, changed, options);
+                let made = made.map(|Coarser { chunk, changed }| {
+                    let borders = match (held, &chunk) {
+                        (Some(_), Some(_)) => borders_in(changed, whole),
+                        // It comes or goes as a whole.
+                        _ => [[true; 2]; 3],
+                    };
+                    (chunk.map(Arc::new), changed, borders)
+                });
+                (stands, made)
             });
             let mut wide: Cow<'a, VoxelWorld> = Cow::Borrowed(&level.world);
             let mut cells = Vec::new();
             let mut meshed = BTreeSet::new();
             changed.clear();
             let mut now_there = BTreeMap::new();
-            for (section, (stands, made, borders)) in over.into_iter().zip(made) {
+            for (section, (stands, made)) in over.into_iter().zip(made) {
                 if stands != level.sections.contains_key(&section) {
                     now_there.insert(section, stands);
                 }
-                let Some(borders) = borders else { continue };
+                let Some((made, cells_changed, borders)) = made else {
+                    continue;
+                };
                 match &made {
                     Some(chunk) => {
                         wide.to_mut().insert_shared(section, chunk.clone());
@@ -167,7 +177,7 @@ impl CubeLevels {
                     }
                 }
                 cells.push((section, made));
-                changed.insert(section);
+                changed.insert(section, cells_changed);
                 meshed.extend(sections_seeing(section, borders));
             }
             let meshed: Vec<_> = meshed.into_iter().collect();
@@ -303,58 +313,20 @@ fn chunks_read(world: &VoxelWorld, changed: &BTreeSet<ChunkCoord>) -> VoxelWorld
     part
 }
 
-/// Which of its sides, edges and corners a chunk's changed cells touch: for
-/// each axis whether its first and its last cells are among them.
-fn borders_changed(was: Option<&VoxelChunk>, is: Option<&VoxelChunk>) -> [[bool; 2]; 3] {
-    let (Some(was), Some(is)) = (was, is) else {
-        return [[true; 2]; 3];
-    };
-    let [width, height, depth] = is.dims().to_array();
-    let (last_x, last_y, last_z) = ((width - 1) as usize, height - 1, depth - 1);
-    let mut borders = [[false; 2]; 3];
-    let rows_differ = |y: u32, z: u32| !is.row(y, z).runs().eq(was.row(y, z).runs());
-    for z in 0..depth {
-        if !borders[1][0] && rows_differ(0, z) {
-            borders[1][0] = true;
-        }
-        if !borders[1][1] && rows_differ(last_y, z) {
-            borders[1][1] = true;
-        }
-        if borders[1][0] && borders[1][1] {
-            break;
-        }
-    }
-    for y in 0..height {
-        if !borders[2][0] && rows_differ(y, 0) {
-            borders[2][0] = true;
-        }
-        if !borders[2][1] && rows_differ(y, last_z) {
-            borders[2][1] = true;
-        }
-        if borders[2][0] && borders[2][1] {
-            break;
-        }
-    }
-    'x_faces: for z in 0..depth {
-        for y in 0..height {
-            let (is_row, was_row) = (is.row(y, z), was.row(y, z));
-            if !borders[0][0] && is_row.at(0) != was_row.at(0) {
-                borders[0][0] = true;
-            }
-            if !borders[0][1] && is_row.at(last_x) != was_row.at(last_x) {
-                borders[0][1] = true;
-            }
-            if borders[0][0] && borders[0][1] {
-                break 'x_faces;
-            }
-        }
-    }
-    borders
+/// Whether some of the cells `changed` are the first or the last along each
+/// axis of the `whole` chunk.
+fn borders_in(changed: CellBox, whole: CellBox) -> [[bool; 2]; 3] {
+    std::array::from_fn(|axis| {
+        [
+            changed.low[axis] == whole.low[axis],
+            changed.high[axis] == whole.high[axis],
+        ]
+    })
 }
 
 /// The section and those beside it whose meshes read cells at the `borders`
-/// of it that changed: a face looks one cell out, and its corners' shade at
-/// the cells about them.
+/// of it that changed, the first and the last along each axis: a face looks
+/// one cell out, and its corners' shade at the cells about them.
 fn sections_seeing(
     section: ChunkCoord,
     borders: [[bool; 2]; 3],
@@ -780,31 +752,15 @@ mod tests {
         settle(&mut scene);
         assert_current(&scene);
 
-        // Verify `borders_changed` detects interior-only vs individual faces.
-        let grid = scene.voxel_world.grid();
-        let empty = VoxelChunk::new(grid.id(), grid.chunk_dims());
-        let mut interior = empty.clone();
-        interior
-            .set(
-                core_space::LocalVoxelCoord::new(2, 2, 2),
-                core_voxel::VoxelValue::solid(core_voxel::VoxelMaterialId::new(1)),
-            )
-            .unwrap();
+        // A change inside touches no border, and one in a corner three.
+        let whole = CellBox::whole(scene.voxel_world.grid().chunk_dims());
+        let cell = |low: [i64; 3]| CellBox {
+            low,
+            high: low.map(|along| along + 1),
+        };
+        assert_eq!(borders_in(cell([2; 3]), whole), [[false; 2]; 3]);
         assert_eq!(
-            borders_changed(Some(&empty), Some(&interior)),
-            [[false; 2]; 3]
-        );
-
-        let last = EDGE - 1;
-        let mut corner = empty.clone();
-        corner
-            .set(
-                core_space::LocalVoxelCoord::new(0, last, 0),
-                core_voxel::VoxelValue::solid(core_voxel::VoxelMaterialId::new(1)),
-            )
-            .unwrap();
-        assert_eq!(
-            borders_changed(Some(&empty), Some(&corner)),
+            borders_in(cell([0, i64::from(EDGE) - 1, 0]), whole),
             [[true, false], [false, true], [true, false]]
         );
     }

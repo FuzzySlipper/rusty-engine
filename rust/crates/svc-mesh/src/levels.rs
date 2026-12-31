@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 
 use core_space::{ChunkCoord, ChunkDims, Direction6, LocalVoxelCoord, VoxelGridSpec};
-use core_voxel::{VoxelMaterialId, VoxelValue};
+use core_voxel::VoxelValue;
 use svc_cube_faces::CubeShape;
 use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
@@ -36,12 +36,95 @@ const VOTE_BESIDE: u32 = 8;
 /// one cube wide to stay, and few enough for a single cube of it to go.
 const GLOW_COUNTS: u32 = 4;
 
-/// The rows of the chunk above that a chunk's top cubes read: the block that
-/// stood on them and what covers it.
-const ROWS_ABOVE: usize = 3;
+/// How many cells a wider cube looks beyond those it covers: to either side,
+/// and over it, where the block that stood on them is and what covers that.
+const LOOKS_BESIDE: i64 = 1;
+const LOOKS_ABOVE: i64 = 3;
 
-/// How many rows of wider cubes read them.
-const WIDER_ROWS_BELOW: usize = 2;
+/// Cells of a chunk, by their places in it: from `low` up to `high`, which is
+/// past the last.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellBox {
+    pub low: [i64; 3],
+    pub high: [i64; 3],
+}
+
+impl CellBox {
+    /// All cells of a chunk.
+    pub fn whole(dims: ChunkDims) -> Self {
+        Self {
+            low: [0; 3],
+            high: dims.to_array().map(i64::from),
+        }
+    }
+
+    fn at(self, offset: [i64; 3]) -> Self {
+        Self {
+            low: std::array::from_fn(|axis| self.low[axis] + offset[axis]),
+            high: std::array::from_fn(|axis| self.high[axis] + offset[axis]),
+        }
+    }
+
+    /// What is in both, if anything.
+    fn within(self, other: Self) -> Option<Self> {
+        let low: [i64; 3] = std::array::from_fn(|axis| self.low[axis].max(other.low[axis]));
+        let high: [i64; 3] = std::array::from_fn(|axis| self.high[axis].min(other.high[axis]));
+        (0..3)
+            .all(|axis| low[axis] < high[axis])
+            .then_some(Self { low, high })
+    }
+
+    /// The box around both.
+    fn with(self, other: Self) -> Self {
+        Self {
+            low: std::array::from_fn(|axis| self.low[axis].min(other.low[axis])),
+            high: std::array::from_fn(|axis| self.high[axis].max(other.high[axis])),
+        }
+    }
+
+    /// The wider cubes that look at any of these cells.
+    fn looked_at_by(self) -> Self {
+        let above = [LOOKS_BESIDE, LOOKS_ABOVE, LOOKS_BESIDE];
+        Self {
+            low: std::array::from_fn(|axis| (self.low[axis] - above[axis]).div_euclid(2)),
+            high: self.high.map(|high| high.div_euclid(2) + 1),
+        }
+    }
+
+    /// The cells that these wider cubes look at.
+    fn looks_at(self) -> Self {
+        let above = [LOOKS_BESIDE, LOOKS_ABOVE, LOOKS_BESIDE];
+        Self {
+            low: self.low.map(|low| 2 * low - LOOKS_BESIDE),
+            high: std::array::from_fn(|axis| 2 * self.high[axis] + above[axis]),
+        }
+    }
+}
+
+/// How far `chunk` lies from `other`, in cells of chunks of `size`.
+fn cells_between(chunk: ChunkCoord, other: ChunkCoord, size: [i64; 3]) -> [i64; 3] {
+    let [chunk, other] = [chunk, other].map(ChunkCoord::to_array);
+    std::array::from_fn(|axis| (chunk[axis] - other[axis]) * size[axis])
+}
+
+/// The chunks whose cells make wider cubes that a change of `changed` in
+/// `chunk` may make other ones: that chunk, and those around it that it is
+/// near to.
+pub fn chunks_reached(
+    chunk: ChunkCoord,
+    changed: CellBox,
+    dims: ChunkDims,
+) -> impl Iterator<Item = ChunkCoord> {
+    let size = dims.to_array().map(i64::from);
+    let half = CellBox {
+        low: [0; 3],
+        high: size.map(|edge| edge / 2),
+    };
+    chunks_around(chunk).filter(move |around| {
+        let changed = changed.at(cells_between(chunk, *around, size));
+        changed.looked_at_by().within(half).is_some()
+    })
+}
 
 /// The chunk itself and the 26 around it: those whose cubes a change of it may
 /// make wider ones of another look, and those its own are made from.
@@ -54,12 +137,24 @@ pub fn chunks_around(chunk: ChunkCoord) -> impl Iterator<Item = ChunkCoord> {
     })
 }
 
+/// A cell as [`VoxelValue::to_encoded`] writes it, which is quicker to fill
+/// and to compare: 0 where it is empty.
+type Code = u32;
+const AIR: Code = VoxelValue::EMPTY.to_encoded();
+
+/// The material of a cell that is solid.
+fn slot_of(code: Code) -> Option<u16> {
+    let value = VoxelValue::from_encoded(code)?;
+    value.material().map(|slot| slot.raw())
+}
+
 /// Scratch buffers reused across `coarser_chunk` calls on a thread, capped so
 /// oversized chunks do not pin memory permanently.
 #[derive(Default)]
 struct CoarserScratch {
-    cells: Vec<VoxelValue>,
-    padded: Vec<VoxelValue>,
+    cells: Vec<Code>,
+    padded: Vec<Code>,
+    rows: Vec<Option<Code>>,
 }
 
 const SCRATCH_CAP: usize = 68 * 68 * 68;
@@ -68,127 +163,137 @@ thread_local! {
     static COARSER_SCRATCH: RefCell<CoarserScratch> = RefCell::new(CoarserScratch::default());
 }
 
+/// A chunk of wider cubes that [`coarser_chunk`] made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coarser {
+    /// `None` when nothing stands in it.
+    pub chunk: Option<VoxelChunk>,
+    /// Where it is not what was held.
+    pub changed: CellBox,
+}
+
 /// The chunk at `coord` of the world whose cubes are twice as wide as
 /// `finer`'s: the eight chunks of `finer` it covers. Of a chunk it had,
-/// `held`, only the cubes made from what a chunk `changed` names holds are
-/// made again, in it and at the borders of those around it.
-/// `None` when nothing stands in it. Chunk edges are even.
+/// `held`, only the cubes that look at cells `changed` names are made again;
+/// where it had none, all are. `None` when it is what it was. Chunk edges are
+/// even.
 pub fn coarser_chunk(
     finer: &VoxelWorld,
     coord: ChunkCoord,
     held: Option<&VoxelChunk>,
-    changed: impl Fn(ChunkCoord) -> bool,
+    changed: impl Fn(ChunkCoord) -> Option<CellBox>,
     options: &SurfaceMeshOptions,
-) -> Option<VoxelChunk> {
+) -> Option<Coarser> {
     let grid = finer.grid();
-    let size = grid.chunk_dims().to_array().map(|edge| edge as usize);
-    let half = size.map(|edge| edge / 2);
-    // Check which of the eight child chunks (and their 26 neighbours) actually
-    // changed before unpacking `held` into scratch or repacking it.
-    let mut part_changed = [[held.is_none(); 27]; 8];
-    if held.is_some() {
-        let mut any_changed = false;
-        for (part, are_changed) in part_changed.iter_mut().enumerate() {
-            let offset: [usize; 3] = std::array::from_fn(|axis| part >> axis & 1);
-            let child = ChunkCoord::new(
-                coord.x * 2 + offset[0] as i64,
-                coord.y * 2 + offset[1] as i64,
-                coord.z * 2 + offset[2] as i64,
-            );
-            for (is_changed, around) in are_changed.iter_mut().zip(chunks_around(child)) {
-                let hit = changed(around);
-                *is_changed = hit;
-                any_changed |= hit;
-            }
-        }
-        if !any_changed {
-            return held.cloned();
-        }
+    let size = grid.chunk_dims().to_array().map(i64::from);
+    let half = CellBox {
+        low: [0; 3],
+        high: size.map(|edge| edge / 2),
+    };
+    // The cubes to make of each of the eight chunks it covers.
+    let children: [_; 8] = std::array::from_fn(|part| {
+        let offset: [i64; 3] = std::array::from_fn(|axis| (part >> axis & 1) as i64);
+        let child = ChunkCoord::new(
+            coord.x * 2 + offset[0],
+            coord.y * 2 + offset[1],
+            coord.z * 2 + offset[2],
+        );
+        let made = match held {
+            None => Some(half),
+            Some(_) => chunks_around(child)
+                .filter_map(|around| {
+                    let changed = changed(around)?.at(cells_between(around, child, size));
+                    changed.looked_at_by().within(half)
+                })
+                .reduce(CellBox::with),
+        };
+        (child, offset, made)
+    });
+    if children.iter().all(|(_, _, made)| made.is_none()) {
+        return None;
     }
     COARSER_SCRATCH.with(|scratch| {
         let mut scratch = scratch.borrow_mut();
         let CoarserScratch {
             cells,
             padded: padded_buf,
+            rows: rows_buf,
         } = &mut *scratch;
+        let [width, height, depth] = size.map(|edge| edge as usize);
         cells.clear();
-        cells.resize(size[0] * size[1] * size[2], VoxelValue::EMPTY);
+        cells.resize(width * height * depth, AIR);
         if let Some(held) = held {
-            for z in 0..size[2] {
-                for y in 0..size[1] {
-                    let row_start = size[0] * (y + size[1] * z);
+            for z in 0..depth {
+                for y in 0..height {
+                    let row_start = width * (y + height * z);
                     let mut x = 0;
                     for (value, len) in held.row(y as u32, z as u32).runs() {
                         if !value.is_empty() {
-                            cells[row_start + x..row_start + x + len].fill(value);
+                            cells[row_start + x..row_start + x + len].fill(value.to_encoded());
                         }
                         x += len;
                     }
                 }
             }
         }
-        let mut stands = held.is_some();
-        for (part, are_changed) in part_changed.iter().enumerate() {
-            if held.is_some() && *are_changed == [false; 27] {
-                continue;
-            }
-            let offset: [usize; 3] = std::array::from_fn(|axis| part >> axis & 1);
-            let child = ChunkCoord::new(
-                coord.x * 2 + offset[0] as i64,
-                coord.y * 2 + offset[1] as i64,
-                coord.z * 2 + offset[2] as i64,
-            );
-            // The chunks a cube is made from along an axis: 0 the one before, 1
-            // its own and 2 the next, where it lies within `ahead` of that.
-            let reads = |at: usize, edge: usize, ahead: usize| {
-                usize::from(at > 0)..=1 + usize::from(at + ahead >= edge)
-            };
-            let is_reached = |[x, y, z]: [usize; 3]| {
-                let columns = reads(x, half[0], 1);
-                let rows = reads(y, half[1], WIDER_ROWS_BELOW);
-                reads(z, half[2], 1).any(|z| {
-                    (rows.clone())
-                        .any(|y| columns.clone().any(|x| are_changed[x + 3 * (y + 3 * z)]))
-                })
-            };
-            let padded = Padded::around(finer, child, padded_buf);
+        let mut differs: Option<CellBox> = None;
+        for (child, offset, made) in children {
+            let Some(made) = made else { continue };
+            let padded = Padded::around(finer, child, made, padded_buf, rows_buf);
             if padded.is_none() && held.is_none() {
                 continue;
             }
-            for z in 0..half[2] {
-                for y in 0..half[1] {
-                    for x in 0..half[0] {
-                        if !is_reached([x, y, z]) {
-                            continue;
+            let into: [i64; 3] = std::array::from_fn(|axis| offset[axis] * half.high[axis]);
+            let columns = made.low[0]..made.high[0];
+            for z in made.low[2]..made.high[2] {
+                for y in made.low[1]..made.high[1] {
+                    let row = match &padded {
+                        Some(padded) => padded.wider_row(columns.start, y, z),
+                        None => Some(AIR),
+                    };
+                    let [x, y_into, z_into] = [columns.start + into[0], y + into[1], z + into[2]];
+                    let first = x as usize + width * (y_into as usize + height * z_into as usize);
+                    let was = &mut cells[first..first + (columns.end - columns.start) as usize];
+                    let mut other: Option<[i64; 2]> = None;
+                    for (index, cell) in was.iter_mut().enumerate() {
+                        let index = index as i64;
+                        let value = match (row, &padded) {
+                            (None, Some(padded)) => {
+                                padded.wider([columns.start + index, y, z], options)
+                            }
+                            (row, _) => row.unwrap_or(AIR),
+                        };
+                        if std::mem::replace(cell, value) != value {
+                            other = Some([other.map_or(index, |[first, _]| first), index]);
                         }
-                        let value = padded
-                            .as_ref()
-                            .map_or(VoxelValue::EMPTY, |padded| padded.wider([x, y, z], options));
-                        let [x, y, z] = [
-                            x + offset[0] * half[0],
-                            y + offset[1] * half[1],
-                            z + offset[2] * half[2],
-                        ];
-                        cells[x + size[0] * (y + size[1] * z)] = value;
-                        stands |= value.is_solid();
+                    }
+                    if let Some([first, last]) = other {
+                        let row = CellBox {
+                            low: [x + first, y_into, z_into],
+                            high: [x + last + 1, y_into + 1, z_into + 1],
+                        };
+                        differs = Some(differs.map_or(row, |all| all.with(row)));
                     }
                 }
             }
         }
-        let result = if stands {
-            let chunk = VoxelChunk::from_values(grid.id(), grid.chunk_dims(), cells)
+        let made = differs.map(|changed| {
+            let value = |code: &Code| VoxelValue::from_encoded(*code).expect("written from one");
+            let cells = cells.iter().map(value);
+            let chunk = VoxelChunk::from_cells(grid.id(), grid.chunk_dims(), cells)
                 .expect("a cell for each of the chunk's");
-            (!chunk.is_empty()).then_some(chunk)
-        } else {
-            None
-        };
+            Coarser {
+                chunk: (!chunk.is_empty()).then_some(chunk),
+                changed,
+            }
+        });
         if cells.capacity() > SCRATCH_CAP {
             *cells = Vec::new();
         }
         if padded_buf.capacity() > SCRATCH_CAP {
             *padded_buf = Vec::new();
         }
-        result
+        made
     })
 }
 
@@ -200,7 +305,7 @@ pub fn coarser_grid(cells: &VoxelChunk, options: &SurfaceMeshOptions) -> Option<
     let grid = VoxelGridSpec::new(cells.grid_id(), 1.0, dims).expect("a cell one wide");
     let mut world = VoxelWorld::new(grid);
     world.insert(ChunkCoord::ORIGIN, cells.clone());
-    let wide = coarser_chunk(&world, ChunkCoord::ORIGIN, None, |_| true, options)?;
+    let wide = coarser_chunk(&world, ChunkCoord::ORIGIN, None, |_| None, options)?.chunk?;
     let [width, height, depth] = dims.to_array().map(|edge| edge / 2);
     let rows = (0..depth).flat_map(|z| (0..height).map(move |y| (y, z)));
     let values: Vec<_> = rows
@@ -210,59 +315,69 @@ pub fn coarser_grid(cells: &VoxelChunk, options: &SurfaceMeshOptions) -> Option<
     VoxelChunk::from_values(cells.grid_id(), dims, &values).ok()
 }
 
-/// A chunk's cells with those its cubes' sides look at: one around it, and
-/// [`ROWS_ABOVE`] over it.
+/// The cells of a chunk and around it that some of the wider cubes it makes
+/// look at.
 struct Padded<'a> {
+    /// The place of the first of them in the chunk, which may be outside it.
+    first: [i64; 3],
     /// Steps to the next cell along y and z.
     steps: [usize; 2],
-    cells: &'a mut Vec<VoxelValue>,
+    cells: &'a mut Vec<Code>,
+    /// By y and z as the cells are, what each row of them holds from end to
+    /// end, where it is one value: of the chunk's own and those over it.
+    rows: &'a mut Vec<Option<Code>>,
 }
 
 impl<'a> Padded<'a> {
-    /// `None` when the chunk is empty.
-    fn around(world: &VoxelWorld, coord: ChunkCoord, buf: &'a mut Vec<VoxelValue>) -> Option<Self> {
+    /// What the cubes `made` look at. `None` when the chunk is empty.
+    fn around(
+        world: &VoxelWorld,
+        coord: ChunkCoord,
+        made: CellBox,
+        buf: &'a mut Vec<Code>,
+        rows: &'a mut Vec<Option<Code>>,
+    ) -> Option<Self> {
         let chunk = world.get(coord).filter(|chunk| !chunk.is_empty())?;
-        let size = chunk.dims().to_array().map(|edge| edge as usize);
-        let steps = [size[0] + 2, (size[0] + 2) * (size[1] + 1 + ROWS_ABOVE)];
+        let size = chunk.dims().to_array().map(i64::from);
+        let kept = made.looks_at();
+        let [width, height, depth]: [usize; 3] =
+            std::array::from_fn(|axis| (kept.high[axis] - kept.low[axis]) as usize);
         buf.clear();
-        buf.resize(steps[1] * (size[2] + 2), VoxelValue::EMPTY);
-        let mut padded = Self { steps, cells: buf };
-        let [width, height, depth] = size;
-        padded.put(chunk, [0; 3], [0..width, 0..height, 0..depth]);
-        for around in chunks_around(coord).filter(|around| *around != coord) {
-            let Some(beside) = world.get(around) else {
+        buf.resize(width * height * depth, AIR);
+        rows.clear();
+        rows.resize(height * depth, Some(AIR));
+        let mut padded = Self {
+            first: kept.low,
+            steps: [width, width * height],
+            cells: buf,
+            rows,
+        };
+        for around in chunks_around(coord) {
+            let offset = cells_between(around, coord, size);
+            let whole = CellBox::whole(chunk.dims()).at(offset);
+            let (Some(taken), Some(beside)) = (kept.within(whole), world.get(around)) else {
                 continue;
             };
-            let step = [around.x - coord.x, around.y - coord.y, around.z - coord.z];
-            let ahead = [1, ROWS_ABOVE.min(height), 1];
-            let taken = std::array::from_fn(|axis| match step[axis] {
-                0 => 0..size[axis],
-                1 => 0..ahead[axis],
-                _ => size[axis] - 1..size[axis],
-            });
-            let at = std::array::from_fn(|axis| match step[axis] {
-                1 => size[axis] as i64,
-                step => step,
-            });
-            padded.put(beside, at, taken);
+            padded.put(beside, offset, taken);
         }
         Some(padded)
     }
 
-    /// Puts `taken` of `chunk` so that its first cell is at `at`.
-    fn put(&mut self, chunk: &VoxelChunk, at: [i64; 3], taken: [std::ops::Range<usize>; 3]) {
-        let [columns, rows, layers] = taken;
-        for (z, layer) in layers.enumerate() {
-            for (y, row) in rows.clone().enumerate() {
-                let first = self.at(at, [0, y, z]);
+    /// Puts what `chunk` has of the cells `taken`, which is `offset` away.
+    fn put(&mut self, chunk: &VoxelChunk, offset: [i64; 3], taken: CellBox) {
+        let columns = (taken.low[0] - offset[0]) as usize..(taken.high[0] - offset[0]) as usize;
+        for z in taken.low[2]..taken.high[2] {
+            for y in taken.low[1]..taken.high[1] {
+                let first = self.at([taken.low[0], y, z]);
+                let row = chunk.row((y - offset[1]) as u32, (z - offset[2]) as u32);
                 let mut x = 0;
-                for (value, len) in chunk
-                    .row(row as u32, layer as u32)
-                    .columns(columns.clone())
-                    .runs()
-                {
+                for (value, len) in row.columns(columns.clone()).runs() {
                     if !value.is_empty() {
-                        self.cells[first + x..first + x + len].fill(value);
+                        self.cells[first + x..first + x + len].fill(value.to_encoded());
+                    }
+                    if offset[0] == 0 && x == 0 {
+                        let all = len == columns.len();
+                        self.rows[first / self.steps[0]] = all.then(|| value.to_encoded());
                     }
                     x += len;
                 }
@@ -270,17 +385,37 @@ impl<'a> Padded<'a> {
         }
     }
 
-    /// Where the cell `offset` from `first` is kept; `first` is in the
-    /// chunk's cells and may be one outside them.
-    fn at(&self, first: [i64; 3], offset: [usize; 3]) -> usize {
+    /// Where the cell at a place in the chunk is kept.
+    fn at(&self, place: [i64; 3]) -> usize {
         let [x, y, z]: [usize; 3] =
-            std::array::from_fn(|axis| (first[axis] + 1) as usize + offset[axis]);
+            std::array::from_fn(|axis| (place[axis] - self.first[axis]) as usize);
         x + self.steps[0] * y + self.steps[1] * z
     }
 
+    /// All of the wider cubes from `x` on at `y` and `z` that are to be made,
+    /// where they are plainly alike: of air, or in ground of one stuff.
+    fn wider_row(&self, x: i64, y: i64, z: i64) -> Option<Code> {
+        let row =
+            |up: i64, on: i64| self.rows[self.at([2 * x, 2 * y + up, 2 * z + on]) / self.steps[0]];
+        let value = row(0, 0)?;
+        let same = [(0, 1), (1, 0), (1, 1)];
+        if same.into_iter().any(|(up, on)| row(up, on) != Some(value)) {
+            return None;
+        }
+        if value == AIR {
+            return Some(value);
+        }
+        // A single row over them may stand too thinly to stay.
+        let mut over = 0;
+        for (up, on) in [(2, 0), (2, 1), (3, 0), (3, 1)] {
+            over += usize::from(row(up, on)? != AIR);
+        }
+        (over * 2 >= STANDS_FROM || over == 0).then_some(value)
+    }
+
     /// The cube twice as wide at `place` among those the chunk makes.
-    fn wider(&self, place: [usize; 3], options: &SurfaceMeshOptions) -> VoxelValue {
-        let first = self.at([0; 3], place.map(|edge| 2 * edge));
+    fn wider(&self, place: [i64; 3], options: &SurfaceMeshOptions) -> Code {
+        let first = self.at(place.map(|edge| 2 * edge));
         // The cells it covers, from its first. The upper come first, for
         // of two that show as much the one seen from above is taken.
         let block: [usize; 8] = std::array::from_fn(|cell| {
@@ -289,12 +424,12 @@ impl<'a> Padded<'a> {
         let standing = |first: usize| {
             let cells = block.iter();
             cells
-                .filter(|cell| self.cells[first + **cell].is_solid())
+                .filter(|cell| self.cells[first + **cell] != AIR)
                 .count()
         };
         let count = standing(first);
         if count == 0 || count < STANDS_FROM && !self.is_gap(first, &block) {
-            return VoxelValue::EMPTY;
+            return AIR;
         }
         // What stood too thinly on it goes, and leaves it its colour.
         let above = first + 2 * self.steps[0];
@@ -310,7 +445,7 @@ impl<'a> Padded<'a> {
         for (index, cell) in block.iter().enumerate() {
             let at = first + cell;
             let value = self.cells[at];
-            let Some(slot) = value.material() else {
+            let Some(slot) = slot_of(value) else {
                 continue;
             };
             // Where nothing is seen, what most of it is.
@@ -318,7 +453,7 @@ impl<'a> Padded<'a> {
             let out = self.ways_out(index);
             for axis in 0..3 {
                 for side in [steps[axis], -steps[axis]] {
-                    if self.shows(slot.raw(), at.wrapping_add_signed(side), options) {
+                    if self.shows(slot, at.wrapping_add_signed(side), options) {
                         votes.add(value, OWN_VOTE);
                         open[count] = (at, [out[(axis + 1) % 3], out[(axis + 2) % 3]], side);
                         count += 1;
@@ -334,7 +469,7 @@ impl<'a> Padded<'a> {
                 let look = |step: isize| {
                     let at = at.wrapping_add_signed(step);
                     let value = self.cells[at];
-                    let slot = value.material()?.raw();
+                    let slot = slot_of(value)?;
                     self.shows(slot, at.wrapping_add_signed(side), options)
                         .then_some(value)
                 };
@@ -347,8 +482,8 @@ impl<'a> Padded<'a> {
             for cell in &block {
                 let at = above + cell;
                 let value = self.cells[at];
-                if let Some(slot) = value.material() {
-                    if self.shows(slot.raw(), at + self.steps[0], options) {
+                if let Some(slot) = slot_of(value) {
+                    if self.shows(slot, at + self.steps[0], options) {
                         votes.add(value, OWN_VOTE);
                     }
                 }
@@ -374,7 +509,7 @@ impl<'a> Padded<'a> {
     /// them one cube thick, such as the joints of a wall whose stones stand
     /// out: beside one of its layers three of four stand, on both sides.
     fn is_gap(&self, first: usize, block: &[usize; 8]) -> bool {
-        let stands = |at: usize| self.cells[at].is_solid();
+        let stands = |at: usize| self.cells[at] != AIR;
         (0..3).any(|axis| {
             let across = [(axis + 1) % 3, (axis + 2) % 3];
             let mut own = [false; 2];
@@ -402,20 +537,18 @@ impl<'a> Padded<'a> {
 
     /// Whether a cube of `slot` is seen through the cell at `beside`.
     fn shows(&self, slot: u16, beside: usize, options: &SurfaceMeshOptions) -> bool {
-        self.cells[beside]
-            .material()
-            .is_none_or(|beside| !options.hides(slot, beside.raw()))
+        slot_of(self.cells[beside]).is_none_or(|beside| !options.hides(slot, beside))
     }
 }
 
 #[derive(Default)]
 struct Votes {
-    given: [(VoxelValue, u32); 16],
+    given: [(Code, u32); 16],
     count: usize,
 }
 
 impl Votes {
-    fn add(&mut self, value: VoxelValue, votes: u32) {
+    fn add(&mut self, value: Code, votes: u32) {
         let given = &mut self.given[..self.count];
         if let Some((_, sum)) = given.iter_mut().find(|(held, _)| *held == value) {
             *sum += votes;
@@ -432,7 +565,7 @@ impl Votes {
     }
 
     /// Votes for a value that has some already.
-    fn add_to_given(&mut self, value: VoxelValue, votes: u32) {
+    fn add_to_given(&mut self, value: Code, votes: u32) {
         let mut given = self.given[..self.count].iter_mut();
         if let Some((_, sum)) = given.find(|(held, _)| *held == value) {
             *sum += votes;
@@ -441,11 +574,11 @@ impl Votes {
 
     /// The value with most votes, the first given of those that share them.
     /// One that glows has [`GLOW_COUNTS`] times its own.
-    fn most(&self, options: &SurfaceMeshOptions) -> VoxelValue {
-        let mut most = (VoxelValue::EMPTY, 0);
+    fn most(&self, options: &SurfaceMeshOptions) -> Code {
+        let mut most = (AIR, 0);
         for (value, votes) in self.given[..self.count].iter().copied() {
-            let glows = |slot: VoxelMaterialId| options.glowing.contains(&slot.raw());
-            let counts = value.material().is_some_and(glows);
+            let glows = |slot: u16| options.glowing.contains(&slot);
+            let counts = slot_of(value).is_some_and(glows);
             let votes = if counts { GLOW_COUNTS * votes } else { votes };
             if votes > most.1 {
                 most = (value, votes);
@@ -642,7 +775,8 @@ mod tests {
             .map(|(at, _)| ChunkCoord::new(at.x >> 1, at.y >> 1, at.z >> 1))
             .collect();
         for coord in covering {
-            if let Some(chunk) = coarser_chunk(finer, coord, None, |_| true, options) {
+            let made = coarser_chunk(finer, coord, None, |_| None, options);
+            if let Some(chunk) = made.and_then(|made| made.chunk) {
                 wide.insert(coord, chunk);
             }
         }
@@ -681,7 +815,8 @@ mod tests {
         for cell_size in [1.0, 2.0] {
             let mut world = VoxelWorld::new(grid(cell_size));
             world.insert(origin, held);
-            held = coarser_chunk(&world, origin, None, |_| true, &Default::default()).unwrap();
+            let made = coarser_chunk(&world, origin, None, |_| None, &Default::default());
+            held = made.unwrap().chunk.unwrap();
             edges = edges.map(|edge| edge / 2);
             for (at, value) in held.iter() {
                 let within = at.x < edges[0] && at.y < edges[1] && at.z < edges[2];
@@ -826,21 +961,42 @@ mod tests {
         };
         let [before, after] = [false, true].map(|hole| world([0; 3], [EDGE * 2; 3], cells(hole)));
         let held = halved(&before, &options);
-        let changed: BTreeSet<_> = after
-            .resident_chunks()
-            .filter(|(at, chunk)| before.get(*at) != Some(chunk))
-            .map(|(at, _)| at)
-            .collect();
-        let again = coarser_chunk(
-            &after,
-            ChunkCoord::ORIGIN,
-            held.get(ChunkCoord::ORIGIN),
-            |child| changed.contains(&child),
-            &options,
-        );
         let whole = halved(&after, &options);
-        assert!(again.as_ref() != held.get(ChunkCoord::ORIGIN));
-        assert_eq!(again.as_ref(), whole.get(ChunkCoord::ORIGIN));
+        let mut reached = BTreeSet::new();
+        let mut again = held.clone();
+        for coord in held.resident_chunks().map(|(at, _)| at) {
+            let changed = |chunk| changed_cells(&before, &after, chunk);
+            let held = held.get(coord);
+            if let Some(made) = coarser_chunk(&after, coord, held, changed, &options) {
+                let differs = changed_cells(&again, &whole, coord);
+                assert_eq!(Some(made.changed), differs);
+                reached.insert(coord);
+                again.insert(coord, made.chunk.unwrap());
+            }
+        }
+        assert!(reached.contains(&ChunkCoord::ORIGIN));
+        for (coord, chunk) in whole.resident_chunks() {
+            assert_eq!(again.get(coord), Some(chunk));
+        }
+    }
+
+    /// The box around the cells of a chunk that differ between two worlds.
+    fn changed_cells(
+        before: &VoxelWorld,
+        after: &VoxelWorld,
+        chunk: ChunkCoord,
+    ) -> Option<CellBox> {
+        let (before, after) = (before.get(chunk)?, after.get(chunk)?);
+        let differ = before
+            .iter()
+            .zip(after.iter())
+            .filter(|(was, is)| was != is);
+        let cells = differ.map(|((at, _), _)| {
+            let low = [at.x, at.y, at.z].map(i64::from);
+            let high = low.map(|along| along + 1);
+            CellBox { low, high }
+        });
+        cells.reduce(CellBox::with)
     }
 
     #[test]
@@ -855,13 +1011,16 @@ mod tests {
                 _ => 1 + u16::from(y == 7 || z == 7),
             })
         };
-        let (before, after) = (halved(&wall(2), &options), wall(1));
-        let changed = ChunkCoord::new(0, 1, 1);
+        let [fine, after] = [2, 1].map(wall);
+        let before = halved(&fine, &options);
+        let changed = |chunk| changed_cells(&fine, &after, chunk);
+        let at = ChunkCoord::new(0, 1, 1);
+        let mut reached = chunks_reached(at, changed(at).unwrap(), after.grid().chunk_dims());
+        assert!(reached.any(|chunk| chunk == ChunkCoord::ORIGIN));
         let held = before.get(ChunkCoord::ORIGIN);
-        let is_changed = |chunk| chunk == changed;
-        let again = coarser_chunk(&after, ChunkCoord::ORIGIN, held, is_changed, &options);
+        let again = coarser_chunk(&after, ChunkCoord::ORIGIN, held, changed, &options);
         let whole = halved(&after, &options);
-        assert_eq!(again.as_ref(), whole.get(ChunkCoord::ORIGIN));
+        assert_eq!(again.unwrap().chunk.as_ref(), whole.get(ChunkCoord::ORIGIN));
         assert_eq!([&before, &whole].map(|wide| slot(wide, [0, 3, 3])), [2, 1]);
     }
 
