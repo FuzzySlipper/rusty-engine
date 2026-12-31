@@ -710,7 +710,7 @@ struct Users {
     parts: u32,
     /// Those of them that are a scatter run's level parts.
     levels: u32,
-    /// One of them, unless it has gone or takes another since.
+    /// The last to come, unless it has gone or takes another since.
     part: PartId,
 }
 
@@ -972,6 +972,9 @@ impl RayScene {
             });
             users.parts += 1;
             users.levels += u32::from(level.is_some());
+            // The parts made anew in the place of others come after those
+            // went: looking for one of them goes over all parts.
+            users.part = id;
         }
         let mut at = None;
         if let Some((was, instance)) = was {
