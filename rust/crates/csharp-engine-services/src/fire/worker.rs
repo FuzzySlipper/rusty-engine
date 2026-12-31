@@ -1119,36 +1119,39 @@ impl Held {
     }
 
     fn look(&self) -> Picture {
-        let mut spots: Vec<Spot> = Vec::new();
-        let mut cells = Vec::new();
-        let mut has_voxel = self.land.has_voxels();
-        for burning in self.fire.all_burning() {
-            let [x, y, z] = burning.cell;
-            let height = || self.land.height(x, z);
-            let mut is_voxel = || has_voxel(burning.cell);
-            let top = if burning.body.is_some() || is_voxel() {
-                y as f32 + 0.5
-            } else {
-                height().unwrap_or(y as f32 + 1.0)
-            };
-            let spot = Spot {
-                at: [x as f32 + 0.5, top, z as f32 + 0.5],
-                body: burning.body,
-                watts: burning.watts,
-                warmth: burning.warmth,
-                slot: self.kinds.slot(burning.kind).unwrap_or_default(),
-            };
-            cells.push(burning.cell);
-            spots.push(spot);
-        }
-        let lights =
-            (cells.into_iter().zip(&spots)).map(|(cell, spot)| (cell, spot.at, spot.watts));
-        let lights = Lights::of(lights);
-        let seen = (self.fire.looks()).map(|look| (look.chunk, Seen::new(&look)));
+        let (land, kinds) = (&self.land, &self.kinds);
+        let chunks = self.fire.look_over(|look| {
+            let mut has_voxel = land.has_voxels();
+            let burning = look.burning().map(|burning| {
+                let [x, y, z] = burning.cell;
+                let top = if burning.body.is_some() || has_voxel(burning.cell) {
+                    y as f32 + 0.5
+                } else {
+                    land.height(x, z).unwrap_or(y as f32 + 1.0)
+                };
+                let spot = Spot {
+                    at: [x as f32 + 0.5, top, z as f32 + 0.5],
+                    body: burning.body,
+                    watts: burning.watts,
+                    warmth: burning.warmth,
+                    slot: kinds.slot(burning.kind).unwrap_or_default(),
+                };
+                (burning.cell, spot)
+            });
+            let burning: Vec<_> = burning.collect();
+            (burning, (look.chunk, Seen::new(&look)))
+        });
+        let (burning, seen): (Vec<_>, Vec<_>) = chunks.into_iter().unzip();
+        let lights = burning.iter().flatten();
+        let lights = Lights::of(lights.map(|(cell, spot)| (*cell, spot.at, spot.watts)));
         Picture {
-            spots,
+            spots: burning
+                .into_iter()
+                .flatten()
+                .map(|(_, spot)| spot)
+                .collect(),
             lights,
-            seen: seen.collect(),
+            seen: seen.into_iter().collect(),
             steams: self.fire.steaming().collect(),
         }
     }

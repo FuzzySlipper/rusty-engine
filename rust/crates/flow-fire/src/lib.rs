@@ -130,13 +130,15 @@ pub struct Burning {
 }
 
 /// The cells of a chunk that something happens in.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Look<'a> {
     pub chunk: Cell,
     hot: &'a Hot,
+    slot: u32,
+    fire: &'a Fire,
 }
 
-impl Look<'_> {
+impl<'a> Look<'a> {
     /// The cells that may be warm, on fire or have flame in them, by index from
     /// the lowest up.
     pub fn cells(&self) -> impl Iterator<Item = usize> {
@@ -147,6 +149,29 @@ impl Look<'_> {
 
     pub fn on_fire(&self) -> impl Iterator<Item = usize> + '_ {
         self.hot.on_fire()
+    }
+
+    /// The cells on fire.
+    pub fn burning(self) -> impl Iterator<Item = Burning> + 'a {
+        let Self {
+            hot, slot, fire, ..
+        } = self;
+        let plot = fire.chunks.get(slot);
+        hot.on_fire().filter_map(move |index| {
+            let kind = plot.burns(index);
+            let matter = fire.matter[usize::from(kind)]?;
+            let spot = Spot {
+                slot,
+                index: index as u16,
+            };
+            Some(Burning {
+                cell: fire.chunks.cell(spot),
+                body: fire.body_at(spot),
+                watts: matter.power * hot.fire[index] * fire.edge * fire.edge,
+                warmth: hot.warm[index],
+                kind,
+            })
+        })
     }
 
     /// Kelvin over the outside of a cell's skin, how far it is in fire, and
@@ -659,39 +684,27 @@ impl Fire {
 
     /// Every cell on fire, by chunk.
     pub fn all_burning(&self) -> impl Iterator<Item = Burning> + '_ {
-        let slots = self.chunks.slots().into_iter();
-        let hot = slots.filter_map(|slot| {
-            let plot = self.chunks.get(slot);
-            Some((slot, plot, plot.hot.as_deref()?))
-        });
-        hot.flat_map(move |(slot, plot, hot)| {
-            hot.on_fire().filter_map(move |index| {
-                let kind = plot.burns(index);
-                let matter = self.matter[usize::from(kind)]?;
-                let spot = Spot {
-                    slot,
-                    index: index as u16,
-                };
-                Some(Burning {
-                    cell: self.chunks.cell(spot),
-                    body: self.body_at(spot),
-                    watts: matter.power * hot.fire[index] * self.edge * self.edge,
-                    warmth: hot.warm[index],
-                    kind,
-                })
-            })
-        })
+        self.looks().flat_map(Look::burning)
     }
 
     /// The chunks something happens in, with what their cells look like.
     pub fn looks(&self) -> impl Iterator<Item = Look<'_>> {
         self.chunks.slots().into_iter().filter_map(|slot| {
-            let hot = self.chunks.get(slot).hot.as_deref()?;
             Some(Look {
                 chunk: self.chunks.at(slot),
-                hot,
+                hot: self.chunks.get(slot).hot.as_deref()?,
+                slot,
+                fire: self,
             })
         })
+    }
+
+    /// What `look` makes of each of those chunks, in their order, by as many
+    /// threads as share in a step.
+    pub fn look_over<T: Send>(&self, look: impl Fn(Look<'_>) -> T + Sync) -> Vec<T> {
+        let looks: Vec<_> = self.looks().collect();
+        let helpers = self.helpers(looks.len() / step::CHUNKS_A_THREAD);
+        core_threads::share(helpers, &looks, |chunk| look(*chunk))
     }
 
     /// Chunks something happens in, of those it knows.

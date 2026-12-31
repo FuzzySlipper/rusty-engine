@@ -618,7 +618,7 @@ impl Fire {
     }
 
     /// How many threads help with work for so many.
-    fn helpers(&self, threads: usize) -> usize {
+    pub(crate) fn helpers(&self, threads: usize) -> usize {
         threads.saturating_sub(1).min(self.most_helpers)
     }
 
