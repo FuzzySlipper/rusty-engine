@@ -436,28 +436,54 @@ fn debris_looks_as_its_material_is_defined_last() {
 }
 
 /// Debris whose material is given what no pipeline is made for yet is there
-/// all the while, as it was until then.
+/// all the while, as it was until then, and after that as it is given, also
+/// while no time passes.
 #[test]
 fn debris_stays_while_what_its_material_needs_is_made() {
-    let mut harness = stage(1);
-    let empty = harness.render(&eye()).1;
-    let flies = picture(&mut harness, true);
-    let shown = differing_pixels(&empty, &flies);
-    let ops = (1..=4)
-        .map(|slot| {
-            let mut glass = material(&voxel_material_id(slot), [0.9, 0.2, 0.9, 0.9], None);
-            glass.alpha_mode = MaterialAlphaModeDescriptor::Blend;
-            glass.double_sided = true;
-            RenderDiff::DefineMaterial { material: glass }
-        })
-        .collect();
-    harness.settle = false;
-    harness.apply(ops);
-    let meanwhile = harness.render(&eye()).1;
-    harness.renderer.settle_prepared();
-    let then = harness.render(&eye()).1;
-    assert!(differing_pixels(&empty, &meanwhile) * 10 > shown * 9);
-    assert!(differing_pixels(&flies, &then) * 10 > shown * 9);
+    let all = |change: &dyn Fn(&mut RenderMaterialDescriptor)| -> Vec<RenderDiff> {
+        (1..=4)
+            .map(|slot| {
+                let mut material = material(&voxel_material_id(slot), [1.0; 4], None);
+                change(&mut material);
+                RenderDiff::DefineMaterial { material }
+            })
+            .collect()
+    };
+    let masked = |material: &mut RenderMaterialDescriptor| {
+        material.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 };
+    };
+    // Its alpha is under what the mask before it cuts away.
+    let glass = |material: &mut RenderMaterialDescriptor| {
+        material.color = [0.9, 0.2, 0.9, 0.4];
+        material.emission_color = [0.2, 0.6, 0.1];
+        material.emission_intensity = 1.0;
+        material.alpha_mode = MaterialAlphaModeDescriptor::Blend;
+        material.double_sided = true;
+    };
+    for (case, first) in [("as staged", None), ("masked", Some(all(&masked)))] {
+        let flying = |ops: Option<Vec<RenderDiff>>| {
+            let mut harness = stage(1);
+            harness.apply(ops.unwrap_or_default());
+            let flies = picture(&mut harness, true);
+            // From this frame on nothing moves.
+            assert_eq!(harness.render(&eye()).1, flies, "{case}");
+            (harness, flies)
+        };
+        let (mut harness, flies) = flying(first);
+        harness.settle = false;
+        harness.apply(all(&glass));
+        let meanwhile = harness.render(&eye()).1;
+        assert_eq!(differing_pixels(&flies, &meanwhile), 0, "{case}: as it was");
+        harness.renderer.settle_prepared();
+        let then = harness.render(&eye()).1;
+        let (_, wanted) = flying(Some(all(&glass)));
+        assert!(differing_pixels(&flies, &wanted) > 1_000, "{case}");
+        assert_eq!(
+            differing_pixels(&wanted, &then),
+            0,
+            "{case}: as it is given"
+        );
+    }
 }
 
 /// A floor of one brick a voxel thick on each side of the middle, its top at

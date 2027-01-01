@@ -62,6 +62,19 @@ pub(crate) struct Look {
     pub before: Option<Arc<Look>>,
 }
 
+impl Look {
+    /// This, or the one before while what this draws with is not `made`.
+    pub fn drawn<'a>(self: &'a Arc<Self>, made: &BTreeSet<(Features, Pass)>) -> &'a Arc<Self> {
+        let before = self.before.as_ref();
+        before.filter(|_| !self.drawable(made)).unwrap_or(self)
+    }
+
+    /// Whether what it draws with is `made`.
+    pub fn drawable(&self, made: &BTreeSet<(Features, Pass)>) -> bool {
+        (self.draws.iter()).all(|draw| made.contains(&(draw.features, draw.pass)))
+    }
+}
+
 /// Pieces side by side in the pool that look alike.
 struct Lot {
     slots: Range<u32>,
@@ -422,23 +435,11 @@ impl Debris {
         (words, seconds)
     }
 
-    /// `look`, or the one before while what it draws with is made.
-    pub fn drawn_look<'a>(&self, look: &'a Arc<Look>) -> &'a Arc<Look> {
-        let before = look.before.as_ref();
-        before.filter(|_| !self.drawable(look)).unwrap_or(look)
-    }
-
-    /// Whether what `look` draws with is made.
-    pub fn drawable(&self, look: &Look) -> bool {
-        let made = |draw: &LookDraw| self.drawable.contains(&(draw.features, draw.pass));
-        look.draws.iter().all(made)
-    }
-
     /// What draws the living pieces: those that blend, or the others.
     pub fn draws(&self, blended: bool) -> impl Iterator<Item = DebrisDraw<'_>> {
         self.lots.iter().flat_map(move |lot| {
             let batch = self.batches[lot.batch as usize].as_ref();
-            let draws = batch.map_or(&[][..], |batch| &self.drawn_look(&batch.look).draws);
+            let draws = batch.map_or(&[][..], |batch| &batch.look.drawn(&self.drawable).draws);
             draws
                 .iter()
                 .filter(move |draw| draw.pass.blends() == blended)

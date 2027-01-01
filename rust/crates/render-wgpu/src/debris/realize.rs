@@ -113,8 +113,8 @@ impl Renderer {
     pub(crate) fn rebind_debris(&mut self, material: &str) {
         for look in self.debris.looks_of(material) {
             if let Some(mut now) = self.bind_debris_look(&look.descriptor) {
-                now.before =
-                    (!self.debris.drawable(&now)).then(|| self.debris.drawn_look(&look).clone());
+                let made = &self.debris.drawable;
+                now.before = (!now.drawable(made)).then(|| look.drawn(made).clone());
                 self.debris.show_as(&look, &Arc::new(now));
             }
         }
@@ -214,6 +214,8 @@ impl Renderer {
                     false,
                 );
                 self.debris.drawable.insert((features, pass));
+                // What was drawn as before is given its own colours.
+                self.debris.rebatched = true;
             } else {
                 self.debris.wanted.insert((features, pass));
             }

@@ -226,7 +226,7 @@ impl Debris {
                     rows.extend([0.0; BATCH_FLOATS]);
                     continue;
                 };
-                let look = &batch.look;
+                let look = batch.look.drawn(&self.drawable);
                 let ([r, g, b], [x, y, z]) = (look.emission, batch.gravity);
                 let page = faces[usize::from(look.descriptor.turns & 3)];
                 rows.extend(look.color);
