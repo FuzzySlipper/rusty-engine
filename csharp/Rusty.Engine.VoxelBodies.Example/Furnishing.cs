@@ -9,12 +9,12 @@ internal static class Furnishing
 {
     private const uint Stone = 1, Wood = 2, Glass = 3, Soot = 4;
     private const float Cell = 0.05f, FineCell = 0.025f, StepSeconds = 1f / 60;
-    private const string Table = "table.cubeobject", Chest = "chest.cubeobject", Lamp = "lamp.cubeobject", Crate = "crate.cubeobject", Sign = "sign.cubeobject", Rail = "rail.cubeobject";
+    private const string Table = "table.cubeobject", Chest = "chest.cubeobject", Lamp = "lamp.cubeobject", Crate = "crate.cubeobject", Sign = "sign.cubeobject", Rail = "rail.cubeobject", Roof = "roof.cubeobject";
     private const float Glued = 0.3f;
 
     public static void Run()
     {
-        Dictionary<string, ReadOnlyMemory<byte>> files = new() { [Table] = TableFile(), [Chest] = ChestFile(), [Lamp] = LampFile(), [Crate] = CrateFile(), [Sign] = SignFile(), [Rail] = RailFile() };
+        Dictionary<string, ReadOnlyMemory<byte>> files = new() { [Table] = TableFile(), [Chest] = ChestFile(), [Lamp] = LampFile(), [Crate] = CrateFile(), [Sign] = SignFile(), [Rail] = RailFile(), [Roof] = RoofFile() };
         using EngineTestHost host = EngineTestHost.Create(new() { Content = files });
         host.Call(Stand);
         host.Call(Strike);
@@ -26,6 +26,7 @@ internal static class Furnishing
         host.Call(Cling);
         host.Call(GoOn);
         host.Call(Picture);
+        host.Call(Slope);
         host.Call(Lose);
     }
 
@@ -376,6 +377,31 @@ internal static class Furnishing
         Check.That(asked.SequenceEqual(["inn", "smith"]) && room.Things.All[2].Bodies.Count() == 2 && Plain() == 1, $"and they show it again: {string.Join(' ', asked)}");
     }
 
+    /// <summary>A board of slopes keeps them where it is charred and shot in two, and in a save.</summary>
+    private static void Slope(IEngineContext engine)
+    {
+        using Room room = new(engine);
+        const uint Charred = 5;
+        CubeObject roof = room.Things.Place(room.Things.Open(Roof, room.Slots), Vector3.Zero, Quaternion.Identity);
+        VoxelBody board = roof.Bodies.Single().Body;
+        VoxelBodyCellValue[] Cells() => [.. roof.Bodies.SelectMany(body => engine.VoxelBodies.ReadCells(body.Body).ToArray()).Where(cell => cell.MaterialSlot != 0).OrderBy(cell => cell.State)];
+        Check.That(Cells() is { Length: 128 } made && made.All(cell => VoxelCellState.HasSlope(cell.State) && VoxelCellState.Variant(cell.State) == SlopedVariant), "every cube of it has a slope, and a variant");
+
+        engine.VoxelBodies.Edit(new VoxelBodyEditRequest(board, VoxelBodyBrush.Sphere(new(-0.4f, 0.2f, 0), 0.15f, power: -1, scorch: 0)) with { Scorches = new[] { new VoxelBodyScorch(Wood, Charred) } });
+        VoxelBodyCell size = engine.VoxelBodies.Read(board).Size;
+        room.Kept.Take(engine.VoxelBodies.Edit(new(board, Enumerable.Range(0, (int)size.Y).Select(y => new VoxelBodyCellEdit(new(size.X / 2, (uint)y, 0), 0, 0)).ToArray())));
+        VoxelBodyCellValue[] left = Cells();
+        uint[] kinds = [.. left.Select(cell => cell.State).Distinct()];
+        Check.That(roof.Bodies.Count() == 2 && left.Length == 120, $"in two pieces: {left.Length} cubes");
+        Check.That(kinds.Length == 2 && kinds.All(VoxelCellState.HasSlope) && kinds.Select(VoxelCellState.Variant).Order().SequenceEqual([SlopedVariant, Charred]), $"charred or not, they have their slope: {string.Join(' ', kinds)}");
+
+        CubeObjectSave[] saved = JsonSerializer.Deserialize<CubeObjectSave[]>(JsonSerializer.Serialize(room.Things.Save(), Json), Json)!;
+        room.Things.Remove(roof);
+        room.Things.Load(saved);
+        roof = room.Things.All.Single();
+        Check.That(Cells().SequenceEqual(left), "and after a load");
+    }
+
     private static MaterialRequest Paint(float grey) => new(new Color(grey, grey, grey, 1), default, 0.9f, new Color(1, 1, 1, 1), Vector3.Zero, 0, false);
 
     /// <summary>What goes over the edge of the world is gone once it is far down, with its hinges, and what lies on the floor stays.</summary>
@@ -429,6 +455,12 @@ internal static class Furnishing
     /// <summary>A board with a picture on its south, of wood that has a variant.</summary>
     private static byte[] SignFile() => File("sign", Cell, "floor", ["""{"surface":0,"state":16384,"plain":3}"""], [],
         ""","pictures":[{"name":"board","shows":"inn","side":"south","from":[-8,0,0],"to":[8,8,1],"looks":[1]}]""",
+        Body("", new(16, 8, 1), new(-8, 0, 0), (_, _, _) => 1));
+
+    private const uint SlopedVariant = 3;
+
+    /// <summary>A board whose cubes look south and up: variant 3 of those with the fourth of the slopes.</summary>
+    private static byte[] RoofFile() => File("roof", Cell, "floor", [$$"""{"surface":0,"state":{{(2048 + 64 * 4 + SlopedVariant) << 2}}}"""], [], "",
         Body("", new(16, 8, 1), new(-8, 0, 0), (_, _, _) => 1));
 
     /// <summary>A bar of 3.2 m that is held at both of its ends.</summary>

@@ -21,7 +21,7 @@
 //!    "no voxel here" are different kinds of thing, and material 0 stays usable.
 //! 2. **Opacity is not stored**: every `Solid` is opaque here ([`VoxelValue::is_opaque`]);
 //!    meshing takes per-material occlusion from its options, not from the cell.
-//! 3. **Non-cubic shapes deferred**: values classify occupancy, not geometry.
+//! 3. **Every solid fills its cell**: a [`VoxelShape`] is for its drawing alone.
 //! 4. Cells carry fifteen state bits. Rich object behavior remains product-owned.
 //! 5. Materials are **Rust-validated** via [`MaterialCatalog`]; a TS catalog may
 //!    later author the set, but acceptance stays Rust-side.
@@ -32,6 +32,10 @@
 //! `VoxelCollisionKind`, `VoxelRenderKind`, `VoxelGridKind`.
 
 #![forbid(unsafe_code)]
+
+mod shape;
+
+pub use shape::{SideCover, VoxelShape};
 
 /// An opaque reference to a material. Carries no product meaning here; a
 /// [`MaterialCatalog`] (possibly populated by TS authoring later) decides which ids
@@ -50,7 +54,8 @@ impl VoxelMaterialId {
 }
 
 /// Compact authored state: two low bits are clockwise quarter turns about +Y;
-/// the remaining thirteen bits select a product-defined variant/stage.
+/// the remaining thirteen bits select a product-defined variant/stage, or from
+/// [`Self::FIRST_CUT_VARIANT`] to 4095 a [`VoxelShape`] and a smaller variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub struct VoxelState(u16);
 impl VoxelState {
@@ -69,8 +74,53 @@ impl VoxelState {
     pub const fn quarter_turns(self) -> u8 {
         (self.0 & 3) as u8
     }
+    /// What the cell is among those of its material. A cell with a
+    /// [`VoxelShape`] has six bits of it, and others all thirteen.
     pub const fn variant(self) -> u16 {
-        self.0 >> 2
+        self.plain().0 >> 2
+    }
+
+    /// Variants from here to 4095 are those of cells with a shape: this bit,
+    /// five of the shape and six of the cell's own variant.
+    pub const FIRST_CUT_VARIANT: u16 = 2048;
+    /// The most a cell with a shape has for a variant of its own.
+    pub const MOST_CUT_VARIANT: u16 = 63;
+    const SHAPE_AT: u32 = 8;
+    const UNCUT: u16 = (1 << Self::SHAPE_AT) - 1;
+
+    /// Whether its variant is one of those of cells with a shape.
+    pub const fn is_cut(self) -> bool {
+        self.0 >> 13 == 1
+    }
+
+    /// How a drawing cuts the cell. Nothing else reads it.
+    pub const fn shape(self) -> VoxelShape {
+        if self.is_cut() {
+            VoxelShape((self.0 >> Self::SHAPE_AT & 31) as u8)
+        } else {
+            VoxelShape::CUBE
+        }
+    }
+
+    /// The same cell with another shape. One whose variant leaves no room for a
+    /// shape, as that of a cube with a picture, is a whole cube.
+    pub const fn with_shape(self, shape: VoxelShape) -> Self {
+        let plain = self.plain();
+        if shape.is_cube() || plain.0 > Self::UNCUT {
+            plain
+        } else {
+            Self(plain.0 | (shape.0 as u16) << Self::SHAPE_AT | Self::FIRST_CUT_VARIANT << 2)
+        }
+    }
+
+    /// What its materials and pictures are looked up by: the state of a whole
+    /// cube like it.
+    pub const fn plain(self) -> Self {
+        if self.is_cut() {
+            Self(self.0 & Self::UNCUT)
+        } else {
+            self
+        }
     }
 }
 
@@ -347,6 +397,27 @@ mod tests {
             catalog.validate(VoxelValue::solid_raw(9)),
             Err(MaterialError::UnknownMaterial(VoxelMaterialId::new(9))),
         );
+    }
+
+    #[test]
+    fn only_variants_from_2048_to_4095_have_a_shape() {
+        for raw in 0..=VoxelState::MAX_RAW {
+            let state = VoxelState::from_raw(raw).unwrap();
+            assert_eq!(state.is_cut(), (2048..4096).contains(&(raw >> 2)));
+            if !state.is_cut() {
+                assert_eq!((state.variant(), state.plain()), (raw >> 2, state));
+                assert!(state.shape().is_cube());
+            }
+            for shape in VoxelShape::all() {
+                let cut = state.with_shape(shape);
+                let fits = state.variant() <= VoxelState::MOST_CUT_VARIANT;
+                assert_eq!(cut.is_cut(), fits);
+                assert_eq!(cut.shape(), if fits { shape } else { VoxelShape::CUBE });
+                assert_eq!(cut.plain(), state.plain());
+                assert_eq!(cut.quarter_turns(), state.quarter_turns());
+                assert!(cut.raw() <= VoxelState::MAX_RAW);
+            }
+        }
     }
 
     #[test]

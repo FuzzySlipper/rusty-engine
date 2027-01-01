@@ -327,7 +327,8 @@ is cheaper for what it is doing:
 
 - **`Volume`** puts the cells themselves on the GPU and walks rays through them.
   An edit uploads the cells it changed and builds no mesh. A body of more than 1024
-  cells along an edge is meshes all the same.
+  cells along an edge, or with a cube that has a [slope](cube-objects.md#slopes), is
+  meshes all the same.
 - **`Meshes`** merges the cells' faces into one mesh for each block of 16 cells a
   side, or one for all of a body of 32 or fewer a side. An edit meshes the blocks
   it reached, once for a whole call.
@@ -482,7 +483,8 @@ The product shows a structure once and the Engine does the rest:
   what rests there and changes nothing. The first of a run that is moved keeps its
   meshes until the shaders of its volume are made.
 - **What only meshes show as it is, is always meshes**, moving or not: a body with a
-  cell of a material that is water, sways in the wind or has
+  cube that has a [slope](cube-objects.md#slopes), a body with a cell of a material that
+  is water, sways in the wind or has
   [a shader for meshes alone](#cells-with-a-products-shader), or a
   [piece of a smooth scene](#pieces-of-a-smooth-scene). One that comes to have such a
   cell as it moves, scorched say, is meshes in that frame.

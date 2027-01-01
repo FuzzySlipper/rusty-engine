@@ -271,11 +271,16 @@ impl Shown {
     }
 }
 
-/// Whether a volume shows the body: its walk ends at the sides of cells, not at
-/// a surface, and it holds only so many cells along an edge.
+/// Whether a volume shows the body: its walk ends at the sides of whole cells,
+/// not at a surface or a slope, and it holds only so many cells along an edge.
 fn fits_a_volume(body: &VoxelBody) -> bool {
     let dims = body.dims();
+    let is_cut = |value: core_voxel::VoxelValue| value.state().is_cut();
+    // A piece has its parent's palette, and not every value in it.
+    let has_slopes = (body.palette().values().iter()).any(|value| is_cut(*value))
+        && (body.solid().iter()).any(|cell| is_cut(body.value(cell)));
     !body.has_surface()
+        && !has_slopes
         && [dims.x(), dims.y(), dims.z()]
             .into_iter()
             .all(|edge| edge <= MAX_VOLUME_CELLS)

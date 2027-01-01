@@ -234,7 +234,11 @@ impl<'a> Around<'a> {
                 for (value, count) in row.columns(xs.start as usize..xs.end as usize).runs() {
                     if let Some(slot) = value.material() {
                         let slot = slot.raw();
-                        let picture = self.reliefs.slots.get(&slot).map_or(0, |at| at + 1);
+                        // A cell that is cut has no relief, and what it
+                        // stands against keeps its side whole.
+                        let picture = (self.reliefs.slots.get(&slot))
+                            .filter(|_| value.state().shape().is_cube())
+                            .map_or(0, |at| at + 1);
                         self.cells[to..to + count].fill(value);
                         self.picture[to..to + count].fill(picture);
                         self.open[to..to + count].fill(self.see_through.contains(&slot));
@@ -390,6 +394,21 @@ impl<'a> Around<'a> {
                 let row = self.index([-1, y, z]);
                 let cells = row..row + self.size[0] + 2;
                 for (value, xs) in runs(&self.cells[cells]).filter(|(value, _)| value.is_solid()) {
+                    let shape = value.state().shape();
+                    if !shape.is_cube() {
+                        // Its halves have its shape between them.
+                        for (x, part) in xs.flat_map(|x| (0..8_u8).map(move |part| (x, part))) {
+                            let [dx, dy, dz] = [0, 1, 2].map(|axis| i64::from(part >> axis & 1));
+                            let half = [2 * (x as i64 - 1) + dx, 2 * y + dy, 2 * z + dz];
+                            let (Some(at), Some(shape)) = (halves.index(half), shape.half(part))
+                            else {
+                                continue;
+                            };
+                            let state = value.state().with_shape(shape);
+                            halves.cells[at] = value.with_state(state);
+                        }
+                        continue;
+                    }
                     let from = (2 * xs.start).saturating_sub(1);
                     let to = (2 * xs.end - 1).min(edges[0]);
                     for part in 0..4 {
@@ -911,7 +930,7 @@ fn seams(
                 let beyond = around.cells[around.index(half.map(|edge| edge >> 1))];
                 if let Some(slot) = beyond.material() {
                     faces.push(Face {
-                        state: beyond.state().raw(),
+                        state: beyond.state().plain().raw(),
                         slot: slot.raw(),
                         // One in from the mesh's base, which is one out.
                         coordinate: half.map(|edge| edge + 1),

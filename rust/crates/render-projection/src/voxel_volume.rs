@@ -79,7 +79,8 @@ impl Looks {
         let Some(material) = value.material() else {
             return 0;
         };
-        let state = value.state();
+        // A volume draws whole cubes.
+        let state = value.state().plain();
         let faces = Direction6::ALL.map(|face| {
             let (slot, authored) = (material.raw(), state_direction(face, state.raw()));
             // A slot the look has no material for draws in its fallback hue.

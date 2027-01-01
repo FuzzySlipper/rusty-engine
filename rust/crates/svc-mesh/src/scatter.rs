@@ -115,7 +115,7 @@ pub fn surface_points(surface: &ChunkSurface<'_>, sampling: &SurfaceSampling) ->
 
 /// The spots `sampling` finds on a packed cube mesh (`VoxelSurface::Cubes`),
 /// reading only upward (`+Y`) faces directly without expanding the full mesh
-/// into triangle vertex/index streams.
+/// into triangle vertex/index streams. None on cells that are cut.
 pub fn surface_points_on_cubes(
     faces: &[PackedFace],
     shape: CubeShape,
@@ -135,7 +135,8 @@ pub fn surface_points_on_cubes(
         let first = start as usize / FACE_INDICES;
         let end = (start + count) as usize / FACE_INDICES;
         for &packed in &faces[first..end] {
-            if CubeFace::unpack(packed).direction != Direction6::PosY {
+            let face = CubeFace::unpack(packed);
+            if face.direction != Direction6::PosY || face.cut.is_some() {
                 continue;
             }
             let corners = shape.positions(packed).map(|p| {
@@ -373,6 +374,7 @@ mod tests {
                 direction: Direction6::PosY,
                 turns: 0,
                 levels: [3, 3, 3, 3],
+                cut: None,
             }
             .pack(),
             // Upward (+Y) face with brighter alternate diagonal
@@ -382,6 +384,7 @@ mod tests {
                 direction: Direction6::PosY,
                 turns: 1,
                 levels: [1, 3, 1, 3],
+                cut: None,
             }
             .pack(),
             // Side (+X) and underside (-Y) faces that must be skipped
@@ -391,6 +394,7 @@ mod tests {
                 direction: Direction6::PosX,
                 turns: 0,
                 levels: [3; 4],
+                cut: None,
             }
             .pack(),
             CubeFace {
@@ -399,6 +403,7 @@ mod tests {
                 direction: Direction6::NegY,
                 turns: 0,
                 levels: [3; 4],
+                cut: None,
             }
             .pack(),
         ];
@@ -434,5 +439,34 @@ mod tests {
         let direct = surface_points_on_cubes(&faces, shape, &groups, origin, 0.25, &sampling);
         assert!(!direct.is_empty());
         assert_eq!(direct, expected);
+    }
+
+    #[test]
+    fn nothing_grows_on_a_cell_that_is_cut() {
+        use svc_cube_faces::{CubeFace, Cut, FACE_INDICES};
+
+        let slope = CubeFace {
+            cell: [0, 0, 0],
+            sides: [8, 1],
+            direction: Direction6::PosY,
+            turns: 0,
+            levels: [3; 4],
+            cut: Some(Cut::running([0b100, 0b101, 0b011])),
+        };
+        let shape = CubeShape {
+            cell_size: 1.0,
+            base: [0; 3],
+            tile_scale: 1.0,
+            corner_light: None,
+            brighter_diagonal: false,
+        };
+        let groups = [(1, 0, FACE_INDICES as u32)];
+        let sampling = sampling(9.0);
+        let on = |face: CubeFace| {
+            let faces = [face.pack()];
+            surface_points_on_cubes(&faces, shape, &groups, [0.0; 3], 1.0, &sampling).len()
+        };
+        assert_eq!(on(slope), 0);
+        assert!(on(CubeFace { cut: None, ..slope }) > 0);
     }
 }

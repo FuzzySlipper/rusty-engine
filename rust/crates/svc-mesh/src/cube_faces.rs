@@ -104,11 +104,21 @@ impl CubeFaces {
                 direction: quad.dir,
                 turns: (quad.state & 3) as u8,
                 levels: quad.occlusion,
+                cut: quad.cut,
             };
-            let [first, _, last, _] = face.corners();
-            for axis in 0..3 {
-                low[axis] = low[axis].min(first[axis]);
-                high[axis] = high[axis].max(last[axis]);
+            let corners = face.corners();
+            let mut reach = |corner: [u16; 3]| {
+                for axis in 0..3 {
+                    low[axis] = low[axis].min(corner[axis]);
+                    high[axis] = high[axis].max(corner[axis]);
+                }
+            };
+            // The first and third corner of a rectangle are its least and most.
+            reach(corners[0]);
+            reach(corners[2]);
+            if face.cut.is_some() {
+                reach(corners[1]);
+                reach(corners[3]);
             }
             faces.push(face.pack());
         }

@@ -20,10 +20,11 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign, Not, Shl, Shr};
+use std::sync::LazyLock;
 
 use core_space::Direction6;
-use core_voxel::VoxelValue;
-use svc_cube_faces::in_plane_axes;
+use core_voxel::{SideCover, VoxelShape, VoxelValue};
+use svc_cube_faces::{in_plane_axes, Cut};
 use svc_volume::CellRow;
 
 use crate::{Quad, OPEN_CORNERS};
@@ -223,6 +224,13 @@ struct TypedBoards<W: Word> {
     kind_index: BTreeMap<u32, u32>,
     /// The kinds met lately, by a hash of their encoding.
     recent: Vec<(u32, u32)>,
+    /// The cells that are cut, those of the halo too. They stand in none of
+    /// the boards above: their sides are in those below, by
+    /// [`Direction6::ALL`], and the rest of them is `cut_faces`.
+    cut_cells: Vec<CutCell>,
+    whole_sides: [Board<W>; 6],
+    /// Sides that cover all or half of what is beside them.
+    covered_sides: [Board<W>; 6],
     /// Merged quads by kind, and one plane's.
     by_kind: Vec<Vec<Quad>>,
     plane: Vec<(u32, u8, Quad)>,
@@ -242,6 +250,9 @@ impl<W: Word> Default for TypedBoards<W> {
             kinds: Vec::new(),
             kind_index: BTreeMap::new(),
             recent: Vec::new(),
+            cut_cells: Vec::new(),
+            whole_sides: Default::default(),
+            covered_sides: Default::default(),
             by_kind: Vec::new(),
             plane: Vec::new(),
             plane_faces: Plane::default(),
@@ -281,6 +292,31 @@ impl Boards<'_> {
             BoardsKind::Wide(boards) => boards.faces(occluded),
         }
     }
+}
+
+/// What each shape covers of each side of its cell, by [`Direction6`], and the
+/// corners of its cut.
+struct CutSides {
+    shape: VoxelShape,
+    sides: [SideCover; 6],
+    corners: Vec<u8>,
+}
+
+static CUT_SIDES: LazyLock<Vec<CutSides>> = LazyLock::new(|| {
+    let sides = |shape: VoxelShape| CutSides {
+        shape,
+        sides: Direction6::ALL.map(|side| shape.side(side.axis().index(), side.is_positive())),
+        corners: shape.cut().collect(),
+    };
+    VoxelShape::all().map(sides).collect()
+});
+
+/// A cell that is cut, by its place in the padded box.
+#[derive(Clone, Copy)]
+struct CutCell {
+    at: [usize; 3],
+    kind: u32,
+    shape: &'static CutSides,
 }
 
 #[derive(Clone, Copy)]
@@ -328,6 +364,7 @@ impl<W: Word> TypedBoards<W> {
             board.across_z.clear();
             board.across_z.resize(words, W::ZERO);
         }
+        self.cut_cells.clear();
     }
 
     fn put_row(
@@ -341,21 +378,73 @@ impl<W: Word> TypedBoards<W> {
         for (value, length) in cells.runs() {
             if value.is_solid() {
                 let run = low_bits::<W>(length) << (x + start);
+                if value.state().is_cut() {
+                    self.put_cut([x + start, y, z], length, value, non_occluding);
+                    start += length;
+                    continue;
+                }
                 let kind = self.kind_of(value, non_occluding);
-                if self.kinds[kind as usize].see_through {
-                    self.see_through.across_z[word] |= run;
-                    self.any_see_through = true;
-                } else {
-                    self.occluding.across_z[word] |= run;
-                }
-                let mut bits = kind;
-                while bits != 0 {
-                    let bit = bits.trailing_zeros() as usize;
-                    self.kind_bits[bit].across_z[word] |= run;
-                    bits &= bits - 1;
-                }
+                self.put_whole(kind, word, run);
+                self.put_kind(kind, word, run);
             }
             start += length;
+        }
+    }
+
+    #[inline]
+    fn put_whole(&mut self, kind: u32, word: usize, run: W) {
+        if self.kinds[kind as usize].see_through {
+            self.see_through.across_z[word] |= run;
+            self.any_see_through = true;
+        } else {
+            self.occluding.across_z[word] |= run;
+        }
+    }
+
+    #[inline]
+    fn put_kind(&mut self, kind: u32, word: usize, run: W) {
+        let mut bits = kind;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            self.kind_bits[bit].across_z[word] |= run;
+            bits &= bits - 1;
+        }
+    }
+
+    /// Puts a run of cells that are cut alike in. Glass is drawn whole.
+    #[cold]
+    fn put_cut(
+        &mut self,
+        [x, y, z]: [usize; 3],
+        length: usize,
+        value: VoxelValue,
+        non_occluding: &BTreeSet<u16>,
+    ) {
+        let (word, run) = (z * self.padded[1] + y, low_bits::<W>(length) << x);
+        let kind = self.kind_of(value.with_state(value.state().plain()), non_occluding);
+        self.put_kind(kind, word, run);
+        let mut shapes = CUT_SIDES.iter();
+        let shape = shapes.find(|sides| sides.shape == value.state().shape());
+        let Some(shape) = shape.filter(|_| !self.kinds[kind as usize].see_through) else {
+            return self.put_whole(kind, word, run);
+        };
+        if self.cut_cells.is_empty() {
+            let words = self.padded[1] * self.padded[2];
+            for board in self.whole_sides.iter_mut().chain(&mut self.covered_sides) {
+                board.across_z.clear();
+                board.across_z.resize(words, W::ZERO);
+            }
+        }
+        let cells = (x..x + length).map(|x| [x, y, z]);
+        (self.cut_cells).extend(cells.map(|at| CutCell { at, kind, shape }));
+        for side in Direction6::ALL {
+            let cover = shape.sides[side as usize];
+            if cover == SideCover::Whole {
+                self.whole_sides[side as usize].across_z[word] |= run;
+            }
+            if cover != SideCover::Open {
+                self.covered_sides[side as usize].across_z[word] |= run;
+            }
         }
     }
 
@@ -408,6 +497,11 @@ impl<W: Word> TypedBoards<W> {
         {
             board.turn(padded);
         }
+        if !self.cut_cells.is_empty() {
+            for board in self.whole_sides.iter_mut().chain(&mut self.covered_sides) {
+                board.turn(padded);
+            }
+        }
         for bucket in &mut self.by_kind {
             bucket.clear();
         }
@@ -439,6 +533,7 @@ impl<W: Word> TypedBoards<W> {
                 }
             }
         }
+        source_faces += self.cut_faces(occluded, &mut by_kind);
         let mut order: Vec<usize> = (0..self.kinds.len()).collect();
         order.sort_unstable_by_key(|kind| (self.kinds[*kind].slot, self.kinds[*kind].state));
         let mut quads = Vec::with_capacity(by_kind.iter().map(Vec::len).sum());
@@ -451,7 +546,7 @@ impl<W: Word> TypedBoards<W> {
         MergedFaces {
             quads,
             source_faces,
-            faces_culled: self.solid_cells() * 6 - source_faces,
+            faces_culled: (self.solid_cells() * 6).saturating_sub(source_faces),
         }
     }
 
@@ -466,7 +561,8 @@ impl<W: Word> TypedBoards<W> {
                 cells += (solid & within).count_ones();
             }
         }
-        cells
+        let edge = |at: &CutCell| (0..3).all(|axis| (1..=self.size[axis]).contains(&at.at[axis]));
+        cells + self.cut_cells.iter().filter(|cell| edge(cell)).count() as u32
     }
 
     /// The faces of `plane` that no neighbour in `dir` hides, as rows along
@@ -495,6 +591,31 @@ impl<W: Word> TypedBoards<W> {
             faces &= !occluding[across + step] & within;
             *open = faces;
             visible += faces.count_ones();
+        }
+        if !self.cut_cells.is_empty() {
+            return self.visible_beside_cut(dir, plane, open);
+        }
+        visible
+    }
+
+    /// Puts the sides of cells that are cut with `open`, and takes out those
+    /// that they cover. Of what is half covered, `cut_faces` has the other half.
+    #[cold]
+    fn visible_beside_cut(&self, dir: Direction6, plane: usize, open: &mut [W]) -> u32 {
+        let axis = dir.axis().index();
+        let (u_axis, v_axis) = in_plane_axes(dir);
+        let (to_plane, to_row) = self.row_steps(axis);
+        let within = low_bits::<W>(self.size[u_axis]) << 1;
+        let whole = self.whole_sides[dir as usize].across(axis);
+        let covered = self.covered_sides[dir as usize ^ 1].across(axis);
+        let occluding = self.occluding.across(axis);
+        let (own, across) = (plane * to_plane, across(dir, plane) * to_plane);
+        let mut visible = 0;
+        for (row, open) in (1..=self.size[v_axis]).zip(&mut open[1..]) {
+            let step = row * to_row;
+            let cut = whole[own + step] & !occluding[across + step] & within;
+            *open = (*open | cut) & !covered[across + step];
+            visible += open.count_ones();
         }
         visible
     }
@@ -613,11 +734,241 @@ impl<W: Word> TypedBoards<W> {
                         u_length: length,
                         v_length: (end - row) as u32,
                         occlusion,
+                        cut: None,
                     },
                 ));
             }
         }
     }
+
+    /// The faces about the cells that are cut which are no squares: where they
+    /// are cut, the half sides they have, and the half sides they leave of what
+    /// is beside them. Returns how many there were before slopes of a row came
+    /// together. A cell with any has its quads in the order of their
+    /// directions again.
+    fn cut_faces(&self, occluded: bool, by_kind: &mut [Vec<Quad>]) -> u32 {
+        if self.cut_cells.is_empty() {
+            return 0;
+        }
+        let within = |at: [usize; 3]| (0..3).all(|axis| (1..=self.size[axis]).contains(&at[axis]));
+        let held = |board: &Board<W>, [x, y, z]: [usize; 3]| {
+            board.across_z[z * self.padded[1] + y].low_bit(x as u32) != 0
+        };
+        let levels = |at: [usize; 3], corners: [u8; 3], out: [i32; 3]| {
+            let [a, b, c] = if occluded {
+                corners.map(|corner| self.cut_level(at, corner, out))
+            } else {
+                [OPEN_CORNERS[0]; 3]
+            };
+            [a, b, c, a]
+        };
+        let mut count = 0;
+        let mut touched = BTreeSet::new();
+        let mut slopes = Vec::new();
+        let mut push = |kind: u32, quad: Quad| {
+            count += 1;
+            touched.insert(kind);
+            by_kind[kind as usize].push(quad);
+        };
+        let quad = |kind: u32, at: [usize; 3], dir, occlusion, cut| {
+            let Kind { slot, state, .. } = self.kinds[kind as usize];
+            Quad {
+                state,
+                slot,
+                coordinate: at.map(|edge| edge as i64 - 1),
+                dir,
+                u_length: 1,
+                v_length: 1,
+                occlusion,
+                cut: Some(cut),
+            }
+        };
+        for &CutCell { at, kind, shape } in &self.cut_cells {
+            for side in Direction6::ALL {
+                let axis = side.axis().index();
+                let step = if side.is_positive() { 1 } else { -1 };
+                let mut out = [0; 3];
+                out[axis] = step;
+                let mut beside = at;
+                let Some(to) = at[axis].checked_add_signed(step as isize) else {
+                    continue;
+                };
+                if to >= self.padded[axis] {
+                    continue;
+                }
+                beside[axis] = to;
+                let SideCover::Half(half) = shape.sides[side as usize] else {
+                    continue;
+                };
+                let other = self.cut_at(beside);
+                let cover = other.map(|other| other.shape.sides[side as usize ^ 1]);
+                // The corners of a cell's side as the cell across it has them.
+                let across = |corners: [u8; 3]| corners.map(|corner| corner ^ 1 << axis);
+                let hidden = held(&self.occluding, beside)
+                    || match cover {
+                        Some(SideCover::Whole) => true,
+                        Some(SideCover::Half(theirs)) => across(theirs) == half,
+                        _ => false,
+                    };
+                if within(at) && !hidden {
+                    let corners = wound(half, out);
+                    let levels = levels(at, corners, out);
+                    push(kind, quad(kind, at, side, levels, Cut::triangle(corners)));
+                }
+                // What it leaves of a whole side beside it.
+                let whole = cover == Some(SideCover::Whole)
+                    || held(&self.occluding, beside)
+                    || held(&self.see_through, beside);
+                if within(beside) && whole {
+                    let out = out.map(|step| -step);
+                    let corners = wound(across(rest_of_side(half, axis)), out);
+                    let levels = levels(beside, corners, out);
+                    let kind = match other {
+                        Some(other) => other.kind,
+                        None => self.kind_at(
+                            2,
+                            beside[2] * self.padded[1] + beside[1],
+                            beside[0] as u32,
+                        ),
+                    };
+                    push(
+                        kind,
+                        quad(
+                            kind,
+                            beside,
+                            Direction6::ALL[side as usize ^ 1],
+                            levels,
+                            Cut::triangle(corners),
+                        ),
+                    );
+                }
+            }
+            if !within(at) {
+                continue;
+            }
+            let CutSides { shape, corners, .. } = shape;
+            let faces = shape.faces();
+            let out = faces.map(i32::from);
+            // Its picture lies on it from above or below, as on a roof, and
+            // from the side on an upright one.
+            let axis = if faces[1] != 0 { 1 } else { 0 };
+            let dir = Direction6::ALL[2 * axis + usize::from(faces[axis] < 0)];
+            if let Some(along) = faces.iter().position(|step| *step == 0) {
+                // From a near corner to the far one beside it, and on up or down.
+                let mut near = corners.iter().filter(|corner| *corner >> along & 1 == 0);
+                let near = [(); 2].map(|()| *near.next().expect("two of its four corners"));
+                let far = 1 << along;
+                let mut slope = [near[0], near[0] | far, near[1] | far];
+                if !faces_out(slope, out) {
+                    slope = [near[1], near[1] | far, near[0] | far];
+                }
+                let [a, b, c, d] = match occluded {
+                    true => [slope[0], slope[1], slope[2], slope[2] & !far]
+                        .map(|corner| self.cut_level(at, corner, out)),
+                    false => OPEN_CORNERS,
+                };
+                let row = [(along + 1) % 3, (along + 2) % 3].map(|axis| at[axis]);
+                let cut = Cut::running(slope);
+                let quad = quad(kind, at, dir, [a, b, c, d], cut);
+                slopes.push(((along, row, shape, at[along]), kind, quad));
+            } else {
+                let corners = wound([corners[0], corners[1], corners[2]], out);
+                let levels = levels(at, corners, out);
+                push(kind, quad(kind, at, dir, levels, Cut::triangle(corners)));
+            }
+        }
+        // A row of one slope is one face.
+        slopes.sort_by_key(|(place, ..)| *place);
+        let mut runs = slopes.into_iter().peekable();
+        while let Some(((along, row, shape, from), kind, mut quad)) = runs.next() {
+            let mut length = 1;
+            while let Some((place, ..)) = runs.next_if(|(place, other, next)| {
+                *place == (along, row, shape, from + length)
+                    && *other == kind
+                    && next.occlusion == quad.occlusion
+                    && quad.occlusion[0] == quad.occlusion[1]
+                    && quad.occlusion[2] == quad.occlusion[3]
+            }) {
+                length = place.3 + 1 - from;
+                count += 1;
+            }
+            if in_plane_axes(quad.dir).0 == along {
+                quad.u_length = length as u32;
+            } else {
+                quad.v_length = length as u32;
+            }
+            count += 1;
+            touched.insert(kind);
+            by_kind[kind as usize].push(quad);
+        }
+        for kind in touched {
+            by_kind[kind as usize].sort_by_key(|quad| quad.dir);
+        }
+        count
+    }
+
+    /// The cell there, if it is cut. They were put in the order of their places.
+    fn cut_at(&self, at: [usize; 3]) -> Option<&CutCell> {
+        let place = |[x, y, z]: [usize; 3]| [z, y, x];
+        let found = (self.cut_cells).binary_search_by_key(&place(at), |cell| place(cell.at));
+        Some(&self.cut_cells[found.ok()?])
+    }
+
+    /// How open a corner of a cell is to where a face of it looks, `out`: of
+    /// the cells about the corner that lie that way, how many are empty.
+    fn cut_level(&self, at: [usize; 3], corner: u8, out: [i32; 3]) -> u8 {
+        let to = |bit: u8, axis: usize| i32::from(bit >> axis & 1) * 2 - 1;
+        let closed = (0..8_u8).filter(|cell| {
+            let before: i32 = (0..3).map(|axis| out[axis] * to(*cell, axis)).sum();
+            if before <= 0 {
+                return false;
+            }
+            let place: [isize; 3] = std::array::from_fn(|axis| {
+                at[axis] as isize + (to(corner, axis) + to(*cell, axis)) as isize / 2
+            });
+            let inside = (0..3).all(|axis| (0..self.padded[axis] as isize).contains(&place[axis]));
+            inside
+                && self.occluding.across_z[place[2] as usize * self.padded[1] + place[1] as usize]
+                    .low_bit(place[0] as u32)
+                    != 0
+        });
+        3 - closed.count().min(3) as u8
+    }
+}
+
+/// Whether corners of a cell are wound to face `out`.
+fn faces_out(corners: [u8; 3], out: [i32; 3]) -> bool {
+    let at = |corner: u8, axis: usize| i32::from(corner >> axis & 1);
+    let [a, b, c] = corners;
+    let along: i32 = (0..3)
+        .map(|axis| {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let across = (at(b, u) - at(a, u)) * (at(c, v) - at(a, v))
+                - (at(b, v) - at(a, v)) * (at(c, u) - at(a, u));
+            across * out[axis]
+        })
+        .sum();
+    along > 0
+}
+
+fn wound([a, b, c]: [u8; 3], out: [i32; 3]) -> [u8; 3] {
+    if faces_out([a, b, c], out) {
+        [a, b, c]
+    } else {
+        [a, c, b]
+    }
+}
+
+/// The corners of the half of a cell's side, across `axis`, that `half` leaves.
+fn rest_of_side(half: [u8; 3], axis: usize) -> [u8; 3] {
+    let side = half[0] & 1 << axis;
+    let (u, v) = (1 << ((axis + 1) % 3), 1 << ((axis + 2) % 3));
+    let missing = [0, u, v, u | v]
+        .map(|corner| corner | side)
+        .into_iter()
+        .find(|corner| !half.contains(corner))
+        .expect("a half has three of four corners");
+    [missing, missing ^ u, missing ^ v]
 }
 
 /// The plane a plane's faces look into.

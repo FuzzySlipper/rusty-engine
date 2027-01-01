@@ -24,6 +24,17 @@ const CUBE_SHADED: u32 = 0x40000000u;
 const CUBE_BRIGHTER: u32 = 0x80000000u;
 const CUBE_HEADER: u32 = 2u;
 
+// The bits of a face of a cell that is cut, and of its third corner
+// (`svc_cube_faces::Cut`).
+const CUBE_CUT: u32 = 0x80000000u;
+const CUBE_CUT_CORNERS: u32 = 0x40000000u;
+
+// Corner `at` of its first three, in its first cell.
+fn cube_cut_corner(face: vec2<u32>, at: u32) -> vec3<f32> {
+    let corner = ((face.y & 0xffu) | ((face.y & CUBE_CUT_CORNERS) >> 22u)) >> (3u * at);
+    return vec3<f32>(vec3<u32>(corner, corner >> 1u, corner >> 2u) & vec3<u32>(1u));
+}
+
 fn cube_direction(face: vec2<u32>) -> u32 {
     return (face.y >> 16u) & 7u;
 }
@@ -35,7 +46,7 @@ fn cube_level(face: vec2<u32>, corner: u32) -> u32 {
 // Whether `face`, of a mesh with a part's `flags`, is split from its corner 1
 // to 3, and not from 0 to 2.
 fn cube_split(flags: u32, face: vec2<u32>) -> bool {
-    return (flags & CUBE_BRIGHTER) != 0u
+    return (flags & CUBE_BRIGHTER) != 0u && (face.y & CUBE_CUT) == 0u
         && cube_level(face, 1u) + cube_level(face, 3u) > cube_level(face, 0u) + cube_level(face, 2u);
 }
 
@@ -47,6 +58,10 @@ fn cube_axes(direction: u32, u: f32, v: f32, out: f32) -> vec3<f32> {
 }
 
 fn cube_normal(face: vec2<u32>) -> vec3<f32> {
+    if (face.y & CUBE_CUT) != 0u {
+        let second = cube_cut_corner(face, 1u);
+        return normalize(cross(second - cube_cut_corner(face, 0u), cube_cut_corner(face, 2u) - second));
+    }
     let direction = cube_direction(face);
     return cube_axes(direction, 0.0, 0.0, select(1.0, -1.0, (direction & 1u) != 0u));
 }
@@ -59,6 +74,14 @@ fn cube_place(face: vec2<u32>, along: f32, over: f32) -> vec3<f32> {
     let lo = vec3<u32>(face.x, face.x >> 8u, face.x >> 16u) & vec3<u32>(0xffu);
     let hi = (vec3<u32>(face.y >> 21u, face.y >> 24u, face.y >> 27u) & vec3<u32>(7u)) << vec3<u32>(8u);
     let first = vec3<f32>(lo | hi);
+    if (face.y & CUBE_CUT) != 0u {
+        let corner = cube_cut_corner(face, 0u);
+        let second = cube_cut_corner(face, 1u);
+        let runs = face.x >> 24u;
+        // A triangle's fourth corner is its first.
+        let up = select(over, min(along, over), runs == 0u);
+        return first + corner + along * f32(max(runs, 1u)) * (second - corner) + up * (cube_cut_corner(face, 2u) - second);
+    }
     let u = f32((face.x >> 24u) + 1u) * select(along, over, away);
     let v = f32((face.y & 0xffu) + 1u) * select(over, along, away);
     return first + cube_axes(direction, u, v, select(1.0, 0.0, away));

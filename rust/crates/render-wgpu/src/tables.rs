@@ -2775,6 +2775,7 @@ mod tests {
             direction,
             turns: 0,
             levels: [at % 4, 3, 1, 3],
+            cut: None,
         };
         let directions = core_space::Direction6::ALL.into_iter();
         let faces: Vec<_> = (directions.zip(0..))

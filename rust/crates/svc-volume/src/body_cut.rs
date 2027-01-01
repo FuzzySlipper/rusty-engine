@@ -395,7 +395,8 @@ fn scorched(rules: &[VoxelScorch], value: VoxelValue) -> Option<VoxelValue> {
     let given = |rule: &VoxelScorch| rule.to_slot == slot && rule.to_variant == state.variant();
     let rule = rule(state.variant()).or_else(|| rule(0).filter(|_| !rules.iter().any(given)))?;
     let raw = u32::from(rule.to_variant) << 2 | u32::from(state.quarter_turns());
-    let state = VoxelState::from_raw(u16::try_from(raw).ok()?)?;
+    let cut = state.shape();
+    let state = VoxelState::from_raw(u16::try_from(raw).ok()?)?.with_shape(cut);
     let after = VoxelValue::solid(VoxelMaterialId::new(rule.to_slot)).with_state(state);
     (after != value).then_some(after)
 }

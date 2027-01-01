@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
-use core_voxel::VoxelValue;
+use core_voxel::{VoxelShape, VoxelState, VoxelValue};
 use engine_spatial::{
     SurfaceMeshOptions, VoxelBodies, VoxelBody, VoxelBodyId, VoxelBodyKind, VoxelBodyPlan,
     VoxelBodyPose,
@@ -649,6 +649,43 @@ fn what_a_volume_cannot_show_is_meshes_as_it_moves() {
     scene.settle();
     assert!(scene.meshed(piece));
     assert_eq!(scene.retained.picture(), scene.afresh());
+}
+
+/// A volume shows whole cubes alone. A piece without a slope is one, though it
+/// has the palette of what it was part of.
+#[test]
+fn a_body_with_slopes_is_meshes_as_it_moves_and_breaks() {
+    let slope = VoxelShape::toward([1, 1, 0], false).unwrap();
+    let cut = VoxelValue::solid_raw(STONE).with_state(VoxelState::DEFAULT.with_shape(slope));
+    let dims = ChunkDims::new(8, 8, 1).unwrap();
+    let values: Vec<_> = (0..64)
+        .map(|at| match at % 8 {
+            0..4 => cut,
+            _ => VoxelValue::solid_raw(STONE),
+        })
+        .collect();
+    for choice in [VoxelBodyDrawing::Volume, VoxelBodyDrawing::Automatic] {
+        let mut scene = Scene::new();
+        scene.choice = choice;
+        let wall = VoxelBody::new(dims, CELL, &values).unwrap();
+        let id = scene.show(wall.with_pose(VoxelBodyPose::at(WorldPos::new(0.0, 0.0, -5.0))));
+        scene.awake.insert(id);
+        scene.settle_for(LONG);
+        assert!(scene.meshed(id));
+        let solid = scene.bodies.get(id).unwrap().solid();
+        let of = |xs: std::ops::Range<u32>| solid.iter().filter(move |at| xs.contains(&at.x));
+        let plan = VoxelBodyPlan {
+            destroyed: of(1..2).collect(),
+            children: vec![of(0..1).collect(), of(4..8).collect()],
+            ..VoxelBodyPlan::default()
+        };
+        let pieces = scene.commit(id, plan);
+        scene.awake.extend(&pieces);
+        scene.settle();
+        let meshed: Vec<_> = pieces.iter().map(|id| scene.meshed(*id)).collect();
+        assert_eq!((scene.meshed(id), &meshed[..]), (true, &[true, false][..]));
+        assert_eq!(scene.retained.picture(), scene.afresh());
+    }
 }
 
 /// A volume shows glass, and cells that do not hide those beside them.

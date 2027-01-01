@@ -3,15 +3,25 @@ namespace Rusty.Engine;
 /// <summary>Compact cell orientation and product-defined variant/stage.</summary>
 public static class VoxelCellState
 {
-    public const uint MaximumVariant = 8191;
+    /// <summary>
+    /// The most a product numbers its own variants to. Those from 2048 to 4095 are cubes with a
+    /// slope (docs/cube-objects.md), and those from there to 8191 are cubes with a picture.
+    /// </summary>
+    public const uint MaximumVariant = 2047;
+    private const uint MaximumState = 0x7fff;
+    private const uint FirstSloped = 2048 << 2, FirstPictured = 4096 << 2, WithoutSlope = 0xff;
     public static uint Encode(uint quarterTurns, uint variant)
     {
         if (quarterTurns > 3) throw new System.ArgumentOutOfRangeException(nameof(quarterTurns));
-        if (variant > MaximumVariant) throw new System.ArgumentOutOfRangeException(nameof(variant));
+        if (variant > MaximumState >> 2) throw new System.ArgumentOutOfRangeException(nameof(variant));
         return (variant << 2) | quarterTurns;
     }
     public static uint QuarterTurns(uint state) => state & 3;
-    public static uint Variant(uint state) => state >> 2;
+    /// <summary>The cell's variant, which is 0 to 63 for one with a slope.</summary>
+    public static uint Variant(uint state) => (HasSlope(state) ? state & WithoutSlope : state) >> 2;
+    /// <summary>Whether the cell is drawn with a slope. A product that changes such a cell keeps
+    /// the bits above its variant, or it is a whole cube.</summary>
+    public static bool HasSlope(uint state) => state is >= FirstSloped and < FirstPictured;
 }
 
 public readonly partial record struct VoxelEdit

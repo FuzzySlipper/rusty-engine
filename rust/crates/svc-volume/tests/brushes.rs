@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use core_space::{ChunkDims, LocalVoxelCoord, WorldPos};
-use core_voxel::{VoxelMaterialId, VoxelState, VoxelValue};
+use core_voxel::{VoxelMaterialId, VoxelShape, VoxelState, VoxelValue};
 use svc_volume::{
     VacatedTo, VoxelBodies, VoxelBody, VoxelBodyBatch, VoxelBodyEdit, VoxelBodyId, VoxelBodyMotion,
     VoxelBodyPose, VoxelBrush, VoxelBrushShape, VoxelPieces, VoxelScorch,
@@ -404,6 +404,47 @@ fn a_brush_that_removes_nothing_leaves_scorch_and_no_scorch_leaves_nothing() {
     );
     // Scorched already, the same batch changes nothing.
     assert_eq!(bodies.edit(id, &batch), None);
+}
+
+#[test]
+fn a_scorched_slope_stays_one_where_its_variant_leaves_room() {
+    let slope = VoxelShape::toward([0, 1, 1], false).unwrap();
+    let state = |variant: u16| VoxelState::from_raw(variant << 2 | 1).unwrap();
+    let cut =
+        |slot, variant| VoxelValue::solid_raw(slot).with_state(state(variant).with_shape(slope));
+    let whole = |slot, variant| VoxelValue::solid_raw(slot).with_state(state(variant));
+    let values = [cut(1, 0), cut(1, 6), cut(2, 3), cut(3, 0)];
+    let dims = ChunkDims::new(4, 1, 1).unwrap();
+    let body = VoxelBody::new(dims, 1.0, &values).unwrap();
+    let rule = |slot, variant, to_slot, to_variant| VoxelScorch {
+        slot,
+        variant,
+        to_slot,
+        to_variant,
+    };
+    let scorches = [
+        rule(1, 0, 1, 9),
+        rule(1, 6, 1, 63),
+        rule(2, 0, 7, 0),
+        rule(3, 0, 3, 64),
+    ];
+    let batch = VoxelBodyBatch {
+        brushes: &[VoxelBrush {
+            center: [0.0, 0.5, 0.5],
+            shape: VoxelBrushShape::Sphere { radius: 1.0 },
+            power: None,
+            scorch: Some(4.0),
+        }],
+        scorches: &scorches,
+        pieces: SPLIT,
+        ..Default::default()
+    };
+    let mut bodies = VoxelBodies::default();
+    let id = bodies.insert(body);
+    let edit = bodies.edit(id, &batch).unwrap();
+    let after: Vec<_> = edit.repainted.iter().map(|paint| paint.after).collect();
+    assert_eq!(after, [cut(1, 9), cut(1, 63), cut(7, 0), whole(3, 64)]);
+    assert_eq!(bodies.edit(id, &batch), None, "scorched already");
 }
 
 #[test]

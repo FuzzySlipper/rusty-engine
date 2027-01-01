@@ -52,7 +52,10 @@ See [movement source](../rust/crates/engine-spatial/src/character_modes.rs) and
 
 A solid cell stores a material slot and fifteen state bits: two low bits encode
 quarter turns about +Y; thirteen upper bits encode a product-defined variant or
-stage (0–8191). Use `VoxelCellState.Encode(quarterTurns, variant)` in C#.
+stage (0–2047). Use `VoxelCellState.Encode(quarterTurns, variant)` in C#.
+Variants 2048–4095 are those of cubes drawn with a
+[slope](cube-objects.md#slopes), and 4096–8191 those of cubes with a
+[picture](cube-objects.md#pictures).
 A quarter turn maps authored +X to world -Z. State zero preserves ordinary
 unrotated cells. Material IDs keep their own 1–65535 range; never pack state
 into material IDs. Empty cells have state zero.
