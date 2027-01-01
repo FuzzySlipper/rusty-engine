@@ -243,6 +243,19 @@ fn assert_limb_kept(limb: &Limb, with: &[Mat4], without: &[Mat4]) {
     }
 }
 
+/// The degrees a turn rolls about `axis`, the short way round.
+fn rolled(change: Quat, axis: Vec3) -> f32 {
+    let roll = 2.0 * change.xyz().dot(axis).atan2(change.w).to_degrees();
+    (roll + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// What `limb` rolled by, from its clip pose, as the contract reads it: the
+/// twist part of its local change about its own line.
+fn limb_roll(rig: &Rig, clip: &[Trs], drawn: &[Mat4], limb: &Limb) -> f32 {
+    let change = clip[index(limb.upper)].rotation.inverse() * local(rig, drawn, limb.upper);
+    rolled(change, line(rig, limb.upper, limb.lower))
+}
+
 /// A limb swung and rolled by an override turns its twist joints back by
 /// their shares of the roll alone, and a rolled end is followed, whatever
 /// the swing; no limb joint moves for it.
@@ -253,7 +266,7 @@ fn twists_share_the_roll_an_override_adds() {
     for limb in &LIMBS {
         let upper = line(&rig, limb.upper, limb.lower);
         let lower = line(&rig, limb.lower, limb.end);
-        for roll in [-170.0f32, -95.0, -30.0, 0.0, 45.0, 120.0, 175.0] {
+        for roll in [-179.0f32, -95.0, -30.0, 0.0, 45.0, 120.0, 179.0] {
             for swing in [0.0f32, 40.0, 110.0] {
                 // The swing tips the limb's line, the roll goes about it.
                 let turn = |line: Vec3, roll: f32| {
@@ -268,7 +281,7 @@ fn twists_share_the_roll_an_override_adds() {
                         JointOverride {
                             additive: false,
                             rotation: Some(
-                                (Quat::from_axis_angle(lower, (-roll / 2.0).to_radians())
+                                (Quat::from_axis_angle(lower, (-roll).to_radians())
                                     * clip[index(limb.end)].rotation)
                                     .to_array(),
                             ),
@@ -284,7 +297,7 @@ fn twists_share_the_roll_an_override_adds() {
                     assert_turned(&rig, &clip, &drawn, joint, upper, roll * share);
                 }
                 for (joint, share) in limb.follow {
-                    assert_turned(&rig, &clip, &drawn, joint, lower, -roll / 2.0 * share);
+                    assert_turned(&rig, &clip, &drawn, joint, lower, -roll * share);
                 }
                 assert_limb_kept(limb, &drawn, &without);
             }
@@ -329,12 +342,7 @@ fn twists_share_the_roll_ik_draws() {
                     ..AnimatedMeshPose::default()
                 };
                 let without = posed(&rig, &clip, &pose);
-                // What the limb rolled by, from its rest, as the contract reads
-                // it: the twist part of its local change about its own line.
-                let change =
-                    clip[index(limb.upper)].rotation.inverse() * local(&rig, &without, limb.upper);
-                let roll = 2.0 * change.xyz().dot(upper).atan2(change.w).to_degrees();
-                let roll = (roll + 180.0).rem_euclid(360.0) - 180.0;
+                let roll = limb_roll(&rig, &clip, &without, limb);
                 *most = most.max(roll.abs());
                 pose.twists = twists();
                 let drawn = posed(&rig, &clip, &pose);
@@ -347,6 +355,75 @@ fn twists_share_the_roll_ik_draws() {
     }
     assert!(once < 0.1, "one reach rolled a limb by {once}");
     assert!(twice > 20.0, "two reaches rolled no limb: {twice}");
+}
+
+/// A limb that reaches, is rolled and has its hand or foot turned to a look
+/// of its own: both kinds come out at their shares together, the limb and its
+/// end stay as placed, and the twists may be listed in any order.
+#[test]
+fn both_kinds_share_one_limb_in_any_order() {
+    let rig = rig();
+    let clip = rest(&rig);
+    let (mut upper_most, mut end_most) = (0.0f32, 0.0f32);
+    for limb in &LIMBS {
+        let upper = line(&rig, limb.upper, limb.lower);
+        let lower = line(&rig, limb.lower, limb.end);
+        let at = |name: &str| Vec3::from_slice(&JOINTS[index(name)].2[9..]);
+        let (root, end) = (at(limb.upper), at(limb.end));
+        let side = (end - root).normalize().any_orthonormal_vector();
+        for (roll, look) in [(70.0f32, -80.0f32), (-110.0, 40.0), (150.0, 130.0)] {
+            let mut pose = AnimatedMeshPose {
+                two_bone_ik: vec![TwoBoneIkConstraint {
+                    root: index(limb.upper) as u32,
+                    mid: index(limb.lower) as u32,
+                    end: index(limb.end) as u32,
+                    space: PoseSpace::Model,
+                    target: (root + side * (end - root).length() * 0.6).to_array(),
+                    pole: (root + end).to_array(),
+                    weight: 1.0,
+                }],
+                overrides: vec![
+                    turned(limb.upper, Quat::from_axis_angle(upper, roll.to_radians())),
+                    JointOverride {
+                        space: PoseSpace::Model,
+                        additive: false,
+                        rotation: Some(Quat::from_rotation_y(look.to_radians()).to_array()),
+                        ..turned(limb.end, Quat::IDENTITY)
+                    },
+                ],
+                ..AnimatedMeshPose::default()
+            };
+            let without = posed(&rig, &clip, &pose);
+            let limb_by = limb_roll(&rig, &clip, &without, limb);
+            let end_by = rolled(
+                local(&rig, &without, limb.end) * clip[index(limb.end)].rotation.inverse(),
+                lower,
+            );
+            upper_most = upper_most.max(limb_by.abs());
+            end_most = end_most.max(end_by.abs());
+
+            let listed = twists();
+            let backwards: Vec<_> = listed.iter().rev().cloned().collect();
+            let follow_first: Vec<_> = [JointTwistKind::Follow, JointTwistKind::Counter]
+                .into_iter()
+                .flat_map(|kind| listed.iter().filter(move |twist| twist.kind == kind))
+                .cloned()
+                .collect();
+            for twists in [listed, backwards, follow_first] {
+                pose.twists = twists;
+                let drawn = posed(&rig, &clip, &pose);
+                for (joint, share) in limb.counter {
+                    assert_turned(&rig, &clip, &drawn, joint, upper, limb_by * share);
+                }
+                for (joint, share) in limb.follow {
+                    assert_turned(&rig, &clip, &drawn, joint, lower, end_by * share);
+                }
+                assert_limb_kept(limb, &drawn, &without);
+            }
+        }
+    }
+    assert!(upper_most > 60.0, "no limb rolled far: {upper_most}");
+    assert!(end_most > 60.0, "no hand or foot rolled far: {end_most}");
 }
 
 /// A clip that has rolled a limb most of the way round, its twist joints
