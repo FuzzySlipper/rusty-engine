@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Numerics;
 
 namespace Rusty.Engine;
@@ -150,15 +151,16 @@ public static class AnimationClips
 /// </summary>
 public sealed class AnimationLayerSet
 {
-    private readonly List<AnimationClipLayer> layers = [];
-    private readonly List<AnimationJointWeight> jointWeights = [];
+    private const int FirstRoom = 8;
+    private readonly ArrayBufferWriter<AnimationClipLayer> layers = new(FirstRoom);
+    private readonly ArrayBufferWriter<AnimationJointWeight> jointWeights = new(FirstRoom);
 
-    public int Count => layers.Count;
+    public int Count => layers.WrittenCount;
 
     public void Clear()
     {
-        layers.Clear();
-        jointWeights.Clear();
+        layers.ResetWrittenCount();
+        jointWeights.ResetWrittenCount();
     }
 
     /// <summary>
@@ -177,17 +179,17 @@ public sealed class AnimationLayerSet
     public AnimationLayerSet Additive(uint clip, float time, float weight, float referenceTime = 0, ReadOnlySpan<AnimationJointWeight> joints = default, bool normalized = true) =>
         Add(clip, time, weight, true, referenceTime, joints, normalized);
 
+    /// <summary>
+    /// These layers for <paramref name="instance"/>, in this set's own storage, so that asking makes no memory: send the
+    /// request before the set is cleared or added to.
+    /// </summary>
     public AnimationLayersRequest ToRequest(AnimationInstance instance) =>
-        new(instance, layers.ToArray(), jointWeights.ToArray());
+        new(instance, layers.WrittenMemory, jointWeights.WrittenMemory);
 
     private AnimationLayerSet Add(uint clip, float time, float weight, bool additive, float referenceTime, ReadOnlySpan<AnimationJointWeight> joints, bool normalized)
     {
-        layers.Add(new(clip, time, normalized, weight, additive, referenceTime, (uint)jointWeights.Count, (uint)joints.Length));
-        foreach (AnimationJointWeight joint in joints)
-        {
-            jointWeights.Add(joint);
-        }
-
+        layers.Write([new(clip, time, normalized, weight, additive, referenceTime, (uint)jointWeights.WrittenCount, (uint)joints.Length)]);
+        jointWeights.Write(joints);
         return this;
     }
 }

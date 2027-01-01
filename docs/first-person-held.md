@@ -133,6 +133,15 @@ Each update, in this order:
 4. Once that snapshot is published, call `Reach` with the same aims. It
    sets two-bone IK to each wrist, orients each hand, and curls the digits.
 
+These calls, and the clip-led ones below, make no managed memory once warm.
+
+They may be made or left out while the arms' object is out of the published
+scene, as in a scene switch or with the arms put away. `Ride`, `Held` and
+`Camera` then read the clip from the model and answer as they would for arms
+that are shown, and `Reach` sets the pose the arms come back in. To bring them
+back, publish `Fact` again. Arms that were not drawn have nothing to fade
+from, so they come back with their clip whole.
+
 `Shortfall` reports how far each wrist fell short. `Knuckles` reads a
 hand's angles on its clip and as drawn. To calibrate a rig, set
 `HandKnuckles.Difference(pose, clip)` as its `Grip`.
@@ -310,6 +319,10 @@ three ways, each a profile setting of its own:
   the left hand.
 - **The clips move the camera** (`ArmRig.Camera`), read as `Camera` after
   `Lead`.
+
+`Ue5FirstPersonRig.Twists` are the rig's eight twist joints. The profile has
+them already. A product that poses the arms itself resolves them with
+`RigTwist.Resolve`; `Ue5HumanoidRig.Twists` names leg joints this rig lacks.
 
 A clip is solved for one weapon, and its file says how that weapon's model
 hangs on the joint. `Mount(clip)` reads it, once per weapon, from the GLB's

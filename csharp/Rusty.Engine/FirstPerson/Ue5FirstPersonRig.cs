@@ -37,6 +37,13 @@ public static class Ue5FirstPersonRig
     ];
 
     /// <summary>
+    /// The eight twist joints, of <see cref="Ue5HumanoidRig.Twists"/>: each forearm's two follow its hand's roll and each
+    /// upper arm's two turn back against its own. The legs have none on this rig. <see cref="Arms"/> has them already; a
+    /// product that poses the arms itself resolves them (<see cref="RigTwist.Resolve"/>).
+    /// </summary>
+    public static IReadOnlyList<RigTwist> Twists { get; } = [.. Ue5HumanoidRig.Twists.Where(twist => Joints.Contains(twist.Joint))];
+
+    /// <summary>
     /// An arms model on this rig and the clips it plays: the rig's joints and twists, its root at the eye and turned to
     /// look along -Z. <paramref name="clip"/> is the clip under every other (an idle, say), from the model or one of its
     /// <paramref name="packs"/>. Arms that also reach for weapons without clips set <see cref="ArmRig.Palm"/> and
@@ -53,7 +60,7 @@ public static class Ue5FirstPersonRig
 
     private static ArmJoints Arm(RigLimb arm, RigHand hand, string weapon)
     {
-        ArmTwist[] Twists(string from) => [.. Ue5HumanoidRig.Twists.Where(twist => twist.From == from).Select(twist => new ArmTwist(twist.Joint, twist.Share))];
+        ArmTwist[] Twists(string from) => [.. Ue5FirstPersonRig.Twists.Where(twist => twist.From == from).Select(twist => new ArmTwist(twist.Joint, twist.Share))];
         return new(arm.Upper, arm.Lower, arm.End, [.. hand.Fingers.Select(finger => finger.ToArray())], [.. hand.Thumb])
         {
             Twist = Twists(arm.Lower),

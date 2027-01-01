@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Numerics;
 
 namespace Rusty.Engine.FirstPerson;
@@ -16,6 +17,14 @@ namespace Rusty.Engine.FirstPerson;
 /// <see cref="Fact"/> in the snapshot, then call <see cref="Reach"/> with the same aims once that snapshot is published.
 /// Arms can instead be clip-led, by baked arm clips with the look riding the hand: call <see cref="Lead"/> and
 /// <see cref="Ride"/> first (see <see cref="Lead"/>).
+/// <para>
+/// The arms go on while their object is not in the published scene: through a scene switch or a loading screen, or put
+/// away. Every call may still be made, or none. <see cref="Ride"/>, <see cref="Held"/> and <see cref="Camera"/> read the
+/// clip from the model and answer as they would for arms that are shown. <see cref="Fact"/> is what to publish to bring
+/// the arms back. <see cref="Reach"/> sets the pose they are then drawn in, and what it reports of the drawn arms
+/// (<see cref="Shortfall"/>, <see cref="ArmLength"/>, <see cref="Knuckles"/>) stays as it last was. Arms the update before
+/// did not draw have nothing to fade from, so their fades end as they are ridden: the clip, or the weapon-led pose, is whole.
+/// </para>
 /// </remarks>
 public sealed class FirstPersonArms : IDisposable
 {
@@ -25,6 +34,9 @@ public sealed class FirstPersonArms : IDisposable
     // A clamped hand's wrist is settled once a pass moves it less than this (metres), within at most so many passes.
     private const float Settled = 1e-5f;
     private const int MostSettling = 8;
+    // A pose reaches at most this often (the main hand once, the off hand from its clip and then for its grip), and turns
+    // about this many joints (two hands and their digits).
+    private const int MostChains = 3, Turns = 40;
 
     private readonly IAnimationService animation;
     private readonly HeldArms arms;
@@ -36,12 +48,14 @@ public sealed class FirstPersonArms : IDisposable
     private readonly AnimationLayerSet layers = new();
     private bool layered;
     // The main hand as the clip draws it this update, once ridden: the aim it reaches by, and its wrist turned back into
-    // range (model space) when the clip bends it past.
-    private (HandAim Aim, (Vector3 Wrist, Vector3 Pole, Quaternion Canonical)? Clamped)? ride;
+    // range (model space) when the clip bends it past; on a rig whose clips hold the weapon, how the hand sits on it.
+    private (HandAim Aim, (Vector3 Wrist, Vector3 Pole, Quaternion Canonical)? Clamped, (Quaternion Hold, Vector3 Palm)? Seat)? ride;
     // The clips' pose this update, once ridden: the shoulders where the clip puts them, for the reach's wrist range.
     private JointPose[]? sampled;
     // The same pose when the camera's motion was read before the ride.
     private JointPose[]? early;
+    // The arms as the Engine last drew them, once read for the clips' pose this update: the reach needs them too.
+    private AnimationJointPoseResult? drawn;
     private readonly Appearance appearance;
     private readonly Side main, off;
     private readonly uint? camera;
@@ -52,8 +66,15 @@ public sealed class FirstPersonArms : IDisposable
     private Vector3 reaching;
     private JointPose[]? drawnJoints;
     // Which hand each two-bone chain of the last pose reached (off or not), and how far the arms were clip-led then.
-    private bool[] reachedBy = [];
+    private readonly List<bool> reachedBy = new(MostChains);
     private float drawnLed;
+    // What the Engine answers and is sent each update, kept so that an update makes no garbage: the clips' pose, the
+    // drawn one and its reaches, and the pose to set. The twists never change.
+    private readonly JointPose[] clipRoom, drawnRoom;
+    private readonly IkChainReach[] reachRoom = new IkChainReach[MostChains];
+    private readonly ArrayBufferWriter<TwoBoneIk> chains = new(MostChains);
+    private readonly ArrayBufferWriter<JointOverride> overrides = new(Turns);
+    private readonly JointTwist[] twists;
 
     /// <summary>
     /// Opens the rig's model and names its joints. Throws <see cref="InvalidOperationException"/> naming the field when
@@ -101,6 +122,7 @@ public sealed class FirstPersonArms : IDisposable
             }
             packs = [.. opened];
             AnimationJointInfo[] joints = animation.ReadJoints(model).ToArray();
+            (clipRoom, drawnRoom) = (new JointPose[joints.Length], new JointPose[joints.Length]);
             clips = [.. animation.ReadClips(model).ToArray().Select(c => c.Id)];
             if (!clips.Contains(rig.Clip))
                 throw new InvalidOperationException($"clip: the arms model '{rig.Model}' has no clip '{rig.Clip}'. Its clips: {string.Join(", ", clips)}.");
@@ -118,27 +140,29 @@ public sealed class FirstPersonArms : IDisposable
             Side Arm(ArmJoints chain, string field, bool left)
             {
                 uint upper = Joint(chain.Upper, $"{field}.upper"), lower = Joint(chain.Lower, $"{field}.lower"), hand = Joint(chain.Hand, $"{field}.hand");
-                (uint, float)[] twists = [.. chain.Twist.Select((t, i) =>
+                JointTwist[] forearm = [.. chain.Twist.Select((t, i) =>
                 {
                     uint joint = Joint(t.Joint, $"{field}.twist[{i}]");
                     // A twist joint turns about the forearm with its descendants; under the hand it would turn the hand's own.
                     if (!Descends(joint, upper) || joint == hand || Descends(joint, hand))
                         throw new InvalidOperationException($"{field}.twist[{i}]: '{t.Joint}' in the arms model '{rig.Model}' does not lie on the arm below '{chain.Upper}' and above '{chain.Hand}'.");
-                    return (joint, t.Share);
+                    return new JointTwist(joint, lower, hand, t.Share);
                 })];
-                (uint, float)[] upperTwists = [.. chain.UpperTwist.Select((t, i) =>
+                JointTwist[] upperArm = [.. chain.UpperTwist.Select((t, i) =>
                 {
                     uint joint = Joint(t.Joint, $"{field}.upperTwist[{i}]");
                     if (!Descends(joint, upper) || joint == lower || Descends(joint, lower))
                         throw new InvalidOperationException($"{field}.upperTwist[{i}]: '{t.Joint}' in the arms model '{rig.Model}' does not lie on the arm below '{chain.Upper}' and above '{chain.Lower}'.");
-                    return (joint, t.Share);
+                    return new JointTwist(joint, upper, lower, t.Share, JointTwistKind.Counter);
                 })];
                 return new(left, upper, lower, hand,
                     [.. chain.Fingers.Select((f, i) => f.Select(n => Joint(n, $"{field}.fingers[{i}]")).ToArray())],
-                    [.. chain.Thumb.Select(n => Joint(n, $"{field}.thumb"))], twists, upperTwists, chain.Weapon is { } weapon ? Joint(weapon, $"{field}.weapon") : null);
+                    [.. chain.Thumb.Select(n => Joint(n, $"{field}.thumb"))], [.. forearm, .. upperArm], chain.Weapon is { } weapon ? Joint(weapon, $"{field}.weapon") : null);
             }
             main = Arm(rig.Main, "main", false);
             off = Arm(rig.Off, "off", true);
+            // The forearms' twist joints share the hands' roll about them, as the Engine draws it after the reach.
+            twists = [.. main.Twists, .. off.Twists];
             camera = rig.Camera is { } seen ? Joint(seen, "camera") : null;
             // Each hand's joints named once for the Engine's hand landmarks.
             HandRig Hand(ArmJoints chain, HandSide side) => HandRig.FromJoints(joints, objectId, side, chain.Hand, chain.Thumb,
@@ -204,10 +228,9 @@ public sealed class FirstPersonArms : IDisposable
     {
         get
         {
-            if (camera is not { } joint || lead.Led <= 0 || lead.Playing is not { } playing) return (Vector3.Zero, Quaternion.Identity);
-            early ??= Sampled(playing);
+            if (camera is not { } joint || (early ??= Sampled()) is not { } posed) return (Vector3.Zero, Quaternion.Identity);
             Quaternion turn = HeldFrames.Turn(rig.Turn);
-            Transform at = early[joint].Model;
+            Transform at = posed[joint].Model;
             return (Vector3.Transform(at.Translation * rig.Scale, turn) * lead.Led,
                 Quaternion.Slerp(Quaternion.Identity, Quaternion.Normalize(turn * at.Rotation * Quaternion.Inverse(turn)), lead.Led));
         }
@@ -260,12 +283,14 @@ public sealed class FirstPersonArms : IDisposable
         Transform placed = Placement();
         Vector3 Shoulder(Vector3 joint) => placed.Translation + Vector3.Transform(joint * rig.Scale, placed.Rotation);
         Vector3 best = Vector3.Zero;
-        foreach (var (shoulder, hand, length, leftArm) in new[] { (Shoulder(right), mainHand, ArmLength.Main, false), (Shoulder(left), offHand, ArmLength.Off, true) })
+        void Short(Vector3 shoulder, in HandAim hand, float length, bool leftArm)
         {
             Vector3 toward = Wrist(hand, leftArm).Wrist - shoulder;
             float beyond = toward.Length() - (length - Slack);
             if (beyond > best.Length()) best = Vector3.Normalize(toward) * beyond;
         }
+        Short(Shoulder(right), mainHand, ArmLength.Main, false);
+        Short(Shoulder(left), offHand, ArmLength.Off, true);
         reaching = best.Length() > MostReaching ? Vector3.Normalize(best) * MostReaching : best;
     }
 
@@ -285,7 +310,7 @@ public sealed class FirstPersonArms : IDisposable
             throw new InvalidOperationException($"clip: the arms model '{rig.Model}' and its packs have no clip '{f.Clip}'. Its clips: {string.Join(", ", clips)}.");
         // Arms whose clips hold the weapon, led from the start, have no weapon-led pose to fade from.
         lead.Advance(instance is null && main.Weapon is not null && frame is { } first ? first with { Fade = 0 } : frame, delta);
-        (ride, sampled, early) = (null, null, null);
+        (ride, sampled, early, drawn) = (null, null, null, null);
         if (lead.Led > 0) reaching = Vector3.Zero;
         Layer();
     }
@@ -301,10 +326,10 @@ public sealed class FirstPersonArms : IDisposable
     public (Vector3 Grip, Quaternion Look) Ride(HandAim mainHand)
     {
         (ride, sampled) = (null, null);
-        if (lead.Led <= 0 || lead.Playing is not { } playing) return (mainHand.Grip, mainHand.Look);
-        Prepare();
-        JointPose[] posed = early ?? Sampled(playing);
+        JointPose[]? clip = early ?? Sampled();
         early = null;
+        if (clip is not { } posed) return (mainHand.Grip, mainHand.Look);
+        Prepare();
         Transform placed = Placement();
         if (main.Weapon is { } joint) return RideJoint(mainHand, posed, joint, placed);
         (Vector3 wrist, Vector3 pole, Quaternion kept, WristBend bend) = ClipHand(main, posed, mainHand.Pole);
@@ -321,18 +346,39 @@ public sealed class FirstPersonArms : IDisposable
             Look = Quaternion.Slerp(mainHand.Look, look, led),
             Pole = Vector3.Lerp(mainHand.Pole, Out(pole), led),
         };
-        ride = (aim, bend.Clamped > 0 ? (wrist, pole, kept) : null);
+        ride = (aim, bend.Clamped > 0 ? (wrist, pole, kept) : null, null);
         sampled = posed;
         return (aim.Grip, aim.Look);
     }
 
-    // The clips' pose this update. The instance plays the clips as Lead laid them, however many are fading. Before it
-    // exists, the model samples what Reach will create it playing: the rig's clip at its start with the playing clip laid
-    // over it as Layer lays it, so the first update rides the pose the instance then draws. (Clips fading under the
-    // playing one before the first Reach, which only a second Lead without a Reach between makes, are left out.)
-    private JointPose[] Sampled(ArmClipFrame playing) => (instance is not null
-        ? animation.SampleJointPose(AnimationPoseSampleRequest.OfCurrentPlayback(instance, Unplaced, false))
-        : animation.SampleModelJointPose(new(model, rig.Clip, 0, playing.Clip, playing.Time, lead.Led * lead.Blend, true, Unplaced))).ToArray();
+    // The clips' pose this update; null for arms led by their weapons. The instance plays the clips as Lead laid them,
+    // however many are fading. Before it exists, and while it is not drawn, the model samples what it will be drawn
+    // playing: the rig's clip at its start with the playing clip laid over it as Layer lays it, so the update that publishes
+    // the arms rides the pose they are then drawn in. (Clips fading under the playing one before the first Reach, which
+    // only a second Lead without a Reach between makes, are left out.)
+    private JointPose[]? Sampled()
+    {
+        if (lead.Led <= 0) return null;
+        if (instance is not null)
+        {
+            drawn = animation.ReadJointPose(instance, drawnRoom, reachRoom);
+            if (drawn is { Reported: true })
+                return Kept(animation.SampleJointPose(AnimationPoseSampleRequest.OfCurrentPlayback(instance, Unplaced, false), clipRoom), clipRoom);
+            // The Engine has no pose of an object that is not in the scene, and nothing of it to fade from.
+            lead.Settle();
+            Layer();
+        }
+        return lead.Playing is { } playing
+            ? Kept(animation.SampleModelJointPose(new(model, rig.Clip, 0, playing.Clip, playing.Time, lead.Led * lead.Blend, true, Unplaced), clipRoom), clipRoom)
+            : null;
+    }
+
+    // An answer in the room it was asked into. A product's own service may answer without using the room.
+    private static JointPose[] Kept(ReadOnlyMemory<JointPose> answer, JointPose[] room)
+    {
+        answer.CopyTo(room);
+        return room;
+    }
 
     // The look on the clip's weapon joint. The hand is the clip's own, so what a hand reaching for the look while the
     // arms fade holds it by goes from the aim's hold to where the clip has the weapon in the hand.
@@ -345,16 +391,14 @@ public sealed class FirstPersonArms : IDisposable
         Quaternion turn = Quaternion.Normalize(placed.Rotation * hand.Rotation * Quaternion.Inverse(main.Frame));
         (Quaternion hold, Vector3 palm) = Grasp(mainHand, false);
         float led = lead.Led;
-        Quaternion seated = Quaternion.Inverse(Quaternion.Slerp(hold, Quaternion.Normalize(Quaternion.Inverse(look) * turn), led));
         HandAim aim = mainHand with
         {
             Grip = Vector3.Lerp(mainHand.Grip, grip, led),
             Look = Quaternion.Slerp(mainHand.Look, look, led),
             Pole = Vector3.Lerp(mainHand.Pole, Out(posed[main.Lower].Model.Translation), led),
-            Solved = new(mainHand.Solved?.Shape ?? HandShape.None, new(new(
-                Vector3.Lerp(palm, Vector3.Transform(grip - Out(hand.Translation), Quaternion.Inverse(turn)), led), [seated.W, seated.X, seated.Y, seated.Z]))),
         };
-        ride = (aim, null);
+        ride = (aim, null, (Quaternion.Normalize(Quaternion.Slerp(hold, Quaternion.Normalize(Quaternion.Inverse(look) * turn), led)),
+            Vector3.Lerp(palm, Vector3.Transform(grip - Out(hand.Translation), Quaternion.Inverse(turn)), led)));
         sampled = posed;
         return (aim.Grip, aim.Look);
     }
@@ -401,9 +445,11 @@ public sealed class FirstPersonArms : IDisposable
             animation.SetPlayback(new(instance, AnimationPlaybackKind.Play, rig.Clip, AnimationLoopMode.Repeat, 1, 1, true, 0, true, 0));
             Layer();
         }
-        if (animation.ReadJointPose(instance) is { Reported: true } drawn)
+        AnimationJointPoseResult last = drawn ?? animation.ReadJointPose(instance, drawnRoom, reachRoom);
+        drawn = null;
+        if (last.Reported)
         {
-            JointPose[] joints = drawn.Joints.ToArray();
+            JointPose[] joints = Kept(last.Joints, drawnRoom);
             drawnJoints = joints;
             // A clip moves the shoulders as it acts, so the arms stay placed where they last were weapon-led.
             if (drawnLed <= 0 || upperArm is null)
@@ -414,8 +460,8 @@ public sealed class FirstPersonArms : IDisposable
             if (!main.Measured) main.Measure(joints, rig.Digits);
             if (!off.Measured) off.Measure(joints, rig.Digits);
             ArmLength = (main.Length(joints) * rig.Scale, off.Length(joints) * rig.Scale);
-            IkChainReach[] reached = drawn.IkChains.ToArray();
-            float Fell(bool offHand) => Array.IndexOf(reachedBy, offHand) is var at && at >= 0 && at < reached.Length ? reached[at].Shortfall * rig.Scale : 0;
+            ReadOnlyMemory<IkChainReach> reached = last.IkChains;
+            float Fell(bool offHand) => reachedBy.IndexOf(offHand) is var at && at >= 0 && at < reached.Length ? reached.Span[at].Shortfall * rig.Scale : 0;
             Shortfall = (Fell(false), Fell(true));
         }
         drawnLed = lead.Led;
@@ -423,17 +469,14 @@ public sealed class FirstPersonArms : IDisposable
         Quaternion unturn = Quaternion.Inverse(placed.Rotation);
         // Camera space into the model's own space, where the IK targets and hand turns are given.
         Vector3 Into(Vector3 point) => Vector3.Transform(point - placed.Translation, unturn) / rig.Scale;
-        List<TwoBoneIk> chains = [];
-        List<bool> reachers = [];
-        List<JointOverride> overrides = [];
-        List<JointTwist> twists = [];
+        chains.ResetWrittenCount();
+        overrides.ResetWrittenCount();
+        reachedBy.Clear();
         float led = lead.Led;
-        foreach (var (side, aimed) in new[] { (main, mainHand), (off, offHand) })
+        for (int i = 0; i < 2; i++)
         {
-            HandAim hand = aimed;
-            // The forearm's twist joints share the hand's roll about the forearm, as the Engine draws it after the reach.
-            twists.AddRange(side.Twists.Select(t => new JointTwist(t.Joint, side.Lower, side.Hand, t.Share)));
-            twists.AddRange(side.UpperTwists.Select(t => new JointTwist(t.Joint, side.Upper, side.Lower, t.Share, JointTwistKind.Counter)));
+            (Side side, HandAim hand) = i == 0 ? (main, mainHand) : (off, offHand);
+            (Quaternion Hold, Vector3 Palm)? seat = null;
             // How far the hand leaves its clip for its aim, and its digits their clip for the look's shape.
             float weight = 1;
             if (led > 0 && side == main && ride is { } riding)
@@ -443,16 +486,16 @@ public sealed class FirstPersonArms : IDisposable
                     // Fully clip-led, the hand is the clip's, unless the clip bends its wrist past the range.
                     if (riding.Clamped is { } clamped && side.Measured)
                     {
-                        chains.Add(new(side.Upper, side.Lower, side.Hand, PoseSpace.Model, clamped.Wrist, clamped.Pole, 1));
-                        reachers.Add(false);
-                        overrides.Add(JointOverride.Orient(side.Hand, PoseSpace.Model, Quaternion.Normalize(clamped.Canonical * side.Frame)));
+                        chains.Write([new(side.Upper, side.Lower, side.Hand, PoseSpace.Model, clamped.Wrist, clamped.Pole, 1)]);
+                        reachedBy.Add(false);
+                        overrides.Write([JointOverride.Orient(side.Hand, PoseSpace.Model, Quaternion.Normalize(clamped.Canonical * side.Frame))]);
                     }
                     // Its digits too, unless the aim shapes them over the clip as a weapon-led hand's.
                     if (riding.Aim.ShapeClip && side.Measured)
-                        overrides.AddRange(side.Close(rig, arms.Hands, riding.Aim.Shape ?? riding.Aim.Solved?.Shape, riding.Aim.Closure).Select(t => JointOverride.AddLocalRotation(t.Joint, t.Turn)));
+                        side.Close(overrides, rig, arms.Hands, riding.Aim.Shape ?? riding.Aim.Solved?.Shape, riding.Aim.Closure);
                     continue;
                 }
-                hand = riding.Aim;
+                (hand, seat) = (riding.Aim, riding.Seat);
             }
             else if (led > 0 && side == off)
             {
@@ -465,9 +508,9 @@ public sealed class FirstPersonArms : IDisposable
                     (Vector3 wrist, Vector3 swung, Quaternion kept, played) = ClipHand(side, clipped, hand.Pole);
                     if (played.Clamped > 0)
                     {
-                        chains.Add(new(side.Upper, side.Lower, side.Hand, PoseSpace.Model, wrist, swung, 1));
-                        reachers.Add(false);
-                        overrides.Add(JointOverride.Orient(side.Hand, PoseSpace.Model, Quaternion.Normalize(kept * side.Frame)));
+                        chains.Write([new(side.Upper, side.Lower, side.Hand, PoseSpace.Model, wrist, swung, 1)]);
+                        reachedBy.Add(false);
+                        overrides.Write([JointOverride.Orient(side.Hand, PoseSpace.Model, Quaternion.Normalize(kept * side.Frame))]);
                     }
                 }
                 if (weight <= 0)
@@ -477,7 +520,8 @@ public sealed class FirstPersonArms : IDisposable
                 }
             }
             float shaping = side == main ? (hand.ShapeClip ? 1 : 1 - led) : weight;
-            (Quaternion turn, Vector3 palm) = Holding(hand, side.Left);
+            (Quaternion hold, Vector3 palm) = seat ?? Grasp(hand, side.Left);
+            Quaternion turn = Quaternion.Normalize(hand.Look * hold);
             Vector3 grip = Into(hand.Grip), pole = Into(hand.Pole);
             palm /= rig.Scale;
             // The hand's canonical frame in the model's space, kept within the wrist's range of the forearm the reach
@@ -490,7 +534,7 @@ public sealed class FirstPersonArms : IDisposable
             {
                 (Quaternion kept, Vector3 swung, WristBend bend) = side.Limit(posed, rig.Wrist, target, pole, canonical);
                 WristBend asked = bend;
-                for (int i = 0; i < MostSettling && bend.Clamped > 0; i++)
+                for (int pass = 0; pass < MostSettling && bend.Clamped > 0; pass++)
                 {
                     Vector3 next = grip - Vector3.Transform(palm, kept);
                     if (Vector3.Distance(next, target) * rig.Scale < Settled) break;
@@ -506,15 +550,14 @@ public sealed class FirstPersonArms : IDisposable
                 }
                 (canonical, pole, side.Bend) = (kept, swung, bend with { Flexion = asked.Flexion, Ulnar = asked.Ulnar, Roll = asked.Roll });
             }
-            chains.Add(new(side.Upper, side.Lower, side.Hand, PoseSpace.Model, target, pole, weight));
-            reachers.Add(side == off);
+            chains.Write([new(side.Upper, side.Lower, side.Hand, PoseSpace.Model, target, pole, weight)]);
+            reachedBy.Add(side == off);
             if (!side.Measured) continue;
-            overrides.Add(JointOverride.Orient(side.Hand, PoseSpace.Model, Quaternion.Normalize(canonical * side.Frame), weight));
+            overrides.Write([JointOverride.Orient(side.Hand, PoseSpace.Model, Quaternion.Normalize(canonical * side.Frame), weight)]);
             if (shaping > 0)
-                overrides.AddRange(side.Close(rig, arms.Hands, hand.Shape ?? hand.Solved?.Shape, hand.Closure).Select(t => JointOverride.AddLocalRotation(t.Joint, t.Turn, shaping)));
+                side.Close(overrides, rig, arms.Hands, hand.Shape ?? hand.Solved?.Shape, hand.Closure, shaping);
         }
-        reachedBy = [.. reachers];
-        animation.SetPose(new(instance, chains.ToArray(), overrides.ToArray(), twists.ToArray()));
+        animation.SetPose(new(instance, chains.WrittenMemory, overrides.WrittenMemory, twists));
     }
 
     // The clips over the rig's: those fading out at their held times and shares, bottom first, then the playing one over
@@ -600,7 +643,7 @@ public sealed class FirstPersonArms : IDisposable
     // upper arm twist joints and their shares, the joint its clips hold a weapon at, and what is measured from the drawn model: the turn from the hand's canonical
     // frame to its joint's, each finger joint's curl axis in its own frame, and each thumb joint's turn in the hand's
     // canonical frame and its bone in its own frame.
-    private sealed class Side(bool left, uint upper, uint lower, uint hand, uint[][] fingers, uint[] thumb, (uint Joint, float Share)[] twists, (uint Joint, float Share)[] upperTwists, uint? weapon)
+    private sealed class Side(bool left, uint upper, uint lower, uint hand, uint[][] fingers, uint[] thumb, JointTwist[] twists, uint? weapon)
     {
         private readonly Dictionary<uint, Vector3> curls = [];
         private readonly (Quaternion Turn, Vector3 Bone)[] thumbs = new (Quaternion, Vector3)[3];
@@ -609,8 +652,7 @@ public sealed class FirstPersonArms : IDisposable
         internal uint Upper => upper;
         internal uint Lower => lower;
         internal uint Hand => hand;
-        internal (uint Joint, float Share)[] Twists => twists;
-        internal (uint Joint, float Share)[] UpperTwists => upperTwists;
+        internal JointTwist[] Twists => twists;
         internal uint? Weapon => weapon;
         internal bool Measured { get; private set; }
         internal Quaternion Frame { get; private set; } = Quaternion.Identity;
@@ -701,7 +743,7 @@ public sealed class FirstPersonArms : IDisposable
                 const float Worthwhile = .5f;
                 float least = Past(asked);
                 for (int i = 1; i <= Steps && least > 0; i++)
-                    foreach (float sign in new[] { 1f, -1f })
+                    for (float sign = 1; sign >= -1; sign -= 2)
                     {
                         float at = sign * range.Elbow * i / Steps, past = PastAt(at);
                         if (past <= 0)
@@ -739,13 +781,13 @@ public sealed class FirstPersonArms : IDisposable
         internal HandShape Knuckles(JointPose[] joints) =>
             HandKnuckles.Read(joints, Quaternion.Normalize(joints[hand].Model.Rotation * Quaternion.Inverse(Frame)), fingers, thumb, left);
 
-        // Each digit joint's turn over the clip: the rig's grip (to the canonical holding pose), the look's shape, then
+        // Each digit joint's turn over the clip, by its share: the rig's grip (to the canonical holding pose), the look's shape, then
         // the closure toward the arms' close at 1 or open at -1. Opening blends the shape toward the open bend, so a
         // shaped finger never bends back past it; squeezing adds to the shape. Curls are negative turns about the curl
         // axis (toward the palm). Each thumb bone is aimed where its clip's [curl, swing] plus the added ones put it in
         // the hand's canonical frame (swing mirrored on the left), so the drawn thumb reads as asked whatever its
         // joints' own frames.
-        internal IEnumerable<(uint Joint, Quaternion Turn)> Close(ArmRig rig, ArmDigits digits, HandShape? shape, float closure)
+        internal void Close(ArrayBufferWriter<JointOverride> into, ArmRig rig, ArmDigits digits, HandShape? shape, float closure, float share = 1)
         {
             DigitBend bend = closure > 0 ? digits.Close : digits.Open;
             HandShape grip = left ? rig.Grip.Off ?? rig.Grip.Main : rig.Grip.Main;
@@ -755,24 +797,25 @@ public sealed class FirstPersonArms : IDisposable
                 for (int i = 0; i < 3; i++)
                 {
                     float curl = grip.Fingers[f][i] + Bend(shape?.Fingers[f][i] ?? 0, bend.Fingers[i]);
-                    if (curl != 0) yield return (fingers[f][i], Quaternion.CreateFromAxisAngle(curls[fingers[f][i]], -curl * Radians));
+                    if (curl != 0) into.Write([JointOverride.AddLocalRotation(fingers[f][i], Quaternion.CreateFromAxisAngle(curls[fingers[f][i]], -curl * Radians), share)]);
                 }
-            float[][] added = [.. Enumerable.Range(0, 3).Select(i => new[] {
-                grip.Thumb[i][0] + Bend(shape?.Thumb[i][0] ?? 0, bend.Thumb[i][0]), grip.Thumb[i][1] + Bend(shape?.Thumb[i][1] ?? 0, bend.Thumb[i][1]) })];
-            if (Clip is not { } clip || added.All(a => a[0] == 0 && a[1] == 0)) yield break;
+            Span<Vector2> added = stackalloc Vector2[3];
+            for (int i = 0; i < 3; i++)
+                added[i] = new(grip.Thumb[i][0] + Bend(shape?.Thumb[i][0] ?? 0, bend.Thumb[i][0]), grip.Thumb[i][1] + Bend(shape?.Thumb[i][1] ?? 0, bend.Thumb[i][1]));
+            if (Clip is not { } clip || added.IndexOfAnyExcept(Vector2.Zero) < 0) return;
             // A joint's angles are its bone's from the bone before, so each bone's rise and swing in the canonical
             // frame are the sums down the thumb; `moved` is how far the joints above have turned it (canonical frame).
             float rise = 0, swing = 0;
             Quaternion moved = Quaternion.Identity;
             for (int i = 0; i < 3; i++)
             {
-                rise += (clip.Thumb[i][0] + added[i][0]) * Radians;
-                swing += (clip.Thumb[i][1] + added[i][1]) * Radians * side;
+                rise += (clip.Thumb[i][0] + added[i].X) * Radians;
+                swing += (clip.Thumb[i][1] + added[i].Y) * Radians * side;
                 Vector3 aim = new(-MathF.Cos(rise) * MathF.Sin(swing), MathF.Cos(rise) * MathF.Cos(swing), -MathF.Sin(rise));
                 Quaternion placed = Quaternion.Normalize(moved * thumbs[i].Turn);
                 Quaternion arc = Arc(Vector3.Transform(thumbs[i].Bone, placed), aim);
                 moved = Quaternion.Normalize(arc * moved);
-                yield return (thumb[i], Quaternion.Normalize(Quaternion.Inverse(placed) * arc * placed));
+                into.Write([JointOverride.AddLocalRotation(thumb[i], Quaternion.Normalize(Quaternion.Inverse(placed) * arc * placed), share)]);
             }
         }
 

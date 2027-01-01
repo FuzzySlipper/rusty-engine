@@ -70,9 +70,11 @@ internal sealed class ClipLead
     private readonly List<(string Clip, float Time, float Weight)> under = [];
     private ArmClipFrame? playing;
     private float blend = 1, led;
+    // Whether the last frame led by a clip, so where the arms are fading to.
+    private bool clipLed;
 
     internal ArmClipFrame? Playing => playing;
-    internal IReadOnlyList<(string Clip, float Time, float Weight)> Under => under;
+    internal List<(string Clip, float Time, float Weight)> Under => under;
     internal float Blend => blend;
     internal float Led => led;
 
@@ -82,6 +84,7 @@ internal sealed class ClipLead
 
     internal void Advance(ArmClipFrame? frame, float delta)
     {
+        clipLed = frame is not null;
         float fade = frame?.Fade ?? playing?.Fade ?? 0;
         float Step(float value, float toward) => fade <= 0 ? toward : toward > value ? MathF.Min(toward, value + delta / fade) : MathF.Max(toward, value - delta / fade);
         if (frame is { } next)
@@ -113,4 +116,7 @@ internal sealed class ClipLead
             }
         }
     }
+
+    /// <summary>Ends every fade where it is going.</summary>
+    internal void Settle() => Advance(clipLed ? playing : null, float.PositiveInfinity);
 }
