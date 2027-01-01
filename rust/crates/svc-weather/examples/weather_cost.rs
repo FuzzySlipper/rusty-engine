@@ -99,6 +99,14 @@ fn main() {
         weather.airs(&places, 15.0)
     });
     timed("one place", 99, || weather.air([900.0, 900.0], 15.0));
+    let lent = land::lent(600, 40_000.0);
+    let lent = Weather {
+        fronts: &lent,
+        ..weather
+    };
+    timed("one place under 600 fronts of 256 pieces", 99, || {
+        lent.air([900.0, 900.0], 15.0)
+    });
 
     let Some(folder) = std::env::args().nth(1) else {
         return;

@@ -1,7 +1,7 @@
 //! The air at a place and an hour.
 
 use crate::{
-    front::{Disc, Fair, Front, Leg, Supply},
+    front::{bounds, Disc, Fair, Front, Leg, Supply},
     ground::{rain_share, Ground, Here, COLD},
     smooth, sun,
 };
@@ -76,7 +76,7 @@ pub(crate) struct Cuts<'a> {
 }
 
 impl<'a> Past<'a> {
-    fn of(fair: &Fair, fronts: &'a [Front], hours: f64) -> Self {
+    fn of(fair: &Fair, fronts: impl Iterator<Item = &'a Front> + Clone, hours: f64) -> Self {
         let supply = Supply::new(fair, &[], [0.0; 2]);
         let cuts: Vec<f64> = whole(hours).collect();
         let clear = cuts.windows(2).fold(0.0, |cold, ends| {
@@ -85,11 +85,11 @@ impl<'a> Past<'a> {
         });
         Self {
             hours,
-            now: (fronts.iter())
+            now: (fronts.clone())
                 .filter_map(|front| front.disc(hours))
                 .collect(),
-            legs: (fronts.iter())
-                .flat_map(|front| front.legs([hours - WET_HOURS as f64, hours]))
+            legs: fronts
+                .flat_map(|front| front.legs(looked_at(hours)))
                 .collect(),
             clear,
         }
@@ -109,6 +109,19 @@ impl<'a> Past<'a> {
             ..*self
         }
     }
+}
+
+fn looked_at(hours: f64) -> [f64; 2] {
+    [hours - WET_HOURS as f64, hours]
+}
+
+/// A circle that holds all of these places, a metre wider for what is lost in
+/// rounding.
+fn around(places: &[[f64; 2]]) -> ([f64; 2], f64) {
+    let (least, most) = bounds(places.iter().copied());
+    let middle = [0, 1].map(|axis| (least[axis] + most[axis]) / 2.0);
+    let radius = (most[0] - middle[0]).hypot(most[1] - middle[1]) + 1.0;
+    (middle, radius)
 }
 
 /// The whole hours looked back over from one, and the ends of that. They are
@@ -134,7 +147,13 @@ impl<'a> Weather<'a> {
 
     /// The same for many places at one hour, which is cheaper.
     pub fn airs(&self, places: &[[f64; 2]], hours: f64) -> Vec<Air> {
-        let past = self.past(hours);
+        // A game lends fronts for all the sky it shows, and asks about a few
+        // places under it.
+        let (middle, radius) = around(places);
+        let near: Vec<&Front> = (self.fronts.iter())
+            .filter(|front| front.comes_near(middle, radius, looked_at(hours)))
+            .collect();
+        let past = Past::of(self.fair, near.into_iter(), hours);
         let mut cuts = Cuts::default();
         (places.iter())
             .map(|at| self.within(&past, *at, &mut cuts))
@@ -142,7 +161,7 @@ impl<'a> Weather<'a> {
     }
 
     pub(crate) fn past(&self, hours: f64) -> Past<'a> {
-        Past::of(self.fair, self.fronts, hours)
+        Past::of(self.fair, self.fronts.iter(), hours)
     }
 
     pub(crate) fn within<'b>(&self, past: &Past<'b>, at: [f64; 2], cuts: &mut Cuts<'b>) -> Air {

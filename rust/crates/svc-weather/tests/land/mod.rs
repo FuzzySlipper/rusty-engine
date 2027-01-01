@@ -153,3 +153,43 @@ pub fn height(x: f64, z: f64) -> f64 {
     let sea = smooth(-62_000.0, -50_000.0, x);
     (plain + valley + cut + relief + rough) * sea - 60.0 * (1.0 - sea)
 }
+
+/// So many fronts within so many metres, drawn anew each time from one seed:
+/// short ways in many pieces, as a library gives them that bends them round
+/// land.
+pub fn lent(count: usize, within: f64) -> Vec<Front> {
+    let mut draw = 0x9E37_79B9_7F4A_7C15u64;
+    let mut next = || {
+        draw ^= draw << 13;
+        draw ^= draw >> 7;
+        draw ^= draw << 17;
+        (draw >> 11) as f64 / (1u64 << 53) as f64
+    };
+    (0..count)
+        .map(|_| {
+            let from = [next(), next()].map(|along| (along - 0.5) * 2.0 * within);
+            let born = next() * 60.0 - 44.0;
+            let turn = next() * std::f64::consts::TAU;
+            let points = (0..=256).map(|own| {
+                let along = f64::from(own) / 256.0;
+                let far = along * 22_000.0;
+                let bend = (along * 3.0).sin() * 2000.0;
+                Point {
+                    at: [
+                        from[0] + far * turn.cos() - bend * turn.sin(),
+                        from[1] + far * turn.sin() + bend * turn.cos(),
+                    ],
+                    strength: smooth(0.0, 0.2, along) * smooth(1.0, 0.7, along),
+                }
+            });
+            Front {
+                brings: rain_front().brings,
+                radius: 1500.0 + next() * 700.0,
+                core: 0.5,
+                born,
+                step: 28.0 / 256.0,
+                points: points.collect(),
+            }
+        })
+        .collect()
+}

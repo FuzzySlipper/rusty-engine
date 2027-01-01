@@ -307,6 +307,35 @@ fn fog_lies_in_a_valley_at_dawn_after_a_clear_still_night() {
 }
 
 #[test]
+fn a_question_takes_in_every_front_that_comes_over_a_place_and_no_other_counts() {
+    let (fair, ground) = (Fair::default(), ground());
+    let fronts = land::lent(300, 40_000.0);
+    let weather = Weather {
+        fair: &fair,
+        fronts: &fronts,
+        ground: Some(&ground),
+    };
+    // With places so far off no front is left out.
+    let ends = [[-1e9; 2], [1e9; 2]];
+    let places: Vec<_> = (0..60)
+        .map(|own| [f64::from(own % 10) * 9000.0, f64::from(own / 10) * 14_000.0])
+        .map(|at| [at[0] - 40_500.0, at[1] - 35_000.0])
+        .collect();
+    let mut wet = 0;
+    for hours in [0.0, 7.3, 15.0, 29.5] {
+        let all = weather.airs(&[&ends[..], &places].concat(), hours);
+        assert_eq!(weather.airs(&places, hours), all[2..]);
+        assert_eq!(weather.airs(&places[7..9], hours), all[9..11]);
+        for (at, air) in places.iter().zip(&all[2..]) {
+            assert_eq!(weather.air(*at, hours), *air, "{at:?} at {hours}");
+            wet += usize::from(air.rain > 0.0 || air.wet > 0.0);
+        }
+    }
+    assert!((40..200).contains(&wet), "{wet} of 240 had rain");
+    assert!(weather.airs(&[], 15.0).is_empty());
+}
+
+#[test]
 fn a_map_says_what_a_question_does_and_stays_so_as_it_moves() {
     let (fair, ground) = (Fair::default(), ground());
     let fronts = [land::rain_front()];

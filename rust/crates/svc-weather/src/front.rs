@@ -1,5 +1,7 @@
 //! The fronts: where each is and how strong, at any hour of its life.
 
+use std::ops::Range;
+
 use crate::smooth;
 
 /// What a front brings where it is at full strength.
@@ -117,13 +119,29 @@ impl Front {
         })
     }
 
+    /// The points it goes on from within a stretch of hours.
+    fn goes_on_from(&self, hours: [f64; 2]) -> Range<usize> {
+        let last = self.points.len().saturating_sub(1);
+        let [from, to] = hours.map(|hours| (hours - self.born) / self.step);
+        from.floor().max(0.0) as usize..(to.ceil().max(0.0) as usize).min(last)
+    }
+
+    /// Whether it may reach into a circle within a stretch of hours. It goes by
+    /// a box about its way, which takes far less than its legs do.
+    pub(crate) fn comes_near(&self, middle: [f64; 2], radius: f64, hours: [f64; 2]) -> bool {
+        let goes = self.goes_on_from(hours);
+        let way = self.points.get(goes.start..=goes.end).unwrap_or_default();
+        let (least, most) = bounds(way.iter().map(|point| point.at));
+        let reach = self.radius + radius;
+        let within =
+            |axis: usize| least[axis] - reach < middle[axis] && middle[axis] < most[axis] + reach;
+        within(0) && within(1)
+    }
+
     /// Its ways from point to point within a stretch of hours.
     pub(crate) fn legs(&self, [from, to]: [f64; 2]) -> impl Iterator<Item = Leg<'_>> {
         let last = self.points.len().saturating_sub(1);
-        let along = |hours: f64| (hours - self.born) / self.step;
-        let first = along(from).floor().max(0.0) as usize;
-        let end = (along(to).ceil().max(0.0) as usize).min(last);
-        (first..end).filter_map(move |own| {
+        self.goes_on_from([from, to]).filter_map(move |own| {
             let starts = self.born + own as f64 * self.step;
             let hours = [starts.max(from), (starts + self.step).min(to)];
             let (a, b) = (self.points[own], self.points[own + 1]);
@@ -144,6 +162,18 @@ impl Front {
             })
         })
     }
+}
+
+/// The least and the most along each axis; nothing lies between them without
+/// any places.
+pub(crate) fn bounds(places: impl Iterator<Item = [f64; 2]>) -> ([f64; 2], [f64; 2]) {
+    let none = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    places.fold(none, |(least, most), at| {
+        (
+            [0, 1].map(|axis| at[axis].min(least[axis])),
+            [0, 1].map(|axis| at[axis].max(most[axis])),
+        )
+    })
 }
 
 /// A front on its way from one of its points to the next.
