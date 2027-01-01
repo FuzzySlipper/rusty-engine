@@ -1290,7 +1290,7 @@ mod tests {
         let faces = |object: &CubeObject| -> Vec<[i8; 3]> {
             let cells: Vec<_> = object.bodies[0].cells().collect();
             let states = cells.iter().map(|look| {
-                let state = object.looks[*look as usize - 1].state as u16;
+                let state = object.looks[*look as usize - 1].state;
                 let state = VoxelState::from_raw(state).expect("a state");
                 assert_eq!((state.variant(), state.quarter_turns()), (3, 1));
                 state.shape().faces()

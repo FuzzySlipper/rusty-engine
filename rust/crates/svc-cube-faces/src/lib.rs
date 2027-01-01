@@ -74,9 +74,9 @@ impl CubeFace {
         let mut cut = 0;
         if let Some(Cut { corners, runs }) = self.cut {
             let [a, b, c] = corners.map(u32::from);
-            let bits = a | b << 3 | c << 6;
+            let bits = a | (b << 3) | (c << 6);
             second = bits as u8;
-            cut = CUT | (bits >> 8) * CUT_CORNERS;
+            cut = CUT | ((bits >> 8) * CUT_CORNERS);
             first = if runs {
                 self.sides[0].max(self.sides[1]) as u8
             } else {
