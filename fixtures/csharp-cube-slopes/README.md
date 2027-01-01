@@ -11,4 +11,4 @@ rusty asset cube-objects models/slopes.json --output content/objects
 ```
 
 Live-debug commands: `slopes.compare chair DualContouring`, `slopes.only kennel Slopes 0.6`,
-`slopes.many Slopes 24 24 0.8`, `slopes.view`, `slopes.shoot`, `slopes.relief true`.
+`slopes.many Slopes 24 24 1.5`, `slopes.view`, `slopes.shoot`, `slopes.relief true`.
