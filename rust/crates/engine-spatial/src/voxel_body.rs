@@ -801,7 +801,13 @@ mod tests {
     /// still look the way they did.
     #[test]
     fn a_body_settles_onto_the_nearest_cells_of_the_grid() {
-        let voxels = scene_voxels();
+        // Slopes, an outer corner and an inner one.
+        let mut voxels = scene_voxels();
+        let shapes: Vec<_> = core_voxel::VoxelShape::all().step_by(7).collect();
+        for (voxel, shape) in voxels.iter_mut().zip(shapes.into_iter().cycle()) {
+            let state = VoxelState::from_raw(voxel.state).unwrap();
+            voxel.state = state.with_shape(shape).raw();
+        }
         let scene = scene(voxels.clone());
         let taken = scene
             .detach_voxels(voxels.iter().map(|v| v.address))
@@ -851,6 +857,10 @@ mod tests {
                 let (was, is) = (body.value(settled.cell), settled.value);
                 assert_eq!(was.material(), is.material());
                 assert_eq!(was.state().variant(), is.state().variant());
+                let (cut, now) = (was.state().shape(), is.state().shape());
+                assert!(!cut.is_cube() && cut.is_inner() == now.is_inner());
+                let faces = whole(turned.to_world(cut.faces().map(f64::from)));
+                assert_eq!(faces, now.faces().map(i64::from));
                 let [a, b, c] = axes.map(|axis| whole(turned.to_world(axis)));
                 let same = [([1, 0, 0], a), ([0, 1, 0], b), ([0, 0, 1], c)]
                     .iter()
