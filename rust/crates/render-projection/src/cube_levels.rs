@@ -125,6 +125,9 @@ fn zooms_alike(one: Option<Zoom>, other: Option<Zoom>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Chosen {
     level: VoxelLevelOfDetail,
+    /// The viewer's place among the voxels, which stays where it is when the
+    /// world's origin moves.
+    from: [f64; 3],
     saw: Option<Zoom>,
     levels_state: u64,
     mesh_state: u64,
@@ -136,6 +139,7 @@ impl Chosen {
     fn now(scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail, saw: Option<Zoom>) -> Self {
         Self {
             level: *level,
+            from: viewer_among(scene, level),
             saw,
             levels_state: scene.cube_levels_state(),
             mesh_state: scene.mesh_state(),
@@ -150,13 +154,26 @@ impl Chosen {
     }
 
     /// Whether the viewer moved farther than `metres` since.
-    fn left_metres(&self, level: &VoxelLevelOfDetail, metres: f64) -> bool {
+    fn left_metres(
+        &self,
+        scene: &VoxelCollisionScene,
+        level: &VoxelLevelOfDetail,
+        metres: f64,
+    ) -> bool {
+        let viewer = viewer_among(scene, level);
         let apart = (0..3)
-            .map(|axis| (level.viewer[axis] - self.level.viewer[axis]).powi(2))
+            .map(|axis| (viewer[axis] - self.from[axis]).powi(2))
             .sum::<f64>();
         // Not a number, and so not far, from nobody's place to the same.
         apart.sqrt() > metres
     }
+}
+
+/// Where the viewer is from the first voxel, in metres.
+fn viewer_among(scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> [f64; 3] {
+    let origin = scene.voxel_world().grid().origin_world();
+    let origin = [origin.x, origin.y, origin.z];
+    std::array::from_fn(|axis| level.viewer[axis] - origin[axis])
 }
 
 fn choose_again_metres(scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> f64 {
@@ -218,7 +235,7 @@ impl Next {
     fn new(drawn: &DrawnPieces, scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) -> Self {
         // A viewer that jumped sees everything anew, and at once.
         let some = (drawn.chosen)
-            .is_some_and(|chosen| !chosen.left_metres(level, jumped_metres(scene, level)));
+            .is_some_and(|chosen| !chosen.left_metres(scene, level, jumped_metres(scene, level)));
         // Of before the relief is read: what is ready later is applied
         // incrementally.
         let chosen = Chosen::now(scene, level, drawn.saw());
@@ -347,7 +364,7 @@ impl DrawnPieces {
                 || (chosen.level.coarse_distance / level.coarse_distance - 1.0).abs() > EASES_BY
                 || (chosen.level.relief_distance - level.relief_distance).abs()
                     > EASES_BY * level.relief_distance
-                || chosen.left_metres(level, choose_again_metres(scene, level))
+                || chosen.left_metres(scene, level, choose_again_metres(scene, level))
         })
     }
 
@@ -488,7 +505,10 @@ impl DrawnPieces {
     /// Drop the next pieces when they are for a scene or a place long gone.
     fn forget_next(&mut self, scene: &VoxelCollisionScene, level: &VoxelLevelOfDetail) {
         self.next.take_if(|next| {
-            !next.chosen.holds(scene) || next.chosen.left_metres(level, jumped_metres(scene, level))
+            !next.chosen.holds(scene)
+                || next
+                    .chosen
+                    .left_metres(scene, level, jumped_metres(scene, level))
         });
     }
 
@@ -556,7 +576,8 @@ impl DrawnPieces {
             }
             return PieceCheck::Stay;
         }
-        if (self.chosen).is_none_or(|chosen| chosen.left_metres(level, jumped_metres(scene, level)))
+        if (self.chosen)
+            .is_none_or(|chosen| chosen.left_metres(scene, level, jumped_metres(scene, level)))
         {
             return PieceCheck::Change;
         }
@@ -988,7 +1009,10 @@ impl<'a> Choice<'a> {
 
 #[cfg(test)]
 mod tests {
-    use engine_spatial::{MaterialVoxel, VoxelEdit, VoxelEditService};
+    use engine_spatial::{
+        MaterialVoxel, VoxelEdit, VoxelEditService, WorldOrigin, WorldOriginRebaseRequest,
+        WorldOriginRebaseService, WorldOriginState,
+    };
     use render_model::{RenderDiff, Transform};
 
     use super::*;
@@ -1369,6 +1393,46 @@ mod tests {
         assert!(drawn.pieces.contains_key(&seen), "what it saw stays");
         settle(&mut drawn, &scene, &turned);
         assert!(drawn.pieces.contains_key(&now) && !drawn.pieces.contains_key(&seen));
+    }
+
+    /// A new origin puts the voxels and the viewer elsewhere alike: the pieces
+    /// are those drawn without it, and what is owed comes a few at a time.
+    #[test]
+    fn a_moved_origin_is_no_jump() {
+        const METRES: i64 = 64;
+        let scene = hills();
+        let mut stays = DrawnPieces::default();
+        let near = |x: f64, coarse_distance| VoxelLevelOfDetail {
+            coarse_distance,
+            ..at(x, 0.0)
+        };
+        stays.update(&scene, &near(0.0, 2.0));
+        stays.update(&scene, &near(0.0, 16.0));
+        assert!(stays.unfinished);
+        let mut moves = stays.clone();
+
+        let mut origin = WorldOriginState::default();
+        let request = WorldOriginRebaseRequest {
+            target_origin: WorldOrigin::new([METRES, 0, 0]),
+            entities: Vec::new(),
+            exclude_outside_envelope: false,
+        };
+        let prepared = WorldOriginRebaseService.prepare(&origin, request).unwrap();
+        let (moved, _) = WorldOriginRebaseService
+            .commit(&mut origin, &scene, &prepared)
+            .unwrap();
+        let keys = |drawn: &DrawnPieces| drawn.pieces.keys().copied().collect::<BTreeSet<_>>();
+        for step in 1..=2 * ZOOM_HOLDS {
+            let x = f64::from(step.min(8)) * 0.25;
+            let before = keys(&moves);
+            stays.update(&scene, &near(x, 16.0));
+            moves.update(&moved, &near(x - METRES as f64, 16.0));
+            let now = keys(&moves);
+            assert_eq!(now, keys(&stays), "{step}");
+            assert!(now.difference(&before).count() <= SPLITS * 8 + JOINS);
+        }
+        assert!(!moves.unfinished);
+        assert_whole(&moves, &moved);
     }
 
     #[test]

@@ -56,6 +56,9 @@ struct RetainedVoxelScenePresentation {
     scatter_exclusions: Arc<[VoxelScatterExclusion]>,
     /// The scene's layer or the backdrop's.
     layer: render_model::RenderLayer,
+    /// Its session's origin as the viewer was last taken, whose place is from
+    /// there.
+    viewer_origin: [i64; 3],
     /// Source slots its chunks drew without a material binding, each
     /// warned of once.
     unbound_warned: BTreeSet<u16>,
@@ -384,6 +387,8 @@ impl RuntimeVoxelScenePresentationBridge {
                 })
                 .chain(renderer_slots.values().copied()),
         )?;
+        let viewer_origin = (self.spatial.scene(request.session))
+            .map_or([0; 3], |scene| scene.world_origin().cell());
         self.state.presentations.insert(
             value,
             RetainedVoxelScenePresentation {
@@ -402,6 +407,7 @@ impl RuntimeVoxelScenePresentationBridge {
                 scatters: BTreeMap::new(),
                 scatter_exclusions: Arc::default(),
                 layer: render_model::RenderLayer::Scene,
+                viewer_origin,
                 unbound_warned: BTreeSet::new(),
             },
         );
@@ -555,6 +561,11 @@ impl RuntimeVoxelScenePresentationBridge {
         let state = &mut self.state;
         if viewer.is_some() {
             state.viewer = viewer;
+            for presentation in state.presentations.values_mut() {
+                if let Ok(scene) = self.spatial.scene(presentation.session) {
+                    presentation.viewer_origin = scene.world_origin().cell();
+                }
+            }
         }
         if !state.presentations.values().any(|presentation| {
             presentation.coarse_distance > 0.0
@@ -1279,13 +1290,22 @@ fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &Spati
         state
             .projector
             .set_layer(&presentation_instance_id(*handle), presentation.layer);
+        let scene = spatial.scene(presentation.session).ok();
+        // The viewer is from the end of the call before, and this one may have
+        // moved the session's origin since.
+        let moved = scene.as_ref().map_or([0.0; 3], |scene| {
+            let (now, then) = (scene.world_origin().cell(), presentation.viewer_origin);
+            std::array::from_fn(|axis| (i128::from(then[axis]) - i128::from(now[axis])) as f64)
+        });
         // A backdrop presentation measures from the backdrop's eye; without
         // a link it draws at full resolution and grows nothing.
-        let viewer = state.viewer.and_then(|viewer| match presentation.layer {
-            render_model::RenderLayer::Backdrop => viewer.backdrop,
-            _ => Some(viewer.world),
-        });
-        let cubes = (spatial.scene(presentation.session).ok())
+        let viewer = (state.viewer)
+            .and_then(|viewer| match presentation.layer {
+                render_model::RenderLayer::Backdrop => viewer.backdrop,
+                _ => Some(viewer.world),
+            })
+            .map(|viewer| std::array::from_fn(|axis| viewer[axis] + moved[axis]));
+        let cubes = scene
             .filter(|scene| scene.cube_levels().is_some())
             .map(|scene| (scene.voxel_size(), scene.mesh_chunks().len()));
         let level = if let Some((size, chunks)) = cubes {
@@ -2216,6 +2236,94 @@ mod tests {
         bridge.begin_call();
         bridge.set_smallest_cube(0.0, false).unwrap();
         assert_eq!(faces(&mut bridge, false), [whole]);
+    }
+
+    /// A game draws its land again in the call that moves the origin, before
+    /// its camera has followed: the pieces stay and only move.
+    #[test]
+    fn far_cubes_stay_as_the_origin_moves_before_the_camera_does() {
+        let mut spatial = RuntimeSpatialBridge::new();
+        let session = session_with_voxel_mode(&mut spatial, NativeVoxelSurfaceMode::GreedyCubes);
+        let mut appearance = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::new(),
+        );
+        appearance.begin_call();
+        let stone = material(&mut appearance);
+        let mut bridge = RuntimeVoxelScenePresentationBridge::new(spatial.collision_source());
+        bridge.bind_appearance(&mut appearance);
+        bridge.bind_spatial(&mut spatial);
+        bridge.begin_call();
+        let bindings = [NativeVoxelSceneMaterialBinding {
+            material_slot: 1,
+            material: stone,
+        }];
+        let presentation = bridge
+            .project_scene(NativeProjectVoxelSceneRequest {
+                session,
+                materials: bindings.as_ptr(),
+                materials_len: bindings.len(),
+            })
+            .unwrap();
+        bridge.set_smallest_cube(1.0, true).unwrap();
+        lay_floor(&mut spatial, session);
+        for _ in 0..2_000 {
+            spatial.settle_deferred_residency();
+            let scene = spatial.collision_source().scene(session).unwrap();
+            if scene.chunks_ahead_of_levels().count() == 0 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        // Seen from either end of the floor, the other end is a wide piece.
+        let mut origin_x = 0;
+        for (target_cell_x, at) in [(64, 0.0), (-128, 32.0)] {
+            for _ in 0..20 {
+                bridge.begin_call();
+                bridge.refresh(presentation).unwrap();
+                bridge
+                    .settle_level_of_detail(standing([at - origin_x as f64, 4.0, 4.0]))
+                    .unwrap();
+            }
+            assert_eq!(bridge.refresh(presentation).unwrap().coarse_chunk_count, 1);
+
+            bridge.begin_call();
+            let world_origin = crate::world_origin::api(&mut spatial);
+            let request = NativeWorldOriginPrepareRequest {
+                session,
+                target_cell_x,
+                target_cell_y: 0,
+                target_cell_z: 0,
+                entities: std::ptr::null(),
+                entities_len: 0,
+                exclude_outside_envelope: false,
+            };
+            let mut prepared = NativeWorldOriginPreparedHandle::default();
+            let mut receipt = NativeWorldOriginCommitReceipt::default();
+            let none = std::ptr::null_mut();
+            // SAFETY: the bridge outlives both calls.
+            unsafe {
+                let context = world_origin.context;
+                assert_eq!(
+                    (world_origin.prepare)(context, &request, &mut prepared, none),
+                    ABI_OK
+                );
+                let commit = NativeWorldOriginCommitRequest { prepared };
+                assert_eq!(
+                    (world_origin.commit)(context, commit, &mut receipt, none),
+                    ABI_OK
+                );
+            }
+            origin_x = target_cell_x;
+            bridge.refresh(presentation).unwrap();
+            bridge
+                .settle_level_of_detail(standing([at - origin_x as f64, 4.0, 4.0]))
+                .unwrap();
+            let ops: Vec<_> = (bridge.frames.iter().flat_map(|frame| &frame.ops)).collect();
+            assert!(ops.len() >= 3, "{ops:?}");
+            let moves = |op: &&RenderDiff| matches!(op, RenderDiff::Update { .. });
+            assert!(ops.iter().all(moves), "{ops:?}");
+        }
     }
 
     #[test]

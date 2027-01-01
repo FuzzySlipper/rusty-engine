@@ -57,7 +57,8 @@ only its placement moves; collider shapes stay in the frame they were built
 in and the scene offsets every query by the moved origin, and a bound Dynamics
 world moves its environment colliders rather than replacing them. Its cost is
 one pass over the resident chunks, and the next `RefreshScene` sends each
-chunk's new transform. A deferred residency change still building is not
+chunk's new transform. The wider pieces of far greedy cubes stay as they are
+too, also when that refresh comes before the camera has moved. A deferred residency change still building is not
 waited for: it installs in the new frame when it is built. Deferred static
 collision, content and heightfield batches install before the rebase.
 
