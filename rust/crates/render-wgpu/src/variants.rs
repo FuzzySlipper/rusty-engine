@@ -544,7 +544,7 @@ pub(crate) mod tests {
     use crate::pipelines::{Background, Pipelines};
     use crate::{NoResources, OffscreenTarget, Renderer, RendererOptions};
 
-    fn camera() -> RendererCompositionCamera {
+    pub(crate) fn camera() -> RendererCompositionCamera {
         RendererCompositionCamera {
             id: "camera".to_owned(),
             pose: RendererCameraPose {

@@ -777,8 +777,8 @@ struct RunRow {
     /// Its first and count of level parts are from its own first one.
     words: [u32; RUN_WORDS],
     copies: u32,
-    /// Its level parts: where the BLAS is, if it takes one, and the words
-    /// after its address.
+    /// Its level parts: the place of the BLAS it takes, none for one that rays
+    /// do not meet, and the words after its address.
     parts: Vec<(Option<Place>, [u32; 2])>,
 }
 
@@ -2230,7 +2230,11 @@ impl Renderer {
                 let Some(part) = parts.meta[id as usize].as_ref() else {
                     continue;
                 };
-                let users = scene.users.get(&blas_key(part, state));
+                // Its own as it is listed, which it holds: another part may take
+                // the BLAS of the mesh of one that rays do not meet, and go.
+                let listed = scene.parts.get(id as usize).and_then(Option::as_ref);
+                let users = (listed.and_then(|(listed, _)| listed.key.as_ref()))
+                    .and_then(|key| scene.users.get(key));
                 let mut mask = part_mask(state);
                 if !run.casts {
                     mask &= !(MASK_SHADOW | MASK_TINTED_SHADOW);
@@ -3099,6 +3103,96 @@ mod tests {
             renderer.ray_scene = Some(scene);
         });
         assert!(met > 100, "{met}");
+    }
+
+    /// Copies that turn to the camera are not there for rays: not while an
+    /// object draws the same mesh, and not once what that object had is
+    /// another mesh's.
+    #[test]
+    fn copies_rays_do_not_meet_take_nothing_of_an_object_of_their_mesh() {
+        use crate::variants::tests::{camera, card, instance, static_mesh};
+        use render_model::*;
+
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
+        let mut renderer = crate::Renderer::new(&gpu, crate::RendererOptions::default());
+        renderer.set_ray_scene(true);
+        renderer.set_ray_reach(Some(50.0));
+        let refused = |readout: RaySceneReadout| readout.refused.is_some();
+        if gpu.is_software() || renderer.ray_scene_readout().is_none_or(refused) {
+            return;
+        }
+        let target = crate::OffscreenTarget::new(&gpu, 64, 64, renderer.samples());
+        let shown = |renderer: &mut crate::Renderer, ops| {
+            let frame = RenderFrameDiff { ops };
+            assert!(renderer.apply(&frame, &crate::NoResources).is_empty());
+            assert!(renderer.settle_prepared().is_empty());
+            for _ in 0..3 {
+                renderer.render_offscreen(&camera(), &target);
+                let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            }
+        };
+        let patch = |handle, asset: &str, x| RenderDiff::CreateScatterPatch {
+            handle: RenderHandle::new(handle),
+            parent: None,
+            patch: ScatterPatchDescriptor {
+                asset: asset.to_owned(),
+                material_overrides: Vec::new(),
+                instances: vec![ScatterInstance {
+                    translation: [x, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                    tint: [1.0; 3],
+                    rank: 0.5,
+                }],
+                fade: ScatterFade::default(),
+                shadow_casting: ShadowCasting::Cast,
+                lods: Vec::new(),
+                lod_band: 0.0,
+                lod_size_band: 0.0,
+                casters: Vec::new(),
+                thinning: Default::default(),
+            },
+        };
+        let met = |renderer: &mut crate::Renderer, x| {
+            let ray = ProbeRay {
+                origin: [x, 0.0, 1.0],
+                direction: [0.0, 0.0, -1.0],
+                reach: 2.0,
+                mask: 0xff,
+            };
+            renderer.trace_rays(&[ray])[0].and_then(|hit| hit.node)
+        };
+
+        let mut board = card(false);
+        board.billboard = true;
+        let mut cut = RenderMaterialDescriptor::plain("cut");
+        cut.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 };
+        let leaf = RenderMaterialDescriptor::plain("leaf");
+        let (object, turning, standing) = (1, 2, 3);
+        shown(
+            &mut renderer,
+            vec![
+                RenderDiff::DefineMaterial { material: cut },
+                RenderDiff::DefineMaterial { material: leaf },
+                static_mesh("board", board, "cut", false),
+                static_mesh("leaf", card(false), "leaf", false),
+                instance(object, "board"),
+                patch(turning, "board", 10.0),
+            ],
+        );
+        assert_eq!(met(&mut renderer, 10.0), None, "beside the object");
+        let destroy = RenderDiff::Destroy {
+            handle: RenderHandle::new(object),
+        };
+        shown(&mut renderer, vec![destroy]);
+        assert_eq!(met(&mut renderer, 10.0), None, "the object is gone");
+        shown(&mut renderer, vec![patch(standing, "leaf", -10.0)]);
+        assert_eq!(
+            met(&mut renderer, -10.0),
+            Some(RenderHandle::new(standing)),
+            "those that rays meet"
+        );
+        assert_eq!(met(&mut renderer, 10.0), None, "beside another mesh");
     }
 
     #[test]

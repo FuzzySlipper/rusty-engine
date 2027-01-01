@@ -1372,7 +1372,7 @@ pub(crate) mod tests {
             impostor: None,
         };
         let patch = |kind: u32, copies: u32| ScatterPatchDescriptor {
-            asset: "near".to_owned(),
+            asset: if kind == 3 { "board" } else { "near" }.to_owned(),
             material_overrides: Vec::new(),
             instances: (0..copies)
                 .map(|at| ScatterInstance {
@@ -1410,11 +1410,19 @@ pub(crate) mod tests {
                 .apply(&RenderFrameDiff { ops }, &NoResources)
                 .is_empty());
         };
+        // Its copies turn to the camera, so rays do not meet them; an object
+        // of it they do.
+        let mut board = card(false);
+        board.billboard = true;
+        let mut cut = RenderMaterialDescriptor::plain("cut");
+        cut.alpha_mode = MaterialAlphaModeDescriptor::Mask { cutoff: 0.5 };
         apply(
             renderer,
             vec![
                 material("leaf", false),
                 material("bark", false),
+                RenderDiff::DefineMaterial { material: cut },
+                static_mesh("board", board, "cut", false),
                 static_mesh("near", card(false), "leaf", false),
                 static_mesh("far", card(false), "bark", false),
             ],
@@ -1426,13 +1434,15 @@ pub(crate) mod tests {
                 let handle = RenderHandle::new(u64::from(1 + random(12)));
                 let create = |kind, copies| match kind {
                     4 => instance(handle.raw(), "near"),
+                    5 => instance(handle.raw(), "board"),
+                    6 => instance(handle.raw(), "far"),
                     _ => RenderDiff::CreateScatterPatch {
                         handle,
                         parent: None,
                         patch: patch(kind, copies),
                     },
                 };
-                let (kind, copies) = (random(5), 1 + random(200));
+                let (kind, copies) = (random(7), 1 + random(200));
                 if there.insert(handle) {
                     ops.push(create(kind, copies));
                     continue;
