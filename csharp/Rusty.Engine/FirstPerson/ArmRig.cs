@@ -13,6 +13,11 @@ public record HeldArms(Vector3 Shoulder, Vector3 Pole, Vector3 Hold, ArmDigits H
     public Vector3 Shoulder { get; set; } = Shoulder;
     public Vector3 Pole { get; set; } = Pole;
     public Vector3 Hold { get; set; } = Hold;
+
+    /// <summary>Arms that only play clips of a rig with weapon joints, and never reach for a weapon: everything at rest.</summary>
+    public static HeldArms Clips => new(Vector3.Zero, Vector3.Zero, Vector3.Zero, new(Still, Still, HandShape.None));
+
+    private static DigitBend Still => new([0, 0, 0], [[0, 0], [0, 0], [0, 0]]);
 }
 
 /// <summary>
@@ -31,6 +36,13 @@ public sealed record ArmRig(string Model, string Clip, Vector3 Turn, ArmJoints M
     public Vector3 Palm { get; set; } = Palm;
     /// <summary>The model's uniform scale into metres (1 for a model already in metres).</summary>
     public float Scale { get; set; } = 1;
+    /// <summary>
+    /// Whether the model's own origin is the eye, so it is placed there and the arms hang where the model and its clips
+    /// put them (<see cref="HeldArms.Shoulder"/> is then unused); false places the right upper arm at the arms' shoulder.
+    /// </summary>
+    public bool FromEye { get; set; }
+    /// <summary>The joint whose motion is the camera's over the player's view (<see cref="FirstPersonArms.Camera"/>), resting at the eye unturned; none by default.</summary>
+    public string? Camera { get; set; }
     /// <summary>How far each wrist bends from its forearm; a hand asked past it is drawn at its edge.</summary>
     public WristRange Wrist { get; set; } = new();
     /// <summary>
@@ -65,6 +77,7 @@ public sealed record ArmRig(string Model, string Clip, Vector3 Turn, ArmJoints M
 
     /// <summary>Whether another profile draws the same: the same model, clip, packs, joints and digit frames (what tuning in place cannot change).</summary>
     public bool SameDrawing(ArmRig fresh) => Model == fresh.Model && Clip == fresh.Clip && Digits == fresh.Digits
+        && FromEye == fresh.FromEye && Camera == fresh.Camera
         && Packs.SequenceEqual(fresh.Packs) && Main.Same(fresh.Main) && Off.Same(fresh.Off);
 }
 
@@ -111,13 +124,33 @@ public sealed record ArmJoints(string Upper, string Lower, string Hand, string[]
     /// </summary>
     public ArmTwist[] Twist { get; set; } = [];
 
+    /// <summary>
+    /// Upper arm joints that turn back against the arm's own roll about its line to <see cref="Lower"/>, each by its
+    /// share, which is negative (UE's <c>upperarm_twist_01</c> at -0.8): the arm carries them round with it, and a rolled
+    /// arm would otherwise twist the whole roll into the shoulder. Each descends from <see cref="Upper"/> and not from
+    /// <see cref="Lower"/>; none by default.
+    /// </summary>
+    public ArmTwist[] UpperTwist { get; set; } = [];
+
+    /// <summary>
+    /// The joint the clips hold this hand's weapon at, on a rig with one: its grip at the joint, its length along +Z and
+    /// its top along +Y. On clip-led arms the look then rides this joint rather than the hand
+    /// (<see cref="FirstPersonArms.Ride"/>), and the clips' hands are drawn as they are, without the wrist's range, since
+    /// the clip already has them on the weapon. None by default.
+    /// </summary>
+    public string? Weapon { get; set; }
+
     /// <summary>Whether another arm names the same joints.</summary>
     public bool Same(ArmJoints other) => Upper == other.Upper && Lower == other.Lower && Hand == other.Hand
         && Fingers.Length == other.Fingers.Length && Fingers.Zip(other.Fingers).All(p => p.First.SequenceEqual(p.Second))
-        && Thumb.SequenceEqual(other.Thumb) && Twist.SequenceEqual(other.Twist);
+        && Thumb.SequenceEqual(other.Thumb) && Twist.SequenceEqual(other.Twist)
+        && UpperTwist.SequenceEqual(other.UpperTwist) && Weapon == other.Weapon;
 }
 
-/// <summary>A forearm twist joint by name and the share of the hand's roll it turns by (0 none, 1 all of it; 0.5 is typical).</summary>
+/// <summary>
+/// A twist joint by name and its share of a roll: for a forearm's, of the hand's (0 none, 1 all of it; 0.5 is typical);
+/// for an upper arm's, of the arm's own, negative to turn back against it.
+/// </summary>
 public sealed record ArmTwist(string Joint, float Share);
 
 /// <summary>
@@ -135,4 +168,8 @@ public sealed record ArmTwist(string Joint, float Share);
 /// onto the rig with the rig's own hands).
 /// </summary>
 public readonly record struct HandAim(Vector3 Grip, Quaternion Look, Vector3? Hold, float Closure, Vector3 Pole, bool HoldMirrored = true,
-    HandShape? Shape = null, SolvedGrip? Solved = null, float Reach = 1, bool ShapeClip = false);
+    HandShape? Shape = null, SolvedGrip? Solved = null, float Reach = 1, bool ShapeClip = false)
+{
+    /// <summary>A hand that only plays its clip, on arms whose clips hold the weapon too (<see cref="HeldArms.Clips"/>).</summary>
+    public static HandAim Clip => new(Vector3.Zero, Quaternion.Identity, null, 0, Vector3.Zero, Reach: 0);
+}

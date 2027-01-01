@@ -530,10 +530,20 @@ pub struct NativeTwoBoneIk {
     pub weight: f32,
 }
 
-/// Turns `joint` until it has rolled `share` of how far `to` has rolled
-/// relative to `from` since the clip pose, about the line from `from` to
-/// `to`, after IK and overrides: a forearm twist joint taking part of the
-/// hand's roll, counting a turn inherited from a twist joint above it. The
+/// Whose roll a joint twist takes a share of: `to`'s relative to `from`
+/// (`Follow`, a forearm twist joint taking part of the hand's roll), or
+/// `from`'s own relative to its parent (`Counter`, an upper arm's twist joint
+/// turned back against the arm that carries it, by a negative share).
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeJointTwistKind {
+    Follow = 0,
+    Counter = 1,
+}
+
+/// Turns `joint` until it has rolled `share` of a roll since the clip pose,
+/// about the line from `from` to `to`, after IK and overrides; `kind` says
+/// whose roll. A turn inherited from a twist joint above it counts. The
 /// joint's descendants follow it, except `to` and its own, which keep where
 /// IK and overrides put them.
 #[repr(C)]
@@ -543,6 +553,7 @@ pub struct NativeJointTwist {
     pub from: u32,
     pub to: u32,
     pub share: f32,
+    pub kind: NativeJointTwistKind,
 }
 
 /// Replaces one instance's pose controls: two-bone IK, then joint overrides,
@@ -846,6 +857,15 @@ pub type NativeReadAnimationClips = unsafe extern "C" fn(
     *mut std::ffi::c_void,
     NativeRenderResourceHandle,
     *mut NativeAnimationClipInfoResult,
+    *mut crate::NativeOperationErrorReceipt,
+) -> i32;
+/// A mesh's or clip pack's `asset.extras` as its GLB has it: UTF-8 JSON,
+/// empty when the file carries none. What an authoring tool wrote there is
+/// its own; the Engine reads none of it.
+pub type NativeReadAssetExtras = unsafe extern "C" fn(
+    *mut std::ffi::c_void,
+    NativeRenderResourceHandle,
+    *mut crate::NativeByteResult,
     *mut crate::NativeOperationErrorReceipt,
 ) -> i32;
 pub type NativeReadAnimationJoints = unsafe extern "C" fn(

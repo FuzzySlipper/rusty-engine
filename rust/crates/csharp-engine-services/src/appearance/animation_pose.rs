@@ -224,6 +224,10 @@ impl RuntimeAppearanceBridge {
                     from: twist.from,
                     to: twist.to,
                     share: twist.share,
+                    kind: match twist.kind {
+                        NativeJointTwistKind::Follow => JointTwistKind::Follow,
+                        NativeJointTwistKind::Counter => JointTwistKind::Counter,
+                    },
                 })
                 .collect(),
             layers: Vec::new(),
@@ -1633,6 +1637,76 @@ mod tests {
 
     const CLIP_PACK_GLB: &[u8] =
         include_bytes!("../../../../../fixtures/csharp-joint-attachments/content/body.clips.glb");
+
+    /// A mesh's and a clip pack's `asset.extras` read back as their GLBs have
+    /// them, and a GLB without any reads empty.
+    #[test]
+    fn asset_extras_read_back_from_a_mesh_and_a_clip_pack() {
+        let extras = serde_json::json!({
+            "tool": "fixture",
+            "firstPerson": {"weapon": {"joint": "weapon_r", "mount": {"scale": 1.25}}}
+        });
+        let with_extras = |glb: &[u8]| {
+            let length = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+            let mut document: serde_json::Value =
+                serde_json::from_slice(&glb[20..20 + length]).unwrap();
+            document["asset"]["extras"] = extras.clone();
+            let mut json = document.to_string().into_bytes();
+            json.resize(json.len().next_multiple_of(4), b' ');
+            let mut bytes = glb[..12].to_vec();
+            bytes.extend((json.len() as u32).to_le_bytes());
+            bytes.extend(&glb[16..20]);
+            bytes.extend(json);
+            bytes.extend(&glb[20 + length..]);
+            let whole = bytes.len() as u32;
+            bytes[8..12].copy_from_slice(&whole.to_le_bytes());
+            bytes
+        };
+        let content = [
+            ("plain.glb", CHARACTER_GLB.to_vec()),
+            ("body.glb", with_extras(CHARACTER_GLB)),
+            ("body.clips.glb", with_extras(CLIP_PACK_GLB)),
+        ]
+        .map(|(path, bytes)| (path.to_owned(), crate::ContentBytes::from(bytes)));
+        let mut bridge = RuntimeAppearanceBridge::over_content(
+            RuntimeAppearanceCatalog::default(),
+            BTreeMap::from(content),
+        );
+        bridge.begin_call();
+        let mesh = |bridge: &mut RuntimeAppearanceBridge, path| {
+            bridge
+                .open_animated_mesh(&NativeAnimatedMeshResourceRequest {
+                    path: utf8(path),
+                    deferred: false,
+                })
+                .unwrap()
+        };
+        let plain = mesh(&mut bridge, "plain.glb");
+        let body = mesh(&mut bridge, "body.glb");
+        let pack = bridge
+            .open_animation_clip_pack(&NativeAnimationClipPackResourceRequest {
+                path: utf8("body.clips.glb"),
+            })
+            .unwrap();
+        let mut read = |resource| {
+            let mut result = NativeByteResult {
+                bytes: std::ptr::null(),
+                len: 0,
+            };
+            let mut error: NativeOperationErrorReceipt = unsafe { std::mem::zeroed() };
+            let context = (&mut bridge as *mut RuntimeAppearanceBridge).cast();
+            assert_eq!(
+                unsafe { super::read_asset_extras(context, resource, &mut result, &mut error) },
+                ABI_OK
+            );
+            unsafe { std::slice::from_raw_parts(result.bytes, result.len) }.to_vec()
+        };
+        assert!(read(plain).is_empty());
+        for resource in [body, pack] {
+            let json: serde_json::Value = serde_json::from_slice(&read(resource)).unwrap();
+            assert_eq!(json, extras);
+        }
+    }
 
     /// A skeleton-only clip pack's clips join the mesh's own in `ReadClips`
     /// and play as clip layers over the playback: an override on the arm at

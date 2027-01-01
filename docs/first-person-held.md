@@ -107,7 +107,9 @@ the hand's roll about the forearm, as the Engine draws it after the reach
 ([twists](skeleton-poses.md#twists)), and the hand keeps its turn, so a
 rolled hold doesn't pinch the wrist. A listed joint must descend from the
 upper arm and not from the hand; the arms refuse one that doesn't, naming
-`main.twist[i]` or `off.twist[i]`.
+`main.twist[i]` or `off.twist[i]`. `ArmJoints.UpperTwist` lists upper arm
+joints that turn back against the arm's own roll in the same way, by a
+negative share (UE's `upperarm_twist_01` at -0.8).
 
 Each hand's frame is measured from its knuckles into a canonical hand frame:
 +Y along the fingers, +Z out of the back, +X toward the little finger on
@@ -291,6 +293,56 @@ Head bob, sway, landing, settle and `HeldLayers` punches move the arms by
 ridden look moves with the hand that holds it. Weapon-led hands keep their
 grips under a carry. Give a weapon-led look the same offsets as today and
 `Carry` too, and the two modes move alike.
+
+### The standard first-person rig
+
+`Ue5FirstPersonRig.Arms(model, clip, packs)` is the profile for arms on
+Asset Studio's `fp-view-68` skeleton. It differs from the arms above in
+three ways, each a profile setting of its own:
+
+- **The model's origin is the eye** (`ArmRig.FromEye`). The arms hang where
+  the model and its clips put them, and `HeldArms.Shoulder` is unused. The
+  rig looks along +Z, so the profile's `Turn` is half a turn.
+- **The clips hold the weapon** at a joint of its own (`ArmJoints.Weapon`,
+  `weapon_r` and `weapon_l`), its barrel or blade along +Z. `Ride` returns
+  that joint instead of the hand, and the clips' hands are drawn as they are,
+  since they were solved onto the weapon. `Held(offHand: true)` is a weapon in
+  the left hand.
+- **The clips move the camera** (`ArmRig.Camera`), read as `Camera` after
+  `Lead`.
+
+A clip is solved for one weapon, and its file says how that weapon's model
+hangs on the joint. `Mount(clip)` reads it, once per weapon, from the GLB's
+`asset.extras`.
+
+```csharp
+ArmRig rig = Ue5FirstPersonRig.Arms("arms.glb", "FPS_Rifle_Idle", new ArmClipPack("rifle.glb", producer, licence));
+FirstPersonArms arms = new(engine.Animation, engine.Content, HeldArms.Clips, rig, armsObject);
+WeaponMount mount = arms.Mount("FPS_Rifle_Idle")!;
+
+// Each update:
+arms.Lead(frame, seconds);
+Transform rifle = mount.Place(arms.Ride(HandAim.Clip)); // publish the rifle here, on the viewmodel layer
+// ... publish arms.Fact(true) with it, then:
+arms.Reach(HandAim.Clip, HandAim.Clip);
+```
+
+To play the clip's camera motion, turn the view by `Camera` and give the arms
+the inverse. They are drawn in the turned view, and the clip holds them in
+the steady one:
+
+```csharp
+(Vector3 move, Quaternion turn) = arms.Camera;
+Quaternion back = Quaternion.Inverse(turn);
+(arms.Carry, arms.CarryTurn) = (Vector3.Transform(-move, back), back);
+```
+
+Leaving `Camera` alone keeps the view steady, and the arms still play right.
+`HeldArms.Clips` and `HandAim.Clip` are for arms that only play clips. A hand
+that also reaches, for a weapon without clips or a second grip, takes its
+`HeldArms` and `HandAim` as on any rig, and its arm's twists follow. While the
+arms fade between a weapon-led look and a clip, the hand's seat on the weapon
+fades with them.
 
 ### Wrist range, twist and readouts
 

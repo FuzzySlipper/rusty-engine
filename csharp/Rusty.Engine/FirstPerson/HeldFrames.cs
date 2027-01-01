@@ -10,6 +10,9 @@ namespace Rusty.Engine.FirstPerson;
 /// </summary>
 public static class HeldFrames
 {
+    // Half a turn about Y: between a look's length along -Z and a weapon joint's along +Z.
+    internal static readonly Quaternion HalfTurn = new(0, 1, 0, 0);
+
     /// <summary>Degrees about X, Y and Z as a turn.</summary>
     public static Quaternion Turn(Vector3 degrees)
     {

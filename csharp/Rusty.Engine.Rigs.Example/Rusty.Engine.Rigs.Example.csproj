@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../EngineTestHost.props" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Description>The standard character rigs' descriptions against their contracts and the Engine's real services, on skeletons made here from the contracts' joints.</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Rusty.Engine/Rusty.Engine.csproj" />
+    <EmbeddedResource Include="humanoid-v2.json;first-person-v1.json" LogicalName="%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

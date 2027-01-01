@@ -111,7 +111,7 @@ use animated_meshes::{
     fit_animation_clip_translation, mesh_clip_ids, mesh_clips, open_animated_mesh,
     open_animated_mesh_from_content, open_animation_clip_pack,
     open_animation_clip_pack_from_content, read_animated_mesh_info, read_animation_clips,
-    update_animated_mesh_material_factors, update_animated_mesh_materials,
+    read_asset_extras, update_animated_mesh_material_factors, update_animated_mesh_materials,
 };
 use animation_controllers::{
     create_animation_controller, create_animation_graph, define_animation_condition,
@@ -777,6 +777,7 @@ pub(crate) fn animation_api(bridge: &mut RuntimeAppearanceBridge) -> NativeAnima
         read_mesh_info: read_animated_mesh_info,
         read_clips: read_animation_clips,
         read_joints: animation_pose::read_animation_joints,
+        read_asset_extras,
         open_animated_mesh,
         open_animated_mesh_from_content,
         open_animation_clip_pack_from_content,

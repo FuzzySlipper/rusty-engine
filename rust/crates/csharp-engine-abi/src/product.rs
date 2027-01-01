@@ -2131,6 +2131,8 @@ pub struct NativeAnimationApi {
     pub read_mesh_info: NativeReadAnimatedMeshInfo,
     pub read_clips: NativeReadAnimationClips,
     pub read_joints: NativeReadAnimationJoints,
+    /// A mesh's or clip pack's `asset.extras` (UTF-8 JSON), empty without any.
+    pub read_asset_extras: NativeReadAssetExtras,
     pub open_animated_mesh: NativeOpenAnimatedMesh,
     pub open_animated_mesh_from_content: NativeOpenAnimationResourceFromContent,
     pub open_animation_clip_pack_from_content: NativeOpenAnimationResourceFromContent,

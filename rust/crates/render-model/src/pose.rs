@@ -159,14 +159,15 @@ pub struct TwoBoneIkConstraint {
     pub weight: f32,
 }
 
-/// Turns `joint` until it has rolled `share` of how far `to` has rolled
-/// relative to `from` since the clip pose, about the line from `from` to
-/// `to`, after IK and overrides: a forearm twist joint taking part of the
-/// hand's roll, so a rolled hand does not twist the whole turn into the
-/// wrist. A turn inherited from a twist joint above it counts toward its
-/// share, so twists apply parents first. The joint turns about its own
-/// origin and its descendants follow, except `to` and its descendants, which
-/// stay where IK and overrides put them.
+/// Turns `joint` until it has rolled `share` of the twist's roll since the
+/// clip pose, about the line from `from` to `to`, after IK and overrides.
+/// `kind` says whose roll that is ([`JointTwistKind`]). A turn inherited from
+/// a twist joint above it counts toward its share, so twists apply parents
+/// first. The joint turns about its own origin and its descendants follow,
+/// except `to` and its descendants, which stay where IK and overrides put
+/// them. What is measured is the change since the clip, up to half a turn
+/// either way: a clip that has already rolled the limb past half a turn adds
+/// no jump.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct JointTwist {
@@ -174,6 +175,23 @@ pub struct JointTwist {
     pub from: u32,
     pub to: u32,
     pub share: f32,
+    #[serde(default)]
+    pub kind: JointTwistKind,
+}
+
+/// Whose roll a [`JointTwist`] takes a share of.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum JointTwistKind {
+    /// `to`'s, relative to `from`: a forearm twist joint taking part of the
+    /// hand's roll, so a rolled hand does not twist the whole turn into the
+    /// wrist.
+    #[default]
+    Follow,
+    /// `from`'s own, relative to its parent: an upper arm's twist joint,
+    /// which the arm carries round with it, turned back by a negative share,
+    /// so a rolled arm does not twist the whole turn into the shoulder.
+    Counter,
 }
 
 /// An animated instance's pose as the Engine evaluated it once for every

@@ -734,6 +734,14 @@ pub(crate) fn glb_json_document(source: &[u8]) -> Result<Value, ImportDiagnostic
     })
 }
 
+/// The `asset.extras` of an admitted GLB as JSON, when it has any.
+pub fn glb_asset_extras(source: &[u8]) -> Result<Option<Vec<u8>>, ImportDiagnostic> {
+    let document = glb_json_document(source)?;
+    Ok(document
+        .pointer("/asset/extras")
+        .map(|extras| extras.to_string().into_bytes()))
+}
+
 fn align_four(bytes: &mut Vec<u8>) {
     while !bytes.len().is_multiple_of(4) {
         bytes.push(0);

@@ -115,9 +115,10 @@ The root [README](../README.md) is the repository landing page and
   with faces the Engine animates as portraits.
 - [Gaussian splat characters](splat-characters.md): GLBs whose mesh is a
   cloud of Gaussians, sorted on the GPU and blended in display space.
-- [Skeleton poses](skeleton-poses.md): two-bone IK, joint overrides and
-  morph target weights over animated meshes, evaluated once by the Engine,
-  and reading the evaluated joints.
+- [Skeleton poses](skeleton-poses.md): two-bone IK, joint overrides, twist
+  joints and morph target weights over animated meshes, evaluated once by the
+  Engine, reading the evaluated joints, and the standard full-body rig's
+  description.
 - [Recorded audio](recorded-audio.md): clip containers and device playback.
 - [HTTP downloads](http-downloads.md): outbound HTTPS fetches, POST and PUT
   requests (JSON to a local agent or model server), library downloads and

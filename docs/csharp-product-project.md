@@ -691,7 +691,9 @@ re-admit current bytes when restoring an editor selection.
 The animated-mesh path preserves materials, textures, skins and clips;
 `Animation.ReadMeshInfo(resource)` exposes admitted bounds and
 material/joint/clip counts; `ReadClips(resource)` copies each clip ID, name and
-duration.
+duration. `ReadAssetExtras(resource)` copies what the file's exporter wrote in
+the GLB's `asset.extras`, as UTF-8 JSON (empty without any), from a model or a
+clip pack; the Engine reads nothing in it.
 
 `Animation.QueryModelSurface` and `Animation.CastModelRays` answer exact
 questions about a GLB model's own triangles. Each takes the resource, where the

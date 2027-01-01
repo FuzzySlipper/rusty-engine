@@ -29,6 +29,12 @@ public readonly partial record struct JointOverride
         new(joint, PoseSpace.Local, false, false, Quaternion.Identity, false, Vector3.Zero, true, scale, weight);
 }
 
+public readonly partial record struct JointTwist
+{
+    /// <summary>A twist that follows <paramref name="to"/>'s roll relative to <paramref name="from"/> (<see cref="JointTwistKind.Follow"/>).</summary>
+    public JointTwist(uint joint, uint from, uint to, float share) : this(joint, from, to, share, JointTwistKind.Follow) { }
+}
+
 public readonly partial record struct AnimationPoseRequest
 {
     /// <summary>Two-bone IK then joint overrides, with no twist joints.</summary>

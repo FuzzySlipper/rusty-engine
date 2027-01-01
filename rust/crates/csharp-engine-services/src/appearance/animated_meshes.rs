@@ -775,6 +775,39 @@ pub(crate) unsafe extern "C" fn read_animated_mesh_info(
     )
 }
 
+pub(crate) unsafe extern "C" fn read_asset_extras(
+    context: *mut c_void,
+    resource: NativeRenderResourceHandle,
+    result: *mut NativeByteResult,
+    operation_error: *mut NativeOperationErrorReceipt,
+) -> i32 {
+    serve(
+        context,
+        result,
+        operation_error,
+        |bridge: &mut RuntimeAppearanceBridge| {
+            let resource = bridge.resource(resource.value)?;
+            if resource.animated_mesh().is_none() {
+                return Err(CsharpEngineServicesError::new(
+                    "CSHARP_ANIMATION_RESOURCE",
+                    "resource is not an animated mesh or clip pack",
+                ));
+            }
+            let extras = asset_import::glb_asset_extras(resource.bytes())
+                .map_err(|error| {
+                    CsharpEngineServicesError::new("CSHARP_ANIMATION_RESOURCE", error.message)
+                })?
+                .unwrap_or_default();
+            let result = NativeByteResult {
+                bytes: extras.as_ptr(),
+                len: extras.len(),
+            };
+            bridge.borrowed.hold(extras);
+            Ok(result)
+        },
+    )
+}
+
 pub(crate) unsafe extern "C" fn read_animation_clips(
     context: *mut c_void,
     resource: NativeRenderResourceHandle,

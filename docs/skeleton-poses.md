@@ -177,18 +177,56 @@ identity rotation; anything attached under it collapses with it.
 
 ## Twists
 
-A `JointTwist(joint, from, to, share)` turns `joint` until it has rolled
-`share` of how far `to` has rolled relative to `from` since the clip pose,
-about the line from `from` to `to`. A turn it inherits from a twist joint
-above it counts toward its share, so on a chain of twist joints each ends
-at its own share whatever order they are listed in. It runs after IK and overrides, so it shares the roll they
-drew. A rolled hand otherwise puts its whole roll at the wrist; with the
-forearm's twist joints taking part of it (`from` the lower arm, `to` the
-hand), the forearm turns with the hand. The joint turns about its own origin
-and its descendants follow, except `to` and its own: they stay where IK and
-overrides put them, so a twist joint between the lower arm and the hand
-leaves the hand on its target. The `AnimationPoseRequest` constructor without
-twists sends none.
+A limb's skin turns badly when one joint takes a whole roll. Rigs therefore
+carry twist joints that share it, and a `JointTwist(joint, from, to, share,
+kind)` turns `joint` to its share of a roll about the line from `from` to
+`to`. Twists run after IK and overrides, so they share the roll those drew.
+`kind` says whose roll it is:
+
+- **`Follow`** (the default): how far `to` has rolled relative to `from`. A
+  rolled hand otherwise puts its whole roll at the wrist; with the forearm's
+  twist joints taking part of it (`from` the lower arm, `to` the hand), the
+  forearm turns with the hand.
+- **`Counter`**: how far `from` has rolled relative to its own parent. A
+  twist joint hung from the upper arm is carried round by the arm's whole
+  roll, which tears at the shoulder. A negative share turns it back (`from`
+  the upper arm, `to` the lower arm, -0.8 near the shoulder and -0.2 near the
+  elbow). A single reach swings a limb without rolling it, so what moves these
+  is an override that rolls the limb, or one reach over another.
+
+For either kind:
+
+- Only what was added since the clip pose counts, so a clip that animates its
+  own twist joints keeps them.
+- A turn the joint inherits from a twist joint above it counts toward its
+  share, so on a chain each ends at its own share in any order.
+- The joint turns about its own origin and its descendants follow, except
+  `to` and its own: they stay where IK and overrides put them. A twist joint
+  between the lower arm and the hand leaves the hand on its target.
+- A roll is read the short way round, within half a turn of the clip. A clip
+  may roll a limb as far as it likes, but a product that *adds* more than half
+  a turn on top sees a joint with a fractional share jump there.
+
+The `AnimationPoseRequest` constructor without twists sends none.
+
+### The standard full-body rig
+
+`Ue5HumanoidRig` describes the skeleton new characters are made on, Asset
+Studio's `ue5-core-82` (UE5's joint names and axes, +Y up, facing +Z): its
+joints, spine, limbs, hands, gaze joints, face morph targets and all sixteen
+twists. It is data for the product to use on characters it knows are on that
+rig; the Engine reads no rig from a file.
+
+```csharp
+AnimationJointInfo[] joints = engine.Animation.ReadJoints(model).ToArray();
+JointTwist[] twists = RigTwist.Resolve(joints, Ue5HumanoidRig.Twists); // once per model
+RigLimb arm = Ue5HumanoidRig.RightArm;
+TwoBoneIk reach = new(Joint(arm.Upper), Joint(arm.Lower), Joint(arm.End), PoseSpace.World, target, pole, 1);
+engine.Animation.SetPose(new(instance, new[] { reach }, turns, twists));
+```
+
+`Joint` here is `AnimationJoints.IndexOf(joints, name)`. First-person arms
+have [a rig of their own](first-person-held.md#the-standard-first-person-rig).
 
 ## Morph targets
 

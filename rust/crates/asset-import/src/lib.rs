@@ -19,4 +19,6 @@ pub use animated_glb::{
     check_glb, glb_model_triangles, import_trusted_glb, GlbImport, GlbModelTriangles,
 };
 pub use diagnostic::{ImportCode, ImportDiagnostic, ImportSeverity};
-pub use gltf_package::{admit_glb_source, GlbSourceClosure, GltfResource, ParsedGlb, ResourceUris};
+pub use gltf_package::{
+    admit_glb_source, glb_asset_extras, GlbSourceClosure, GltfResource, ParsedGlb, ResourceUris,
+};

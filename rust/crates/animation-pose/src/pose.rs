@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Quat, Vec3};
 use render_model::{
-    AnimatedMeshPose, JointOverride, JointTwist, PlacedJoint, PlacedPoseLayer, PoseSpace,
-    TwoBoneIkConstraint,
+    AnimatedMeshPose, JointOverride, JointTwist, JointTwistKind, PlacedJoint, PlacedPoseLayer,
+    PoseSpace, TwoBoneIkConstraint,
 };
 
 use crate::{Hierarchy, Trs};
@@ -150,9 +150,10 @@ pub fn controlled<H: Hierarchy + ?Sized>(
 }
 
 /// Turns `joint` (with its descendants, except `to`'s subtree) about its
-/// origin until it has rolled the twist's share of `to`'s roll relative to
-/// `from` since `sampled`, about the line from `from` to `to`: a turn it
-/// inherited from a listed twist joint above it counts toward its share.
+/// origin until it has rolled the twist's share of its roll since `sampled`,
+/// about the line from `from` to `to`: `to`'s relative to `from`, or for a
+/// counter-twist `from`'s relative to its parent. A turn it inherited from a
+/// listed twist joint above it counts toward its share.
 fn share_twist<H: Hierarchy + ?Sized>(
     model: &H,
     posed: &mut [Mat4],
@@ -171,25 +172,39 @@ fn share_twist<H: Hierarchy + ?Sized>(
     let wrap = |angle: f32| {
         (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
     };
-    // A node's change since the clip, in `from`'s frame, and its twist part
-    // about the line.
+    // A change of rotation's twist part about `axis`.
+    let about = |change: Quat, axis: Vec3| wrap(2.0 * change.xyz().dot(axis).atan2(change.w));
+    // A node's roll since the clip, seen from `from`.
     let roll = |posed: &[Mat4], node: usize| {
         let now = base.inverse() * rotation(posed[node]);
         let clip = rotation(sampled[from]).inverse() * rotation(sampled[node]);
-        let change = now * clip.inverse();
-        wrap(2.0 * change.xyz().dot(axis).atan2(change.w))
+        about(now * clip.inverse(), axis)
     };
-    let angle = wrap(roll(posed, to) * twist.share - roll(posed, joint));
+    let shared = match twist.kind {
+        JointTwistKind::Follow => roll(posed, to),
+        // `from`'s own, seen from its parent and taken in `from`'s frame,
+        // where the line to `to` stands still as the limb swings.
+        JointTwistKind::Counter => {
+            let seen = |posed: &[Mat4]| {
+                let parent = model
+                    .parent(from)
+                    .map_or(Quat::IDENTITY, |parent| rotation(posed[parent]));
+                parent.inverse() * rotation(posed[from])
+            };
+            about(seen(sampled).inverse() * seen(posed), axis)
+        }
+    };
+    let angle = wrap(shared * twist.share - roll(posed, joint));
     let turn = Quat::from_axis_angle(line.normalize(), angle);
     let pivot = origin(posed[joint]);
-    let about =
+    let turned =
         Mat4::from_translation(pivot) * Mat4::from_quat(turn) * Mat4::from_translation(-pivot);
     let mut moved = vec![false; posed.len()];
     for &node in model.order() {
         moved[node] =
             node == joint || (node != to && model.parent(node).is_some_and(|parent| moved[parent]));
         if moved[node] {
-            posed[node] = about * posed[node];
+            posed[node] = turned * posed[node];
         }
     }
 }
@@ -1143,6 +1158,7 @@ mod tests {
                     from: 1,
                     to: 2,
                     share,
+                    kind: JointTwistKind::Follow,
                 })
                 .to_vec(),
             ..AnimatedMeshPose::default()
@@ -1217,6 +1233,7 @@ mod tests {
                             from: 1,
                             to: 4,
                             share,
+                            kind: JointTwistKind::Follow,
                         })
                         .to_vec(),
                     ..AnimatedMeshPose::default()
