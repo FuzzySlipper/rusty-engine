@@ -428,7 +428,7 @@ impl RuntimeDebris {
             let matter = thrown.flight.matter(slot);
             let chunk = chunk_of(piece.cell);
             let look = *looks.entry((chunk, piece.value)).or_insert_with(|| {
-                let state = piece.value.state().raw();
+                let state = piece.value.state().plain().raw();
                 let (faces, relief) = faces(slot, state)?;
                 let start = tile_origin(chunk, &faces);
                 // Of a body, cell 0 is the chunk's own corner.

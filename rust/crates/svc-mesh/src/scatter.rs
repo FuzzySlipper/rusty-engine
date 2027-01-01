@@ -373,6 +373,7 @@ mod tests {
                 direction: Direction6::PosY,
                 turns: 0,
                 levels: [3, 3, 3, 3],
+                cut: None,
             }
             .pack(),
             // Upward (+Y) face with brighter alternate diagonal
@@ -382,6 +383,7 @@ mod tests {
                 direction: Direction6::PosY,
                 turns: 1,
                 levels: [1, 3, 1, 3],
+                cut: None,
             }
             .pack(),
             // Side (+X) and underside (-Y) faces that must be skipped
@@ -391,6 +393,7 @@ mod tests {
                 direction: Direction6::PosX,
                 turns: 0,
                 levels: [3; 4],
+                cut: None,
             }
             .pack(),
             CubeFace {
@@ -399,6 +402,7 @@ mod tests {
                 direction: Direction6::NegY,
                 turns: 0,
                 levels: [3; 4],
+                cut: None,
             }
             .pack(),
         ];

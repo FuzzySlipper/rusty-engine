@@ -1,0 +1,6 @@
+# Copies the build makes of other demos' pictures and shader.
+/content/textures/
+/content/shaders/
+/content/dusk.png
+/bin/
+/obj/

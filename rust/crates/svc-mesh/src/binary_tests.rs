@@ -16,7 +16,8 @@ const WATER: u16 = 7;
 const GLASS: u16 = 8;
 
 fn solid(slot: u16, state: u16) -> VoxelValue {
-    VoxelValue::solid(VoxelMaterialId::new(slot)).with_state(VoxelState::from_raw(state).unwrap())
+    VoxelValue::solid(VoxelMaterialId::new(slot))
+        .with_state(VoxelState::from_raw(state).unwrap().plain())
 }
 
 /// The chunks within one of the origin chunk, from absolute voxels.

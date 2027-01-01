@@ -188,7 +188,8 @@ internal sealed class Paints : IDisposable
     private readonly List<IDisposable> owned = [];
     private readonly Dictionary<string, RenderResource> hung = [];
 
-    public Paints(IEngineContext engine)
+    /// <param name="cuts">Whether the surfaces are cut (cube relief).</param>
+    public Paints(IEngineContext engine, bool cuts = true)
     {
         this.engine = engine;
         RenderResource shader = Keep(engine.Graphics.OpenResource(new RenderResourceRequest("shaders/cubes.wgsl")).Handle);
@@ -215,7 +216,7 @@ internal sealed class Paints : IDisposable
                     },
                 };
             Material material = Keep(engine.Graphics.CreateMaterial(request));
-            if (stuff.Cut is { } cut) engine.Graphics.SetCubeRelief(new(material, cut.Picture, cut.Border, cut.Wear));
+            if (cuts && stuff.Cut is { } cut) engine.Graphics.SetCubeRelief(new(material, cut.Picture, cut.Border, cut.Wear));
             bindings.Add(new(slot, material));
         }
         Bindings = [.. bindings];

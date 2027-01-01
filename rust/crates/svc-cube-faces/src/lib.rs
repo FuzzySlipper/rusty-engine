@@ -21,6 +21,10 @@ use texture_mapping::{project_voxel_surface_tile_point, voxel_tile_offset};
 /// side less one, its corners' levels at two bits each, its direction in three
 /// bits ([`Direction6::ALL`]'s order), its quarter turns in two, and its first
 /// cell's high 3 bits per axis in bits 21..30 (11 bits per axis, 0..=2047).
+///
+/// A [`Cut`] face has bit 31 set. Its first three corners, three bits each, lie
+/// where the second side does and in bit 30, and its first byte is how many
+/// cells it runs for, or 0 for a triangle.
 pub type PackedFace = [u32; 2];
 
 /// The most cells along an edge of the box a face's cells lie in.
@@ -30,6 +34,20 @@ pub const MAX_EDGE: u32 = 2048;
 /// Vertices and indices a face expands to.
 pub const FACE_VERTICES: usize = 4;
 pub const FACE_INDICES: usize = 6;
+
+/// The corners of a face of a cell that is cut (`core_voxel::VoxelShape`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cut {
+    /// Three corners of its first cell, a bit an axis, wound to face its way.
+    pub corners: [u8; 3],
+    /// It has a fourth across from the second, and runs on along the axis its
+    /// first two corners lie on, of which the first is the near one. Otherwise
+    /// it is a triangle.
+    pub runs: bool,
+}
+
+const CUT: u32 = 1 << 31;
+const CUT_CORNERS: u32 = 1 << 30;
 
 /// A rectangle of cell faces alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,12 +62,27 @@ pub struct CubeFace {
     pub turns: u8,
     /// How open each of its corners is, 0 to 3.
     pub levels: [u8; 4],
+    /// Of a cell that is cut, where its corners are. `direction` is then the
+    /// side its picture is laid on from, and `sides` the cells it runs along.
+    pub cut: Option<Cut>,
 }
 
 impl CubeFace {
     pub fn pack(self) -> PackedFace {
         let [x, y, z] = self.cell;
-        let [first, second] = self.sides.map(|side| (side - 1) as u8);
+        let [mut first, mut second] = self.sides.map(|side| (side - 1) as u8);
+        let mut cut = 0;
+        if let Some(Cut { corners, runs }) = self.cut {
+            let [a, b, c] = corners.map(u32::from);
+            let bits = a | b << 3 | c << 6;
+            second = bits as u8;
+            cut = CUT | (bits >> 8) * CUT_CORNERS;
+            first = if runs {
+                self.sides[0].max(self.sides[1]) as u8
+            } else {
+                0
+            };
+        }
         let levels = (0..4).fold(0, |bits, corner| {
             bits | u32::from(self.levels[corner]) << (2 * corner)
         });
@@ -61,7 +94,8 @@ impl CubeFace {
                 | levels << 8
                 | (self.direction as u32) << 16
                 | u32::from(self.turns & 3) << 19
-                | high_cell,
+                | high_cell
+                | cut,
         ]
     }
 
@@ -69,22 +103,53 @@ impl CubeFace {
     pub fn unpack([low, high]: PackedFace) -> Self {
         let [x, y, z, first] = low.to_le_bytes();
         let direction = Direction6::ALL[(high >> 16 & 7) as usize];
+        let (mut sides, mut cut) = ([u16::from(first) + 1, (high & 0xff) as u16 + 1], None);
+        if high & CUT != 0 {
+            let bits = high & 0xff | (high & CUT_CORNERS) >> 22;
+            let corners = [0, 3, 6].map(|at| (bits >> at & 7) as u8);
+            sides = [1; 2];
+            if first > 0 {
+                let along = (corners[0] ^ corners[1]).trailing_zeros() as usize;
+                sides[usize::from(in_plane_axes(direction).1 == along)] = u16::from(first);
+            }
+            cut = Some(Cut {
+                corners,
+                runs: first > 0,
+            });
+        }
         Self {
             cell: [
                 u16::from(x) | ((high >> 21 & 7) as u16) << 8,
                 u16::from(y) | ((high >> 24 & 7) as u16) << 8,
                 u16::from(z) | ((high >> 27 & 7) as u16) << 8,
             ],
-            sides: [u16::from(first) + 1, (high & 0xff) as u16 + 1],
+            sides,
             direction,
             turns: (high >> 19 & 3) as u8,
             levels: std::array::from_fn(|corner| (high >> (8 + 2 * corner) & 3) as u8),
+            cut,
         }
     }
 
     /// Its corners in the grid, from the mesh's base, wound to face its way.
     #[inline]
     pub fn corners(self) -> [[u16; 3]; 4] {
+        if let Some(Cut { corners, runs }) = self.cut {
+            let [a, b, c] = corners.map(|corner| {
+                std::array::from_fn(|axis| self.cell[axis] + u16::from(corner >> axis & 1))
+            });
+            if !runs {
+                return [a, b, c, a];
+            }
+            let on = self.sides[0].max(self.sides[1]) - 1;
+            let along = (corners[0] ^ corners[1]).trailing_zeros() as usize;
+            let d = std::array::from_fn(|axis| a[axis] + c[axis] - b[axis]);
+            let further = |mut corner: [u16; 3]| {
+                corner[along] += on;
+                corner
+            };
+            return [a, further(b), further(c), d];
+        }
         let (u_axis, v_axis) = in_plane_axes(self.direction);
         let mut first = self.cell;
         first[self.direction.axis().index()] += u16::from(self.direction.is_positive());
@@ -114,6 +179,7 @@ pub fn cell_faces(turns: u8) -> [PackedFace; 6] {
             direction,
             turns,
             levels: [3; 4],
+            cut: None,
         }
         .pack()
     })
@@ -239,7 +305,8 @@ impl CubeShape {
     #[inline]
     pub fn triangles(&self, face: PackedFace) -> [u32; FACE_INDICES] {
         let level = |corner: u32| face[1] >> (8 + 2 * corner) & 3;
-        if self.brighter_diagonal && level(1) + level(3) > level(0) + level(2) {
+        if self.brighter_diagonal && face[1] & CUT == 0 && level(1) + level(3) > level(0) + level(2)
+        {
             [1, 2, 3, 1, 3, 0]
         } else {
             [0, 1, 2, 0, 2, 3]
@@ -249,7 +316,19 @@ impl CubeShape {
 
 /// The way a face looks, as its vertices carry it.
 pub fn normal(face: PackedFace) -> [f32; 3] {
-    let WorldVec { x, y, z } = CubeFace::unpack(face).direction.normal();
+    let face = CubeFace::unpack(face);
+    if let Some(Cut { corners, .. }) = face.cut {
+        let at = |corner: u8, axis: usize| f32::from(corner >> axis & 1);
+        let [a, b, c] = corners;
+        let across: [f32; 3] = std::array::from_fn(|axis| {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            (at(b, u) - at(a, u)) * (at(c, v) - at(b, v))
+                - (at(b, v) - at(a, v)) * (at(c, u) - at(b, u))
+        });
+        let length = across.iter().map(|part| part * part).sum::<f32>().sqrt();
+        return across.map(|part| part / length);
+    }
+    let WorldVec { x, y, z } = face.direction.normal();
     [x as f32, y as f32, z as f32]
 }
 
@@ -314,6 +393,7 @@ mod tests {
                     direction,
                     turns,
                     levels: [turns, 3, 0, (at % 4) as u8],
+                    cut: None,
                 })
             })
     }
@@ -323,6 +403,39 @@ mod tests {
         for face in faces() {
             assert_eq!(CubeFace::unpack(face.pack()), face);
         }
+    }
+
+    #[test]
+    fn a_cut_face_is_what_it_was_packed_from() {
+        // A slope that looks south and up, five cells from west to east.
+        let slope = CubeFace {
+            cell: [300, 2, 9],
+            sides: [1, 5],
+            direction: Direction6::PosY,
+            turns: 2,
+            levels: [3, 2, 1, 0],
+            cut: Some(Cut {
+                corners: [0b100, 0b101, 0b011],
+                runs: true,
+            }),
+        };
+        assert_eq!(CubeFace::unpack(slope.pack()), slope);
+        let corners = [[300, 2, 10], [305, 2, 10], [305, 3, 9], [300, 3, 9]];
+        assert_eq!(slope.corners(), corners);
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert_eq!(normal(slope.pack()), [0.0, half, half]);
+        // An outer corner's, with a high third corner.
+        let corner = CubeFace {
+            sides: [1; 2],
+            cut: Some(Cut {
+                corners: [0b001, 0b010, 0b100],
+                runs: false,
+            }),
+            ..slope
+        };
+        assert_eq!(CubeFace::unpack(corner.pack()), corner);
+        assert_eq!(corner.corners()[3], corner.corners()[0]);
+        assert!(normal(corner.pack()).iter().all(|part| *part > 0.5));
     }
 
     #[test]

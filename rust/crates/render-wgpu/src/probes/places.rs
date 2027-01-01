@@ -207,6 +207,7 @@ mod tests {
             direction,
             turns: 0,
             levels: [3; 4],
+            cut: None,
         }
     }
 

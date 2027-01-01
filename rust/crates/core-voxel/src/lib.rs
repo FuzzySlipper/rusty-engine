@@ -33,6 +33,10 @@
 
 #![forbid(unsafe_code)]
 
+mod shape;
+
+pub use shape::{SideCover, VoxelShape};
+
 /// An opaque reference to a material. Carries no product meaning here; a
 /// [`MaterialCatalog`] (possibly populated by TS authoring later) decides which ids
 /// are valid. `u16` keeps the per-voxel value small for large volumes.
@@ -69,8 +73,42 @@ impl VoxelState {
     pub const fn quarter_turns(self) -> u8 {
         (self.0 & 3) as u8
     }
+    /// The variant. One from 4096 up is a cube with a picture and takes all
+    /// thirteen bits; below that are 128, and five bits are its [`VoxelShape`].
     pub const fn variant(self) -> u16 {
-        self.0 >> 2
+        if self.0 & Self::PICTURED != 0 {
+            self.0 >> 2
+        } else {
+            self.0 >> 2 & 0x7f
+        }
+    }
+
+    const PICTURED: u16 = 1 << 14;
+    const SHAPE_AT: u32 = 9;
+    const SHAPE: u16 = 31 << Self::SHAPE_AT;
+
+    /// How a drawing cuts the cell. Nothing else reads it.
+    pub const fn shape(self) -> VoxelShape {
+        if self.0 & Self::PICTURED != 0 {
+            VoxelShape::CUBE
+        } else {
+            VoxelShape(((self.0 & Self::SHAPE) >> Self::SHAPE_AT) as u8)
+        }
+    }
+
+    /// The same cell with another shape; one with a picture stays a cube.
+    pub const fn with_shape(self, shape: VoxelShape) -> Self {
+        if self.0 & Self::PICTURED != 0 {
+            self
+        } else {
+            Self(self.0 & !Self::SHAPE | (shape.0 as u16) << Self::SHAPE_AT)
+        }
+    }
+
+    /// What its materials and pictures are looked up by: the state of a whole
+    /// cube like it.
+    pub const fn plain(self) -> Self {
+        self.with_shape(VoxelShape::CUBE)
     }
 }
 

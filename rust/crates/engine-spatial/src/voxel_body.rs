@@ -249,6 +249,9 @@ impl VoxelCollisionScene {
         for cell in body.solid().iter() {
             let address = address(cell);
             let mut value = body.value(cell);
+            if let VoxelValue::Solid { state, .. } = &mut value {
+                *state = state.with_shape(state.shape().turned(axes));
+            }
             if let (VoxelValue::Solid { state, .. }, Some(turns)) = (&mut value, turns) {
                 let raw = state.raw() & !3 | (state.raw() + turns) & 3;
                 *state = VoxelState::from_raw(raw).expect("only its turns changed");

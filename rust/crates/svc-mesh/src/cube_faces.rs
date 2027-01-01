@@ -104,11 +104,13 @@ impl CubeFaces {
                 direction: quad.dir,
                 turns: (quad.state & 3) as u8,
                 levels: quad.occlusion,
+                cut: quad.cut,
             };
-            let [first, _, last, _] = face.corners();
-            for axis in 0..3 {
-                low[axis] = low[axis].min(first[axis]);
-                high[axis] = high[axis].max(last[axis]);
+            for corner in face.corners() {
+                for axis in 0..3 {
+                    low[axis] = low[axis].min(corner[axis]);
+                    high[axis] = high[axis].max(corner[axis]);
+                }
             }
             faces.push(face.pack());
         }

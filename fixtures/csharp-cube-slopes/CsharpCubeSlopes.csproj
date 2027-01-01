@@ -1,0 +1,37 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RustyEngineSdkPackageVersion>$(RustyEngineFixtureSdkVersion)</RustyEngineSdkPackageVersion>
+    <RustyEngineProductDefaultWorldLights>disabled</RustyEngineProductDefaultWorldLights>
+    <RustyEngineProductSceneShadows>enabled</RustyEngineProductSceneShadows>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
+    <RustyEngineProductEntryType>CsharpCubeSlopes.Product</RustyEngineProductEntryType>
+    <RustyEngineProductId>csharp-cube-slopes</RustyEngineProductId>
+    <RustyEngineProductTitle>Slopes on small cubes</RustyEngineProductTitle>
+    <RustyEngineProductUiRoot>$(MSBuildProjectDirectory)/product-ui</RustyEngineProductUiRoot>
+    <RustyEngineProductContentRoot>$(MSBuildProjectDirectory)/content</RustyEngineProductContentRoot>
+    <RustyEngineProductUiEntry>main.js</RustyEngineProductUiEntry>
+    <RustyEngineProductLiveDebug>true</RustyEngineProductLiveDebug>
+    <RustyEngineProductFixedStepHz>60</RustyEngineProductFixedStepHz>
+    <RustyEngineStagedProductDirectory>$(MSBuildProjectDirectory)/obj/Rusty.Engine/Product</RustyEngineStagedProductDirectory>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Rusty.Engine" Version="$(RustyEngineFixtureSdkVersion)" />
+  </ItemGroup>
+
+  <!-- The surfaces and the sky of the house of things of small cubes. -->
+  <ItemGroup>
+    <Compile Include="../csharp-cube-objects/Palette.cs" />
+    <SharedTexture Include="../csharp-cube-look/content/textures/*.png" />
+    <SharedShader Include="../csharp-cube-look/content/shaders/cubes.wgsl" />
+    <SharedSky Include="../csharp-fire/content/dusk.png" />
+  </ItemGroup>
+  <Target Name="CopySharedContent" BeforeTargets="StageRustyEngineProductAssets">
+    <Copy SourceFiles="@(SharedTexture)" DestinationFolder="$(MSBuildProjectDirectory)/content/textures" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(SharedShader)" DestinationFolder="$(MSBuildProjectDirectory)/content/shaders" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(SharedSky)" DestinationFolder="$(MSBuildProjectDirectory)/content" SkipUnchangedFiles="true" />
+  </Target>
+</Project>

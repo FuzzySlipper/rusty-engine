@@ -587,6 +587,8 @@ struct Quad {
     u_length: u32,
     v_length: u32,
     occlusion: [u8; 4],
+    /// Of a cell that is cut ([`binary`]).
+    cut: Option<svc_cube_faces::Cut>,
 }
 
 /// Merge each exact `(material, normal, plane, corner occlusion)` lane
@@ -628,6 +630,7 @@ fn greedy_merge_faces(faces: Vec<Face>) -> Result<Vec<Quad>, MeshError> {
                 u_length: u_length as u32,
                 v_length: v_length as u32,
                 occlusion,
+                cut: None,
             });
         }
     }
@@ -1954,7 +1957,7 @@ fn mesh_core(
                 faces_culled += 1;
             } else {
                 faces.push(Face {
-                    state: value.state().raw(),
+                    state: value.state().plain().raw(),
                     slot: material.raw(),
                     coordinate,
                     dir,
@@ -2847,6 +2850,7 @@ mod tests {
                 direction: dir,
                 turns: 0,
                 levels: OPEN_CORNERS,
+                cut: None,
             };
             let corners = face.corners().map(|corner| corner.map(i64::from));
             let tiles = project_voxel_surface_tile_corners(dir, corners, [0, 0, 0]);

@@ -278,7 +278,11 @@ pub fn coarser_chunk(
             }
         }
         let made = differs.map(|changed| {
-            let value = |code: &Code| VoxelValue::from_encoded(*code).expect("written from one");
+            // Wider cubes are whole.
+            let value = |code: &Code| {
+                let value = VoxelValue::from_encoded(*code).expect("written from one");
+                value.with_state(value.state().plain())
+            };
             let cells = cells.iter().map(value);
             let chunk = VoxelChunk::from_cells(grid.id(), grid.chunk_dims(), cells)
                 .expect("a cell for each of the chunk's");
@@ -649,7 +653,7 @@ pub fn mesh_level_seam(
             let wide = |cell: [i64; 3]| voxel(cell).map(|edge: i64| edge >> doublings);
             let mut face = |value: VoxelValue, cell: [i64; 3], dir| {
                 faces.push(Face {
-                    state: value.state().raw(),
+                    state: value.state().plain().raw(),
                     slot: value.material().expect("it stands").raw(),
                     // One cell in from the mesh's base, which is one out.
                     coordinate: cell.map(|edge| edge + 1),

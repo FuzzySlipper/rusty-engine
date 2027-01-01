@@ -7,7 +7,7 @@ mod support;
 use std::collections::{BTreeMap, HashSet};
 
 use core_space::{ChunkDims, WorldPos};
-use core_voxel::VoxelValue;
+use core_voxel::{VoxelShape, VoxelState, VoxelValue};
 use engine_spatial::{MaterialVoxel, SurfaceMeshOptions, VoxelCollisionScene};
 use render_model::*;
 use render_projection::{
@@ -47,6 +47,13 @@ fn inline_arena_exclusive() -> std::sync::RwLockWriteGuard<'static, ()> {
 /// shaded, 110 km from the grid's origin; with a shaft dug in two of them, one
 /// near and one drawn from wider cubes where there are levels.
 fn hills(dug: bool) -> VoxelCollisionScene {
+    cut_hills(dug, false)
+}
+
+/// The hills, with the cubes on top cut in every way there is.
+fn cut_hills(dug: bool, cut: bool) -> VoxelCollisionScene {
+    let shapes: Vec<_> = VoxelShape::all().collect();
+    let shapes = &shapes;
     let voxels = (0..32).flat_map(|x: i64| {
         (0..32).flat_map(move |z: i64| {
             let height = 3 + (x * 5 + z * 3) % 7 / 2 + (x / 9 + z / 7) % 3;
@@ -55,7 +62,17 @@ fn hills(dug: bool) -> VoxelCollisionScene {
             (0..height).map(move |y| MaterialVoxel {
                 address: [CORNER[0] + x, CORNER[1] + y, CORNER[2] + z],
                 material_slot: 1 + (x / 5 + y) as u16 % 2,
-                state: ((x + z) / 6 % 4) as u16,
+                state: {
+                    let turned = VoxelState::from_raw(((x + z) / 6 % 4) as u16).unwrap();
+                    let shape = shapes[(x * 7 + z * 3) as usize % shapes.len()];
+                    let top = cut && y + 1 == height;
+                    if top {
+                        turned.with_shape(shape)
+                    } else {
+                        turned
+                    }
+                    .raw()
+                },
             })
         })
     });
@@ -91,6 +108,8 @@ struct Case {
     wireframe: bool,
     /// The far ones are drawn from wider cubes.
     levels: bool,
+    /// The cubes on top are cut.
+    cut: bool,
     /// Frames before the picture.
     frames: u32,
 }
@@ -103,6 +122,7 @@ const CASE: Case = Case {
     tile_scale: 1.0,
     wireframe: false,
     levels: false,
+    cut: false,
     frames: 0,
 };
 
@@ -188,7 +208,7 @@ fn pictures(gpu: &Gpu, case: &Case, drawn: Drawn) -> [Vec<u8>; 2] {
         projector.set_level_of_detail("hills", Some(level));
     }
     [false, true].map(|dug| {
-        let mut scene = hills(dug);
+        let mut scene = cut_hills(dug, case.cut);
         scene.set_coarse_meshes(case.levels);
         let mut frame = projector.project(
             &[VoxelProjectionInstance {
@@ -239,7 +259,8 @@ fn pictures(gpu: &Gpu, case: &Case, drawn: Drawn) -> [Vec<u8>; 2] {
         assert_eq!(readout.ray_scene.is_some(), traced, "{}", case.name);
         // A megabyte as streams, 216 bytes a face where the face is eight.
         let held = harness.renderer.mesh_memory().gpu_bytes;
-        assert_eq!(held < 1_000_000 / 20, drawn == Drawn::Faces, "{held}");
+        let most = if case.cut { 100_000 } else { 1_000_000 / 20 };
+        assert_eq!(held < most, drawn == Drawn::Faces, "{held}");
         let when = if dug { "dug" } else { "whole" };
         keep(&format!("cubes-{}-{drawn:?}-{when}", case.name), &picture);
         picture
@@ -306,6 +327,20 @@ fn a_mesh_of_cubes_draws_from_its_faces_as_from_its_streams() {
         Case {
             name: "shadows",
             settings: shadows,
+            ..CASE
+        },
+        Case {
+            name: "cut",
+            settings: shadows,
+            cut: true,
+            ..CASE
+        },
+        Case {
+            name: "cut-levels",
+            settings: shadows,
+            cut: true,
+            levels: true,
+            brighter: true,
             ..CASE
         },
         Case {
@@ -476,6 +511,20 @@ fn rays_meet_a_mesh_of_cubes_in_its_faces_as_in_its_streams() {
             name: "ray-sun",
             settings: sun,
             frames: 3,
+            ..CASE
+        },
+        Case {
+            name: "ray-cut",
+            settings: sun,
+            cut: true,
+            frames: 3,
+            ..CASE
+        },
+        Case {
+            name: "ray-cut-paths",
+            settings: paths,
+            cut: true,
+            frames: 12,
             ..CASE
         },
         Case {

@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use core_voxel::{VoxelShape, VoxelState};
 use serde::Deserialize;
 
 use super::{
@@ -17,6 +18,8 @@ const DEFAULT_CUBE: f64 = 0.0625;
 const BODY: &str = "body";
 const MOST_TURNS: u16 = 3;
 const MOST_VARIANT: u16 = 8191;
+/// A cell that is cut keeps its shape in the upper bits of its variant.
+const MOST_CUT_VARIANT: u16 = 127;
 /// Cubes with a picture have variants from here up. A game's own, such as that
 /// of a scorched cube, are below, so that none is taken for the other.
 const FIRST_PICTURED_VARIANT: u16 = 4096;
@@ -67,6 +70,70 @@ struct Mark {
     turn: u16,
     #[serde(default)]
     variant: u16,
+    /// How its cells are cut, which only their drawing shows.
+    slope: Option<Slope>,
+}
+
+/// One way for all its cells, such as `top south`, `top south east` for an
+/// outer corner or `inner top south east` for an inner one; or more than one,
+/// of which a cell takes the first that looks only to where nothing is. `top`
+/// alone is all that look up, whichever way they go on, and `sides` the upright
+/// edges.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum Slope {
+    One(String),
+    FirstOf(Vec<String>),
+}
+
+const ALL_SIDES: [(&str, [i8; 3]); 6] = [
+    ("north", [0, 0, -1]),
+    ("east", [1, 0, 0]),
+    ("south", [0, 0, 1]),
+    ("west", [-1, 0, 0]),
+    ("top", [0, 1, 0]),
+    ("under", [0, -1, 0]),
+];
+
+/// The shapes that words name; one that is named whole is taken as it is.
+fn shapes_named(words: &str) -> Option<(Vec<VoxelShape>, bool)> {
+    let of = |faces: [i8; 3]| {
+        let corners = [
+            VoxelShape::toward(faces, false),
+            VoxelShape::toward(faces, true),
+        ];
+        corners.into_iter().flatten()
+    };
+    let steps = [-1, 1];
+    if words == "sides" {
+        let edges = steps.iter().flat_map(|x| steps.map(|z| [*x, 0, z]));
+        return Some((edges.flat_map(of).collect(), false));
+    }
+    let (inner, sides) = match words.strip_prefix("inner ") {
+        Some(rest) => (true, rest),
+        None => (false, words),
+    };
+    let mut faces = [0; 3];
+    for side in sides.split_whitespace() {
+        let (_, step) = ALL_SIDES.iter().find(|(name, _)| *name == side)?;
+        let axis = step.iter().position(|step| *step != 0)?;
+        if faces[axis] != 0 {
+            return None;
+        }
+        faces[axis] = step[axis];
+    }
+    if faces.iter().filter(|step| **step != 0).count() > 1 {
+        return Some((vec![VoxelShape::toward(faces, inner)?], true));
+    }
+    let axis = (faces.iter().position(|step| *step != 0)).filter(|_| !inner)?;
+    let with = |u: i8, v: i8| {
+        let mut faces = faces;
+        (faces[(axis + 1) % 3], faces[(axis + 2) % 3]) = (u, v);
+        faces
+    };
+    let corners = steps.iter().flat_map(|u| steps.map(|v| with(*u, v)));
+    let slopes = [with(1, 0), with(-1, 0), with(0, 1), with(0, -1)];
+    Some((corners.chain(slopes).flat_map(of).collect(), false))
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -278,7 +345,10 @@ struct Packing<'a> {
     corner: [i32; 3],
     /// The look of every cell from 1, or 0.
     cells: Vec<u32>,
+    /// Of the legend, and after those one more for each way the cells of one
+    /// are cut.
     marks: Vec<(String, Mark)>,
+    shapes: Vec<VoxelShape>,
 }
 
 impl<'a> Packing<'a> {
@@ -325,6 +395,7 @@ impl<'a> Packing<'a> {
                     held: false,
                     turn: 0,
                     variant: 0,
+                    slope: None,
                 },
             };
             if entry.surface.is_empty() {
@@ -336,16 +407,25 @@ impl<'a> Packing<'a> {
                     entry.turn, entry.variant
                 ));
             }
+            if entry.slope.is_some() && entry.variant > MOST_CUT_VARIANT {
+                told.error(format!(
+                    "the mark `{mark}` has a slope and variant {}: at most {MOST_CUT_VARIANT}",
+                    entry.variant
+                ));
+            }
             marks.push((mark.clone(), entry));
         }
+        let shapes = vec![VoxelShape::CUBE; marks.len()];
         let mut packing = Self {
             model,
             size,
             corner: engine(min).map(|at| at as i32),
             cells: Vec::new(),
             marks,
+            shapes,
         };
         packing.lay(told);
+        packing.cut(told);
         if packing.cells.iter().all(|&look| look == 0) {
             told.error("it has no cube");
             return None;
@@ -399,6 +479,77 @@ impl<'a> Packing<'a> {
         if level < height || short {
             told.warn("its layers or rows are fewer than its size: what is not there is empty");
         }
+    }
+
+    /// Gives the cells of marks with a slope the shape they come to.
+    fn cut(&mut self, told: &mut Told) {
+        let mut named = Vec::new();
+        for (mark, entry) in &self.marks {
+            let words = match &entry.slope {
+                None => Vec::new(),
+                Some(Slope::One(one)) => vec![one.clone()],
+                Some(Slope::FirstOf(list)) => list.clone(),
+            };
+            let (mut shapes, mut is_told) = (Vec::new(), words.len() == 1);
+            for words in &words {
+                match shapes_named(words) {
+                    Some((some, whole)) => {
+                        shapes.extend(some);
+                        is_told &= whole;
+                    }
+                    None => told.error(format!(
+                        "the mark `{mark}` has the slope `{words}`: two or three sides that meet, \
+                         `inner` with three, one side alone, or `sides`"
+                    )),
+                }
+            }
+            named.push((shapes, is_told));
+        }
+        let mut known: HashMap<(u32, VoxelShape), u32> = HashMap::new();
+        let mut cut = self.cells.clone();
+        for (at, look) in cut.iter_mut().enumerate().filter(|(_, look)| **look > 0) {
+            let (shapes, is_told) = &named[*look as usize - 1];
+            let fits = |shape: &&VoxelShape| *is_told || self.is_edge(at, **shape);
+            let Some(&shape) = shapes.iter().find(fits) else {
+                continue;
+            };
+            let next = self.marks.len() as u32 + 1;
+            let of = *look;
+            *look = *known.entry((of, shape)).or_insert(next);
+            if *look == next {
+                self.marks.push(self.marks[of as usize - 1].clone());
+                self.shapes.push(shape);
+            }
+        }
+        self.cells = cut;
+    }
+
+    /// Whether a cell ends where the shape looks, and goes on behind it.
+    fn is_edge(&self, at: usize, shape: VoxelShape) -> bool {
+        let faces = shape.faces();
+        let stands = |step: [i8; 3]| {
+            let place = self.place(at);
+            let to: [i64; 3] =
+                std::array::from_fn(|axis| i64::from(place[axis]) + i64::from(step[axis]));
+            (0..3).all(|axis| (0..i64::from(self.size[axis])).contains(&to[axis]))
+                && self.cells[self.index(to.map(|to| to as u32))] > 0
+        };
+        let along = |axis: usize, way: i8| {
+            let mut step = [0; 3];
+            step[axis] = way * faces[axis];
+            step
+        };
+        let axes = (0..3).filter(|&axis| faces[axis] != 0);
+        if shape.is_inner() {
+            // Up or down it ends, and to both sides it goes on but between them.
+            let between = [faces[0], 0, faces[2]];
+            return !stands(along(1, 1))
+                && stands(along(0, 1))
+                && stands(along(2, 1))
+                && !stands(between);
+        }
+        axes.clone().all(|axis| !stands(along(axis, 1)))
+            && (axes.clone()).all(|axis| axis == 1 || stands(along(axis, -1)))
     }
 
     fn index(&self, [x, y, z]: [u32; 3]) -> usize {
@@ -537,8 +688,8 @@ impl<'a> Packing<'a> {
         let bodies = self.bodies(told);
         let (glues, glued) = self.glues(told);
         let mut surfaces: Vec<String> = Vec::new();
-        let mut looks: Vec<CellLook> = (self.marks.iter())
-            .map(|(_, mark)| {
+        let mut looks: Vec<CellLook> = (self.marks.iter().zip(&self.shapes))
+            .map(|((_, mark), shape)| {
                 let known = surfaces.iter().position(|known| *known == mark.surface);
                 let surface = known.unwrap_or_else(|| {
                     surfaces.push(mark.surface.clone());
@@ -547,7 +698,8 @@ impl<'a> Packing<'a> {
                 let part = mark.part.as_deref().unwrap_or(BODY);
                 CellLook {
                     surface: surface as u16,
-                    state: mark.variant << 2 | mark.turn,
+                    state: VoxelState::from_raw(mark.variant << 2 | mark.turn)
+                        .map_or(0, |state| state.with_shape(*shape).raw()),
                     part: glued.get(part).copied().unwrap_or(0),
                     held: mark.held,
                     plain: 0,
@@ -1121,6 +1273,46 @@ mod tests {
             .collect();
         assert_eq!(parts, ["", "books", "books", "books"]);
         assert_eq!(object.stands, Stands::Wall);
+    }
+
+    #[test]
+    fn a_slope_is_taken_as_told_or_where_the_cube_has_an_edge() {
+        let object = |slope: &str| {
+            let packed = one(&format!(
+                r#"{{ "type": "voxel_model", "id": "roof", "size": [3, 3, 1],
+                    "legend": {{ "w": {{ "surface": "oak", "turn": 1, "variant": 3, "slope": {slope} }} }},
+                    "layers": [{{ "rows": ["www", "www", "www"] }}] }}"#
+            ));
+            assert_eq!((packed.errors, packed.warnings), (vec![], vec![]));
+            packed.object.expect("no error")
+        };
+        // The faces of the cut of each cube, north to south, west to east.
+        let faces = |object: &CubeObject| -> Vec<[i8; 3]> {
+            let cells: Vec<_> = object.bodies[0].cells().collect();
+            let states = cells.iter().map(|look| {
+                let state = object.looks[*look as usize - 1].state as u16;
+                let state = VoxelState::from_raw(state).expect("a state");
+                assert_eq!((state.variant(), state.quarter_turns()), (3, 1));
+                state.shape().faces()
+            });
+            states.collect()
+        };
+        assert_eq!(faces(&object(r#""top south""#)), [[0, 1, 1]; 9]);
+        let (w, e) = (-1, 1);
+        assert_eq!(
+            faces(&object(r#""top""#)),
+            [
+                [w, 1, w],
+                [0, 1, w],
+                [e, 1, w],
+                [w, 1, 0],
+                [0, 0, 0],
+                [e, 1, 0],
+                [w, 1, e],
+                [0, 1, e],
+                [e, 1, e],
+            ]
+        );
     }
 
     fn crate_with(pictures: &str) -> PackedModel {
