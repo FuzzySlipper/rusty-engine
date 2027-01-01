@@ -51,7 +51,8 @@ Beside its cubes a model has, all of it optional:
 | `cube` | metres across a cube, 0.0625 by default |
 | `stands` | `floor`, `wall` or `ceiling`: what its origin lies on. A wall is to the north of it |
 | a mark's `held` | these cubes hold it to the wall, ceiling or floor. Without any it stands free |
-| a mark's `turn`, `variant` | the cube's quarter turns about the vertical and its variant, so that cubes of one material differ, as a voxel's cell state does. In a model with pictures at most 4095 |
+| a mark's `turn`, `variant` | the cube's quarter turns about the vertical and its variant, so that cubes of one material differ, as a voxel's cell state does. At most 2047; a model without pictures may use 4096 to 8191 too |
+| a mark's `slope` | how its cubes are [cut](#slopes). Without it they are whole |
 | a mark's `part` | which part it is of |
 | a part's `joint` | how it hangs on its `parent`: `"glued"`, `{ "glue": 0.4 }`, `{ "hinge": "up", "from": 0, "to": 110, "drag": 0.05 }` about its `pivot`, or `"loose"` |
 | `lamps` | a light at a place, its `color`, `candela` and `reach`, an `aim` and `angle` for a cone, the `marks` that shine, and what they turn to when it is out (`spent`) |
@@ -68,6 +69,51 @@ Beside its cubes a model has, all of it optional:
   piece that has cubes at its hinge, and falls when that goes.
 
 A side has at most 256 cubes.
+
+## Slopes
+
+A cube may be drawn cut at 45 degrees: a slope takes an edge off it, an outer corner leaves
+one corner of it, and an inner corner takes one off. That is for roofs, lids, cushions and
+brackets, and for what is round. Only the cubes of a mark that says so are cut:
+
+```json
+"legend": {
+  "r": { "surface": "terracotta", "slope": "top west" },
+  "c": { "surface": "cloth_red", "slope": "top" },
+  "l": { "surface": "oak_dark", "part": "lid", "slope": ["top north", "top south"] }
+}
+```
+
+| `slope` | Its cubes |
+| --- | --- |
+| two sides that meet: `"top south"`, `"under east"`, `"north west"` | are all a slope that looks that way |
+| three: `"top south east"` | are all an outer corner |
+| `inner` and three: `"inner top south east"` | are all an inner corner |
+| one alone: `"top"`, `"under"`, `"east"` | are cut on that side, each as its neighbours ask for: a slope at an edge, a corner at a corner, and whole elsewhere |
+| `"sides"` | the same along the upright edges |
+| a list of these | take the first that looks only to where nothing is |
+
+**Only the drawing sees a slope.** Shots, fire, blasts, water, feet and saves go on with
+whole cubes, so a ball stops a little before a slope, and someone stands a little over it.
+A cube keeps its slope through cuts, falls, char, saves and [settling into a
+scene](voxel-bodies.md#out-of-a-scene-and-back), where it turns with its piece.
+
+- **The slope is in the cube's variant.** Variants from 2048 to 4095 are those of cubes with
+  one: 2048, and 64 for each shape, and the cube's own variant, which is at most 63. Number
+  no plain cubes there, in an object or in a scene. `VoxelCellState.Variant` gives the
+  cube's own, which materials and rules go by, and `HasSlope` says whether it has one.
+- **Char** of a variant up to 63 keeps the slope. One with a higher `ToVariant` makes the
+  cube whole.
+- **No picture** lies on a cube with a slope, and the command says where one would. Its
+  material's texture is laid on from above or below, or on an upright slope from the side,
+  and is 1.4 times as long there.
+- **No relief** is on a cube with a slope. The cubes beside it have theirs.
+- **Glass**, and all else in `SeeThroughSlots`, is drawn whole.
+- **A body with a slope is always [meshes](voxel-bodies.md#automatic)**, moving or not.
+- **Whole again** are cubes that fly off as debris, and what of a scene is drawn from
+  [wider cubes](smooth-voxel-surfaces.md#scenes-of-cubes) far away. Nothing grows on slopes.
+- **Meshing** a thing full of slopes takes two to three times as long as one of plain
+  cubes. It has about as many faces, of the same eight bytes.
 
 ## Placing
 
@@ -125,8 +171,8 @@ an emission texture for a screen that glows.
   behind, look as their material does.
 - **It burns and goes dark with its cubes**, as it is bound to their material: char and
   the `spent` of a lamp show none.
-- **Its cubes have variants of their own**, from 4096 up, so the game's variants of a
-  material are those below. A `VoxelBodyScorch` that turns the material to one of them
+- **Its cubes have variants of their own**, from 4096 up. The game's variants of a
+  material are those up to 2047. A `VoxelBodyScorch` that turns the material to one of them
   takes the picture off the scorched cubes. It has to be the material's rule for
   variant 0, which covers all variants without a rule.
 - **Relief** is that of the cubes' own material. The picture lies over it.

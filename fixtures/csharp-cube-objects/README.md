@@ -1,10 +1,11 @@
 # C# cube objects
 
-A timbered house of 6.25 cm voxels with sixty-seven things in it of eighteen kinds:
-tables, chairs, vases, lamps, bookcases, barrels, crates, a clock. All were drawn for the
-Voxel Lab and are of cubes of their own size, 2.5 or 3 cm wide. They are
+A timbered house of 6.25 cm voxels with sixty-eight things in it of nineteen kinds:
+tables, chairs, vases, lamps, bookcases, barrels, crates, a clock, a kennel. Most were drawn for the
+Voxel Lab, and all are of cubes of their own size, 2.5 or 3 cm wide. They are
 [cube objects](../../docs/cube-objects.md): they lie asleep until something touches them,
-and then tip, break, burn and fall.
+and then tip, break, burn and fall. The kennel's roof, the lid of the chest and the seats of
+the chairs have [slopes](../../docs/cube-objects.md#slopes).
 
 ```sh
 rusty demo objects

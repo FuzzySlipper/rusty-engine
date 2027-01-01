@@ -21,7 +21,7 @@ internal static class Furniture
     private const float North = 0.25f, NorthPost = 0.3125f, West = 0.25f, WestPost = 0.3125f, East = 8.75f, EastPost = 8.6875f, SouthPost = 6.6875f;
 
     public static readonly IReadOnlyList<string> Models =
-        ["table", "chair", "stool", "vase", "bowl", "bottle", "lamp", "sconce", "lantern", "barrel", "crate", "bookcase", "chest", "cupboard", "clock", "picture", "poster", "plant"];
+        ["table", "chair", "stool", "vase", "bowl", "bottle", "lamp", "sconce", "lantern", "barrel", "crate", "bookcase", "chest", "cupboard", "clock", "picture", "poster", "plant", "kennel"];
 
     /// <summary>Some are looked for by their number: see <see cref="Marked"/>.</summary>
     public static IReadOnlyList<Put> All { get; } =
@@ -83,5 +83,8 @@ internal static class Furniture
 
         // From the beams.
         new("lantern", new(5.5f, Beam, 3.5f)), new("lantern", new(3.5f, Beam, 5.2f)), new("lantern", new(7.5f, Beam, 5.0f)),
+
+        // By the west wall, for the dog.
+        new("kennel", new(0.76f, Floor, 4.5f), 90),
     ];
 }
