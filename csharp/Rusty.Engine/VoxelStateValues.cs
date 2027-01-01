@@ -10,11 +10,14 @@ public static class VoxelCellState
     public const uint MaximumVariant = 2047;
     private const uint MaximumState = 0x7fff;
     private const uint FirstSloped = 2048 << 2, FirstPictured = 4096 << 2, WithoutSlope = 0xff;
+    /// <summary>The state of a whole cube: its turns and its variant, which is not one of a slope's.</summary>
     public static uint Encode(uint quarterTurns, uint variant)
     {
         if (quarterTurns > 3) throw new System.ArgumentOutOfRangeException(nameof(quarterTurns));
         if (variant > MaximumState >> 2) throw new System.ArgumentOutOfRangeException(nameof(variant));
-        return (variant << 2) | quarterTurns;
+        uint state = (variant << 2) | quarterTurns;
+        if (HasSlope(state)) throw new System.ArgumentOutOfRangeException(nameof(variant), variant, $"Variants 2048 to 4095 are those of cubes with a slope. Number a material's own from 0 to {MaximumVariant}.");
+        return state;
     }
     public static uint QuarterTurns(uint state) => state & 3;
     /// <summary>The cell's variant, which is 0 to 63 for one with a slope.</summary>

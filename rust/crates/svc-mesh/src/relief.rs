@@ -234,14 +234,24 @@ impl<'a> Around<'a> {
                 for (value, count) in row.columns(xs.start as usize..xs.end as usize).runs() {
                     if let Some(slot) = value.material() {
                         let slot = slot.raw();
+                        let (is_cut, see_through) = (
+                            !value.state().shape().is_cube(),
+                            self.see_through.contains(&slot),
+                        );
                         // A cell that is cut has no relief, and what it
                         // stands against keeps its side whole.
                         let picture = (self.reliefs.slots.get(&slot))
-                            .filter(|_| value.state().shape().is_cube())
+                            .filter(|_| !is_cut)
                             .map_or(0, |at| at + 1);
+                        // Glass is drawn whole, and so are its halves.
+                        let value = if is_cut && see_through {
+                            value.with_state(value.state().plain())
+                        } else {
+                            value
+                        };
                         self.cells[to..to + count].fill(value);
                         self.picture[to..to + count].fill(picture);
-                        self.open[to..to + count].fill(self.see_through.contains(&slot));
+                        self.open[to..to + count].fill(see_through);
                     }
                     to += count;
                 }

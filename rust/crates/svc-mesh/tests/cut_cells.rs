@@ -1,7 +1,7 @@
 //! Cells that are cut among cubes: what is meshed of them is the
 //! whole side of one solid, without a hole or a face inside.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use core_space::{ChunkDims, GridId, LocalVoxelCoord, LocalVoxelRegion};
@@ -187,4 +187,79 @@ fn a_row_of_one_slope_is_one_face() {
         .unwrap();
     // The slope, its back and its foot, and a triangle at each end.
     assert_eq!(mesh.faces.len(), 5);
+}
+
+const WOOD: u16 = 1;
+const GLASS: u16 = 2;
+
+/// Relief on the wood, and glass that is seen through.
+fn carved_wood_and_glass() -> (Reliefs, SurfaceMeshOptions) {
+    let picture = (0..16).map(|at| at % 3 == 0).collect();
+    let relief = Arc::new(CubeRelief::new(4, picture, 0, 0.0).unwrap());
+    let options = SurfaceMeshOptions {
+        non_occluding: BTreeSet::from([GLASS]),
+        ..SurfaceMeshOptions::default()
+    };
+    (Reliefs::of([(WOOD, relief)]), options)
+}
+
+#[test]
+fn a_cut_cell_of_glass_is_as_whole_beside_relief_as_without() {
+    let (reliefs, options) = carved_wood_and_glass();
+    let dims = ChunkDims::new(7, 4, 4).unwrap();
+    let whole = region([0; 3], [7, 4, 4]);
+    for shape in VoxelShape::all() {
+        // A wall of wood, and a cell of glass away from it.
+        let values: Vec<VoxelValue> = (0..dims.volume() as u32)
+            .map(|at| match [at % 7, at / 7 % 4, at / 28] {
+                [5, 1, 1] => {
+                    VoxelValue::solid_raw(GLASS).with_state(VoxelState::DEFAULT.with_shape(shape))
+                }
+                [0 | 1, ..] => VoxelValue::solid_raw(WOOD),
+                _ => VoxelValue::EMPTY,
+            })
+            .collect();
+        let cells = VoxelChunk::from_values(GridId::new(0), dims, &values).unwrap();
+        let glass = |mut mesh: CubeFaces| {
+            let of_glass = mesh
+                .groups
+                .iter()
+                .filter(|group| group.material_slot == GLASS);
+            let faces = of_glass.flat_map(|group| {
+                let [start, count] = [group.start, group.count].map(|at| at as usize / 6);
+                mesh.faces[start..start + count].to_vec()
+            });
+            mesh.faces = faces.collect();
+            (mesh.shape.cell_size, closed(&[mesh]))
+        };
+        let plain = mesh_cube_region(&cells, whole, 1.0, &options);
+        assert_eq!(glass(plain.unwrap().unwrap()), (1.0, (6, 0)), "{shape:?}");
+        // In half cells, of which a cube has eight.
+        let carved = mesh_relief_region(&cells, whole, 1.0, [0; 3], &reliefs, &options);
+        assert_eq!(glass(carved.unwrap().unwrap()), (0.5, (48, 0)), "{shape:?}");
+    }
+}
+
+#[test]
+fn cut_cells_of_glass_are_meshed_as_cubes_of_it() {
+    let (reliefs, options) = carved_wood_and_glass();
+    let whole = region([0; 3], [EDGE; 3]);
+    for seed in 1..20_u64 {
+        let cut = cells(seed * 0x2_545f, 6);
+        let values: Vec<VoxelValue> = (cut.iter())
+            .map(|(_, value)| match value.material() {
+                Some(slot) if slot.raw() == GLASS => value.with_state(value.state().plain()),
+                _ => value,
+            })
+            .collect();
+        let cubes = VoxelChunk::from_values(GridId::new(0), cut.dims(), &values).unwrap();
+        let [cut, cubes] = [cut, cubes].map(|cells| {
+            let carved = mesh_relief_region(&cells, whole, 1.0, [0; 3], &reliefs, &options);
+            let carved = carved.unwrap().unwrap();
+            assert_eq!(carved.shape.cell_size, 0.5);
+            let plain = mesh_cube_region(&cells, whole, 1.0, &options);
+            [carved, plain.unwrap().unwrap()].map(|mesh| (mesh.faces, mesh.groups))
+        });
+        assert_eq!(cut, cubes);
+    }
 }

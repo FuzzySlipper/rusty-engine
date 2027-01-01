@@ -377,9 +377,22 @@ internal static class Furnishing
         Check.That(asked.SequenceEqual(["inn", "smith"]) && room.Things.All[2].Bodies.Count() == 2 && Plain() == 1, $"and they show it again: {string.Join(' ', asked)}");
     }
 
-    /// <summary>A board of slopes keeps them where it is charred and shot in two, and in a save.</summary>
+    /// <summary>A board of slopes keeps them where it is charred and shot in two, and in a save. No whole cube is numbered as one.</summary>
     private static void Slope(IEngineContext engine)
     {
+        foreach (uint variant in new uint[] { VoxelCellState.MaximumVariant, 4096, 8191 })
+        {
+            uint state = VoxelCellState.Encode(1, variant);
+            Check.That(!VoxelCellState.HasSlope(state) && VoxelCellState.Variant(state) == variant && VoxelCellState.QuarterTurns(state) == 1, $"{variant} is a whole cube's");
+        }
+        foreach (uint variant in new uint[] { 2048, 2304, 4095 })
+        {
+            string? said = null;
+            try { VoxelCellState.Encode(0, variant); }
+            catch (ArgumentOutOfRangeException refused) { said = refused.Message; }
+            Check.That(said?.Contains("slope", StringComparison.Ordinal) == true, $"{variant} is a slope's, and refused: {said}");
+        }
+
         using Room room = new(engine);
         const uint Charred = 5;
         CubeObject roof = room.Things.Place(room.Things.Open(Roof, room.Slots), Vector3.Zero, Quaternion.Identity);

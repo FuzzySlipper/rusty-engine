@@ -100,7 +100,8 @@ scene](voxel-bodies.md#out-of-a-scene-and-back), where it turns with its piece.
 
 - **The slope is in the cube's variant.** Variants from 2048 to 4095 are those of cubes with
   one: 2048, and 64 for each shape, and the cube's own variant, which is at most 63. Number
-  no plain cubes there, in an object or in a scene. `VoxelCellState.Variant` gives the
+  no plain cubes there, in an object or in a scene: `VoxelCellState.Encode` refuses those
+  numbers, and a state made by hand has to keep off them. `VoxelCellState.Variant` gives the
   cube's own, which materials and rules go by, and `HasSlope` says whether it has one.
 - **Char** of a variant up to 63 keeps the slope. One with a higher `ToVariant` makes the
   cube whole.
