@@ -937,6 +937,10 @@ impl Renderer {
         self.temporal.note_parts(&moved, &created);
         self.temporal.note_parts(&morphed, &[]);
         let runs_changed = std::mem::take(&mut self.tables.scatter_runs_changed);
+        for select in [&mut self.scatter_select, &mut self.backdrop_select] {
+            select.note_written(&moved);
+            select.note_written(&relisted);
+        }
         if self.tables.parts.selecting {
             // The selection gathers its runs again when they or their parts
             // change; the world's shadow layers that take its copies redraw
@@ -4627,7 +4631,7 @@ impl Renderer {
 const UPLOAD_GAP: u32 = 32;
 
 /// The writes that take every row of `dirty`, which is sorted, to the GPU.
-fn upload_runs(dirty: &[u32]) -> Vec<Range<u32>> {
+pub(crate) fn upload_runs(dirty: &[u32]) -> Vec<Range<u32>> {
     let near = dirty.chunk_by(|row, next| next - row <= UPLOAD_GAP);
     near.map(|rows| rows[0]..rows[rows.len() - 1] + 1).collect()
 }

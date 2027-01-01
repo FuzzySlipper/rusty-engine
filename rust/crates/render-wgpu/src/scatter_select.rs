@@ -42,11 +42,12 @@ use crate::arena::{Buffers, Place};
 use crate::batch::{copies_may_cast, Frustum, Pass};
 use crate::camera::CameraMatrices;
 use crate::frame::ViewLayer;
+use crate::ids::{IdMap, PartSet};
 use crate::occlusion::Occluders;
 use crate::readback::CounterReadback;
 use crate::shaders::Features;
 use crate::shadows::CopyView;
-use crate::tables::{Aabb, GpuMesh, PartId, Tables};
+use crate::tables::{Aabb, GpuMesh, PartId, ScatterRun, Tables};
 use crate::timing::{GpuPassTiming, PassTimer};
 use crate::Gpu;
 
@@ -102,6 +103,40 @@ pub(crate) struct SelectedDraw {
     /// Its run: the draws after it in the same run, all in one buffer of the
     /// arena, draw in one multi-draw with it.
     pub run: u32,
+}
+
+impl SelectedDraw {
+    /// The draw of a live `part` and all that share its key, before it has
+    /// its place among the others.
+    fn of(
+        tables: &Tables,
+        part: PartId,
+        mesh: Option<&GpuMesh>,
+        [casts, shows]: [bool; 2],
+    ) -> Self {
+        let state = &tables.parts.state[part as usize];
+        let meta = (tables.parts.meta[part as usize].as_ref()).expect("a live part");
+        let place = mesh.and_then(GpuMesh::shared);
+        Self {
+            part,
+            camera: 0,
+            shadow: 0,
+            casts,
+            shows,
+            place,
+            first_index: meta.first_index + place.map_or(0, |place| place.first_index),
+            index_count: meta.index_count,
+            base_vertex: place.map_or(0, |place| place.base_vertex),
+            merge: (
+                Pass::of(state.class, state.mirrored),
+                state.class.features,
+                meta.material.bound(),
+                state.class.closed_caster,
+                place.map(Place::buffers),
+            ),
+            run: 0,
+        }
+    }
 }
 
 /// The selection of the last world (or backdrop) view pass, for diagnostics.
@@ -206,7 +241,7 @@ const KERNEL_BINDINGS: [&[(u32, Binding)]; 4] = [
 
 /// A part a row draws: its id, which of the row's arguments its draw's are,
 /// and its list (a level, or a caster).
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct RowPart {
     part: PartId,
     draw: u32,
@@ -474,6 +509,30 @@ struct ViewParams {
     measure: [f32; 4],
 }
 
+/// What tells a selected draw from another: features, pass, batch key, closed
+/// caster, and whether its copies may cast and show.
+type DrawKey = (Features, Pass, u32, bool, bool, bool);
+
+/// What a run adds to the lists, as its parts were last written.
+#[derive(Debug, PartialEq)]
+struct Gathered {
+    /// Its layer draws copies of it.
+    live: bool,
+    /// The world bounds of its part.
+    bounds: Option<Aabb>,
+    copies: u32,
+    /// The entries it takes of the budget.
+    cost: u64,
+    words: [f32; RUN_FLOATS],
+    /// The parts the camera's row draws and the shadow maps' do, `draw` being
+    /// the number of their [`DrawKey`].
+    shown: Vec<RowPart>,
+    cast: Vec<RowPart>,
+    /// [`CastRun::bounds`] and [`CastRun::reach`].
+    cast_bounds: Option<Aabb>,
+    reach: f32,
+}
+
 /// A run that casts, for the shadow maps' rows.
 struct CastRun {
     handle: RenderHandle,
@@ -515,6 +574,11 @@ pub(crate) struct ScatterSelect {
     pub draws: Vec<SelectedDraw>,
     /// Where the last view was seen from.
     eye: Vec3,
+    /// Every run as last gathered, the parts written since, and the numbers
+    /// of the draws they name.
+    gathered: IdMap<RenderHandle, Gathered>,
+    written: PartSet,
+    keys: HashMap<DrawKey, u32>,
     cast_draws: u32,
     cast_runs: Vec<CastRun>,
     cast_parts: Vec<RowPart>,
@@ -651,6 +715,9 @@ impl ScatterSelect {
             ),
             layer,
             eye: Vec3::ZERO,
+            gathered: IdMap::default(),
+            written: PartSet::default(),
+            keys: HashMap::new(),
             draws: Vec::new(),
             cast_draws: 0,
             cast_runs: Vec::new(),
@@ -706,7 +773,158 @@ impl ScatterSelect {
         }
     }
 
-    /// Gather its layer's runs and their parts again: after a regroup,
+    /// The parts of a frame that moved or are listed another way: what was
+    /// gathered of their runs no longer holds.
+    pub fn note_written(&mut self, parts: &PartSet) {
+        self.written.extend(parts.iter());
+    }
+
+    /// What `run` adds to the lists now.
+    fn gather(&mut self, tables: &Tables, run: &ScatterRun) -> Gathered {
+        let parts = &tables.parts;
+        let live = |id: PartId| {
+            let state = &parts.state[id as usize];
+            state.shown && ViewLayer::of(state.layer) == self.layer && !state.class.blend
+        };
+        let copies = run.copies.count;
+        let mut gathered = Gathered {
+            live: live(run.part) && copies > 0,
+            bounds: parts.world_bounds(run.part),
+            copies,
+            cost: 0,
+            words: [0.0; RUN_FLOATS],
+            shown: Vec::new(),
+            cast: Vec::new(),
+            cast_bounds: None,
+            reach: 0.0,
+        };
+        if !gathered.live {
+            return gathered;
+        }
+        // Each live level part's copies take an entry in the camera's
+        // lists, and its row's words of the scratch two to an entry.
+        let drawn = (run.levels.iter().take(4).flatten())
+            .filter(|id| live(**id) && **id < MAX_PART)
+            .count();
+        gathered.cost = drawn as u64 * u64::from(copies) + scratch_words(copies, drawn).div_ceil(2);
+        // A run without any casters casts as its levels.
+        let as_levels = run.casts && run.casters.is_empty();
+        // Where each list's parts start in its row's, and how many.
+        let mut first = [[0u32; 4]; 2];
+        let mut count = [[0u32; 4]; 2];
+        let levels = (run.levels.iter().take(4).enumerate())
+            .map(|(level, ids)| (level, ids, [true, as_levels]));
+        let casters = (run.casters.iter().take(4).enumerate())
+            .map(|(caster, (_, ids))| (caster, ids, [false, run.casts]));
+        for (list, ids, [shows, casts]) in levels.chain(casters) {
+            if shows {
+                first[0][list] = gathered.shown.len() as u32;
+            }
+            if casts {
+                first[1][list] = gathered.cast.len() as u32;
+            }
+            for &id in ids.iter().filter(|id| live(**id) && **id < MAX_PART) {
+                let state = &parts.state[id as usize];
+                let casts = casts && copies_may_cast(state.class, state.casts_shadows);
+                if !shows && !casts {
+                    continue;
+                }
+                let next = self.keys.len() as u32;
+                let draw = *(self.keys)
+                    .entry((
+                        state.class.features,
+                        Pass::of(state.class, state.mirrored),
+                        state.key,
+                        state.class.closed_caster,
+                        casts,
+                        shows,
+                    ))
+                    .or_insert(next);
+                let part = RowPart {
+                    part: id,
+                    draw,
+                    list: list as u32,
+                };
+                if shows {
+                    gathered.shown.push(part);
+                    count[0][list] += 1;
+                }
+                if casts {
+                    gathered.cast.push(part);
+                    count[1][list] += 1;
+                }
+            }
+        }
+        if !gathered.cast.is_empty() {
+            gathered.cast_bounds = tables.casting_box(run);
+            gathered.reach = run.reach * parts.world(run.part).x_axis.truncate().length();
+        }
+        let mut starts = [0.0f32; 4];
+        for (level, start) in run.starts.iter().take(4).enumerate() {
+            starts[level] = *start;
+        }
+        let mut thin_distance = [0.0f32; 4];
+        let mut thin_share = [1.0f32; 4];
+        for (index, [distance, share]) in run.thinning.iter().take(4).enumerate() {
+            thin_distance[index] = *distance;
+            thin_share[index] = *share;
+        }
+        let mut caster_texels = [run.size_band.max(0.0), 0.0, 0.0, 0.0];
+        for (caster, (texels, _)) in run.casters.iter().enumerate().take(4).skip(1) {
+            caster_texels[caster] = *texels;
+        }
+        let words = [
+            [
+                run.copies.first,
+                copies,
+                run.part,
+                run.levels.len().min(4) as u32,
+            ]
+            .map(f32::from_bits),
+            starts,
+            [
+                run.band,
+                run.max_scale.max(1.0),
+                run.radius,
+                run.thinning.len().min(4) as f32,
+            ],
+            thin_distance,
+            thin_share,
+            first[0].map(f32::from_bits),
+            count[0].map(f32::from_bits),
+            [
+                1 + run.casters.len().min(4) as u32,
+                u32::from(run.last_mesh_level),
+                0,
+                0,
+            ]
+            .map(f32::from_bits),
+            first[1].map(f32::from_bits),
+            count[1].map(f32::from_bits),
+            caster_texels,
+        ];
+        gathered.words.copy_from_slice(words.as_flattened());
+        gathered
+    }
+
+    /// Gather again the runs whose parts were written since, and those that
+    /// are new, and forget the ones that went.
+    fn gather_changed(&mut self, tables: &Tables) {
+        let written = std::mem::take(&mut self.written);
+        for (&handle, run) in &tables.scatter_runs {
+            // A node's parts are written together.
+            let holds = self.gathered.contains_key(&handle) && !written.contains(&run.part);
+            if !holds {
+                let now = self.gather(tables, run);
+                self.gathered.insert(handle, now);
+            }
+        }
+        if self.gathered.len() > tables.scatter_runs.len() {
+            (self.gathered).retain(|handle, _| tables.scatter_runs.contains_key(handle));
+        }
+    }
+
+    /// List its layer's runs and their parts again: after a regroup,
     /// or a run made, changed or removed. Their entries take at most
     /// `budget`; the farthest are left out past it. `mesh_of` is a
     /// part's mesh.
@@ -718,177 +936,68 @@ impl ScatterSelect {
         budget: u64,
     ) {
         let parts = &tables.parts;
-        let live = |id: PartId| {
-            let state = &parts.state[id as usize];
-            state.shown && ViewLayer::of(state.layer) == self.layer && !state.class.blend
-        };
-        let mut handles: Vec<_> = tables.scatter_runs.keys().copied().collect();
+        self.gather_changed(tables);
         // The nearest first, seen from where the last view was: its copies
         // hide those behind them, which the GPU then need not shade.
-        handles.sort_unstable();
-        handles.sort_by_cached_key(|handle| {
-            let bounds = parts.world_bounds(tables.scatter_runs[handle].part);
-            let away = bounds.map_or(0.0, |bounds| {
-                (self.eye.clamp(bounds.min, bounds.max)).distance(self.eye)
-            });
-            away as u32
-        });
-        let mut runs: Vec<f32> = Vec::new();
+        let mut nearest: Vec<(u32, RenderHandle, &Gathered)> = (self.gathered.iter())
+            .filter(|(_, run)| run.live)
+            .map(|(&handle, run)| {
+                let away = run.bounds.map_or(0.0, |bounds| {
+                    (self.eye.clamp(bounds.min, bounds.max)).distance(self.eye)
+                });
+                (away as u32, handle, run)
+            })
+            .collect();
+        nearest.sort_unstable_by_key(|&(away, handle, _)| (away, handle));
+        let mut runs: Vec<f32> = Vec::with_capacity(nearest.len() * RUN_FLOATS);
         // The parts the camera's rows draw, and the shadow maps'; the draws by
         // what they share.
         let mut shown_parts: Vec<RowPart> = Vec::new();
         let mut cast_parts: Vec<RowPart> = Vec::new();
         let mut shown_runs: Vec<(u32, std::ops::Range<usize>)> = Vec::new();
         let mut cast_runs: Vec<CastRun> = Vec::new();
-        let mut shared: HashMap<(Features, Pass, u32, bool, bool, bool), u32> = HashMap::new();
+        // By the number of its key, whether a draw casts and shows, and which
+        // of `draws` it is.
+        let mut drawn = vec![([false; 2], None); self.keys.len()];
+        for (&(.., casts, shows), &number) in &self.keys {
+            drawn[number as usize].0 = [casts, shows];
+        }
         let mut draws: Vec<SelectedDraw> = Vec::new();
         let mut copies = 0u32;
         let mut used = 0u64;
         let mut over_budget = 0u64;
-        for handle in handles {
-            let run = &tables.scatter_runs[&handle];
-            if !live(run.part) || run.copies.count == 0 {
+        for (_, handle, run) in nearest {
+            if used + run.cost > budget {
+                over_budget += u64::from(run.copies);
                 continue;
             }
-            // Each live level part's copies take an entry in the camera's
-            // lists, and its row's words of the scratch two to an entry.
-            let drawn = (run.levels.iter().take(4).flatten())
-                .filter(|id| live(**id) && **id < MAX_PART)
-                .count();
-            let cost = drawn as u64 * u64::from(run.copies.count)
-                + scratch_words(run.copies.count, drawn).div_ceil(2);
-            if used + cost > budget {
-                over_budget += u64::from(run.copies.count);
-                continue;
-            }
-            used += cost;
-            // A run without any casters casts as its levels.
-            let as_levels = run.casts && run.casters.is_empty();
+            used += run.cost;
             let index = shown_runs.len() as u32;
             let (first_shown, first_cast) = (shown_parts.len(), cast_parts.len());
-            // Where each list's parts start in its row's, and how many.
-            let mut first = [[0u32; 4]; 2];
-            let mut count = [[0u32; 4]; 2];
-            let levels = (run.levels.iter().take(4).enumerate())
-                .map(|(level, ids)| (level, ids, [true, as_levels]));
-            let casters = (run.casters.iter().take(4).enumerate())
-                .map(|(caster, (_, ids))| (caster, ids, [false, run.casts]));
-            for (list, ids, [shows, casts]) in levels.chain(casters) {
-                if shows {
-                    first[0][list] = (shown_parts.len() - first_shown) as u32;
-                }
-                if casts {
-                    first[1][list] = (cast_parts.len() - first_cast) as u32;
-                }
-                for &id in ids.iter().filter(|id| live(**id) && **id < MAX_PART) {
-                    let state = &parts.state[id as usize];
-                    let casts = casts && copies_may_cast(state.class, state.casts_shadows);
-                    if !shows && !casts {
-                        continue;
-                    }
-                    let pass = Pass::of(state.class, state.mirrored);
-                    let draw = *shared
-                        .entry((
-                            state.class.features,
-                            pass,
-                            state.key,
-                            state.class.closed_caster,
-                            casts,
-                            shows,
-                        ))
-                        .or_insert_with(|| {
-                            let meta = parts.meta[id as usize].as_ref().expect("a live part");
-                            let place = mesh_of(id).and_then(GpuMesh::shared);
-                            draws.push(SelectedDraw {
-                                part: id,
-                                camera: 0,
-                                shadow: 0,
-                                casts,
-                                shows,
-                                place,
-                                first_index: meta.first_index
-                                    + place.map_or(0, |place| place.first_index),
-                                index_count: meta.index_count,
-                                base_vertex: place.map_or(0, |place| place.base_vertex),
-                                merge: (
-                                    pass,
-                                    state.class.features,
-                                    meta.material.bound(),
-                                    state.class.closed_caster,
-                                    place.map(Place::buffers),
-                                ),
-                                run: 0,
-                            });
-                            draws.len() as u32 - 1
-                        });
-                    let part = RowPart {
-                        part: id,
-                        draw,
-                        list: list as u32,
-                    };
-                    if shows {
-                        shown_parts.push(part);
-                        count[0][list] += 1;
-                    }
-                    if casts {
-                        cast_parts.push(part);
-                        count[1][list] += 1;
-                    }
-                }
+            for (kept, listed) in [(&run.shown, &mut shown_parts), (&run.cast, &mut cast_parts)] {
+                listed.extend(kept.iter().map(|part| {
+                    let (marks, draw) = &mut drawn[part.draw as usize];
+                    let draw = *draw.get_or_insert_with(|| {
+                        let mesh = mesh_of(part.part);
+                        draws.push(SelectedDraw::of(tables, part.part, mesh, *marks));
+                        draws.len() as u32 - 1
+                    });
+                    RowPart { draw, ..*part }
+                }));
             }
-            let levels = run.levels.len().min(4);
-            let mut starts = [0.0f32; 4];
-            for (level, start) in run.starts.iter().take(4).enumerate() {
-                starts[level] = *start;
-            }
-            let mut thin_distance = [0.0f32; 4];
-            let mut thin_share = [1.0f32; 4];
-            for (index, [distance, share]) in run.thinning.iter().take(4).enumerate() {
-                thin_distance[index] = *distance;
-                thin_share[index] = *share;
-            }
-            let mut caster_texels = [run.size_band.max(0.0), 0.0, 0.0, 0.0];
-            for (caster, (texels, _)) in run.casters.iter().enumerate().take(4).skip(1) {
-                caster_texels[caster] = *texels;
-            }
-            runs.extend_from_slice(&[
-                f32::from_bits(run.copies.first),
-                f32::from_bits(run.copies.count),
-                f32::from_bits(run.part),
-                f32::from_bits(levels as u32),
-            ]);
-            runs.extend_from_slice(&starts);
-            runs.extend_from_slice(&[
-                run.band,
-                run.max_scale.max(1.0),
-                run.radius,
-                run.thinning.len().min(4) as f32,
-            ]);
-            runs.extend_from_slice(&thin_distance);
-            runs.extend_from_slice(&thin_share);
-            runs.extend(first[0].map(f32::from_bits));
-            runs.extend(count[0].map(f32::from_bits));
-            runs.extend_from_slice(&[
-                f32::from_bits(1 + run.casters.len().min(4) as u32),
-                f32::from_bits(u32::from(run.last_mesh_level)),
-                0.0,
-                0.0,
-            ]);
-            runs.extend(first[1].map(f32::from_bits));
-            runs.extend(count[1].map(f32::from_bits));
-            runs.extend_from_slice(&caster_texels);
-            shown_runs.push((run.copies.count, first_shown..shown_parts.len()));
+            runs.extend_from_slice(&run.words);
+            shown_runs.push((run.copies, first_shown..shown_parts.len()));
             if cast_parts.len() > first_cast {
                 cast_runs.push(CastRun {
                     handle,
                     run: index,
-                    copies: run.copies.count,
+                    copies: run.copies,
                     parts: first_cast..cast_parts.len(),
-                    bounds: tables.casting_box(run),
-                    reach: run.reach * parts.world(run.part).x_axis.truncate().length(),
+                    bounds: run.cast_bounds,
+                    reach: run.reach,
                 });
             }
-            copies += run.copies.count;
+            copies += run.copies;
         }
         debug_assert_eq!(runs.len(), shown_runs.len() * RUN_FLOATS);
         // Draw order: by features, then mesh and material, so pipelines and
@@ -955,6 +1064,11 @@ impl ScatterSelect {
         self.entries = self.camera.entries();
         debug_assert!(u64::from(self.entries) <= used);
         self.over_budget = over_budget;
+        // Most keys are of parts long gone: number them anew.
+        if self.keys.len() > 64 + 4 * self.draws.len() {
+            self.keys.clear();
+            self.gathered.clear();
+        }
     }
 
     /// Give the shadow maps about to draw copies, each its layer and its
@@ -1225,5 +1339,168 @@ impl ScatterSelect {
             shadow_maps: self.read_maps.clone(),
             over_limit: self.over_budget + self.over_cast + refused,
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::variants::tests::{card, instance, static_mesh};
+    use crate::{NoResources, Renderer, RendererOptions};
+    use render_model::*;
+
+    /// Patches, and objects between them, that come, go, move, hide, and come
+    /// again under their handles, some at random each frame, and a mesh and a
+    /// material defined again.
+    /// `each` looks at the renderer after every frame.
+    pub(crate) fn patches_change(renderer: &mut Renderer, mut each: impl FnMut(&mut Renderer)) {
+        let mut state = 11u32;
+        let mut random = move |below: u32| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 16) % below
+        };
+        let material = |name: &str, double_sided: bool| {
+            let mut material = RenderMaterialDescriptor::plain(name);
+            material.double_sided = double_sided;
+            RenderDiff::DefineMaterial { material }
+        };
+        let level = |asset: &str, start| ScatterLod {
+            asset: asset.to_owned(),
+            material_overrides: Vec::new(),
+            start,
+            size: 0.0,
+            impostor: None,
+        };
+        let patch = |kind: u32, copies: u32| ScatterPatchDescriptor {
+            asset: "near".to_owned(),
+            material_overrides: Vec::new(),
+            instances: (0..copies)
+                .map(|at| ScatterInstance {
+                    translation: [at as f32 * 0.5, 0.0, 0.0],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                    tint: [1.0; 3],
+                    rank: 0.5,
+                })
+                .collect(),
+            fade: ScatterFade::default(),
+            shadow_casting: match kind {
+                0 => ShadowCasting::None,
+                _ => ShadowCasting::Cast,
+            },
+            lods: match kind {
+                1 => vec![level("far", 10.0), level("near", 30.0)],
+                _ => Vec::new(),
+            },
+            lod_band: 1.0,
+            lod_size_band: 0.0,
+            casters: match kind {
+                2 => vec![ScatterCaster {
+                    asset: "far".to_owned(),
+                    material_overrides: Vec::new(),
+                    texels: 4.0,
+                    impostor: None,
+                }],
+                _ => Vec::new(),
+            },
+            thinning: ScatterThinning::default(),
+        };
+        let apply = |renderer: &mut Renderer, ops| {
+            assert!(renderer
+                .apply(&RenderFrameDiff { ops }, &NoResources)
+                .is_empty());
+        };
+        apply(
+            renderer,
+            vec![
+                material("leaf", false),
+                material("bark", false),
+                static_mesh("near", card(false), "leaf", false),
+                static_mesh("far", card(false), "bark", false),
+            ],
+        );
+        let mut there = std::collections::BTreeSet::new();
+        for frame in 0..60 {
+            let mut ops = Vec::new();
+            for _ in 0..1 + random(6) {
+                let handle = RenderHandle::new(u64::from(1 + random(12)));
+                let create = |kind, copies| match kind {
+                    4 => instance(handle.raw(), "near"),
+                    _ => RenderDiff::CreateScatterPatch {
+                        handle,
+                        parent: None,
+                        patch: patch(kind, copies),
+                    },
+                };
+                let (kind, copies) = (random(5), 1 + random(200));
+                if there.insert(handle) {
+                    ops.push(create(kind, copies));
+                    continue;
+                }
+                let scale = [1.0, 2.0, -1.0][random(3) as usize];
+                let transform = Transform {
+                    translation: [random(50) as f32, 0.0, random(50) as f32],
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: [scale, 1.0, 1.0],
+                };
+                let (transform, visible) = match random(5) {
+                    0 => {
+                        there.remove(&handle);
+                        ops.push(RenderDiff::Destroy { handle });
+                        continue;
+                    }
+                    // Another under its handle, which may take the same ids.
+                    1 => {
+                        ops.extend([RenderDiff::Destroy { handle }, create(kind, copies)]);
+                        continue;
+                    }
+                    2 => (None, Some(random(2) == 0)),
+                    _ => (Some(transform), None),
+                };
+                ops.push(RenderDiff::Update {
+                    handle,
+                    transform,
+                    material: None,
+                    visible,
+                    metadata: None,
+                });
+            }
+            match frame % 20 {
+                7 => ops.push(material("leaf", frame % 40 == 7)),
+                13 => ops.push(static_mesh("far", card(false), "leaf", false)),
+                _ => {}
+            }
+            apply(renderer, ops);
+            each(renderer);
+        }
+        assert!(there.len() > 4);
+    }
+
+    /// What is kept of the runs is what gathering all of them again gives.
+    #[test]
+    fn runs_are_gathered_again_as_they_change() {
+        let (_turn, gpu) = crate::gpu::test_device::shared();
+        let mut renderer = Renderer::new(&gpu, RendererOptions::default());
+        if !renderer.scatter_select.available() {
+            return;
+        }
+        let (mut kept, mut cast) = (0, 0);
+        patches_change(&mut renderer, |renderer| {
+            renderer.prepare();
+            let (select, tables) = (&mut renderer.scatter_select, &renderer.tables);
+            let before: Vec<_> = select.gathered.keys().copied().collect();
+            let written = select.written.clone();
+            select.gather_changed(tables);
+            let held = (before
+                .iter()
+                .filter_map(|handle| tables.scatter_runs.get(handle)))
+            .filter(|run| !written.contains(&run.part));
+            kept += held.count();
+            let now = std::mem::take(&mut select.gathered);
+            select.gather_changed(tables);
+            assert_eq!(now, select.gathered);
+            cast += now.values().filter(|run| !run.cast.is_empty()).count();
+        });
+        assert!(kept > 100 && cast > 100, "{kept} {cast}");
     }
 }

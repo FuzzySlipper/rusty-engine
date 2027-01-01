@@ -529,7 +529,7 @@ impl VariantWork {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use render_host_contracts::{
         RendererCameraPose, RendererCameraProjection, RendererCompositionCamera,
     };
@@ -611,7 +611,7 @@ mod tests {
 
     /// A card facing the camera; `occluded` bakes vertex occlusion into it,
     /// which is a variant of its own, and a caster of its own.
-    fn card(occluded: bool) -> render_model::MeshPayloadDescriptor {
+    pub(crate) fn card(occluded: bool) -> render_model::MeshPayloadDescriptor {
         use render_model::{
             MeshAttribute, MeshAttributeKind, MeshAttributeName, MeshBoundsDescriptor,
             MeshBufferLayout, MeshGroupDescriptor, MeshIndexWidth, MeshPayloadDescriptor,
@@ -670,7 +670,7 @@ mod tests {
     }
 
     /// A mesh of its own asset, of this material.
-    fn static_mesh(
+    pub(crate) fn static_mesh(
         asset: &str,
         payload: render_model::MeshPayloadDescriptor,
         material: &str,
@@ -691,7 +691,7 @@ mod tests {
     }
 
     /// An object in the scene drawing a mesh.
-    fn instance(handle: u64, asset: &str) -> RenderDiff {
+    pub(crate) fn instance(handle: u64, asset: &str) -> RenderDiff {
         RenderDiff::CreateStaticMeshInstance {
             handle: RenderHandle::new(handle),
             parent: None,

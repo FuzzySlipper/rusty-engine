@@ -547,13 +547,12 @@ impl PreviousModels {
         }
         dirty.sort_unstable();
         dirty.dedup();
-        // Neighbours go together.
-        for run in dirty.chunk_by(|id, next| id + 1 == *next) {
-            let (first, last) = (run[0], run[run.len() - 1]);
+        // The rows between are as the GPU has them.
+        for run in crate::frame::upload_runs(&dirty) {
             gpu.queue.write_buffer(
                 &self.buffer,
-                u64::from(first) * (MODEL_FLOATS * 4) as u64,
-                bytemuck::cast_slice(&self.rows[first as usize..=last as usize]),
+                u64::from(run.start) * (MODEL_FLOATS * 4) as u64,
+                bytemuck::cast_slice(&self.rows[run.start as usize..run.end as usize]),
             );
         }
         false

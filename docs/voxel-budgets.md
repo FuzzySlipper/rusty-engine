@@ -196,6 +196,22 @@ each (`Deferred`), so they hold the update for 0.08 s; made in the call they hel
 holds 2.2 GB for a moment, against 2.0 GB with every tree its own. The trees show in the
 third frame either way.
 
+## Speed over new ground
+
+A camera that flies over land of 12.5 cm cubes for 15 seconds: chunks of 32 cells in
+three rings (12.5 cm to 80 m, 50 cm to 176 m, 2 m to 704 m), grass, the sun's shadows,
+direct light and reflections by rays, at 1920×1080 on an RTX 3080 and a
+Ryzen 7 3700X, in a game that runs up to 63 frames a second:
+
+| Speed | Frames a second | Frames over 25 ms | Longest frame |
+| ---: | ---: | ---: | ---: |
+| 10 m/s | 62 | 33 to 42 | 0.05 to 0.06 s |
+| 32 m/s | 51 to 56 | 107 to 170 | 0.05 to 0.07 s |
+
+The render thread sets the pace at 32 m/s, with 15 ms of work a frame. What it does
+there follows the chunks and the patches of grass that come and go in the frame, and not
+all that are there: what it keeps of a patch is read again only as the patch changes.
+
 ## Measuring
 
 ```sh

@@ -70,13 +70,14 @@
 #![allow(unsafe_code)]
 
 use crate::Instant;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use svc_cube_faces::{FACE_INDICES, FACE_VERTICES};
 
 use crate::cube_corners::{CornerKernel, Faces, CORNER_BYTES};
+use crate::ids::{IdMap, PartSet};
 use crate::ray_shadows::{Masked, Pooled, PAGES_BINDINGS};
 use crate::readback::CounterReadback;
 use crate::tables::{CpuGeometry, DrawnMesh, GpuMesh, MaterialRef, MeshRef, PartId, Topology};
@@ -463,6 +464,8 @@ const ROW_CHUNKS: u32 = 65_535;
 const PARAMS_BYTES: u64 = 64;
 /// `Run` in `ray_instances.wgsl`: eight vectors.
 const RUN_WORDS: usize = 32;
+/// Those of them that say where each level's parts start.
+const RUN_LEVEL_FIRST: std::ops::Range<usize> = 20..24;
 /// Rows written, copies in reach, rows past the buffer.
 const COUNTERS: usize = 3;
 
@@ -768,6 +771,17 @@ enum Retired {
     Tlas(#[allow(dead_code, reason = "held until the GPU is done")] wgpu::Tlas),
 }
 
+/// What the tables hold of a scatter run, as its parts were last listed.
+#[derive(Debug, PartialEq)]
+struct RunRow {
+    /// Its first and count of level parts are from its own first one.
+    words: [u32; RUN_WORDS],
+    copies: u32,
+    /// Its level parts: where the BLAS is, if it takes one, and the words
+    /// after its address.
+    parts: Vec<(Option<Place>, [u32; 2])>,
+}
+
 /// The scatter runs as the instance pass reads them.
 struct Runs {
     runs: wgpu::Buffer,
@@ -805,6 +819,10 @@ pub(crate) struct RayScene {
     /// The scatter runs' tables, and whether something they hold changed.
     runs: Option<Runs>,
     runs_stale: bool,
+    /// Every run that rays meet, or none for one they do not, and the parts
+    /// of runs listed again since.
+    run_rows: IdMap<render_model::RenderHandle, Option<RunRow>>,
+    runs_listed: PartSet,
     run_tables: u64,
     pipeline: Option<wgpu::ComputePipeline>,
     params: wgpu::Buffer,
@@ -896,6 +914,8 @@ impl RayScene {
             traceable: false,
             runs: None,
             runs_stale: true,
+            run_rows: IdMap::default(),
+            runs_listed: PartSet::default(),
             run_tables: 0,
             pipeline: None,
             params: buffer(
@@ -1403,9 +1423,11 @@ impl Renderer {
             timer.collect(&self.gpu);
         }
         scene.collect_counters();
-        scene
-            .retired
-            .retain(|(done, _)| !done.load(Ordering::Acquire));
+        let done = |(done, _): &mut (Arc<AtomicBool>, _)| done.load(Ordering::Acquire);
+        let gone: Vec<_> = scene.retired.extract_if(.., done).collect();
+        if !gone.is_empty() {
+            self.preparation.let_go(gone);
+        }
         scene.built_this_frame = false;
         scene.runs_stale |= runs_changed;
         if scene.boxes.is_none() && !self.tables.parts.terrain.is_empty() {
@@ -1445,6 +1467,9 @@ impl Renderer {
         let mut left = Vec::new();
         let listed = scene.listed.take();
         let mut list = |id| {
+            if (self.tables.parts.state[id as usize].scatter_level).is_some() {
+                scene.runs_listed.insert(id);
+            }
             let now = self.ray_part(scene, id);
             scene.list(id, now, &mut left);
         };
@@ -2185,88 +2210,123 @@ impl Renderer {
             .unwrap_or(DEFAULT_REACH)
     }
 
-    /// The scatter runs of the scene layer as the instance pass reads them:
-    /// each run's copies, levels and thinning, its level parts' BLAS
-    /// addresses, masks and wind bends, and a chunk per 64 copies.
-    fn scatter_tables(&self, scene: &RayScene) -> Option<Runs> {
+    /// What the tables hold of `run`; none if rays do not meet it.
+    fn run_row(&self, scene: &RayScene, run: &crate::tables::ScatterRun) -> Option<RunRow> {
         let parts = &self.tables.parts;
         let live = |id: PartId| {
             let state = &parts.state[id as usize];
             state.shown && state.layer == render_model::RenderLayer::Scene && !state.class.blend
         };
-        let mut handles: Vec<_> = self.tables.scatter_runs.keys().copied().collect();
-        handles.sort_unstable();
-        let mut runs: Vec<u32> = Vec::new();
-        let mut chunks: Vec<u32> = Vec::new();
-        let mut level_parts: Vec<u32> = Vec::new();
-        let mut run_count = 0u32;
-        for handle in handles {
-            let run = &self.tables.scatter_runs[&handle];
-            if !live(run.part) || run.copies.count == 0 {
-                continue;
-            }
-            let mut level_first = [0u32; 4];
-            let mut level_count = [0u32; 4];
-            for (level, ids) in run.levels.iter().take(4).enumerate() {
-                level_first[level] = (level_parts.len() / 4) as u32;
-                for &id in ids.iter().filter(|id| live(**id) && **id < 1 << 24) {
-                    let state = &parts.state[id as usize];
-                    let Some(part) = parts.meta[id as usize].as_ref() else {
-                        continue;
-                    };
-                    let users = scene.users.get(&blas_key(part, state));
-                    let address = users.map_or(0, |users| scene.addresses.of(users.place));
-                    let mut mask = part_mask(state);
-                    if !run.casts {
-                        mask &= !(MASK_SHADOW | MASK_TINTED_SHADOW);
-                    }
-                    if self.sway(id).is_some() {
-                        mask |= MASK_BOWED;
-                    }
-                    level_parts.extend_from_slice(&[
-                        address as u32,
-                        (address >> 32) as u32,
-                        id | (u32::from(mask) << 24),
-                        self.wind_bend(&part.material, state).to_bits(),
-                    ]);
-                    level_count[level] += 1;
+        if !live(run.part) || run.copies.count == 0 {
+            return None;
+        }
+        let mut level_parts = Vec::new();
+        let mut level_first = [0u32; 4];
+        let mut level_count = [0u32; 4];
+        for (level, ids) in run.levels.iter().take(4).enumerate() {
+            level_first[level] = level_parts.len() as u32;
+            for &id in ids.iter().filter(|id| live(**id) && **id < 1 << 24) {
+                let state = &parts.state[id as usize];
+                let Some(part) = parts.meta[id as usize].as_ref() else {
+                    continue;
+                };
+                let users = scene.users.get(&blas_key(part, state));
+                let mut mask = part_mask(state);
+                if !run.casts {
+                    mask &= !(MASK_SHADOW | MASK_TINTED_SHADOW);
                 }
+                if self.sway(id).is_some() {
+                    mask |= MASK_BOWED;
+                }
+                let bend = self.wind_bend(&part.material, state);
+                level_parts.push((
+                    users.map(|users| users.place),
+                    [id | (u32::from(mask) << 24), bend.to_bits()],
+                ));
+                level_count[level] += 1;
             }
-            let mut starts = [0.0f32; 4];
-            for (level, start) in run.starts.iter().take(4).enumerate() {
-                starts[level] = *start;
-            }
-            let mut thin_distance = [0.0f32; 4];
-            let mut thin_share = [1.0f32; 4];
-            for (index, [distance, share]) in run.thinning.iter().take(4).enumerate() {
-                thin_distance[index] = *distance;
-                thin_share[index] = *share;
-            }
-            let index = run_count;
-            run_count += 1;
-            runs.extend_from_slice(&[
+        }
+        let mut starts = [0.0f32; 4];
+        for (level, start) in run.starts.iter().take(4).enumerate() {
+            starts[level] = *start;
+        }
+        let mut thin_distance = [0.0f32; 4];
+        let mut thin_share = [1.0f32; 4];
+        for (index, [distance, share]) in run.thinning.iter().take(4).enumerate() {
+            thin_distance[index] = *distance;
+            thin_share[index] = *share;
+        }
+        let words = [
+            [
                 run.copies.first,
                 run.copies.count,
                 run.part,
                 run.levels.len().min(4) as u32,
-            ]);
-            runs.extend(starts.map(f32::to_bits));
-            runs.extend(
-                [
-                    run.band,
-                    run.max_scale.max(1.0),
-                    run.radius,
-                    run.thinning.len().min(4) as f32,
-                ]
-                .map(f32::to_bits),
-            );
-            runs.extend(thin_distance.map(f32::to_bits));
-            runs.extend(thin_share.map(f32::to_bits));
-            runs.extend(level_first);
-            runs.extend(level_count);
-            runs.extend_from_slice(&[u32::from(run.last_mesh_level).min(3), 0, 0, 0]);
-            for first in (0..run.copies.count).step_by(WORKGROUP as usize) {
-                chunks.extend_from_slice(&[index, first]);
+            ],
+            starts.map(f32::to_bits),
+            [
+                run.band,
+                run.max_scale.max(1.0),
+                run.radius,
+                run.thinning.len().min(4) as f32,
+            ]
+            .map(f32::to_bits),
+            thin_distance.map(f32::to_bits),
+            thin_share.map(f32::to_bits),
+            level_first,
+            level_count,
+            [u32::from(run.last_mesh_level).min(3), 0, 0, 0],
+        ];
+        let mut row = RunRow {
+            words: [0; RUN_WORDS],
+            copies: run.copies.count,
+            parts: level_parts,
+        };
+        row.words.copy_from_slice(words.as_flattened());
+        Some(row)
+    }
+
+    /// The scatter runs of the scene layer as the instance pass reads them:
+    /// each run's copies, levels and thinning, its level parts' BLAS
+    /// addresses, masks and wind bends, and a chunk per 64 copies.
+    fn scatter_tables(&self, scene: &mut RayScene) -> Option<Runs> {
+        let held = &self.tables.scatter_runs;
+        let listed = std::mem::take(&mut scene.runs_listed);
+        for (&handle, run) in held {
+            // A node's parts are listed together.
+            if !scene.run_rows.contains_key(&handle) || listed.contains(&run.part) {
+                let row = self.run_row(scene, run);
+                scene.run_rows.insert(handle, row);
+            }
+        }
+        if scene.run_rows.len() > held.len() {
+            (scene.run_rows).retain(|handle, _| held.contains_key(handle));
+        }
+        let mut rows: Vec<_> = (scene.run_rows.iter())
+            .filter_map(|(handle, row)| Some((*handle, row.as_ref()?)))
+            .collect();
+        rows.sort_unstable_by_key(|(handle, _)| *handle);
+        let mut runs: Vec<u32> = Vec::with_capacity(rows.len() * RUN_WORDS);
+        let mut chunks: Vec<u32> = Vec::new();
+        let mut level_parts: Vec<u32> = Vec::new();
+        let run_count = rows.len() as u32;
+        for (index, (_, row)) in rows.into_iter().enumerate() {
+            let (first_part, start) = ((level_parts.len() / 4) as u32, runs.len());
+            runs.extend_from_slice(&row.words);
+            for first in &mut runs[start..][RUN_LEVEL_FIRST] {
+                *first += first_part;
+            }
+            for (place, words) in &row.parts {
+                let address = place.map_or(0, |place| scene.addresses.of(place));
+                level_parts.extend_from_slice(&[
+                    address as u32,
+                    (address >> 32) as u32,
+                    words[0],
+                    words[1],
+                ]);
+            }
+            for first in (0..row.copies).step_by(WORKGROUP as usize) {
+                chunks.extend_from_slice(&[index as u32, first]);
             }
         }
         debug_assert_eq!(runs.len(), run_count as usize * RUN_WORDS);
@@ -2657,9 +2717,12 @@ fn take_over(scene: &mut RayScene, gone: &[BlasKey]) {
     if gone.is_empty() || scene.waiting_since.is_empty() {
         return;
     }
+    let went: HashSet<BlasKey> = gone.iter().map(named).collect();
     let next: HashMap<BlasKey, BlasKey> = (scene.waiting_since.keys())
-        .filter(|key| scene.users.contains_key(key) && !scene.blases.contains_key(key))
-        .map(|key| (named(key), key.clone()))
+        .map(|key| (named(key), key))
+        .filter(|(name, _)| went.contains(name))
+        .filter(|(_, key)| scene.users.contains_key(key) && !scene.blases.contains_key(key))
+        .map(|(name, key)| (name, key.clone()))
         .collect();
     for key in gone {
         let Some(next) = next.get(&named(key)) else {
@@ -3007,6 +3070,35 @@ mod tests {
             scene.pending_compaction.is_empty(),
             "stale pending keys are pruned by compact()"
         );
+    }
+
+    /// What is kept of the runs for the rays is what reading all of them
+    /// again gives.
+    #[test]
+    fn rows_of_runs_are_read_again_as_they_change() {
+        let (_turn, gpu) = crate::gpu::test_device::to_trace();
+        let mut renderer = crate::Renderer::new(&gpu, crate::RendererOptions::default());
+        renderer.set_ray_scene(true);
+        let refused = |readout: RaySceneReadout| readout.refused.is_some();
+        if gpu.is_software() || renderer.ray_scene_readout().is_none_or(refused) {
+            return;
+        }
+        let (mut frames, mut met) = (0, 0);
+        crate::scatter_select::tests::patches_change(&mut renderer, |renderer| {
+            renderer.prepare();
+            let mut scene = renderer.ray_scene.take().expect("a ray scene");
+            // Some frames draw nothing, and what changed waits for the next.
+            frames += 1;
+            if frames % 3 != 0 {
+                renderer.scatter_tables(&mut scene);
+                let kept = std::mem::take(&mut scene.run_rows);
+                renderer.scatter_tables(&mut scene);
+                assert_eq!(kept, scene.run_rows);
+                met += kept.values().flatten().count();
+            }
+            renderer.ray_scene = Some(scene);
+        });
+        assert!(met > 100, "{met}");
     }
 
     #[test]

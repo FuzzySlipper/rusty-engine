@@ -286,6 +286,14 @@ impl Preparation {
         }
     }
 
+    /// Let go of `gone` beside the frame: a driver takes its time to take
+    /// memory back.
+    pub(crate) fn let_go(&mut self, gone: impl Send + 'static) {
+        if let Some(workers) = self.loaders() {
+            workers.add(Box::new(move || drop(gone)));
+        }
+    }
+
     /// Have the compilers do `jobs` in the time that what something waits for
     /// leaves them: pipelines that nothing asks for yet. They begin once the
     /// call being applied is, or its own would find every thread at one of
