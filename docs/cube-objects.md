@@ -112,7 +112,7 @@ scene](voxel-bodies.md#out-of-a-scene-and-back), where it turns with its piece.
 - **A body with a slope is always [meshes](voxel-bodies.md#automatic)**, moving or not.
 - **Whole again** are cubes that fly off as debris, and what of a scene is drawn from
   [wider cubes](smooth-voxel-surfaces.md#scenes-of-cubes) far away. Nothing grows on slopes.
-- **Meshing** a thing full of slopes takes two to three times as long as one of plain
+- **Meshing** a thing full of slopes takes two to four times as long as one of plain
   cubes. It has about as many faces, of the same eight bytes.
 
 ## Placing
