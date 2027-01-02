@@ -312,7 +312,7 @@ card level bias clamped to their ranges.
 | `shadowBudget` | Quality | `4`, `8`, `16`, `32`, `none` |
 | `splatCardLevelBias` | Quality | −2 to 1 in steps of 0.25 |
 | `voxelVolumes` | Quality | on or off |
-| `smallestCube` | Quality | `0` (every cube), `1`, `2`, `3`, `4` pixels, of [scenes of cubes](smooth-voxel-surfaces.md#scenes-of-cubes) |
+| `smallestCube` | Quality | `0` (every cube), `1`, `2`, `3`, `4` pixels, of [a scene's cubes](smooth-voxel-surfaces.md#scenes-of-cubes) |
 | `surfaceRelief` | Quality | on or off, of [cubes near the viewer](smooth-voxel-surfaces.md#relief-of-half-cubes) |
 | `garmentSolving` | Quality | on or off |
 | `ambientOcclusion` | Lighting | `disabled`, `screenSpace`, `distanceField` |

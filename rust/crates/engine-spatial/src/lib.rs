@@ -495,7 +495,8 @@ pub struct VoxelCollisionScene {
     /// Chunks whose coarse mesh a synchronous change dropped, to be built on
     /// a worker thread ([`DeferredChunkRebuild::coarse`]).
     stale_coarse: BTreeSet<ChunkCoord>,
-    /// What a scene of cubes keeps for that instead.
+    /// What it keeps for its cubes instead, unless they are in one mesh with a
+    /// reconstructed surface.
     cube_levels: Option<cube_levels::KeptLevels>,
     relief: Option<relief::KeptRelief>,
     /// Each resident chunk's share of `solid_voxel_count`, so a chunk that

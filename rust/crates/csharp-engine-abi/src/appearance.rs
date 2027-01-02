@@ -1069,9 +1069,9 @@ pub struct NativeMaterialUpdateRequest {
 /// equal requests share patches. `wear` is the share of the outer edges, 0 to
 /// 1, that is chipped.
 ///
-/// Voxel scenes whose materials are all cubes, and voxel bodies, show it from
-/// when a presentation of them next takes its materials; meshes the Engine
-/// makes of cubes (`NativeCubeMeshRequest`) do not. It is drawn as far away as
+/// Materials drawn as cubes show it, in voxel scenes without terrain layers and
+/// on voxel bodies, from when a presentation of them next takes its materials;
+/// meshes the Engine makes of cubes (`NativeCubeMeshRequest`) do not. It is drawn as far away as
 /// a half cube is two pixels wide or as wide as
 /// `NativeRendererSettingsRequest::smallest_cube`, and the player can switch it
 /// off (`surface_relief`). An empty picture takes it away.

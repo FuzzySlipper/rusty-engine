@@ -148,7 +148,8 @@ struct InstanceSnapshot {
     /// Whether the caller mapped the instance's slots: an empty mapping
     /// leaves every slot unbound, where no mapping draws each as its own.
     mapped: bool,
-    /// Its root was said to be a scene of cubes', and of ones with relief.
+    /// Its root was said to be of a scene that draws far cubes wider, and of
+    /// ones with relief.
     cubes: bool,
     relief: bool,
     chunks: BTreeMap<DrawnMesh, ChunkSnapshot>,
@@ -166,7 +167,7 @@ struct InstanceSnapshot {
     /// Whether this scene's non-`non_occluding` materials were all closed rigid
     /// opaque casters during the last projection.
     closed_solid: bool,
-    /// The pieces a scene of cubes is drawn in while it has a level of
+    /// The pieces a scene's cubes are drawn in while it has a level of
     /// detail.
     pieces: DrawnPieces,
     /// The scene's coarse meshes of the chunks drawn coarse.
@@ -477,7 +478,7 @@ impl VoxelRenderProjector {
     /// no chunk is read; otherwise the chunks are read until one would
     /// change.
     ///
-    /// The pieces of a scene of cubes are chosen here, one scene's a call.
+    /// The pieces cubes are drawn in are chosen here, one scene's a call.
     pub fn level_of_detail_changed(&mut self, instances: &[VoxelProjectionInstance<'_>]) -> bool {
         let (mut chosen, mut changed) = (false, false);
         for instance in instances {
@@ -733,8 +734,8 @@ impl VoxelRenderProjector {
                             metadata: None,
                         });
                     }
-                    // Its materials may have become all cubes since, or have
-                    // been given relief.
+                    // Its materials may have become cubes since, or have been
+                    // given relief.
                     let cubes = snapshot.cubes || scene.has_cube_levels();
                     let relief = snapshot.relief || scene.reliefs().is_some();
                     if (snapshot.cubes, snapshot.relief) != (cubes, relief) {

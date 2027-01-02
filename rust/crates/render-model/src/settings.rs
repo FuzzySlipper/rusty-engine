@@ -115,8 +115,7 @@ renderer_settings! {
     /// GPU a third of that and an edit more CPU. A software adapter draws
     /// them as meshes.
     voxel_volumes: bool = true,
-    /// How small the cubes of a scene of cubes may get on the screen, in
-    /// pixels: where they would be smaller, wider ones are drawn. 0 draws
+    /// How small the cubes of a voxel scene may get on the screen, in pixels: where they would be smaller, wider ones are drawn. 0 draws
     /// every cube.
     smallest_cube: u32 = 2,
     /// Cubes near the viewer show the relief their materials have, cut from

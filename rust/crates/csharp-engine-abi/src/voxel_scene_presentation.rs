@@ -75,14 +75,14 @@ pub struct NativeUpdateVoxelScenePresentationDirectionalRequest {
     pub face_materials_len: usize,
 }
 
-/// Draws a retained presentation's distant chunks from their coarse meshes.
-/// A chunk farther than `coarse_distance` world units from the camera of the
+/// Draws the reconstructed surfaces of a retained presentation's distant
+/// chunks from their coarse meshes. A chunk farther than `coarse_distance` world units from the camera of the
 /// lowest-ordered primary view (in the backdrop, backdrop units from where
 /// that camera stands in it) is drawn from a lattice twice as coarse; zero
 /// draws every chunk at full resolution. Collision and picking keep the full
-/// mesh. Sessions whose chunk edge is odd draw at full resolution, as do
-/// those whose materials are all cubes: see
-/// [`crate::NativeRendererSettingsRequest::smallest_cube`].
+/// mesh. Sessions whose chunk edge is odd draw at full resolution. Materials
+/// drawn as cubes go by [`crate::NativeRendererSettingsRequest::smallest_cube`]
+/// instead.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct NativeVoxelSceneLevelOfDetailRequest {

@@ -81,8 +81,8 @@ struct VoxelScenePresentationState {
     /// The camera of the lowest-ordered primary view when a call last
     /// settled, which levels of detail are measured from.
     viewer: Option<PresentationViewer>,
-    /// How small the cubes of a presentation whose materials are all cubes
-    /// may get on the screen, in pixels; zero draws every one.
+    /// How small the cubes of a presentation may get on the screen, in
+    /// pixels; zero draws every one.
     smallest_cube: f64,
     /// Whether cubes near the viewer have their relief.
     relief: bool,
@@ -542,7 +542,7 @@ impl RuntimeVoxelScenePresentationBridge {
     }
 
     /// Keep the coarse meshes of every session drawn: one's materials may
-    /// have become all cubes, or no longer be, since it was first shown.
+    /// have become cubes, or no longer be, since it was first shown.
     fn keep_presented_meshes(&mut self) {
         let sessions: BTreeSet<u64> = (self.state.presentations.values())
             .map(|presentation| presentation.session.value)

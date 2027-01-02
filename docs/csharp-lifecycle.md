@@ -1141,7 +1141,7 @@ checks nothing while the camera and meshes stay put, and otherwise reads
 chunks until one changes level. A product may change the distance whenever
 its view changes
 ([distance level of detail](smooth-voxel-surfaces.md#distance-level-of-detail)).
-Scenes of cubes draw far ones from wider cubes without being asked, by how
+Materials drawn as cubes have wider cubes far away without being asked, by how
 small a cube may get on the screen
 ([scenes of cubes](smooth-voxel-surfaces.md#scenes-of-cubes)).
 `SpatialSessionConfig.VoxelSurfaceMode` selects how the session's voxels are

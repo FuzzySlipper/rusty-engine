@@ -60,9 +60,17 @@ Where materials meet in one cell, the sharper placement (Smooth, Sharp,
 Blocky, then a cube material) and the smaller roughness place the shared
 vertex. A cube material beside a reconstructed one keeps all its faces that
 are not against another cube, since the smooth surface need not cover them,
-and the smooth surface meets the cube on its face planes. Marching-cubes and
+and the smooth surface meets the cube on its face planes. A cube with a
+[slope](cube-objects.md#slopes) that is open toward a smooth voxel is drawn whole.
+Marching-cubes and
 dual-contoured materials are each closed against empty space and cubes but
 are not stitched to each other.
+
+Cubes and smooth ground may share a session at little cost: without [terrain
+layers](#blending-terrain-layers) the two are drawn as meshes of their own, so cubes
+have their [levels](#scenes-of-cubes) and [relief](#relief-of-half-cubes) down to the
+ground they stand in, and a chunk that no smooth surface reaches costs what it does in
+a session of cubes ([costs](#cost)).
 
 Voxel cell states (orientation and variant) are cube-face facts and are
 refused on reconstructed materials.
@@ -355,7 +363,7 @@ are not in either read; `Voxel.Read` gives them.
 
 ## Collision follows the drawn surface
 
-In a session with any reconstructed material each chunk collides with what it
+A chunk that a reconstructed surface is in collides with what it
 draws: a cuboid for every cube-material voxel and for every reconstructed
 voxel that no surface passes through (all 26 neighbours solid, or beside a
 non-collidable solid), plus the chunk's reconstructed triangles. Each
@@ -388,7 +396,8 @@ collide: see [pieces of a smooth scene](voxel-bodies.md#pieces-of-a-smooth-scene
 ## Distance level of detail
 
 `VoxelScenePresentation.SetLevelOfDetail(new(presentation, coarseDistance))`
-draws a presentation's distant chunks from coarse meshes. Each update, the
+draws the smooth surfaces of a presentation's distant chunks from coarse meshes;
+[cubes](#scenes-of-cubes) have levels of their own. Each update, the
 Engine measures every chunk's cube from the camera of the lowest-ordered
 primary view; a chunk farther than `coarseDistance` metres (by 10% more when it
 switches, so a camera at the boundary does not flip it) is drawn coarse. A
@@ -407,7 +416,8 @@ mesh.
   only where the whole block is, with its majority material and smallest
   density, so the coarse surface lies on or inside the fine one. Tile
   coordinates, triplanar textures and terrain layer weights stay in voxel units
-  and match the fine mesh. Cube materials keep their full-resolution faces.
+  and match the fine mesh. In a session with terrain layers the chunk's cube
+  materials are in it with their full-resolution faces.
 - Coarse chunks meet each other without seams, as fine chunks do. Against a
   fine neighbour every open edge of a coarse mesh carries a skirt reaching one
   coarse cell into the solid and as far toward the neighbour, which closes both
@@ -432,12 +442,14 @@ mesh.
 
 ### Scenes of cubes
 
-A session whose materials are all cubes has five levels instead, its cubes 2,
-4, 8, 16 and 32 times as wide. Where its cubes would be smaller on the screen
+Materials drawn as cubes have five levels instead, with cubes 2, 4, 8, 16 and 32 times
+as wide, in every session without terrain layers, also beside smooth ground. Where its cubes would be smaller on the screen
 than two pixels it draws them twice as wide, twice as far away twice as wide
 again, and so on, each level in sections as many cubes wide as a chunk: 32 times
 as far costs no more meshes than near by. Only the meshes drawn are on the GPU.
-`SetLevelOfDetail` does nothing to such a session.
+`SetLevelOfDetail` does nothing to them, as this does nothing to smooth surfaces: where
+far ground and far walls are to grow coarse together, set its distance to where the
+cubes do.
 
 A game asks for another size with `RendererSettingsRequest.SmallestCube` or
 `RustyEngineProductSmallestCube`, in whole pixels; zero draws every cube. Its
@@ -452,6 +464,8 @@ no scene of cubes leaves out. A change shows while playing.
 - A view narrower than 50 degrees is a zoom: only what it sees is drawn from
   smaller cubes, sharpening over a few frames, and that is kept for 150 updates
   after it, so looking through a scope again costs nothing more.
+- Of a block with smooth voxels and cubes in it, what shows the most says which it is,
+  for the wide cubes and the coarse surface alike, so neither leaves it out.
 - A wide cube stands where at least four of the eight under it do, so walls
   and floors one cube thick stay, and posts and blades of grass go. It also
   closes a gap one cube wide in a sheet one cube thick, such as the joints of
@@ -524,13 +538,15 @@ engine.Graphics.SetCubeRelief(new(plate, Picture: """
 to other players is the whole cubes. A thing one cube thick that shows on both sides
 is not cut, so nothing gets holes.
 
-Scenes of cubes have it, and [voxel bodies](voxel-bodies.md#on-the-screen): a piece
+The cubes of a scene have it, and [voxel bodies](voxel-bodies.md#on-the-screen): a piece
 shot out of a wall keeps its relief as it falls and lies, and some of the
 [cubes that fly off](voxel-bodies.md#what-goes-flies-off) are half cubes. A presentation
 takes the pictures of its materials when it next takes the materials, so state them
 before it is made. A mesh of `CreateCubeMesh` has it with `Relief`, for the nearest of a
 field's meshes: the planted tree that is hit is then the same as the body it becomes.
-Smooth and layered scenes have none.
+In a scene with smooth ground its cubes have it down to the ground: of a cube with
+smooth ground against it, the halves on that side stay whole. Smooth materials have
+none, and neither has a scene with terrain layers.
 
 Relief is drawn as far away as a half cube is as wide on the screen as `SmallestCube`,
 and at least two pixels: 14.5 m for cubes of 6.25 cm at 1080p and 60 degrees. So it

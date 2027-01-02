@@ -1,4 +1,4 @@
-//! Which pieces a scene of cubes is drawn in: its chunks near the viewer, and
+//! Which pieces a scene's cubes are drawn in: its chunks near the viewer, and
 //! farther out sections of its levels (`engine_spatial::CubeLevels`), each
 //! level from twice the distance of the one before. Where pieces of two
 //! levels meet, a seam, a mesh of the faces neither has

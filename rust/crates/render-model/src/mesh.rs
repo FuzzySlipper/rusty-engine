@@ -48,11 +48,10 @@ pub enum MeshResourceEncoding {
 /// slot `N` draws `voxel-material/N`.
 pub const PAYLOAD_SLOT_MATERIAL_PREFIX: &str = "voxel-material/";
 
-/// Tags the root node of a voxel scene once it is one of cubes, whose far
-/// cubes [`crate::RendererSettingsDescriptor::smallest_cube`] is about.
+/// Tags the root node of a voxel scene once it has cubes, whose far ones [`crate::RendererSettingsDescriptor::smallest_cube`] is about.
 pub const SCENE_OF_CUBES_TAG: &str = "voxel-scene-of-cubes";
 
-/// Tags the root node of a scene of cubes, and each voxel body, whose materials
+/// Tags the root node of a scene with cubes, and each voxel body, whose materials
 /// have relief, shown or switched off, which
 /// [`crate::RendererSettingsDescriptor::surface_relief`] is about.
 pub const CUBE_RELIEF_TAG: &str = "cube-relief";

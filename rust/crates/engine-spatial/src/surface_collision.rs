@@ -1,10 +1,10 @@
 //! Chunk meshing, and collision that follows reconstructed surfaces.
 //!
 //! A chunk that no reconstructed surface is in has the cuboid collider of a
-//! scene of cubes. Any other's is derived from what is drawn: a cuboid for every cube-material voxel and
-//! for every reconstructed voxel no surface passes through (all 26
-//! neighbours solid), plus the chunk's reconstructed surface triangles, each
-//! owned by the voxel that produced it.
+//! scene of cubes. Any other's is derived from what is drawn: a cuboid for
+//! every cube-material voxel and for every reconstructed voxel no surface
+//! passes through (all 26 neighbours solid), plus the chunk's reconstructed
+//! surface triangles, each owned by the voxel that produced it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
