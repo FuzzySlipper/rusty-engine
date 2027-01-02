@@ -443,10 +443,10 @@ mesh.
 ### Scenes of cubes
 
 Materials drawn as cubes have five levels instead, with cubes 2, 4, 8, 16 and 32 times
-as wide, in every session without terrain layers, also beside smooth ground. Where its cubes would be smaller on the screen
-than two pixels it draws them twice as wide, twice as far away twice as wide
-again, and so on, each level in sections as many cubes wide as a chunk: 32 times
-as far costs no more meshes than near by. Only the meshes drawn are on the GPU.
+as wide, in every session without terrain layers, also beside smooth ground. Where
+cubes would be smaller on the screen than two pixels they are drawn twice as wide,
+twice as far away twice as wide again, and so on, each level in sections as many cubes
+wide as a chunk: 32 times as far costs no more meshes than near by. Only the meshes drawn are on the GPU.
 `SetLevelOfDetail` does nothing to them, as this does nothing to smooth surfaces: where
 far ground and far walls are to grow coarse together, set its distance to where the
 cubes do.
