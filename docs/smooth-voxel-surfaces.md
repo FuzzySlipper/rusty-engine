@@ -67,10 +67,10 @@ dual-contoured materials are each closed against empty space and cubes but
 are not stitched to each other.
 
 Cubes and smooth ground may share a session at little cost: without [terrain
-layers](#blending-terrain-layers) the two are drawn as meshes of their own, so cubes
-have their [levels](#scenes-of-cubes) clear of the ground and [relief](#relief-of-half-cubes) down to the
-ground they stand in, and a chunk that no smooth surface reaches costs what it does in
-a session of cubes ([costs](#cost)).
+layers](#blending-terrain-layers) the two are drawn as meshes of their own. So cubes
+have their [relief](#relief-of-half-cubes) down to the ground they stand in and, clear
+of it, their [levels](#scenes-of-cubes), and a chunk that no smooth surface reaches
+costs what it does in a session of cubes ([costs](#cost)).
 
 Voxel cell states (orientation and variant) are cube-face facts and are
 refused on reconstructed materials.
