@@ -675,7 +675,8 @@ fn a_deferred_residency_change_installs_what_a_synchronous_one_builds() {
             let shown = deferred.mesh_state();
             let colliders = deferred.collider_chunk_count();
             let (receipt, rebuild) =
-                VoxelChunkResidencyService::apply_deferred(&mut deferred, operations).unwrap();
+                VoxelChunkResidencyService::apply_deferred(&mut deferred, operations.to_vec())
+                    .unwrap();
             // The voxels are written now; meshes and colliders wait for the
             // install, and the projection revisions say so.
             assert_eq!(receipt.accepted_revision, sync_receipt.accepted_revision);
@@ -708,7 +709,8 @@ fn a_deferred_residency_change_installs_what_a_synchronous_one_builds() {
         for operations in &queued {
             VoxelChunkResidencyService::apply(&mut sync, operations).unwrap();
             let (receipt, rebuild) =
-                VoxelChunkResidencyService::apply_deferred(&mut deferred, operations).unwrap();
+                VoxelChunkResidencyService::apply_deferred(&mut deferred, operations.to_vec())
+                    .unwrap();
             rebuilds.push((receipt.accepted_revision, rebuild));
         }
         let last = rebuilds.len() - 1;
@@ -731,7 +733,7 @@ fn a_deferred_residency_change_installs_what_a_synchronous_one_builds() {
         let operations = [admit(1, 0, 2, 200)];
         VoxelChunkResidencyService::apply(&mut sync, &operations).unwrap();
         let (_, rebuild) =
-            VoxelChunkResidencyService::apply_deferred(&mut deferred, &operations).unwrap();
+            VoxelChunkResidencyService::apply_deferred(&mut deferred, operations.to_vec()).unwrap();
         let edit = [VoxelEdit::Clear {
             address: [CHUNK + 1, 1, 2 * CHUNK + 1],
         }];
@@ -784,13 +786,13 @@ fn a_deferred_change_still_building_installs_into_the_frame_a_rebase_moved_to() 
         // Installed before the rebase, as a commit that waited would.
         let mut settled = scene.clone();
         let (_, rebuild) =
-            VoxelChunkResidencyService::apply_deferred(&mut settled, &arrival).unwrap();
+            VoxelChunkResidencyService::apply_deferred(&mut settled, arrival.to_vec()).unwrap();
         rebuild.install(&mut settled).unwrap();
         let settled = rebase(&settled);
 
         // Still building when the rebase commits, installed after it.
         let (_, rebuild) =
-            VoxelChunkResidencyService::apply_deferred(&mut scene, &arrival).unwrap();
+            VoxelChunkResidencyService::apply_deferred(&mut scene, arrival.to_vec()).unwrap();
         let mut straddled = rebase(&scene);
         rebuild.install(&mut straddled).unwrap();
 
@@ -884,7 +886,8 @@ fn kept_coarse_meshes_follow_deferred_and_synchronous_changes() {
     // meshes: until it installs the scene shows the old ones.
     let operations = [admit(3, 0, 0, 10), evict(0, 0, 1)];
     let before = scene.coarse_mesh([2, 0, 0]).cloned();
-    let (_, rebuild) = VoxelChunkResidencyService::apply_deferred(&mut scene, &operations).unwrap();
+    let (_, rebuild) =
+        VoxelChunkResidencyService::apply_deferred(&mut scene, operations.to_vec()).unwrap();
     assert_eq!(scene.coarse_mesh([2, 0, 0]).cloned(), before);
     assert!(scene.coarse_mesh([3, 0, 0]).is_none());
     rebuild.install(&mut scene).unwrap();
@@ -923,7 +926,7 @@ fn kept_coarse_meshes_follow_deferred_and_synchronous_changes() {
     VoxelEditService::apply(&mut scene, &[VoxelEdit::Clear { address: [2, 2, 2] }]).unwrap();
     assert!(scene.has_stale_coarse_meshes());
     let (_, rebuild) =
-        VoxelChunkResidencyService::apply_deferred(&mut scene, &[evict(2, 0, 1)]).unwrap();
+        VoxelChunkResidencyService::apply_deferred(&mut scene, vec![evict(2, 0, 1)]).unwrap();
     assert!(!scene.has_stale_coarse_meshes());
     rebuild.install(&mut scene).unwrap();
     assert_coarse_meshes_current(&scene, "taken over");
@@ -971,8 +974,10 @@ fn a_queued_field_refresh_keeps_the_mesh_an_earlier_queued_change_installed() {
     let second = [one_voxel([1, 0, 1], 2)];
     VoxelChunkResidencyService::apply(&mut sync, &first).unwrap();
     VoxelChunkResidencyService::apply(&mut sync, &second).unwrap();
-    let (_, first) = VoxelChunkResidencyService::apply_deferred(&mut deferred, &first).unwrap();
-    let (_, second) = VoxelChunkResidencyService::apply_deferred(&mut deferred, &second).unwrap();
+    let (_, first) =
+        VoxelChunkResidencyService::apply_deferred(&mut deferred, first.to_vec()).unwrap();
+    let (_, second) =
+        VoxelChunkResidencyService::apply_deferred(&mut deferred, second.to_vec()).unwrap();
     first.install(&mut deferred).unwrap();
     second.install(&mut deferred).unwrap();
     assert_same_scene(&deferred, &sync, "queued field refresh");
@@ -1008,8 +1013,10 @@ fn a_queued_field_refresh_reaches_a_mesh_an_earlier_queued_change_admitted() {
     let second = [one_voxel([1, 0, 1], [0, 1, 0])];
     VoxelChunkResidencyService::apply(&mut sync, &first).unwrap();
     VoxelChunkResidencyService::apply(&mut sync, &second).unwrap();
-    let (_, first) = VoxelChunkResidencyService::apply_deferred(&mut deferred, &first).unwrap();
-    let (_, second) = VoxelChunkResidencyService::apply_deferred(&mut deferred, &second).unwrap();
+    let (_, first) =
+        VoxelChunkResidencyService::apply_deferred(&mut deferred, first.to_vec()).unwrap();
+    let (_, second) =
+        VoxelChunkResidencyService::apply_deferred(&mut deferred, second.to_vec()).unwrap();
     first.install(&mut deferred).unwrap();
     second.install(&mut deferred).unwrap();
     assert_same_scene(&deferred, &sync, "queued field refresh on an admitted mesh");

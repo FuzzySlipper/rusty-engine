@@ -254,7 +254,8 @@ fn edits_and_arrivals_give_what_a_scene_built_in_one_pass_has() {
                     payload: cells(&mut random, kind),
                 }];
                 let (_, rebuild) =
-                    VoxelChunkResidencyService::apply_deferred(&mut scene, &operations).unwrap();
+                    VoxelChunkResidencyService::apply_deferred(&mut scene, operations.to_vec())
+                        .unwrap();
                 rebuild.install(&mut scene).unwrap();
             } else {
                 let center = [

@@ -8,7 +8,6 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use core_space::{ChunkCoord, ChunkDims, LocalVoxelCoord};
-use core_voxel::VoxelValue;
 use serde::{Deserialize, Serialize};
 use svc_volume::VoxelChunk;
 
@@ -110,6 +109,12 @@ pub enum VoxelChunkResidencyOperation {
         chunk: VoxelChunkIdentity,
         payload: VoxelChunkPayload,
     },
+    /// The chunk holds these cells, which whoever asks has made for the grid
+    /// of the scene's [`VoxelCollisionScene::voxel_world`].
+    Put {
+        chunk: VoxelChunkIdentity,
+        cells: Arc<VoxelChunk>,
+    },
     Evict {
         chunk: VoxelChunkIdentity,
     },
@@ -118,9 +123,10 @@ pub enum VoxelChunkResidencyOperation {
 impl VoxelChunkResidencyOperation {
     pub const fn chunk(&self) -> VoxelChunkIdentity {
         match self {
-            Self::Admit { chunk, .. } | Self::Replace { chunk, .. } | Self::Evict { chunk, .. } => {
-                *chunk
-            }
+            Self::Admit { chunk, .. }
+            | Self::Replace { chunk, .. }
+            | Self::Put { chunk, .. }
+            | Self::Evict { chunk, .. } => *chunk,
         }
     }
 }
@@ -289,11 +295,11 @@ impl VoxelChunkResidencyService {
     /// before any other change to the scene.
     pub fn apply_deferred(
         scene: &mut VoxelCollisionScene,
-        operations: &[VoxelChunkResidencyOperation],
+        operations: Vec<VoxelChunkResidencyOperation>,
     ) -> Result<(VoxelChunkResidencyReceipt, DeferredChunkRebuild), VoxelChunkResidencyApplyError>
     {
         let started = Instant::now();
-        let written = write(scene, operations)?;
+        let written = write(scene, &operations)?;
         account(scene, &written.previous);
         let write_microseconds = microseconds_since(started);
         let started = Instant::now();
@@ -321,6 +327,8 @@ impl VoxelChunkResidencyService {
         let coarse_built = coarse.clone();
         let build = move || {
             core_threads::run_without_boosts();
+            // Given back here, not on the thread that made the change.
+            drop(operations);
             snapshot.source().rebuild(
                 &changed,
                 &dirty,
@@ -592,36 +600,42 @@ fn write(
     let chunk_size = scene.chunk_size;
     let grid_id = scene.voxel_world.grid().id();
     let numbered: Vec<_> = operations.iter().enumerate().collect();
-    let validated = in_parallel_by(
-        PAYLOADS_PER_THREAD,
-        &numbered,
-        |(operation_index, operation)| {
-            let identity = operation.chunk();
-            validate_chunk_identity(identity, chunk_size).map_err(
-                |(axis, voxel_min, voxel_max_inclusive)| {
-                    VoxelChunkResidencyApplyError::Rejected(
-                        VoxelChunkResidencyRejection::ChunkCoordinateOutOfBounds {
-                            operation_index,
-                            chunk: identity,
-                            axis,
-                            voxel_min,
-                            voxel_max_inclusive,
-                            limit: MAX_VOXEL_COORDINATE_ABS,
-                        },
-                    )
-                },
-            )?;
-            let contents =
-                match operation {
-                    VoxelChunkResidencyOperation::Admit { payload, .. }
-                    | VoxelChunkResidencyOperation::Replace { payload, .. } => Some(
-                        validate_payload(operation_index, identity, chunk_size, grid_id, payload)?,
-                    ),
-                    VoxelChunkResidencyOperation::Evict { .. } => None,
-                };
-            Ok((identity, contents))
-        },
-    );
+    let is_made = |operation: &VoxelChunkResidencyOperation| {
+        use VoxelChunkResidencyOperation::{Evict, Put};
+        matches!(operation, Put { .. } | Evict { .. })
+    };
+    let per_thread = if operations.iter().all(is_made) {
+        usize::MAX
+    } else {
+        PAYLOADS_PER_THREAD
+    };
+    let validated = in_parallel_by(per_thread, &numbered, |(operation_index, operation)| {
+        let identity = operation.chunk();
+        validate_chunk_identity(identity, chunk_size).map_err(
+            |(axis, voxel_min, voxel_max_inclusive)| {
+                VoxelChunkResidencyApplyError::Rejected(
+                    VoxelChunkResidencyRejection::ChunkCoordinateOutOfBounds {
+                        operation_index,
+                        chunk: identity,
+                        axis,
+                        voxel_min,
+                        voxel_max_inclusive,
+                        limit: MAX_VOXEL_COORDINATE_ABS,
+                    },
+                )
+            },
+        )?;
+        let contents = match operation {
+            VoxelChunkResidencyOperation::Admit { payload, .. }
+            | VoxelChunkResidencyOperation::Replace { payload, .. } => Some(
+                validate_payload(operation_index, identity, chunk_size, grid_id, payload)
+                    .map(Arc::new)?,
+            ),
+            VoxelChunkResidencyOperation::Put { cells, .. } => Some(Arc::clone(cells)),
+            VoxelChunkResidencyOperation::Evict { .. } => None,
+        };
+        Ok((identity, contents))
+    });
     let validated = validated.into_iter().collect::<Result<Vec<_>, _>>()?;
 
     let revision_before = scene.source_revision;
@@ -644,7 +658,7 @@ fn write(
                 }
                 previous.push((
                     coordinate,
-                    scene.voxel_world.insert_shared(coordinate, Arc::new(chunk)),
+                    scene.voxel_world.insert_shared(coordinate, chunk),
                 ));
             }
             None => match scene.voxel_world.remove_shared(coordinate) {
@@ -802,31 +816,14 @@ fn validate_payload(
             VoxelChunkResidencyRejection::InvalidCellStates { operation_index },
         ));
     }
-    let values = payload
-        .material_slots
-        .iter()
-        .enumerate()
-        .map(|(slot_index, &material_slot)| {
-            if material_slot == 0 {
-                VoxelValue::EMPTY
-            } else {
-                // A state past the 15-bit encoding has no meaning and reads
-                // as the default state.
-                VoxelValue::solid_raw(material_slot).with_state(
-                    core_voxel::VoxelState::from_raw(
-                        payload.states.get(slot_index).copied().unwrap_or(0),
-                    )
-                    .unwrap_or_default(),
-                )
-            }
-        });
     // Crash guard: `set_densities` takes one density per slot.
     if !payload.densities.is_empty() && payload.densities.len() != expected_slot_count {
         return Err(VoxelChunkResidencyApplyError::Rejected(
             VoxelChunkResidencyRejection::InvalidDensities { operation_index },
         ));
     }
-    let mut chunk = VoxelChunk::from_cells(grid_id, dimensions, values)
+    let (slots, states) = (&payload.material_slots, &payload.states);
+    let mut chunk = VoxelChunk::from_slots(grid_id, dimensions, slots, states)
         .expect("validated payload length exactly matches dimensions");
     if !payload.densities.is_empty() {
         chunk
@@ -940,7 +937,7 @@ mod tests {
         VoxelChunkResidencyService::apply(&mut scene, &[admit([1, 0, 0]), admit([10, 0, 0])])
             .unwrap();
         let (_, rebuild) =
-            VoxelChunkResidencyService::apply_deferred(&mut scene, &[admit([0, 0, 0])]).unwrap();
+            VoxelChunkResidencyService::apply_deferred(&mut scene, vec![admit([0, 0, 0])]).unwrap();
         while !rebuild.is_built() {
             std::thread::yield_now();
         }

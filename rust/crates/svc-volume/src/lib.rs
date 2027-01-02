@@ -68,6 +68,9 @@ pub enum VolumeError {
     /// A density array did not match the chunk, or an edge axis was not 0, 1
     /// or 2.
     InvalidDensity,
+    /// Slots or states did not match the chunk, or a slot is one that no
+    /// material has.
+    InvalidCells,
 }
 
 impl core::fmt::Display for VolumeError {
@@ -82,6 +85,10 @@ impl core::fmt::Display for VolumeError {
             VolumeError::InvalidDensity => {
                 write!(f, "voxel densities must match the chunk's cell count")
             }
+            VolumeError::InvalidCells => write!(
+                f,
+                "material slots and states must match the chunk's cell count, and slots be below 65536"
+            ),
         }
     }
 }
@@ -234,6 +241,28 @@ impl VoxelChunk {
             grid_id,
             dims,
             cells: Cells::from_values(values),
+            densities: None,
+            normals: None,
+        })
+    }
+
+    /// As [`from_values`](Self::from_values), of cells that are given by their
+    /// material slots, 0 for none, and their states
+    /// ([`core_voxel::VoxelState::raw`]), which may be empty for the default.
+    pub fn from_slots<T: Copy + PartialEq + Into<u32>>(
+        grid_id: GridId,
+        dims: ChunkDims,
+        slots: &[T],
+        states: &[T],
+    ) -> Result<Self, VolumeError> {
+        let count = dims.volume() as usize;
+        if slots.len() != count || !(states.is_empty() || states.len() == count) {
+            return Err(VolumeError::InvalidCells);
+        }
+        Ok(Self {
+            grid_id,
+            dims,
+            cells: Cells::from_slots(slots, states).ok_or(VolumeError::InvalidCells)?,
             densities: None,
             normals: None,
         })

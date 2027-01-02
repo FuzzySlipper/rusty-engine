@@ -7,7 +7,7 @@
 
 use std::collections::HashMap;
 
-use core_voxel::VoxelValue;
+use core_voxel::{VoxelState, VoxelValue};
 
 /// The values two bytes can name.
 const NAMED: usize = 65_536;
@@ -148,14 +148,17 @@ impl Names {
     /// Of cells that have `names`.
     fn of(width: Width, mut names: Vec<u8>) -> Self {
         names.resize(names.len().next_multiple_of(64 >> width.power), 0);
-        // Two bytes become one, until its bits are all taken.
+        // Two bytes become one, until its bits are all taken: in place, each
+        // written where it or an earlier pair was read.
+        let mut count = names.len();
         for power in width.power..Width::BYTE.power {
-            let pairs = names.as_chunks().0.iter().map(|pair| {
-                let pair = u16::from_le_bytes(*pair);
-                (pair | pair >> (8 - (1 << power))) as u8
-            });
-            names = pairs.collect();
+            count /= 2;
+            for at in 0..count {
+                let pair = u16::from_le_bytes([names[2 * at], names[2 * at + 1]]);
+                names[at] = (pair | pair >> (8 - (1 << power))) as u8;
+            }
         }
+        names.truncate(count);
         let words = names.as_chunks().0.iter();
         Self {
             width,
@@ -193,6 +196,44 @@ impl Names {
     }
 }
 
+/// Values as they are given names of a byte.
+struct Named {
+    values: Vec<VoxelValue>,
+    /// Those named last, by what they encode as: a chunk of many mixed
+    /// materials is not searched for in full at every cell.
+    recent: [(VoxelValue, u8); 64],
+}
+
+impl Named {
+    fn from(first: VoxelValue) -> Self {
+        Self {
+            values: vec![first],
+            recent: [(first, 0); 64],
+        }
+    }
+
+    /// `None` when every name is taken.
+    fn name(&mut self, value: VoxelValue) -> Option<u8> {
+        let at = (value.to_encoded().wrapping_mul(0x9e37_79b1) >> 26) as usize;
+        if self.recent[at].0 != value {
+            let name = name_of(&mut self.values, value, BYTE_NAMED)?;
+            self.recent[at] = (value, name as u8);
+        }
+        Some(self.recent[at].1)
+    }
+}
+
+/// How many cells from one on are as it is.
+fn equal_from<T: Copy + PartialEq>(cells: &[T], from: usize) -> usize {
+    let (first, cells) = (cells[from], &cells[from..]);
+    let (rows, _) = cells.as_chunks::<16>();
+    // All of a row are looked at, so that it is done at once.
+    let is_equal = |row: &&[T; 16]| row.iter().fold(true, |all, cell| all & (*cell == first));
+    let equal = 16 * rows.iter().take_while(is_equal).count();
+    let rest = cells[equal..].iter().take_while(|cell| **cell == first);
+    equal + rest.count()
+}
+
 impl Cells {
     pub fn from_values(cells: impl ExactSizeIterator<Item = VoxelValue> + Clone) -> Self {
         let count = cells.len();
@@ -204,34 +245,83 @@ impl Cells {
             return Self::One(first);
         };
         let other = other + 1;
-        let mut values = vec![first];
+        let mut named = Named::from(first);
         let mut names = vec![0_u8; count];
-        // The values named last, by what they encode as: a chunk of many
-        // mixed materials is not searched for in full at every cell.
-        let mut recent = [(first, 0_u8); 64];
         let (mut last, mut name) = (first, 0_u8);
         let mut iter = cells.clone().skip(other);
         let mut index = other;
         while let Some(value) = iter.next() {
             if last != value {
                 last = value;
-                let at = (value.to_encoded().wrapping_mul(0x9e37_79b1) >> 26) as usize;
-                if recent[at].0 != value {
-                    let Some(found) = name_of(&mut values, value, BYTE_NAMED) else {
-                        return Self::from_values_wide(cells, values, names, index, value, iter);
-                    };
-                    recent[at] = (value, found as u8);
-                }
-                name = recent[at].1;
+                let Some(found) = named.name(value) else {
+                    let values = named.values;
+                    return Self::from_values_wide(cells, values, names, index, value, iter);
+                };
+                name = found;
             }
             names[index] = name;
             index += 1;
         }
+        let mut values = named.values;
         values.shrink_to_fit();
         Self::Named {
             names: Names::of(Width::of(values.len()), names),
             values,
         }
+    }
+
+    /// Of cells with these material slots, 0 for none, and states, which may
+    /// be empty for the default: a run of equal ones at a time, as most of a
+    /// landscape is in. `None` with a slot that no material has.
+    pub fn from_slots<T: Copy + PartialEq + Into<u32>>(slots: &[T], states: &[T]) -> Option<Self> {
+        let value = |cell: usize| {
+            let material = u16::try_from(slots[cell].into()).ok()?;
+            if material == 0 {
+                return Some(VoxelValue::EMPTY);
+            }
+            // A state past the encoding has no meaning and reads as the
+            // default.
+            let state = states.get(cell).and_then(|state| {
+                let state = u16::try_from((*state).into()).ok()?;
+                VoxelState::from_raw(state)
+            });
+            Some(VoxelValue::solid_raw(material).with_state(state.unwrap_or_default()))
+        };
+        let run = |from: usize| {
+            let count = equal_from(slots, from);
+            if states.is_empty() {
+                count
+            } else {
+                equal_from(&states[..from + count], from)
+            }
+        };
+        if slots.is_empty() {
+            return Some(Self::One(VoxelValue::EMPTY));
+        }
+        let (first, mut from) = (value(0)?, run(0));
+        if from == slots.len() {
+            return Some(Self::One(first));
+        }
+        let mut named = Named::from(first);
+        let mut names = vec![0_u8; slots.len()];
+        while from < slots.len() {
+            let Some(name) = named.name(value(from)?) else {
+                let all = (0..slots.len()).map(value).collect::<Option<Vec<_>>>()?;
+                return Some(Self::from_values(all.into_iter()));
+            };
+            let count = run(from);
+            names[from..from + count].fill(name);
+            from += count;
+        }
+        let values = named.values;
+        // Slots without a material may have differed in their states alone.
+        if let [one] = values[..] {
+            return Some(Self::One(one));
+        }
+        Some(Self::Named {
+            names: Names::of(Width::of(values.len()), names),
+            values,
+        })
     }
 
     /// Continue `from_values` in 16-bit palette mode once more than 256
@@ -714,6 +804,38 @@ mod tests {
         let mut other = round_about.clone();
         other.replace(63, solid(2), 64);
         assert!(!direct.same(&other, 64) && !other.same(&direct, 64));
+    }
+
+    #[test]
+    fn slots_and_states_make_the_cells_their_values_do() {
+        let cells = |material: fn(u32) -> u32, state: fn(u32) -> u32| {
+            let slots: Vec<u32> = (0..4096).map(material).collect();
+            let states: Vec<u32> = (0..4096).map(state).collect();
+            let value = |cell: usize| match slots[cell] {
+                0 => VoxelValue::EMPTY,
+                slot => VoxelValue::solid_raw(slot as u16)
+                    .with_state(VoxelState::from_raw(states[cell] as u16).unwrap_or_default()),
+            };
+            let values: Vec<_> = (0..slots.len()).map(value).collect();
+            for states in [&states[..], &[]] {
+                let made = Cells::from_slots(&slots, states).unwrap();
+                let plain = |value: &VoxelValue| value.with_state(VoxelState::DEFAULT);
+                let wanted = match states {
+                    [] => Cells::from_values(values.iter().map(plain)),
+                    _ => Cells::from_values(values.iter().copied()),
+                };
+                assert_eq!(made.values(), wanted.values());
+                assert!((0..slots.len()).all(|cell| made.at(cell) == wanted.at(cell)));
+            }
+        };
+        cells(|_| 0, |_| 0);
+        cells(|_| 0, |cell| cell % 3);
+        cells(|_| 7, |cell| cell / 50 % 3);
+        cells(|cell| cell / 37 % 4, |cell| cell / 23 % 5);
+        cells(|cell| u32::from(cell < 4095), |_| 1);
+        cells(|cell| cell * cell % 89, |cell| cell % 7);
+        cells(|cell| cell % 700, |_| 0xffff);
+        assert!(Cells::from_slots(&[1_u32, 65_536], &[]).is_none());
     }
 
     #[test]

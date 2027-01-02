@@ -8,16 +8,17 @@ use std::{collections::HashMap, ffi::c_void, sync::Arc, time::Instant};
 
 use crate::composition::borrowed_slice;
 use crate::operation_diagnostics::serve;
-use core_space::{VoxelCoord, VoxelRegion};
+use core_space::{ChunkDims, GridId, LocalVoxelCoord, VoxelCoord, VoxelRegion};
 use csharp_engine_abi::*;
 use engine_spatial::{
-    EdgeCrossing, LooseSearch, MaterialSurface, StampCrossing, SurfaceCharacter, SurfaceMaterials,
-    SurfaceMeshOptions, TerrainLayers, VertexPlacement, VoxelChunkIdentity, VoxelChunkPayload,
+    EdgeCrossing, LooseSearch, MaterialSurface, SurfaceCharacter, SurfaceMaterials,
+    SurfaceMeshOptions, TerrainLayers, VertexPlacement, VoxelChunkIdentity,
     VoxelChunkResidencyApplyError, VoxelChunkResidencyOperation, VoxelChunkResidencyRejection,
     VoxelChunkResidencyService, VoxelDensityApplyError, VoxelDensityEdit, VoxelDensityEditService,
     VoxelDensityOperation, VoxelDensityRejection, VoxelDensityShape, VoxelEdit,
     VoxelEditApplyError, VoxelEditRejection,
 };
+use svc_volume::VoxelChunk;
 
 use crate::{
     composition::CsharpEngineServicesError,
@@ -761,9 +762,14 @@ impl RuntimeSpatialBridge {
         &mut self,
         request: &NativeVoxelResidencyTransaction,
     ) -> Result<NativeVoxelResidencyReceipt, CsharpEngineServicesError> {
-        let chunk_size = self.session_mut(request.session)?.scene.chunk_size();
+        let grid = self
+            .session_mut(request.session)?
+            .scene
+            .voxel_world()
+            .grid();
+        let grid = (grid.id(), grid.chunk_dims());
         let started = Instant::now();
-        let operations = translate_residency(request, chunk_size)?;
+        let operations = translate_residency(request, grid)?;
         let translate_microseconds = microseconds_since(started);
         let timed = |mut receipt: NativeVoxelResidencyReceipt, settle_microseconds| {
             receipt.settle_microseconds = settle_microseconds;
@@ -779,7 +785,7 @@ impl RuntimeSpatialBridge {
                 let settle_microseconds = microseconds_since(started);
                 let applied = session.change_collision(|scene| {
                     // The colliders change when the rebuild installs.
-                    match VoxelChunkResidencyService::apply_deferred(scene, &operations) {
+                    match VoxelChunkResidencyService::apply_deferred(scene, operations) {
                         Ok((receipt, rebuild)) => {
                             let mut native = native_residency_receipt(&receipt);
                             native.mesh_microseconds = 0;
@@ -1035,92 +1041,60 @@ fn native_edit(value: NativeVoxelEdit) -> Result<VoxelEdit, CsharpEngineServices
     }
 }
 
-fn native_payload(
-    operation: NativeVoxelResidencyOperation,
-    chunk_size: u32,
+/// The cells of an operation's chunk, straight from the transaction's.
+fn admitted_cells(
+    operation: &NativeVoxelResidencyOperation,
+    (grid, dims): (GridId, ChunkDims),
     material_slots: &[u32],
     states: &[u32],
     densities: &[f32],
     crossings: &[NativeVoxelBodyCrossing],
-) -> Result<VoxelChunkPayload, CsharpEngineServicesError> {
-    let start = usize::try_from(operation.material_offset)
-        .map_err(|_| voxel_error("CSHARP_VOXEL_RESIDENCY", "material offset exceeded usize"))?;
-    let count = usize::try_from(operation.material_count)
-        .map_err(|_| voxel_error("CSHARP_VOXEL_RESIDENCY", "material count exceeded usize"))?;
-    // Crash guard: the operation's range is sliced from the transaction span.
-    let end = start
-        .checked_add(count)
-        .ok_or_else(|| voxel_error("CSHARP_VOXEL_RESIDENCY", "material range overflowed"))?;
-    let values = material_slots.get(start..end).ok_or_else(|| {
-        voxel_error(
-            "CSHARP_VOXEL_RESIDENCY",
-            "material range exceeded the transaction span",
-        )
-    })?;
-    let values = values
-        .iter()
-        .copied()
-        .map(|value| {
-            u16::try_from(value)
-                .map_err(|_| voxel_error("CSHARP_VOXEL_RESIDENCY", "material slot exceeded u16"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut payload = VoxelChunkPayload::new([chunk_size; 3], values);
-    if !states.is_empty() {
-        payload.states = states
-            .get(start..end)
-            .ok_or_else(|| voxel_error("CSHARP_VOXEL_STATE", "state range exceeded span"))?
-            .iter()
-            .map(|s| {
-                u16::try_from(*s)
-                    .map_err(|_| voxel_error("CSHARP_VOXEL_STATE", "state exceeded u16"))
-            })
-            .collect::<Result<_, _>>()?;
+) -> Result<VoxelChunk, CsharpEngineServicesError> {
+    let refused = |why: &str| voxel_error("CSHARP_VOXEL_RESIDENCY", why);
+    // Crash guard: the operation's ranges are sliced from the transaction's
+    // spans. States are at their material's range (`translate_residency`).
+    fn range<T>(
+        all: &[T],
+        offset: impl TryInto<usize>,
+        count: impl TryInto<usize>,
+    ) -> Option<&[T]> {
+        let (offset, count) = (offset.try_into().ok()?, count.try_into().ok()?);
+        all.get(offset..)?.get(..count)
     }
+    let (offset, count) = (operation.material_offset, operation.material_count);
+    let slots = range(material_slots, offset, count)
+        .ok_or_else(|| refused("material range exceeded the transaction span"))?;
+    let states = range(states, offset, count).unwrap_or_default();
+    let mut chunk = VoxelChunk::from_slots(grid, dims, slots, states)
+        .map_err(|error| refused(&error.to_string()))?;
     if operation.density_count != 0 {
-        let start = operation.density_offset as usize;
-        payload.densities = start
-            .checked_add(operation.density_count as usize)
-            .and_then(|end| densities.get(start..end))
-            .ok_or_else(|| {
-                voxel_error(
-                    "CSHARP_VOXEL_RESIDENCY",
-                    "density range exceeded the transaction span",
-                )
-            })?
-            .to_vec();
+        let densities = range(densities, operation.density_offset, operation.density_count)
+            .ok_or_else(|| refused("density range exceeded the transaction span"))?;
+        chunk
+            .set_densities(Some(densities))
+            .map_err(|error| refused(&error.to_string()))?;
     }
-    let start = operation.crossing_offset as usize;
-    payload.crossings = start
-        .checked_add(operation.crossing_count as usize)
-        .and_then(|end| crossings.get(start..end))
-        .ok_or_else(|| {
-            voxel_error(
-                "CSHARP_VOXEL_RESIDENCY",
-                "crossing range exceeded the transaction span",
-            )
-        })?
-        .iter()
-        .map(|crossing| {
-            let NativeVoxelBodyCell { x, y, z } = crossing.cell;
-            // A cell or axis past the chunk's would be another edge's.
-            if x.max(y).max(z) >= chunk_size || crossing.axis > 2 {
-                return Err(voxel_error(
-                    "CSHARP_VOXEL_RESIDENCY",
-                    "a crossing's cell is in its chunk and its axis 0, 1 or 2",
-                ));
-            }
-            Ok(StampCrossing {
-                index: x + chunk_size * (y + chunk_size * z),
-                axis: crossing.axis as u8,
-                crossing: EdgeCrossing {
+    let crossings = range(
+        crossings,
+        operation.crossing_offset,
+        operation.crossing_count,
+    )
+    .ok_or_else(|| refused("crossing range exceeded the transaction span"))?;
+    for crossing in crossings {
+        let NativeVoxelBodyCell { x, y, z } = crossing.cell;
+        // A cell or axis past the chunk's would be another edge's.
+        chunk
+            .set_edge_crossing(
+                LocalVoxelCoord::new(x, y, z),
+                crossing.axis as usize,
+                Some(EdgeCrossing {
                     at: crossing.at,
                     normal: [crossing.normal.x, crossing.normal.y, crossing.normal.z],
-                },
-            })
-        })
-        .collect::<Result<_, _>>()?;
-    Ok(payload)
+                }),
+            )
+            .map_err(|_| refused("a crossing's cell is in its chunk and its axis 0, 1 or 2"))?;
+    }
+    Ok(chunk)
 }
 
 fn native_edit_receipt(receipt: &engine_spatial::VoxelEditReceipt) -> NativeVoxelEditReceipt {
@@ -1530,11 +1504,11 @@ unsafe extern "C" fn find_loose(
 
 /// Residency operations a helping thread is asked in for: reading the cells of
 /// one of 32³ takes under a tenth of a millisecond.
-const OPERATIONS_PER_THREAD: usize = 4;
+const OPERATIONS_PER_THREAD: usize = 2;
 
 fn translate_residency(
     request: &NativeVoxelResidencyTransaction,
-    chunk_size: u32,
+    grid: (GridId, ChunkDims),
 ) -> Result<Vec<VoxelChunkResidencyOperation>, CsharpEngineServicesError> {
     let operations = unsafe {
         crate::composition::borrowed_slice(
@@ -1574,29 +1548,26 @@ fn translate_residency(
             "states must be empty or match material slots",
         ));
     }
-    let payload = |operation| {
-        native_payload(
-            operation,
-            chunk_size,
-            material_slots,
-            states,
-            densities,
-            crossings,
-        )
-    };
     // A chunk's cells are independent of the others'.
     let helpers = (operations.len() / OPERATIONS_PER_THREAD).saturating_sub(1);
     let translated = core_threads::share(helpers, operations, |operation| {
         let chunk = chunk_identity(operation.chunk);
         Ok(match operation.kind {
-            NativeVoxelResidencyOperationKind::Admit => VoxelChunkResidencyOperation::Admit {
-                chunk,
-                payload: payload(*operation)?,
-            },
-            NativeVoxelResidencyOperationKind::Replace => VoxelChunkResidencyOperation::Replace {
-                chunk,
-                payload: payload(*operation)?,
-            },
+            NativeVoxelResidencyOperationKind::Admit
+            | NativeVoxelResidencyOperationKind::Replace => {
+                let cells = admitted_cells(
+                    operation,
+                    grid,
+                    material_slots,
+                    states,
+                    densities,
+                    crossings,
+                )?;
+                VoxelChunkResidencyOperation::Put {
+                    chunk,
+                    cells: Arc::new(cells),
+                }
+            }
             NativeVoxelResidencyOperationKind::Evict => {
                 VoxelChunkResidencyOperation::Evict { chunk }
             }

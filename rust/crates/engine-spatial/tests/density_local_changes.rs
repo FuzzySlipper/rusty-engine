@@ -372,7 +372,7 @@ fn a_hit_beside_a_chunk_still_streaming_in_matches_a_full_reconstruction() {
     payload.states = vec![0; volume];
     let (_, rebuild) = VoxelChunkResidencyService::apply_deferred(
         &mut scene,
-        &[VoxelChunkResidencyOperation::Replace { chunk, payload }],
+        vec![VoxelChunkResidencyOperation::Replace { chunk, payload }],
     )
     .unwrap();
     // The chunk's mesh, and its neighbours', are still of the voxels before

@@ -643,7 +643,7 @@ mod tests {
         });
         let operations: Vec<_> = evicted.chain(admit(land(4..7))).collect();
         let (_, meshes) =
-            VoxelChunkResidencyService::apply_deferred(&mut scene, &operations).unwrap();
+            VoxelChunkResidencyService::apply_deferred(&mut scene, operations).unwrap();
         meshes.install(&mut scene).unwrap();
         settle(&mut scene);
         assert_current(&scene);
