@@ -883,14 +883,16 @@ impl<'a> Choice<'a> {
     /// The mesh of a section its level has.
     fn section_mesh(&self, (level, coord): Piece) -> Option<Option<Arc<VoxelMeshChunk>>> {
         let levels = self.scene.cube_levels().filter(|_| level > 0)?;
-        (levels.has_section(level, coord)).then(|| levels.section_mesh(level, coord).cloned())
+        levels.section(level, coord).cloned()
     }
 
     fn choose(&mut self, piece: Piece) {
         let (level, coord) = piece;
         if level == 0 {
             if let Some(mesh) = self.scene.shared_mesh_chunk(coord) {
-                let mesh = (mesh.index_count() > 0).then(|| Arc::clone(mesh));
+                // Not by its groups, which are elsewhere in memory: this is
+                // asked of thousands at a time.
+                let mesh = (mesh.vertices > 0).then(|| Arc::clone(mesh));
                 if mesh.is_some() && self.relief_nearness(piece) < 1.0 {
                     self.near.insert(coord);
                 }
@@ -903,11 +905,16 @@ impl<'a> Choice<'a> {
         if built.is_none() && !ahead {
             return;
         }
-        let held = self.held.contains_key(&piece);
-        let nearness = self.nearness(piece);
         if self.scene.touches_smooth(level, coord) {
             // Of its chunks those are drawn as they are, however far.
-        } else if nearness > 1.0 {
+            for child in children(coord) {
+                self.choose((level - 1, child));
+            }
+            return;
+        }
+        let held = self.held.contains_key(&piece);
+        let nearness = self.nearness(piece);
+        if nearness > 1.0 {
             // Enough others turn wider: this one's pieces stay.
             let full = self.some && !held && !ahead && self.joins >= JOINS;
             if !(full && self.is_drawn_finer(piece)) {

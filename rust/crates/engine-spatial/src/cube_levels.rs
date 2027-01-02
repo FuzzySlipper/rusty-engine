@@ -276,17 +276,21 @@ impl CubeLevels {
             .map(|section| section.to_array())
     }
 
-    pub fn has_section(&self, level: u32, [x, y, z]: [i64; 3]) -> bool {
-        let sections = &self.level(level).sections;
-        sections.contains_key(&ChunkCoord::new(x, y, z))
+    pub fn has_section(&self, level: u32, section: [i64; 3]) -> bool {
+        self.section(level, section).is_some()
     }
 
     /// A section's mesh: its `chunk` is the section, its groups' cells are
     /// wider, and all else is in the scene's voxels. `None` where it shows no
     /// face.
-    pub fn section_mesh(&self, level: u32, [x, y, z]: [i64; 3]) -> Option<&Arc<VoxelMeshChunk>> {
+    pub fn section_mesh(&self, level: u32, section: [i64; 3]) -> Option<&Arc<VoxelMeshChunk>> {
+        self.section(level, section)?.as_ref()
+    }
+
+    /// Both at once: whether there is such a section, and its mesh.
+    pub fn section(&self, level: u32, [x, y, z]: [i64; 3]) -> Option<&Option<Arc<VoxelMeshChunk>>> {
         let sections = &self.level(level).sections;
-        sections.get(&ChunkCoord::new(x, y, z))?.as_ref()
+        sections.get(&ChunkCoord::new(x, y, z))
     }
 }
 
