@@ -68,7 +68,7 @@ are not stitched to each other.
 
 Cubes and smooth ground may share a session at little cost: without [terrain
 layers](#blending-terrain-layers) the two are drawn as meshes of their own, so cubes
-have their [levels](#scenes-of-cubes) and [relief](#relief-of-half-cubes) down to the
+have their [levels](#scenes-of-cubes) clear of the ground and [relief](#relief-of-half-cubes) down to the
 ground they stand in, and a chunk that no smooth surface reaches costs what it does in
 a session of cubes ([costs](#cost)).
 
@@ -417,7 +417,8 @@ mesh.
   density, so the coarse surface lies on or inside the fine one. Tile
   coordinates, triplanar textures and terrain layer weights stay in voxel units
   and match the fine mesh. In a session with terrain layers the chunk's cube
-  materials are in it with their full-resolution faces.
+  materials are in it with their full-resolution faces; in another a chunk where
+  [cubes touch](#scenes-of-cubes) the smooth voxels has none and stays fine.
 - Coarse chunks meet each other without seams, as fine chunks do. Against a
   fine neighbour every open edge of a coarse mesh carries a skirt reaching one
   coarse cell into the solid and as far toward the neighbour, which closes both
@@ -464,8 +465,11 @@ no scene of cubes leaves out. A change shows while playing.
 - A view narrower than 50 degrees is a zoom: only what it sees is drawn from
   smaller cubes, sharpening over a few frames, and that is kept for 150 updates
   after it, so looking through a scope again costs nothing more.
-- Of a block with smooth voxels and cubes in it, what shows the most says which it is,
-  for the wide cubes and the coarse surface alike, so neither leaves it out.
+- Where cubes touch smooth voxels both are drawn fine, however far, in the whole chunk and
+  in no wide section over it: the smooth surface ends at the cubes as they stand, so a wide
+  cube a little higher, lower or not there at all would leave a hole. What stands
+  clear of the ground has its levels: a house's upper floors, a bridge, a tower. Water and
+  other see-through cubes do not count, as the ground goes on beneath them.
 - A wide cube stands where at least four of the eight under it do, so walls
   and floors one cube thick stay, and posts and blades of grass go. It also
   closes a gap one cube wide in a sheet one cube thick, such as the joints of
