@@ -449,7 +449,7 @@ impl VoxelRenderProjector {
             else {
                 continue;
             };
-            let coarse = drawn_coarse(instance.scene, &previous.coarse, &previous.pieces);
+            let coarse = drawn_coarse(&previous.coarse, &previous.pieces);
             if scatter_changed(
                 &mut previous.scatter,
                 instance.scene,
@@ -1024,7 +1024,7 @@ impl VoxelRenderProjector {
             .project(
                 scene,
                 self.scatter_fields.get(&instance.instance_id),
-                &drawn_coarse(scene, &snapshot.coarse, &snapshot.pieces),
+                &drawn_coarse(&snapshot.coarse, &snapshot.pieces),
             );
             snapshot.last_projection.scatter_microseconds =
                 started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
@@ -1102,17 +1102,14 @@ fn set_level(
 /// Whether a chunk is drawn otherwise than from its own mesh: its
 /// reconstructed surface, where it has one beside its cubes.
 fn drawn_coarse<'a>(
-    scene: &'a VoxelCollisionScene,
     coarse: &'a BTreeMap<[i64; 3], Arc<VoxelMeshChunk>>,
     pieces: &'a DrawnPieces,
-) -> impl Fn([i64; 3]) -> bool + 'a {
-    |coord| {
-        let has_smooth = || {
-            let chunk = scene.mesh_chunk(coord);
-            chunk.is_some_and(|chunk| chunk.smooth.is_some())
-        };
-        coarse.contains_key(&coord)
-            || pieces.is_chosen() && pieces.mesh((0, coord)).is_none() && !has_smooth()
+) -> impl Fn(&VoxelMeshChunk) -> bool + 'a {
+    |chunk| {
+        coarse.contains_key(&chunk.chunk)
+            || chunk.smooth.is_none()
+                && pieces.is_chosen()
+                && pieces.mesh((0, chunk.chunk)).is_none()
     }
 }
 

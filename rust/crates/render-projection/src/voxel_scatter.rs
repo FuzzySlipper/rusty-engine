@@ -9,7 +9,7 @@
 //! function of the chunk's mesh and the spot's absolute cell alone, so the same
 //! ground grows the same copies every time it comes into reach.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
 use crate::voxel::VoxelRenderKey;
@@ -281,7 +281,7 @@ fn select<'a>(
     scene: &'a VoxelCollisionScene,
     field: &VoxelScatterField,
     scatter: usize,
-    coarse: &impl Fn([i64; 3]) -> bool,
+    coarse: &impl Fn(&VoxelMeshChunk) -> bool,
     held: &impl Fn(&[i64; 3]) -> bool,
     mut count: impl FnMut(&'a VoxelMeshChunk) -> Option<u64>,
 ) -> Option<Selection<'a>> {
@@ -344,19 +344,19 @@ fn reached<'a>(
     scene: &'a VoxelCollisionScene,
     field: &VoxelScatterField,
     scatter: usize,
-    coarse: &impl Fn([i64; 3]) -> bool,
+    coarse: &impl Fn(&VoxelMeshChunk) -> bool,
     placed: &impl Fn(&[i64; 3]) -> bool,
 ) -> Vec<(f64, &'a VoxelMeshChunk)> {
     let radius = f64::from(field.scatters[scatter].radius);
     let mut chunks: Vec<_> = chunks_within(scene, field.viewer, radius * SCATTER_HYSTERESIS)
         .into_iter()
         .filter(|chunk| chunk.parts().any(|mesh| !mesh.groups.is_empty()))
-        .filter(|chunk| !coarse(chunk.chunk))
         .map(|chunk| (chunk_distance(chunk, field.viewer), chunk))
         .filter(|(distance, chunk)| {
             *distance <= radius
-                || (placed(&chunk.chunk) && *distance <= radius * SCATTER_HYSTERESIS)
+                || (*distance <= radius * SCATTER_HYSTERESIS && placed(&chunk.chunk))
         })
+        .filter(|(_, chunk)| !coarse(chunk))
         .collect();
     chunks.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.chunk.cmp(&b.1.chunk)));
     chunks
@@ -405,7 +405,7 @@ pub(crate) fn scatter_changed(
     snapshot: &mut ScatterSnapshot,
     scene: &VoxelCollisionScene,
     field: Option<&VoxelScatterField>,
-    coarse: &impl Fn([i64; 3]) -> bool,
+    coarse: &impl Fn(&VoxelMeshChunk) -> bool,
 ) -> bool {
     let Some(field) = field else {
         return !snapshot.patches.is_empty();
@@ -475,7 +475,7 @@ impl ScatterProjection<'_> {
         &mut self,
         scene: &VoxelCollisionScene,
         field: Option<&VoxelScatterField>,
-        coarse: &impl Fn([i64; 3]) -> bool,
+        coarse: &impl Fn(&VoxelMeshChunk) -> bool,
     ) {
         let scatters = field.map_or(&[][..], |field| &field.scatters[..]);
         let rebuilt = scatters != self.snapshot.scatters;
@@ -533,6 +533,14 @@ impl ScatterProjection<'_> {
             }
         }
         self.snapshot.over_budget = over_budget;
+        // A node takes its patches with it. Otherwise a patch hangs from the
+        // node it did, unless its chunk's ground changed.
+        let gone: HashSet<RenderHandle> = (self.operations.iter())
+            .filter_map(|operation| match operation {
+                RenderDiff::Destroy { handle } => Some(*handle),
+                _ => None,
+            })
+            .collect();
         // Remove the patches no longer wanted as placed.
         let stale: Vec<_> = self
             .snapshot
@@ -540,7 +548,7 @@ impl ScatterProjection<'_> {
             .iter()
             .filter(|(key, patch)| {
                 rebuilt
-                    || self.parent(key.0) != Some(patch.parent)
+                    || gone.contains(&patch.parent)
                     || wanted.get(key).is_none_or(|chunk| {
                         ground_hash(chunk) != patch.content_hash || moved_over(chunk)
                     })
@@ -551,8 +559,7 @@ impl ScatterProjection<'_> {
             self.snapshot.patches.remove(&(coord, index));
             let Some(handle) = handle else { continue };
             self.registry.remove(&self.key(coord, index));
-            // A destroyed node took its patches with it.
-            if self.nodes(coord).contains(&Some(parent)) {
+            if !gone.contains(&parent) {
                 self.operations.push(RenderDiff::Destroy { handle });
             }
         }
@@ -619,20 +626,12 @@ impl ScatterProjection<'_> {
         }
     }
 
-    /// The nodes of a chunk's reconstructed surface, where that is apart, and
-    /// of its own mesh.
-    fn nodes(&self, chunk: [i64; 3]) -> [Option<RenderHandle>; 2] {
-        [
-            VoxelRenderKey::smooth(self.instance_id, chunk),
-            VoxelRenderKey::chunk(self.instance_id, chunk),
-        ]
-        .map(|key| self.registry.handle_of(&key))
-    }
-
-    /// The node a chunk's patches hang from.
+    /// The node a chunk's patches hang from: that of its reconstructed
+    /// surface, where that is apart, or of its own mesh.
     fn parent(&self, chunk: [i64; 3]) -> Option<RenderHandle> {
-        let [smooth, own] = self.nodes(chunk);
-        smooth.or(own)
+        let node = |key| self.registry.handle_of(&key);
+        node(VoxelRenderKey::smooth(self.instance_id, chunk))
+            .or_else(|| node(VoxelRenderKey::chunk(self.instance_id, chunk)))
     }
 }
 
