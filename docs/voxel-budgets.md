@@ -212,6 +212,20 @@ The render thread sets the pace at 32 m/s, with 15 ms of work a frame. What it d
 there follows the chunks and the patches of grass that come and go in the frame, and not
 all that are there: what it keeps of a patch is read again only as the patch changes.
 
+The game's update takes in chunks with `VoxelStreamer.Update` and shows them with
+`RefreshScene`. Measured as a player is set down 200 m before a town, in land with the
+same three rings, and walks there at 4.5 m/s, with the same processor and card under
+Windows and the cells handed in by the game's own workers. Most of the chunks come in
+after the jump, in about one update of ten. Of all updates in 14 seconds:
+
+| Ground | 95 in 100 take at most | 99 in 100 | Chunks taken in, near, middle and far |
+| --- | ---: | ---: | ---: |
+| Cubes | 8 ms | 10 ms | 1150, 980, 110 |
+| [Smooth](smooth-voxel-surfaces.md) | 16 to 17 ms | 26 to 29 ms | 1260, 1040, 150 |
+
+Over smooth ground some 40 % of that is `RefreshScene` of the near ring, where the pieces
+drawn and the seams between them are chosen anew as chunks arrive.
+
 ## Measuring
 
 ```sh
