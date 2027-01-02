@@ -492,7 +492,10 @@ impl VoxelCollisionScene {
         let options = self.mesh_options.clone();
         let worker = std::thread::Builder::new()
             .name("rusty-cube-levels".to_owned())
-            .spawn(move || levels.rebuild(&world, changed, &options));
+            .spawn(move || {
+                core_threads::run_without_boosts();
+                levels.rebuild(&world, changed, &options)
+            });
         match worker {
             Ok(worker) => Some(CubeLevelsRebuild { build, worker }),
             // No thread to spare: another change asks again.

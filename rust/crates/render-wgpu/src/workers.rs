@@ -73,6 +73,7 @@ impl Workers {
             .filter_map(|_| {
                 let queue = Arc::clone(&queue);
                 let work = move || {
+                    core_threads::run_without_boosts();
                     while let Some((job, spare)) = queue.next() {
                         // Who waits for its result finds none.
                         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job));

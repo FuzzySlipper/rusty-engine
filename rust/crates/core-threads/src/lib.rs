@@ -58,6 +58,15 @@ pub fn run_above_normal() {
     priority::set(priority::ABOVE_NORMAL);
 }
 
+/// Keeps the calling thread at the priority that it is given on Windows, for
+/// one that builds for long at a time. Otherwise a thread that is woken goes
+/// one or two above its own until it has used up its turn, some 30 ms, also if
+/// it is lowered meanwhile: it then keeps the processor from an update that is
+/// above it and ready.
+pub fn run_without_boosts() {
+    priority::without_boosts();
+}
+
 /// Puts the calling thread back at the priority it has now when it is dropped,
 /// for a call into a library that lowers whoever calls it.
 #[must_use]
@@ -198,6 +207,7 @@ impl Waiting {
 
     /// What a helper does, for good.
     fn help(&self) {
+        run_without_boosts();
         run_above_normal();
         loop {
             let mut jobs = lock(&self.jobs);
@@ -299,7 +309,8 @@ impl Drop for Close<'_> {
 #[allow(unsafe_code)]
 mod priority {
     use windows_sys::Win32::System::Threading::{
-        GetCurrentThread, GetThreadPriority, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL,
+        GetCurrentThread, GetThreadPriority, SetThreadPriority, SetThreadPriorityBoost,
+        THREAD_PRIORITY_ABOVE_NORMAL,
     };
 
     pub const ABOVE_NORMAL: i32 = THREAD_PRIORITY_ABOVE_NORMAL;
@@ -315,6 +326,13 @@ mod priority {
         // SAFETY: as above.
         unsafe { SetThreadPriority(GetCurrentThread(), priority) };
     }
+
+    /// A refusal leaves the thread as it is.
+    pub fn without_boosts() {
+        const DISABLED: i32 = 1;
+        // SAFETY: as above.
+        unsafe { SetThreadPriorityBoost(GetCurrentThread(), DISABLED) };
+    }
 }
 
 /// Threads keep the priority they have.
@@ -327,6 +345,8 @@ mod priority {
     }
 
     pub fn set(_: i32) {}
+
+    pub fn without_boosts() {}
 }
 
 #[cfg(test)]

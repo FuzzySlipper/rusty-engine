@@ -320,6 +320,7 @@ impl VoxelChunkResidencyService {
         );
         let coarse_built = coarse.clone();
         let build = move || {
+            core_threads::run_without_boosts();
             snapshot.source().rebuild(
                 &changed,
                 &dirty,
@@ -402,6 +403,7 @@ impl DeferredChunkRebuild {
         let snapshot = scene.rebuild_snapshot_for(&none, &none, Some(&coarse));
         let coarse_built = coarse.clone();
         let build = move || {
+            core_threads::run_without_boosts();
             let none = BTreeSet::new();
             snapshot
                 .source()
