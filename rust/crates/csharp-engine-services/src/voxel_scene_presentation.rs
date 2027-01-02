@@ -4892,6 +4892,8 @@ mod tests {
                         deferred,
                         crossings: std::ptr::null(),
                         crossings_len: 0,
+                        cells: std::ptr::null(),
+                        cells_len: 0,
                     },
                     &mut receipt,
                     &mut error,

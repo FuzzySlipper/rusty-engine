@@ -61,9 +61,9 @@ public sealed class VoxelChunkSamples
 
     internal List<VoxelBodyCrossing> Crossings { get; } = [];
 
-    internal ReadOnlySpan<float> Densities => HasDensities ? densities : [];
+    internal ReadOnlyMemory<float> Densities => HasDensities ? densities : default;
 
-    internal ReadOnlySpan<uint> States => HasStates ? states : [];
+    internal ReadOnlyMemory<uint> States => HasStates ? states : default;
 
     /// <summary>Where a voxel of the chunk is in the arrays, each of its coordinates from 0 to <see cref="Edge"/> - 1.</summary>
     public int Index(int x, int y, int z) => (((z * Edge) + y) * Edge) + x;
@@ -135,8 +135,8 @@ public sealed class VoxelStreamer : IDisposable
     private const int LeastInFlight = 8;
     // Far enough for a column without an end, near enough to add to.
     private const long Endless = long.MaxValue / 4;
-    // Columns made and put in together when a whole region is made in one call. Each chunk takes its arrays twice over until
-    // it is in: 1.3 GB for the 2,600 chunks of a level at once, 50 MB so.
+    // Columns made and put in together when a whole region is made in one call. Each chunk keeps its arrays until it is in:
+    // 0.7 GB for the 2,600 chunks of a level at once, 25 MB so.
     private const int MostAtOnce = 64;
 
     /// <summary>Chunks of a column, both ends included; none when the first is above the last.</summary>
@@ -202,65 +202,54 @@ public sealed class VoxelStreamer : IDisposable
         internal readonly List<VoxelChunkSamples> Chunks = [];
     }
 
-    /// <summary>One change of the session, in arrays that are used again.</summary>
+    /// <summary>One change of the session. Its chunks' voxels stay where their samplers put them until the session has read them.</summary>
     private sealed class Batch
     {
-        private uint[] materials = [], states = [];
-        private float[] densities = [];
         private VoxelBodyCrossing[] crossings = [];
         private VoxelResidencyOperation[] operations = [];
-        private int count, materialCount, densityCount, crossingCount;
-        private bool hasStates;
+        private VoxelResidencyCells[] cells = [];
+        private int count, crossingCount;
 
         internal readonly List<(Column Column, long Y)> Handed = [];
+
+        /// <summary>What is done with once the session has read it.</summary>
+        internal readonly List<Work> Spent = [];
 
         internal bool IsEmpty => count == 0;
 
         internal void Admit(VoxelChunkSamples chunk)
         {
-            uint size = (uint)chunk.Materials.Length;
-            Room(ref operations, count + 1);
-            operations[count++] = new(VoxelResidencyOperationKind.Admit, chunk.Chunk, (uint)materialCount, size,
-                (uint)densityCount, (uint)chunk.Densities.Length, (uint)crossingCount, (uint)chunk.Crossings.Count);
-            Room(ref materials, materialCount + chunk.Materials.Length);
-            chunk.Materials.CopyTo(materials, materialCount);
-            if (chunk.HasStates || hasStates)
-            {
-                // States are for all of a change's voxels or for none.
-                Room(ref states, materialCount + chunk.Materials.Length);
-                if (!hasStates) Array.Clear(states, 0, materialCount);
-                hasStates = true;
-                if (chunk.HasStates) chunk.States.CopyTo(states.AsSpan(materialCount));
-                else Array.Clear(states, materialCount, chunk.Materials.Length);
-            }
-            materialCount += chunk.Materials.Length;
-            Room(ref densities, densityCount + chunk.Densities.Length);
-            chunk.Densities.CopyTo(densities.AsSpan(densityCount));
-            densityCount += chunk.Densities.Length;
+            Add(new(VoxelResidencyOperationKind.Admit, chunk.Chunk, 0, 0, 0, 0, (uint)crossingCount, (uint)chunk.Crossings.Count),
+                new(chunk.Materials, chunk.States, chunk.Densities));
             Room(ref crossings, crossingCount + chunk.Crossings.Count);
             chunk.Crossings.CopyTo(crossings, crossingCount);
             crossingCount += chunk.Crossings.Count;
         }
 
-        internal void Evict(VoxelChunkIdentity chunk)
-        {
-            Room(ref operations, count + 1);
-            operations[count++] = new(VoxelResidencyOperationKind.Evict, chunk, 0, 0);
-        }
+        internal void Evict(VoxelChunkIdentity chunk) => Add(new(VoxelResidencyOperationKind.Evict, chunk, 0, 0), default);
 
         internal VoxelResidencyTransaction Of(SpatialSession session, bool deferred) => new(
-            hasStates ? states.AsMemory(0, materialCount) : default, session, operations.AsMemory(0, count),
-            materials.AsMemory(0, materialCount), densities.AsMemory(0, densityCount), deferred, crossings.AsMemory(0, crossingCount));
+            default, session, operations.AsMemory(0, count), default, default, deferred, crossings.AsMemory(0, crossingCount),
+            cells.AsMemory(0, count));
 
         internal void Clear()
         {
-            count = materialCount = densityCount = crossingCount = 0;
-            hasStates = false;
+            // Or an array let go of would stay for as long as its place here is not used again.
+            Array.Clear(cells, 0, count);
+            count = crossingCount = 0;
             Handed.Clear();
         }
 
         /// <summary>Gives back what a whole region at once took.</summary>
-        internal void Shrink() => (materials, states, densities, crossings) = ([], [], [], []);
+        internal void Shrink() => (operations, cells, crossings) = ([], [], []);
+
+        private void Add(VoxelResidencyOperation operation, VoxelResidencyCells its)
+        {
+            Room(ref operations, count + 1);
+            Room(ref cells, count + 1);
+            (operations[count], cells[count]) = (operation, its);
+            count++;
+        }
 
         private static void Room<T>(ref T[] array, int length)
         {
@@ -810,7 +799,7 @@ public sealed class VoxelStreamer : IDisposable
         }
         column.Done = column.Done.And(work.Counts);
         column.Out = null;
-        Release(work);
+        batch.Spent.Add(work);
         if (IsOver(column)) columns.Remove((column.X, column.Z));
         else sooner.Enqueue(column);
         return true;
@@ -844,7 +833,13 @@ public sealed class VoxelStreamer : IDisposable
 
     private void Apply(bool deferred)
     {
-        if (batch.IsEmpty && deferred) return;
+        if (!batch.IsEmpty || !deferred) Put(deferred);
+        foreach (Work work in batch.Spent) Release(work);
+        batch.Spent.Clear();
+    }
+
+    private void Put(bool deferred)
+    {
         ulong revision = voxels.ApplyResidency(batch.Of(session, deferred)).AcceptedRevision;
         foreach ((Column column, long y) in batch.Handed)
         {

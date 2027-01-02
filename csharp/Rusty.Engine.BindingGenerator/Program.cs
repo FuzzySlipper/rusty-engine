@@ -398,7 +398,7 @@ internal sealed class BindingModel
 
     /// A borrowed request span is synchronous input only. Its element may be a
     /// normal fixed value, or one shallow fixed struct with direct UTF-8/byte
-    /// slices. The latter is marshalled by the generated call body into
+    /// slices and arrays of numbers. The latter is marshalled by the generated call body into
     /// temporary backing storage; recursive graphs and further pointers stay
     /// outside the ABI grammar.
     private static void ValidateBorrowedSpanElement(string family, string method, string signature, string type, IReadOnlyDictionary<string, Struct> structs, IReadOnlyDictionary<string, Enum> enums)
@@ -419,11 +419,14 @@ internal sealed class BindingModel
             Fail(family, method, signature, $"borrowed span element {type} must be a fixed value or a shallow emitted struct");
             return;
         }
-        foreach (Field field in value.Fields)
+        for (int index = 0; index < value.Fields.Count; index++)
         {
+            Field field = value.Fields[index];
             if (field.Type.Contains('*', StringComparison.Ordinal))
             {
-                Fail(family, method, signature, $"borrowed span element {type}.{field.Name} ({field.Type}) cannot contain a pointer");
+                if (!IsExactBorrowedPointer(field.Type) || !IsScalar(Bare(field.Type))) Fail(family, method, signature, $"borrowed span element {type}.{field.Name} ({field.Type}) cannot contain a pointer to anything but numbers");
+                else if (index + 1 >= value.Fields.Count || value.Fields[index + 1].Name != $"{field.Name}_len" || Bare(value.Fields[index + 1].Type) != "size_t") Fail(family, method, signature, $"borrowed span element {type}.{field.Name} ({field.Type}) lacks an adjacent size_t _len field");
+                index++;
                 continue;
             }
             string nested = Bare(field.Type);

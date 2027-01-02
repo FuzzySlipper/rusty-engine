@@ -731,6 +731,8 @@ impl House {
                 deferred: false,
                 crossings: std::ptr::null(),
                 crossings_len: 0,
+                cells: std::ptr::null(),
+                cells_len: 0,
             };
             let mut receipt = NativeVoxelResidencyReceipt::default();
             let (voxel, error) = (&api.voxel, std::ptr::null_mut());

@@ -160,6 +160,12 @@ border they had with the evicted chunk. Admitting an identical chunk
 or evicting a non-resident one is a no-op; a batch that changes nothing returns
 a receipt with zero changes, and an edit batch returns `NoChanges`.
 
+A transaction holds its chunks' voxels in arrays that its operations point into,
+or, with `Cells`, each chunk's in arrays of its own, one entry an operation. A
+loader that already has an array a chunk gives `Cells`: putting 28 chunks of 32³
+cells together first takes a Ryzen 7 3700X 2.5 ms. The Engine keeps nothing of
+either after the call.
+
 A residency transaction with `Deferred` set writes its voxels before it
 returns and rebuilds the changed chunks' meshes and colliders on an Engine
 worker thread. Nothing waits for them: they install at the start of the first

@@ -37,25 +37,32 @@ public readonly partial record struct VoxelResidencyTransaction
     public VoxelResidencyTransaction(SpatialSession Session,
         System.ReadOnlyMemory<VoxelResidencyOperation> Operations,
         System.ReadOnlyMemory<uint> MaterialSlots)
-        : this(default, Session, Operations, MaterialSlots, default, false, default) { }
+        : this(default, Session, Operations, MaterialSlots, default, false, default, default) { }
 
     /// <summary>Admits chunks with cell states and no densities.</summary>
     public VoxelResidencyTransaction(System.ReadOnlyMemory<uint> States, SpatialSession Session,
         System.ReadOnlyMemory<VoxelResidencyOperation> Operations,
         System.ReadOnlyMemory<uint> MaterialSlots)
-        : this(States, Session, Operations, MaterialSlots, default, false, default) { }
+        : this(States, Session, Operations, MaterialSlots, default, false, default, default) { }
 
     /// <summary>A transaction whose meshes and colliders rebuild before it returns.</summary>
     public VoxelResidencyTransaction(System.ReadOnlyMemory<uint> States, SpatialSession Session,
         System.ReadOnlyMemory<VoxelResidencyOperation> Operations,
         System.ReadOnlyMemory<uint> MaterialSlots, System.ReadOnlyMemory<float> Densities)
-        : this(States, Session, Operations, MaterialSlots, Densities, false, default) { }
+        : this(States, Session, Operations, MaterialSlots, Densities, false, default, default) { }
 
     /// <summary>A transaction whose chunks carry no crossings.</summary>
     public VoxelResidencyTransaction(System.ReadOnlyMemory<uint> States, SpatialSession Session,
         System.ReadOnlyMemory<VoxelResidencyOperation> Operations,
         System.ReadOnlyMemory<uint> MaterialSlots, System.ReadOnlyMemory<float> Densities, bool Deferred)
-        : this(States, Session, Operations, MaterialSlots, Densities, Deferred, default) { }
+        : this(States, Session, Operations, MaterialSlots, Densities, Deferred, default, default) { }
+
+    /// <summary>A transaction whose chunks' voxels are all in its own arrays.</summary>
+    public VoxelResidencyTransaction(System.ReadOnlyMemory<uint> States, SpatialSession Session,
+        System.ReadOnlyMemory<VoxelResidencyOperation> Operations,
+        System.ReadOnlyMemory<uint> MaterialSlots, System.ReadOnlyMemory<float> Densities, bool Deferred,
+        System.ReadOnlyMemory<VoxelBodyCrossing> Crossings)
+        : this(States, Session, Operations, MaterialSlots, Densities, Deferred, Crossings, default) { }
 }
 public readonly partial record struct VoxelResidencyOperation
 {

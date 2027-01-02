@@ -220,8 +220,8 @@ after the jump, in about one update of ten. Of all updates in 14 seconds:
 
 | Ground | 95 in 100 take at most | 99 in 100 | Chunks taken in, near, middle and far |
 | --- | ---: | ---: | ---: |
-| Cubes | 8 ms | 10 ms | 1150, 980, 110 |
-| [Smooth](smooth-voxel-surfaces.md) | 16 to 17 ms | 26 to 29 ms | 1260, 1040, 150 |
+| Cubes | 7 ms | 10 to 11 ms | 1150, 980, 110 |
+| [Smooth](smooth-voxel-surfaces.md) | 13 to 14 ms | 23 to 24 ms | 1250, 1000, 120 |
 
 Over smooth ground some 40 % of that is `RefreshScene` of the near ring, where the pieces
 drawn and the seams between them are chosen anew as chunks arrive.

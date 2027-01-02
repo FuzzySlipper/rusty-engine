@@ -279,6 +279,20 @@ pub struct NativeVoxelResidencyOperation {
     pub crossing_count: u32,
 }
 
+/// The voxels of one operation's chunk in arrays of their own: its material
+/// slots, x fastest, then y, then z, and its states and densities, each empty
+/// or as many.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct NativeVoxelResidencyCells {
+    pub material_slots: *const u32,
+    pub material_slots_len: usize,
+    pub states: *const u32,
+    pub states_len: usize,
+    pub densities: *const f32,
+    pub densities_len: usize,
+}
+
 /// Densities are in voxel units, one per slot. Their magnitude places the
 /// surface; the sign follows whether the slot is solid. A crossing's cell is
 /// counted from its chunk's first voxel, as `read_crossings` of the chunk's box
@@ -305,6 +319,11 @@ pub struct NativeVoxelResidencyTransaction {
     pub deferred: bool,
     pub crossings: *const crate::NativeVoxelBodyCrossing,
     pub crossings_len: usize,
+    /// Empty, or one for each operation, in their order: the chunk's voxels are
+    /// read there, and not from the transaction's material slots, states and
+    /// densities. Nothing of it is kept after the call.
+    pub cells: *const NativeVoxelResidencyCells,
+    pub cells_len: usize,
 }
 
 #[repr(C)]
