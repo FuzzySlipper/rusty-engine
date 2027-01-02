@@ -4,12 +4,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use core_space::{ChunkDims, GridId, LocalVoxelCoord, LocalVoxelRegion};
-use core_voxel::{VoxelShape, VoxelState, VoxelValue};
+use core_space::{
+    ChunkCoord, ChunkDims, Direction6, GridId, LocalVoxelCoord, LocalVoxelRegion, VoxelGridSpec,
+};
+use core_voxel::{SideCover, VoxelShape, VoxelState, VoxelValue};
 use svc_cube_faces::CubeFace;
 use svc_mesh::{
-    mesh_cube_region, mesh_relief_region, CubeFaces, CubeRelief, Reliefs, SurfaceMeshOptions,
+    mesh_cube_region, mesh_relief_chunk, mesh_relief_region, mesh_voxel_chunk, CubeFaces,
+    CubeRelief, MaterialSurface, Reliefs, SurfaceMaterials, SurfaceMeshOptions, SurfaceMode,
+    VoxelMesh,
 };
+use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
 const EDGE: u32 = 12;
@@ -161,6 +166,75 @@ fn cut_cells_are_closed_beside_relief() {
         let all = sixths(&cells) * if halves { 8 } else { 1 };
         assert!(volume <= all && volume * 10 > all * 6, "{volume} of {all}");
         assert!(cut == 10 || volume < all);
+    }
+}
+
+/// A reconstructed surface goes round a cut cell as round a whole cube, so one
+/// that is open toward it is whole: else there is a hole beside it.
+#[test]
+fn a_cut_cell_open_toward_soil_is_whole() {
+    const SOIL: u16 = 2;
+    let smooth = MaterialSurface {
+        mode: SurfaceMode::DualContouring,
+        character: Default::default(),
+    };
+    let options = SurfaceMeshOptions {
+        materials: SurfaceMaterials::new([(SOIL, smooth)]).unwrap(),
+        ..SurfaceMeshOptions::default()
+    };
+    let cut = vec![true, false, false, false];
+    let relief = Arc::new(CubeRelief::new(2, cut, 0, 0.0).unwrap());
+    let reliefs = Reliefs::of([(1, relief)]);
+    for (seed, cut) in (1..20_u64).zip([2, 5, 10].into_iter().cycle()) {
+        let cells = cells(seed * 0x1_3464, cut);
+        let slot = |at: [i64; 3]| {
+            let at = LocalVoxelCoord::new(
+                u32::try_from(at[0]).ok()?,
+                u32::try_from(at[1]).ok()?,
+                u32::try_from(at[2]).ok()?,
+            );
+            cells.get(at)?.material().map(|slot| slot.raw())
+        };
+        let mut wanted = VoxelChunk::new(cells.grid_id(), cells.dims());
+        for (at, value) in cells.iter().filter(|(_, value)| value.is_solid()) {
+            let cell = at.to_array().map(i64::from);
+            if slot(cell) == Some(SOIL) {
+                continue;
+            }
+            let shape = value.state().shape();
+            let is_open = Direction6::ALL.into_iter().any(|side| {
+                let step = side.offset();
+                let beside = std::array::from_fn(|axis| cell[axis] + i64::from(step[axis]));
+                shape.side(side.axis().index(), side.is_positive()) != SideCover::Whole
+                    && slot(beside) == Some(SOIL)
+            });
+            let state = value.state();
+            let state = if is_open { state.plain() } else { state };
+            wanted.set(at, value.with_state(state)).unwrap();
+        }
+        let spec = VoxelGridSpec::new(cells.grid_id(), 1.0, cells.dims()).unwrap();
+        let mut world = VoxelWorld::new(spec);
+        world.insert(ChunkCoord::ORIGIN, cells.clone());
+        let mesh = mesh_voxel_chunk(&world, ChunkCoord::ORIGIN, &options)
+            .unwrap()
+            .unwrap();
+        let VoxelMesh::Cubes(cubes) = mesh.mesh else {
+            panic!("cubes apart from soil")
+        };
+        assert!(mesh.smooth.is_some());
+        assert_eq!(closed(std::slice::from_ref(&cubes)), (sixths(&wanted), 0));
+        // With relief no half of it is missing either.
+        let carved = mesh_relief_chunk(&world, ChunkCoord::ORIGIN, &reliefs, &options)
+            .unwrap()
+            .unwrap()
+            .mesh
+            .unwrap();
+        let (volume, open) = closed(std::slice::from_ref(&carved));
+        let halves = carved.shape.cell_size < 1.0;
+        assert!(halves || cut == 10);
+        let all = sixths(&wanted) * if halves { 8 } else { 1 };
+        assert_eq!(open, 0, "{seed} {cut}: {volume} of {all}");
+        assert!(volume <= all && volume * 10 > all * 6, "{volume} of {all}");
     }
 }
 

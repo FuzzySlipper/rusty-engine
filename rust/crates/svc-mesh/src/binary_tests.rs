@@ -8,8 +8,10 @@ use svc_spatial::VoxelWorld;
 use svc_volume::VoxelChunk;
 
 use crate::{
-    mesh_chunk_in_world_with_options, mesh_cube_grid, mesh_cube_region, mesh_greedy_chunk_by_cell,
-    CubeFaces, MeshPayload, Neighbourhood, SurfaceMeshOptions,
+    mesh_chunk_in_world_with_options, mesh_cube_grid, mesh_cube_region,
+    mesh_cubes_of_chunk_by_cell, mesh_voxel_chunk, CubeFaces, MaterialSurface, MeshPayload,
+    Neighbourhood, SurfaceCharacter, SurfaceMaterials, SurfaceMeshOptions, SurfaceMode,
+    VertexPlacement,
 };
 
 const WATER: u16 = 7;
@@ -48,7 +50,7 @@ fn by_cell(world: &VoxelWorld, options: &SurfaceMeshOptions) -> MeshPayload {
     let (spec, coord) = (world.grid(), ChunkCoord::ORIGIN);
     let around = Neighbourhood::around(world, &spec, coord);
     let chunk = world.get(coord).unwrap();
-    mesh_greedy_chunk_by_cell(world, &spec, coord, chunk, &around, options)
+    mesh_cubes_of_chunk_by_cell(world, &spec, coord, chunk, &around, options)
         .unwrap()
         .into_payload()
 }
@@ -203,6 +205,54 @@ fn noise_matches() {
                     )
                 }),
             );
+        }
+    }
+}
+
+/// Cubes among reconstructed cells, see-through ones of either too, have the
+/// faces they have cell by cell.
+#[test]
+fn cubes_beside_reconstructed_cells_match() {
+    let surface = |mode, placement| MaterialSurface {
+        mode,
+        character: SurfaceCharacter {
+            placement,
+            ..Default::default()
+        },
+    };
+    let (smooth, blocky) = (VertexPlacement::Smooth, VertexPlacement::Blocky);
+    let materials = [
+        (1, surface(SurfaceMode::DualContouring, smooth)),
+        (2, surface(SurfaceMode::MarchingCubes, smooth)),
+        (3, surface(SurfaceMode::DualContouring, blocky)),
+        (GLASS, surface(SurfaceMode::DualContouring, smooth)),
+    ];
+    for (seed, dims) in SIZES.into_iter().enumerate() {
+        for (fill, vertex_occlusion) in [(50, 0.42), (90, 0.0), (97, 0.42)] {
+            let options = SurfaceMeshOptions {
+                vertex_occlusion,
+                non_occluding: BTreeSet::from([WATER, GLASS]),
+                materials: SurfaceMaterials::new(materials).unwrap(),
+                ..SurfaceMeshOptions::default()
+            };
+            let world = world(dims, |at| {
+                let value = noise(at, seed as u64);
+                if value % 100 >= fill {
+                    return VoxelValue::EMPTY;
+                }
+                // Water in pools, for its faces toward a bed that go.
+                let pool = at[1].rem_euclid(5) > 2;
+                let slot = [1, 2, 3, 4, 5, WATER, WATER, GLASS][(value >> 32) as usize % 8];
+                solid(if pool && slot > 3 { WATER } else { slot }, 0)
+            });
+            let reference = by_cell(&world, &options);
+            let mesh = mesh_voxel_chunk(&world, ChunkCoord::ORIGIN, &options)
+                .unwrap()
+                .unwrap();
+            let mesh = mesh.mesh.into_payload();
+            assert!(!mesh.indices.is_empty());
+            assert_eq!(mesh.groups, reference.groups, "{dims:?} {fill}");
+            assert!(mesh == reference, "{dims:?} {fill}: the streams differ");
         }
     }
 }

@@ -219,7 +219,9 @@ pub(crate) struct PatchSnapshot {
     /// `None` for bare ground: nothing grows there, and it is not placed
     /// again until its chunk remeshes.
     pub handle: Option<RenderHandle>,
-    /// The chunk mesh it was placed on.
+    /// The chunk's node it hangs from, and goes with.
+    pub parent: RenderHandle,
+    /// The chunk mesh it was placed on ([`ground_hash`]).
     pub content_hash: u64,
     pub instances: u32,
 }
@@ -251,11 +253,10 @@ impl ScatterSnapshot {
     /// from its patch or its over-budget count.
     fn known_count(&self, chunk: &VoxelMeshChunk, scatter: usize) -> Option<u64> {
         let key = (chunk.chunk, scatter);
+        let ground = ground_hash(chunk);
         match (self.patches.get(&key), self.over_budget.get(&key)) {
-            (Some(patch), _) if patch.content_hash == chunk.content_hash => {
-                Some(u64::from(patch.instances))
-            }
-            (_, Some((hash, count))) if *hash == chunk.content_hash => Some(u64::from(*count)),
+            (Some(patch), _) if patch.content_hash == ground => Some(u64::from(patch.instances)),
+            (_, Some((hash, count))) if *hash == ground => Some(u64::from(*count)),
             _ => None,
         }
     }
@@ -349,6 +350,7 @@ fn reached<'a>(
     let radius = f64::from(field.scatters[scatter].radius);
     let mut chunks: Vec<_> = chunks_within(scene, field.viewer, radius * SCATTER_HYSTERESIS)
         .into_iter()
+        .filter(|chunk| chunk.parts().any(|mesh| !mesh.groups.is_empty()))
         .filter(|chunk| !coarse(chunk.chunk))
         .map(|chunk| (chunk_distance(chunk, field.viewer), chunk))
         .filter(|(distance, chunk)| {
@@ -525,7 +527,7 @@ impl ScatterProjection<'_> {
                 for (chunk, count) in selection.bare {
                     over_budget.insert(
                         (chunk.chunk, index),
-                        (chunk.content_hash, u32::try_from(count).unwrap_or(u32::MAX)),
+                        (ground_hash(chunk), u32::try_from(count).unwrap_or(u32::MAX)),
                     );
                 }
             }
@@ -538,18 +540,19 @@ impl ScatterProjection<'_> {
             .iter()
             .filter(|(key, patch)| {
                 rebuilt
+                    || self.parent(key.0) != Some(patch.parent)
                     || wanted.get(key).is_none_or(|chunk| {
-                        chunk.content_hash != patch.content_hash || moved_over(chunk)
+                        ground_hash(chunk) != patch.content_hash || moved_over(chunk)
                     })
             })
-            .map(|(key, patch)| (*key, patch.handle))
+            .map(|(key, patch)| (*key, patch.handle, patch.parent))
             .collect();
-        for ((coord, index), handle) in stale {
+        for ((coord, index), handle, parent) in stale {
             self.snapshot.patches.remove(&(coord, index));
             let Some(handle) = handle else { continue };
             self.registry.remove(&self.key(coord, index));
-            // A destroyed chunk took its patches with it.
-            if self.chunk(coord).is_some() {
+            // A destroyed node took its patches with it.
+            if self.nodes(coord).contains(&Some(parent)) {
                 self.operations.push(RenderDiff::Destroy { handle });
             }
         }
@@ -557,7 +560,7 @@ impl ScatterProjection<'_> {
             if self.snapshot.patches.contains_key(&(coord, index)) {
                 continue;
             }
-            let Some(parent) = self.chunk(coord) else {
+            let Some(parent) = self.parent(coord) else {
                 continue;
             };
             let scatter = &scatters[index];
@@ -569,7 +572,8 @@ impl ScatterProjection<'_> {
                     (coord, index),
                     PatchSnapshot {
                         handle: None,
-                        content_hash: chunk.content_hash,
+                        parent,
+                        content_hash: ground_hash(chunk),
                         instances: 0,
                     },
                 );
@@ -580,7 +584,8 @@ impl ScatterProjection<'_> {
                 (coord, index),
                 PatchSnapshot {
                     handle: Some(handle),
-                    content_hash: chunk.content_hash,
+                    parent,
+                    content_hash: ground_hash(chunk),
                     instances: instances.len() as u32,
                 },
             );
@@ -614,9 +619,20 @@ impl ScatterProjection<'_> {
         }
     }
 
-    fn chunk(&self, chunk: [i64; 3]) -> Option<RenderHandle> {
-        self.registry
-            .handle_of(&VoxelRenderKey::chunk(self.instance_id, chunk))
+    /// The nodes of a chunk's reconstructed surface, where that is apart, and
+    /// of its own mesh.
+    fn nodes(&self, chunk: [i64; 3]) -> [Option<RenderHandle>; 2] {
+        [
+            VoxelRenderKey::smooth(self.instance_id, chunk),
+            VoxelRenderKey::chunk(self.instance_id, chunk),
+        ]
+        .map(|key| self.registry.handle_of(&key))
+    }
+
+    /// The node a chunk's patches hang from.
+    fn parent(&self, chunk: [i64; 3]) -> Option<RenderHandle> {
+        let [smooth, own] = self.nodes(chunk);
+        smooth.or(own)
     }
 }
 
@@ -624,6 +640,13 @@ impl ScatterProjection<'_> {
 thread_local! {
     /// How many times this thread sampled a chunk for a scatter.
     static PLACEMENTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// What the ground of `chunk` is told by: the hash of its mesh, with that of
+/// the reconstructed surface beside it.
+fn ground_hash(chunk: &VoxelMeshChunk) -> u64 {
+    let smooth = chunk.smooth.as_ref();
+    chunk.content_hash ^ smooth.map_or(0, |smooth| smooth.content_hash.rotate_left(1))
 }
 
 /// The copies `scatter` grows on `chunk` outside `exclusions`, in the chunk's
@@ -635,6 +658,19 @@ pub(crate) fn place(
 ) -> Vec<ScatterInstance> {
     #[cfg(test)]
     PLACEMENTS.with(|count| count.set(count.get() + 1));
+    let mut copies: Vec<_> = (chunk.parts())
+        .flat_map(|mesh| place_on(mesh, scatter, exclusions))
+        .collect();
+    copies.truncate(MAX_SCATTER_PATCH_INSTANCES);
+    copies
+}
+
+/// [`place`] on one of a chunk's meshes.
+fn place_on(
+    chunk: &VoxelMeshChunk,
+    scatter: &VoxelScatter,
+    exclusions: &[VoxelScatterExclusion],
+) -> Vec<ScatterInstance> {
     let groups: Vec<(u16, u32, u32)> = chunk
         .groups
         .iter()
@@ -1084,6 +1120,66 @@ mod tests {
             },
         );
         assert!(created(&elsewhere, &bare).is_empty());
+    }
+
+    /// Soil and cubes of one chunk are two meshes, each with its own copies.
+    #[test]
+    fn copies_grow_on_soil_and_on_the_cubes_beside_it() {
+        let cubes = engine_spatial::MaterialSurface {
+            mode: engine_spatial::SurfaceMode::GreedyCubes,
+            character: Default::default(),
+        };
+        let options = SurfaceMeshOptions {
+            materials: engine_spatial::SurfaceMaterials::new([(2, cubes)]).unwrap(),
+            ..SurfaceMeshOptions::with_mode(engine_spatial::SurfaceMode::DualContouring)
+        };
+        let mut voxels = Vec::new();
+        for x in 0..8 {
+            for y in 0..3 {
+                for z in 0..8 {
+                    voxels.push(MaterialVoxel {
+                        state: 0,
+                        address: [x, y, z],
+                        material_slot: if x < 4 { 1 } else { 2 },
+                    });
+                }
+            }
+        }
+        let mut scene =
+            VoxelCollisionScene::from_material_voxels_with_mesh_options(1.0, 8, voxels, options)
+                .unwrap();
+        let both = || VoxelScatter {
+            slots: BTreeSet::from([1, 2]),
+            ..grass()
+        };
+        let mut land = Land::new();
+        // The chunk's copies, by whether they stand on soil.
+        let grown = |frame: &RenderFrameDiff, node: Option<RenderHandle>| {
+            let mut patches = frame.ops.iter().filter_map(|operation| match operation {
+                RenderDiff::CreateScatterPatch { parent, patch, .. } => Some((*parent, patch)),
+                _ => None,
+            });
+            let (parent, patch) = patches.next().expect("one patch");
+            assert!(patches.next().is_none() && parent == node && node.is_some());
+            let copies = patch.instances.iter();
+            let on_soil = copies.filter(|copy| copy.translation[0] < 4.0).count();
+            [on_soil, patch.instances.len() - on_soil]
+        };
+        let frame = land.project(&scene, [4.0; 3], both());
+        let [on_soil, on_cubes] = grown(&frame, land.projector.smooth_handle("land", [0; 3]));
+        assert!(on_soil > 40 && on_cubes > 40, "{on_soil} {on_cubes}");
+        assert!(!land.changed(&scene, [4.0; 3], both()));
+        // The soil goes with what grew on it, and its node with the patch.
+        let clear: Vec<_> = (0..4 * 3 * 8)
+            .map(|at| engine_spatial::VoxelEdit::Clear {
+                address: [at % 4, at / 4 % 3, at / 12],
+            })
+            .collect();
+        engine_spatial::VoxelEditService::apply(&mut scene, &clear).unwrap();
+        let frame = land.project(&scene, [4.0; 3], both());
+        let node = land.projector.chunk_handle("land", [0; 3]);
+        assert_eq!(grown(&frame, node), [0, on_cubes]);
+        assert!(land.projector.smooth_handle("land", [0; 3]).is_none());
     }
 
     #[test]

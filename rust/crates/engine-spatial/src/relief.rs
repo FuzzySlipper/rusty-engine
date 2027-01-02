@@ -1,4 +1,4 @@
-//! The relief of a scene of cubes (`svc_mesh::mesh_relief_chunk`): meshes of
+//! The relief of a scene's cubes (`svc_mesh::mesh_relief_chunk`): meshes of
 //! the chunks near the viewer, made on worker threads as they are asked for
 //! and kept while they are.
 //!
@@ -341,7 +341,8 @@ impl VoxelCollisionScene {
         let read: Read = around(coord)
             .map(|at| self.voxel_world.get_shared(at).cloned())
             .collect();
-        let shows = (read[MIDDLE].as_ref()).is_some_and(|cells| kept.reliefs.may_show_on(cells));
+        let shows = (read[MIDDLE].as_ref())
+            .is_some_and(|cells| kept.reliefs.may_show_in(cells, &self.mesh_options));
         if !shows {
             if entry.making.take().is_some() {
                 entries.in_flight = entries.in_flight.saturating_sub(1);

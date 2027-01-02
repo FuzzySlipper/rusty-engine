@@ -331,8 +331,8 @@ impl RuntimeSpatialBridge {
 
     /// Keep a session's coarse meshes while a presentation draws its distant
     /// chunks coarse, or drop them (`VoxelCollisionScene::set_coarse_meshes`):
-    /// `smooth` for a scene with reconstructed materials, `cubes` for one of
-    /// cubes alone. Nothing happens when they are already so.
+    /// `smooth` for chunks with reconstructed materials, `cubes` for the levels
+    /// of cubes. Nothing happens when they are already so.
     pub(crate) fn keep_coarse_meshes(
         &mut self,
         handle: NativeSpatialSessionHandle,
@@ -340,16 +340,13 @@ impl RuntimeSpatialBridge {
         cubes: bool,
     ) -> Result<(), CsharpEngineServicesError> {
         let scene = &self.session_mut(handle)?.scene;
-        let keep = if scene.mesh_options().all_greedy() {
-            cubes
-        } else {
-            smooth
-        };
-        if scene.keeps_coarse_meshes() == (keep && scene.has_coarse_meshes()) {
+        if scene.keeps_coarse_chunks() == (smooth && scene.coarse_chunk_by_chunk())
+            && scene.cube_levels().is_some() == (cubes && scene.has_cube_levels())
+        {
             return Ok(());
         }
         self.edit_scene(handle, |session| {
-            Arc::make_mut(&mut session.scene).set_coarse_meshes(keep)
+            Arc::make_mut(&mut session.scene).keep_coarse_meshes(smooth, cubes);
         })
     }
 

@@ -1,4 +1,4 @@
-//! What a scene of cubes is drawn from far away (#12392): beside its own
+//! What the cubes of a scene are drawn from far away (#12392): beside its own
 //! voxels, worlds whose cubes are twice, four times and so on as wide, cut
 //! into chunks of as many cubes. A section of level `n` is such a chunk: the
 //! `2^n` chunks of the scene along each axis that it covers, in one mesh.
@@ -354,7 +354,7 @@ fn section_mesh(
     level: u32,
     options: &SurfaceMeshOptions,
 ) -> Option<Arc<VoxelMeshChunk>> {
-    let mesh = svc_mesh::mesh_voxel_chunk(world, section, options)?.ok()?;
+    let mesh = svc_mesh::mesh_cubes_in_world(world, section, options)?.ok()?;
     if mesh.groups().is_empty() {
         return None;
     }
@@ -418,7 +418,8 @@ impl KeptLevels {
 
 impl VoxelCollisionScene {
     /// The levels it is drawn from far away, while it keeps them
-    /// ([`Self::set_coarse_meshes`]) and its materials are all cubes.
+    /// ([`Self::set_coarse_meshes`]): of its cubes alone, where it has
+    /// reconstructed surfaces beside them.
     pub fn cube_levels(&self) -> Option<&CubeLevels> {
         self.cube_levels.as_ref().map(|kept| kept.levels.as_ref())
     }

@@ -72,7 +72,8 @@ fn main() {
     };
     let (faces, took) = time(&|| {
         let mesh = mesh_voxel_chunk(&world, coord, &options).unwrap().unwrap();
-        mesh.groups()
+        mesh.mesh
+            .groups()
             .iter()
             .map(|group| group.count as usize / 6)
             .sum()

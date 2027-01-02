@@ -8,6 +8,9 @@
 //! whatever is built, and what is shot open has its frame anew. Where the
 //! patch turns about a cube's corner that is left whole, so a line of cubes
 //! laid diagonally stays one.
+//!
+//! A cell of a reconstructed material has no relief and hides what is behind
+//! it. Its surface has no side toward a cube, so a half cube against it stays.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -15,7 +18,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 use core_space::{ChunkCoord, Direction6, LocalVoxelRegion};
-use core_voxel::VoxelValue;
+use core_voxel::{SideCover, VoxelShape, VoxelValue};
 use svc_cube_faces::{in_plane_axes, CubeShape};
 use svc_spatial::VoxelWorld;
 use svc_volume::{CellRow, VoxelChunk};
@@ -108,9 +111,19 @@ impl Reliefs {
     /// Whether any of `cells` may have relief: quick, and true for a grid that
     /// had such a cell and lost it.
     pub fn may_show_on(&self, cells: &VoxelChunk) -> bool {
+        self.may_show_on_cubes(cells, |_| true)
+    }
+
+    /// [`Self::may_show_on`] for a scene some of whose materials may be
+    /// reconstructed, which have none.
+    pub fn may_show_in(&self, cells: &VoxelChunk, options: &SurfaceMeshOptions) -> bool {
+        self.may_show_on_cubes(cells, |slot| options.is_cube(slot))
+    }
+
+    fn may_show_on_cubes(&self, cells: &VoxelChunk, is_cube: impl Fn(u16) -> bool) -> bool {
         cells.may_hold(|value| {
-            let slot = value.material();
-            slot.is_some_and(|slot| self.slots.contains_key(&slot.raw()))
+            let slot = value.material().map(|slot| slot.raw());
+            slot.is_some_and(|slot| self.slots.contains_key(&slot) && is_cube(slot))
         })
     }
 }
@@ -176,7 +189,9 @@ fn prepare<T: Copy>(buf: &mut Vec<T>, count: usize, value: T) -> &mut [T] {
 /// A box of cubes and those within [`RELIEF_REACH`] about it.
 struct Around<'a> {
     reliefs: &'a Reliefs,
-    see_through: &'a std::collections::BTreeSet<u16>,
+    options: &'a SurfaceMeshOptions,
+    /// Whether any cell is of a reconstructed material.
+    has_smooth: bool,
     size: [usize; 3],
     /// `size` with those about it.
     edges: [usize; 3],
@@ -203,7 +218,8 @@ impl<'a> Around<'a> {
         let count = edges.iter().product();
         Self {
             reliefs,
-            see_through: &options.non_occluding,
+            options,
+            has_smooth: false,
             size,
             edges,
             first,
@@ -234,17 +250,20 @@ impl<'a> Around<'a> {
                 for (value, count) in row.columns(xs.start as usize..xs.end as usize).runs() {
                     if let Some(slot) = value.material() {
                         let slot = slot.raw();
+                        let is_smooth = !self.options.is_cube(slot);
+                        self.has_smooth |= is_smooth;
                         let (is_cut, see_through) = (
                             !value.state().shape().is_cube(),
-                            self.see_through.contains(&slot),
+                            self.options.non_occluding.contains(&slot),
                         );
                         // A cell that is cut has no relief, and what it
                         // stands against keeps its side whole.
                         let picture = (self.reliefs.slots.get(&slot))
-                            .filter(|_| !is_cut)
+                            .filter(|_| !is_cut && !is_smooth)
                             .map_or(0, |at| at + 1);
-                        // Glass is drawn whole, and so are its halves.
-                        let value = if is_cut && see_through {
+                        // Glass is drawn whole, and so are its halves. Of a
+                        // reconstructed cell only that it is there counts.
+                        let value = if is_cut && (see_through || is_smooth) {
                             value.with_state(value.state().plain())
                         } else {
                             value
@@ -305,6 +324,21 @@ impl<'a> Around<'a> {
         corners.any(|((u, u_is), (v, v_is))| *u_is && *v_is && !is_patch(u + v))
     }
 
+    /// Whether a cell is one of a reconstructed material that hides what is
+    /// behind it.
+    fn is_smooth(&self, at: usize) -> bool {
+        let slot = self.cells[at].material().map(|slot| slot.raw());
+        !self.open[at] && slot.is_some_and(|slot| !self.options.is_cube(slot))
+    }
+
+    /// The sides of a cell with such a one against them.
+    fn against_smooth(&self, at: usize) -> [bool; 6] {
+        if !self.has_smooth {
+            return [false; 6];
+        }
+        Direction6::ALL.map(|side| self.is_smooth(at.wrapping_add_signed(self.step_to(side))))
+    }
+
     fn picture(&self, at: usize) -> &CubeRelief {
         &self.reliefs.pictures[usize::from(self.picture[at]) - 1]
     }
@@ -361,8 +395,15 @@ impl<'a> Around<'a> {
             })
         });
         let relief = self.picture(at);
+        let held = self.against_smooth(at);
         std::array::from_fn(|part| {
             let half = [part & 1, part >> 1 & 1, part >> 2];
+            let is_held = Direction6::ALL.into_iter().any(|side| {
+                held[side as usize] && (half[side.axis().index()] == 1) == side.is_positive()
+            });
+            if is_held {
+                return false;
+            }
             let (mut seen, mut pictured, mut cut) = (0, 0, 0);
             for (index, side) in Direction6::ALL.into_iter().enumerate() {
                 let axis = side.axis().index();
@@ -410,6 +451,14 @@ impl<'a> Around<'a> {
                         for (x, part) in xs.flat_map(|x| (0..8_u8).map(move |part| (x, part))) {
                             let [dx, dy, dz] = [0, 1, 2].map(|axis| i64::from(part >> axis & 1));
                             let half = [2 * (x as i64 - 1) + dx, 2 * y + dy, 2 * z + dz];
+                            // One open toward a reconstructed cell is whole,
+                            // as without relief.
+                            let held = self.against_smooth(row + x);
+                            let is_whole = Direction6::ALL.into_iter().any(|side| {
+                                let (axis, far) = (side.axis().index(), side.is_positive());
+                                held[side as usize] && shape.side(axis, far) != SideCover::Whole
+                            });
+                            let shape = if is_whole { VoxelShape::CUBE } else { shape };
                             let (Some(at), Some(shape)) = (halves.index(half), shape.half(part))
                             else {
                                 continue;
@@ -515,11 +564,7 @@ impl<'a> Around<'a> {
                                     (zs.start + z) as i64 - 1,
                                 ]);
                                 let cells = &self.cells[row..row + xs.len() + 2];
-                                boards.put_row(
-                                    [0, y, z],
-                                    CellRow::of(cells),
-                                    &options.non_occluding,
-                                );
+                                boards.put_row([0, y, z], CellRow::of(cells), options);
                             }
                         }
                         boards.faces(shaded)
@@ -600,11 +645,7 @@ impl Halves<'_> {
                                 let row =
                                     self.edges[0] * (ys.start + y + self.edges[1] * (zs.start + z));
                                 let cells = &self.cells[row + xs.start..row + xs.end + 2];
-                                boards.put_row(
-                                    [0, y, z],
-                                    CellRow::of(cells),
-                                    &options.non_occluding,
-                                );
+                                boards.put_row([0, y, z], CellRow::of(cells), options);
                             }
                         }
                         boards.faces(shaded)
@@ -722,8 +763,7 @@ impl ReliefMesh {
     }
 }
 
-/// Mesh a chunk whose materials are all cubes with its relief, placed as its
-/// own mesh is. `None` for one that is not there.
+/// Mesh the cubes of a chunk with their relief, placed as its own mesh is. `None` for one that is not there.
 pub fn mesh_relief_chunk(
     world: &VoxelWorld,
     coord: ChunkCoord,
@@ -938,7 +978,8 @@ fn seams(
                 }
                 half[axis] += step;
                 let beyond = around.cells[around.index(half.map(|edge| edge >> 1))];
-                if let Some(slot) = beyond.material() {
+                // A reconstructed surface has no side toward a cube.
+                if let Some(slot) = (beyond.material()).filter(|slot| options.is_cube(slot.raw())) {
                     faces.push(Face {
                         state: beyond.state().plain().raw(),
                         slot: slot.raw(),
@@ -1257,7 +1298,7 @@ mod tests {
                 let mesh = crate::mesh_voxel_chunk(&world, coord, &options)
                     .unwrap()
                     .unwrap();
-                let crate::VoxelMesh::Cubes(mesh) = mesh else {
+                let crate::VoxelMesh::Cubes(mesh) = mesh.mesh else {
                     panic!("cubes")
                 };
                 half_faces(&mesh, origin, &mut found);

@@ -243,10 +243,15 @@ pub struct VoxelMeshChunk {
     /// Voxels per axis: the chunk's box is `size * voxel_size` from its
     /// origin.
     pub size: [u32; 3],
-    /// What it draws. This, and every other list here, is shared, so a
+    /// What it draws beside `smooth`. This, and every other list here, is shared, so a
     /// presentation's mesh payload holds it without copying and a
     /// world-origin rebase moves the chunk without copying it.
     pub surface: VoxelSurface,
+    /// Its reconstructed surface as a mesh of its own, where the scene keeps
+    /// that apart from cubes (`svc_mesh::MeshedChunk`) and the chunk has one.
+    /// All else here but the distance field and `multi_loop_cells` is of the
+    /// cubes alone then. It carries the distance field where there are none.
+    pub smooth: Option<Arc<VoxelMeshChunk>>,
     /// Sixteen unorm8 terrain layer weights per vertex when the session has
     /// terrain layers (`svc_mesh::MeshPayload::layer_weights`); empty
     /// otherwise.
@@ -360,12 +365,51 @@ impl VoxelMeshChunk {
         }
     }
 
-    /// The triangles its reconstructed surface is among. A mesh of cubes
-    /// alone has none.
-    fn reconstructed(&self) -> Cow<'_, VoxelTriangles> {
-        match &self.surface {
-            VoxelSurface::Triangles(triangles) => Cow::Borrowed(triangles),
-            VoxelSurface::Cubes { .. } => Cow::Owned(VoxelTriangles::default()),
+    /// The mesh its reconstructed surface is in, with its triangles. A mesh of
+    /// cubes alone has none.
+    fn reconstructed(&self) -> Option<(&Self, &VoxelTriangles)> {
+        let mesh = self.smooth.as_deref().unwrap_or(self);
+        match &mesh.surface {
+            VoxelSurface::Triangles(triangles) => Some((mesh, triangles)),
+            VoxelSurface::Cubes { .. } => None,
+        }
+    }
+
+    /// Its own mesh and its reconstructed surface's, where that is apart.
+    pub fn parts(&self) -> impl Iterator<Item = &Self> {
+        std::iter::once(self).chain(self.smooth.as_deref())
+    }
+
+    /// It, a chunk's cubes, with the surface beside them.
+    fn with_smooth(mut self, smooth: Option<Arc<Self>>) -> Self {
+        if let Some(smooth) = &smooth {
+            self.multi_loop_cells = smooth.multi_loop_cells.clone();
+        }
+        self.smooth = smooth;
+        self.share_distance_field();
+        self
+    }
+
+    fn set_distance_field(&mut self, field: Vec<u8>) {
+        self.field_hash = field_hash(&field);
+        self.distance_field = Arc::new(field);
+        self.share_distance_field();
+    }
+
+    /// The renderer takes a field from what is drawn, and once.
+    fn share_distance_field(&mut self) {
+        let alone = self.groups.is_empty();
+        if let Some(smooth) = &mut self.smooth {
+            let (field, hash) = if alone {
+                (self.distance_field.clone(), self.field_hash)
+            } else {
+                (Arc::default(), field_hash(&[]))
+            };
+            if smooth.field_hash != hash {
+                let smooth = Arc::make_mut(smooth);
+                smooth.distance_field = field;
+                smooth.field_hash = hash;
+            }
         }
     }
 
@@ -968,27 +1012,31 @@ impl VoxelCollisionScene {
         candidate
             .projection
             .copy_static_meshes_from(&self.projection);
-        candidate.set_coarse_meshes(self.keeps_coarse_meshes());
+        let keep = self.keeps_coarse_meshes();
+        candidate.keep_coarse_meshes(keep, keep);
         candidate.relief = self.relief.as_ref().map(relief::KeptRelief::renewed);
         *self = candidate;
         Ok(())
     }
 
     /// Whether a distant chunk can be drawn coarse: the chunk edge is even.
-    /// A scene of cubes alone is drawn from its levels
-    /// ([`Self::cube_levels`]), any other from its chunks' coarse meshes.
+    /// Cubes are drawn from their levels ([`Self::cube_levels`]), and
+    /// reconstructed surfaces, with cubes that carry terrain layers, from their
+    /// chunks' coarse meshes.
     pub fn has_coarse_meshes(&self) -> bool {
         self.chunk_size.is_multiple_of(2)
     }
 
-    /// Whether it is drawn from the levels of a scene of cubes while it keeps
-    /// them ([`Self::cube_levels`]).
+    /// Whether its cubes are drawn from their levels while it keeps them
+    /// ([`Self::cube_levels`]).
     pub fn has_cube_levels(&self) -> bool {
-        self.has_coarse_meshes() && self.mesh_options.all_greedy()
+        self.has_coarse_meshes()
+            && (self.mesh_options.all_greedy() || self.mesh_options.cubes_apart())
     }
 
-    /// Whether its distant chunks have coarse meshes of their own.
-    fn coarse_chunk_by_chunk(&self) -> bool {
+    /// Whether its distant chunks have coarse meshes of their own, of all they
+    /// draw or of their reconstructed surface.
+    pub fn coarse_chunk_by_chunk(&self) -> bool {
         self.has_coarse_meshes() && !self.mesh_options.all_greedy()
     }
 
@@ -997,7 +1045,8 @@ impl VoxelCollisionScene {
     /// (`svc_mesh::mesh_chunk_coarse_in_world`), built in parallel, and the
     /// time spent meshing them. Drawing only: collision and picking keep
     /// each chunk's own mesh. `None` for a chunk without a mesh, or for
-    /// every chunk of a scene of cubes alone.
+    /// every chunk of a scene of cubes alone. Of a scene that keeps its
+    /// reconstructed surface apart it is that surface alone.
     pub fn coarse_mesh_chunks(&self, chunks: &[[i64; 3]]) -> CoarseMeshes {
         let coordinates: Vec<_> = chunks
             .iter()
@@ -1016,7 +1065,7 @@ impl VoxelCollisionScene {
                 &self.mesh_options,
             )?;
             Some(mesh.map_err(CollisionSceneError::Mesh).map(|mesh| {
-                let mesh = place_mesh(grid, coordinate, mesh);
+                let mesh = place_mesh(grid, coordinate, VoxelMesh::Triangles(Box::new(mesh)));
                 (mesh, started.elapsed().as_micros() as u64)
             }))
         });
@@ -1054,37 +1103,51 @@ impl VoxelCollisionScene {
     /// follow-up ([`DeferredChunkRebuild::coarse`]), and until then the
     /// chunks it reached have none. Either way consumers compare every chunk
     /// once. A scene that has none ([`Self::has_coarse_meshes`]) keeps none.
-    /// A scene of cubes alone keeps its levels, which every change leaves as
+    /// Cubes have their levels instead, which every change leaves as
     /// they were until a worker has taken it in
     /// ([`Self::rebuild_cube_levels`]).
     pub fn set_coarse_meshes(&mut self, keep: bool) {
-        let keep = keep && self.has_coarse_meshes();
-        if keep == self.keeps_coarse_meshes() {
-            return;
+        self.keep_coarse_meshes(keep, keep);
+    }
+
+    /// [`Self::set_coarse_meshes`] for its chunks' coarse meshes and for the
+    /// levels of its cubes, each where it has them. Whether either changed.
+    pub fn keep_coarse_meshes(&mut self, chunks: bool, levels: bool) -> bool {
+        let chunks = chunks && self.coarse_chunk_by_chunk();
+        let levels = levels && self.has_cube_levels();
+        if (chunks, levels) == (self.coarse_chunks.is_some(), self.cube_levels.is_some()) {
+            return false;
         }
-        if !keep || self.mesh_options.all_greedy() {
-            self.cube_levels =
-                keep.then(|| cube_levels::KeptLevels::build(&self.voxel_world, &self.mesh_options));
+        if levels != self.cube_levels.is_some() {
+            self.cube_levels = levels
+                .then(|| cube_levels::KeptLevels::build(&self.voxel_world, &self.mesh_options));
         }
-        self.stale_coarse.clear();
-        let keep = keep && self.coarse_chunk_by_chunk();
-        self.coarse_chunks = keep.then(|| {
-            let coordinates: Vec<_> = self.mesh_chunks.keys().copied().collect();
-            let source = self.rebuild_source();
-            source
-                .coarse_meshes(&coordinates)
-                .into_iter()
-                .filter_map(|(coordinate, mesh)| mesh.map(|mesh| (coordinate, mesh)))
-                .collect()
-        });
+        if chunks != self.coarse_chunks.is_some() {
+            self.stale_coarse.clear();
+            self.coarse_chunks = chunks.then(|| {
+                let coordinates: Vec<_> = self.mesh_chunks.keys().copied().collect();
+                let source = self.rebuild_source();
+                source
+                    .coarse_meshes(&coordinates)
+                    .into_iter()
+                    .filter_map(|(coordinate, mesh)| mesh.map(|mesh| (coordinate, mesh)))
+                    .collect()
+            });
+        }
         self.mesh_state = next_mesh_state();
         self.mesh_history.clear();
         self.mesh_history_chunks = 0;
+        true
     }
 
     /// Whether the scene keeps what its distant chunks are drawn from.
     pub fn keeps_coarse_meshes(&self) -> bool {
         self.coarse_chunks.is_some() || self.cube_levels.is_some()
+    }
+
+    /// Whether it keeps its chunks' coarse meshes ([`Self::coarse_mesh`]).
+    pub fn keeps_coarse_chunks(&self) -> bool {
+        self.coarse_chunks.is_some()
     }
 
     /// A chunk's kept coarse mesh: `None` when the scene keeps none, or the
@@ -1966,8 +2029,7 @@ impl VoxelCollisionScene {
             if let Some(current) = self.mesh_chunks.get(&coordinate) {
                 if *current.distance_field != field {
                     let mut chunk = current.as_ref().clone();
-                    chunk.field_hash = field_hash(&field);
-                    chunk.distance_field = Arc::new(field);
+                    chunk.set_distance_field(field);
                     rebuild.meshes.insert(coordinate, Some(Arc::new(chunk)));
                 }
             }
@@ -1997,6 +2059,9 @@ impl VoxelCollisionScene {
                     }
                 }
             }
+        }
+        if let Some(levels) = &mut self.cube_levels {
+            levels.changed(rebuild.changed);
         }
         let coarse_changed = self.install_coarse(rebuild.coarse_reach, rebuild.coarse);
         self.install_prepared(rebuild.colliders);
@@ -2032,10 +2097,6 @@ impl VoxelCollisionScene {
         reach: BTreeSet<ChunkCoord>,
         built: Option<BTreeMap<ChunkCoord, Option<Arc<VoxelMeshChunk>>>>,
     ) -> BTreeSet<ChunkCoord> {
-        if let Some(levels) = &mut self.cube_levels {
-            levels.changed(reach);
-            return BTreeSet::new();
-        }
         let Some(kept) = self.coarse_chunks.as_mut() else {
             return BTreeSet::new();
         };
@@ -2233,8 +2294,8 @@ impl RebuildSource<'_> {
     /// (`None` removes one) and the collider of each one whose collider
     /// changes, built together on the meshing threads. A cube chunk's
     /// collider follows its own voxels, so only `changed` chunks rebuild it;
-    /// a reconstructed chunk's collider is its drawn mesh, which its
-    /// neighbours shape.
+    /// one with reconstructed materials collides with what is drawn of them,
+    /// which its neighbours shape.
     /// `field_dirty` chunks outside `dirty` keep their meshes and rebuild
     /// only their distance fields, applied to the mesh each has when the
     /// rebuild is published.
@@ -2252,6 +2313,8 @@ impl RebuildSource<'_> {
         parts: &EditedParts<'_>,
     ) -> Result<ChunkRebuild, CollisionSceneError> {
         let greedy = self.options.all_greedy();
+        // A marched triangle may be a cube chunk's beside that surface.
+        let marched = self.options.uses_mode(SurfaceMode::MarchingCubes);
         let coordinates: Vec<_> = dirty.iter().copied().collect();
         // Of a reconstructed session, a chunk's surface and collider take
         // over a millisecond, many times what starting a thread does.
@@ -2276,7 +2339,11 @@ impl RebuildSource<'_> {
                 _ => RebuiltMesh::Gone,
             };
             let meshing = started.elapsed().as_micros() as u64;
-            let collider = (!greedy || changed.contains(&coordinate)).then(|| {
+            let neighbours_shape = || {
+                let holds = |chunk| self.options.is_reconstructed_in(chunk);
+                !greedy && (marched || self.world.get(coordinate).is_some_and(holds))
+            };
+            let collider = (changed.contains(&coordinate) || neighbours_shape()).then(|| {
                 let started = Instant::now();
                 let drawn = match &mesh {
                     RebuiltMesh::Gone => None,
@@ -2293,8 +2360,9 @@ impl RebuildSource<'_> {
             meshes: BTreeMap::new(),
             fields: Vec::new(),
             colliders: Vec::new(),
+            changed: changed.clone(),
             coarse_reach: if greedy {
-                changed.clone()
+                BTreeSet::new()
             } else {
                 coarse_reach(self.world, changed)
             },
@@ -2357,6 +2425,7 @@ impl RebuildSource<'_> {
                 .filter(|chunk| !chunk.is_empty())?;
             let mesh =
                 svc_mesh::mesh_chunk_coarse_in_world(self.world, coordinate, self.options)?.ok()?;
+            let mesh = VoxelMesh::Triangles(Box::new(mesh));
             Some(Arc::new(place_mesh(grid, coordinate, mesh)))
         });
         coordinates.iter().copied().zip(built).collect()
@@ -2371,9 +2440,10 @@ impl RebuildSource<'_> {
         (before, reach): EditedPart<'_>,
         field_dirty: &BTreeSet<ChunkCoord>,
     ) -> Option<Result<RebuiltMesh, CollisionSceneError>> {
-        let groups: Vec<_> = before
-            .groups
+        let held = before.reconstructed();
+        let groups: Vec<_> = held
             .iter()
+            .flat_map(|(mesh, _)| mesh.groups.iter())
             .map(|group| svc_mesh::MeshGroup {
                 state: group.state,
                 material_slot: group.material_slot,
@@ -2383,53 +2453,60 @@ impl RebuildSource<'_> {
                 count: group.count,
             })
             .collect();
-        let surface = before.reconstructed();
-        let mesh = svc_mesh::ChunkMesh {
-            positions: &surface.positions,
-            normals: &surface.normals,
-            tile_coordinates: &surface.tile_coordinates,
-            layer_weights: &before.layer_weights,
-            layer_palette: &before.layer_palette,
-            occlusion: &surface.occlusion,
-            indices: &surface.indices,
-            groups: &groups,
-            triangle_owners: &surface.triangle_owners,
-            triangle_sources: &surface.triangle_sources,
-            multi_loop_cells: &before.multi_loop_cells,
-        };
+        let mesh = held.map_or_else(svc_mesh::ChunkMesh::default, |(mesh, surface)| {
+            svc_mesh::ChunkMesh {
+                positions: &surface.positions,
+                normals: &surface.normals,
+                tile_coordinates: &surface.tile_coordinates,
+                layer_weights: &mesh.layer_weights,
+                layer_palette: &mesh.layer_palette,
+                occlusion: &surface.occlusion,
+                indices: &surface.indices,
+                groups: &groups,
+                triangle_owners: &surface.triangle_owners,
+                triangle_sources: &surface.triangle_sources,
+                multi_loop_cells: &mesh.multi_loop_cells,
+            }
+        });
         let remeshed =
             svc_mesh::remesh_chunk_in_world(self.world, coordinate, self.options, &mesh, reach)?;
-        Some(
-            remeshed
-                .map_err(CollisionSceneError::Mesh)
-                .map(|remeshed| match remeshed {
-                    svc_mesh::Remesh::Same => RebuiltMesh::Same,
-                    svc_mesh::Remesh::Mesh(mesh) => {
-                        let mut chunk = place_mesh(self.world.grid(), coordinate, mesh);
-                        // The field depends on which voxels are solid alone.
-                        if field_dirty.contains(&coordinate) {
-                            chunk.distance_field = Arc::new(
-                                distance_field_data(
-                                    self.world,
-                                    coordinate,
-                                    self.options.distance_fields,
-                                )
-                                .unwrap_or_default(),
-                            );
-                            chunk.field_hash = field_hash(&chunk.distance_field);
-                        } else {
-                            chunk.distance_field = before.distance_field.clone();
-                            chunk.field_hash = before.field_hash;
-                        }
-                        RebuiltMesh::Mesh(Arc::new(chunk))
+        Some(remeshed.map_err(CollisionSceneError::Mesh).map(|remeshed| {
+            let grid = self.world.grid();
+            let surface = remeshed
+                .surface
+                .map(|mesh| place_mesh(grid, coordinate, VoxelMesh::Triangles(mesh)));
+            let mut chunk = match (remeshed.cubes, surface) {
+                (None, None) => return RebuiltMesh::Same,
+                (None, Some(surface)) => surface,
+                (Some(cubes), surface) => {
+                    let cubes = place_mesh(grid, coordinate, VoxelMesh::Cubes(cubes));
+                    if surface.is_none() && cubes.content_hash == before.content_hash {
+                        return RebuiltMesh::Same;
                     }
-                }),
-        )
+                    let smooth = match surface {
+                        None => before.smooth.clone(),
+                        Some(mesh) => (!mesh.groups.is_empty()).then(|| Arc::new(mesh)),
+                    };
+                    cubes.with_smooth(smooth)
+                }
+            };
+            // The field depends on which voxels are solid alone.
+            if field_dirty.contains(&coordinate) {
+                let enabled = self.options.distance_fields;
+                let field = distance_field_data(self.world, coordinate, enabled);
+                chunk.set_distance_field(field.unwrap_or_default());
+            } else {
+                chunk.distance_field = before.distance_field.clone();
+                chunk.field_hash = before.field_hash;
+                chunk.share_distance_field();
+            }
+            RebuiltMesh::Mesh(Arc::new(chunk))
+        }))
     }
 
     /// The collider of `coordinate` from its current voxels and `mesh`, its
-    /// drawn mesh; `None` when the chunk is not resident. A cube session
-    /// collides with every collidable voxel; a reconstructed one with its
+    /// drawn mesh; `None` when the chunk is not resident. Cubes collide
+    /// as every collidable voxel, and reconstructed materials with their
     /// drawn surfaces and the voxels no surface passes through. `part` is
     /// the part of the chunk an edit reached since its collider was built.
     pub(crate) fn prepare_collider(
@@ -2438,8 +2515,14 @@ impl RebuildSource<'_> {
         mesh: Option<&VoxelMeshChunk>,
         part: Option<EditedPart<'_>>,
     ) -> Option<PreparedChunkParts> {
-        if self.options.all_greedy() {
-            let chunk = self.world.get(coordinate)?;
+        // A chunk that is not resident has no collider.
+        let chunk = self.world.get(coordinate)?;
+        let surface = mesh.and_then(VoxelMeshChunk::reconstructed);
+        if self.options.all_greedy()
+            || self.options.cubes_apart()
+                && surface.is_none()
+                && !self.options.is_reconstructed_in(chunk)
+        {
             return Some(
                 self.projection
                     .prepare_colliding_chunk(coordinate, chunk, |value| {
@@ -2450,8 +2533,6 @@ impl RebuildSource<'_> {
                     }),
             );
         }
-        // A chunk that is not resident has no collider.
-        self.world.get(coordinate)?;
         let participation = surface_collision::noncollidable_key(self.noncollidable);
         let cubes = surface_collision::collider_cubes(
             self.world,
@@ -2464,9 +2545,9 @@ impl RebuildSource<'_> {
             &cubes,
             // The triangles depend on which materials collide as well as on
             // the drawn mesh.
-            mesh.map_or(0, |mesh| mesh.content_hash) ^ participation,
+            surface.map_or(0, |(mesh, _)| mesh.content_hash) ^ participation,
             |installed| {
-                let Some(mesh) = mesh else {
+                let Some((mesh, triangles)) = surface else {
                     return ChunkSurfaceParts::Whole(Vec::new());
                 };
                 let surface = |only: Option<&[u32]>| {
@@ -2474,18 +2555,19 @@ impl RebuildSource<'_> {
                         self.world,
                         self.noncollidable,
                         coordinate,
-                        mesh,
+                        (&mesh.groups, triangles),
                         only,
                     )
                 };
                 // The triangles the edit did not reach are those of the
                 // installed collider, when it is the edited mesh's own and no
                 // face merges across the chunk.
-                match part {
-                    Some((before, reach))
+                let before = part.and_then(|(before, _)| before.reconstructed());
+                match (part, before) {
+                    (Some((_, reach)), Some((before, was)))
                         if installed == Some(before.content_hash ^ participation)
-                            && (before.reconstructed().triangle_owner_spans).is_empty()
-                            && (mesh.reconstructed().triangle_owner_spans).is_empty() =>
+                            && was.triangle_owner_spans.is_empty()
+                            && triangles.triangle_owner_spans.is_empty() =>
                     {
                         let replaced =
                             surface_collision::moved_parts(self.world, coordinate, reach);
@@ -2566,8 +2648,10 @@ pub(crate) struct ChunkRebuild {
     meshes: BTreeMap<ChunkCoord, Option<Arc<VoxelMeshChunk>>>,
     fields: Vec<(ChunkCoord, Vec<u8>)>,
     colliders: Vec<(ChunkCoord, Option<PreparedChunkParts>)>,
-    /// The chunks whose coarse meshes the change reaches, of a scene of cubes
-    /// those that changed; and the coarse meshes built, if any were.
+    /// The chunks that changed, for the levels of its cubes.
+    changed: BTreeSet<ChunkCoord>,
+    /// The chunks whose coarse meshes the change reaches, and the coarse
+    /// meshes built, if any were.
     coarse_reach: BTreeSet<ChunkCoord>,
     coarse: Option<BTreeMap<ChunkCoord, Option<Arc<VoxelMeshChunk>>>>,
     microseconds: u64,
@@ -2596,6 +2680,7 @@ fn placed_in(grid: VoxelGridSpec, mesh: Arc<VoxelMeshChunk>) -> Arc<VoxelMeshChu
     }
     Arc::new(VoxelMeshChunk {
         translation,
+        smooth: (mesh.smooth.as_ref()).map(|smooth| placed_in(grid, smooth.clone())),
         ..mesh.as_ref().clone()
     })
 }
@@ -2619,10 +2704,12 @@ pub(crate) fn build_mesh_chunk(
     options: &SurfaceMeshOptions,
 ) -> Result<VoxelMeshChunk, CollisionSceneError> {
     let grid = world.grid();
-    let mesh = svc_mesh::mesh_voxel_chunk(world, coordinate, options)
+    let meshed = svc_mesh::mesh_voxel_chunk(world, coordinate, options)
         .expect("resident coordinate")
         .map_err(CollisionSceneError::Mesh)?;
-    Ok(place_mesh(grid, coordinate, mesh))
+    let smooth = (meshed.smooth)
+        .map(|mesh| Arc::new(place_mesh(grid, coordinate, VoxelMesh::Triangles(mesh))));
+    Ok(place_mesh(grid, coordinate, meshed.mesh).with_smooth(smooth))
 }
 
 fn place_mesh(grid: VoxelGridSpec, coordinate: ChunkCoord, mesh: VoxelMesh) -> VoxelMeshChunk {
@@ -2674,6 +2761,7 @@ fn place_mesh(grid: VoxelGridSpec, coordinate: ChunkCoord, mesh: VoxelMesh) -> V
         voxel_size: grid.voxel_size() as f32,
         size,
         surface,
+        smooth: None,
         layer_weights: Arc::new(layer_weights),
         layer_palette: Arc::new(layer_palette),
         distance_field: Arc::new(distance_field),
@@ -2749,8 +2837,7 @@ pub(crate) fn refresh_distance_field(
         return None;
     }
     let mut chunk = retained.clone();
-    chunk.distance_field = Arc::new(data);
-    chunk.field_hash = field_hash(&chunk.distance_field);
+    chunk.set_distance_field(data);
     Some(chunk)
 }
 

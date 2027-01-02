@@ -6,9 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use core_space::{ChunkCoord, ChunkDims, GridId, LocalVoxelCoord, VoxelCoord, VoxelGridSpec};
 use core_voxel::VoxelValue;
 use svc_mesh::{
-    mesh_chunk_in_world_with_options, reached_chunks, remesh_chunk_in_world, ChunkMesh,
-    MaterialSurface, MeshPayload, MeshStats, Remesh, SurfaceCharacter, SurfaceMaterials,
-    SurfaceMeshOptions, SurfaceMode, TerrainLayers, VertexPlacement, VoxelChange,
+    mesh_voxel_chunk, reached_chunks, remesh_chunk_in_world, ChunkMesh, MaterialSurface,
+    MeshPayload, MeshStats, MeshedChunk, SurfaceCharacter, SurfaceMaterials, SurfaceMeshOptions,
+    SurfaceMode, TerrainLayers, VertexPlacement, VoxelChange, VoxelMesh,
 };
 use svc_spatial::VoxelWorld;
 use svc_volume::{EdgeCrossing, VoxelChunk};
@@ -159,68 +159,89 @@ fn edit(
     changes
 }
 
-/// A mesh in what is drawn and collided with: the counts of what was sampled
+/// A chunk's reconstructed surface: all of its mesh, or the part beside its
+/// cubes.
+fn surface_of(chunk: &mut MeshedChunk) -> Option<&mut Box<MeshPayload>> {
+    match &mut chunk.mesh {
+        VoxelMesh::Triangles(mesh) => Some(mesh),
+        VoxelMesh::Cubes(_) => chunk.smooth.as_mut(),
+    }
+}
+
+/// A chunk in what is drawn and collided with: the counts of what was sampled
 /// to make it differ.
-fn drawn(mut mesh: MeshPayload) -> MeshPayload {
-    mesh.stats = MeshStats {
-        sampled_cells: 0,
-        qef_rank_deficient: 0,
-        qef_fallbacks: 0,
-        source_faces: 0,
-        ..mesh.stats
-    };
-    mesh
+fn drawn(mut chunk: MeshedChunk) -> MeshedChunk {
+    if let Some(mesh) = surface_of(&mut chunk) {
+        mesh.stats = MeshStats {
+            sampled_cells: 0,
+            qef_rank_deficient: 0,
+            qef_fallbacks: 0,
+            source_faces: 0,
+            ..mesh.stats
+        };
+    }
+    chunk
 }
 
 fn remesh(
     world: &VoxelWorld,
     coord: ChunkCoord,
     options: &SurfaceMeshOptions,
-    before: &MeshPayload,
+    chunk: &MeshedChunk,
     reach: &svc_mesh::ChunkReach,
-) -> Option<MeshPayload> {
+) -> Option<MeshedChunk> {
+    let mut chunk = chunk.clone();
+    let before = surface_of(&mut chunk).cloned();
     let origin = spec().chunk_origin_voxel(coord).to_array();
     let owners: Vec<u32> = before
-        .triangle_owners
         .iter()
+        .flat_map(|before| &before.triangle_owners)
         .map(|owner| {
             let [x, y, z] = std::array::from_fn(|axis| owner[axis] - origin[axis]);
             ((z * SIZE + y) * SIZE + x) as u32
         })
         .collect();
-    let mesh = ChunkMesh {
-        positions: &before.positions,
-        normals: &before.normals,
-        tile_coordinates: &before.tile_coordinates,
-        layer_weights: &before.layer_weights,
-        layer_palette: &before.layer_palette,
-        occlusion: &before.occlusion,
-        indices: &before.indices,
-        groups: &before.groups,
-        triangle_owners: &owners,
-        triangle_sources: &before.triangle_sources,
-        multi_loop_cells: &before.multi_loop_cells,
-    };
-    Some(
-        match remesh_chunk_in_world(world, coord, options, &mesh, reach)?.unwrap() {
-            Remesh::Same => before.clone(),
-            Remesh::Mesh(mesh) => mesh.into_payload(),
-        },
-    )
+    let mesh = before
+        .as_ref()
+        .map_or_else(ChunkMesh::default, |before| ChunkMesh {
+            positions: &before.positions,
+            normals: &before.normals,
+            tile_coordinates: &before.tile_coordinates,
+            layer_weights: &before.layer_weights,
+            layer_palette: &before.layer_palette,
+            occlusion: &before.occlusion,
+            indices: &before.indices,
+            groups: &before.groups,
+            triangle_owners: &owners,
+            triangle_sources: &before.triangle_sources,
+            multi_loop_cells: &before.multi_loop_cells,
+        });
+    let remeshed = remesh_chunk_in_world(world, coord, options, &mesh, reach)?.unwrap();
+    match remeshed.cubes {
+        Some(cubes) => {
+            chunk.mesh = VoxelMesh::Cubes(cubes);
+            if let Some(surface) = remeshed.surface {
+                chunk.smooth = (!surface.indices.is_empty()).then_some(surface);
+            }
+        }
+        None => {
+            if let Some(surface) = remeshed.surface {
+                chunk.mesh = VoxelMesh::Triangles(surface);
+            }
+        }
+    }
+    Some(chunk)
 }
 
 /// Edit a world over and over, each time from the meshes the last edit left,
 /// and compare every chunk with its mesh made whole. Returns how many chunks
 /// were remeshed in part and how many could not be.
 fn check(slots: &[u16], options: &SurfaceMeshOptions) -> (usize, usize) {
-    let whole = |world: &VoxelWorld, coord| {
-        mesh_chunk_in_world_with_options(world, coord, options)
-            .unwrap()
-            .unwrap()
-    };
+    let whole =
+        |world: &VoxelWorld, coord| mesh_voxel_chunk(world, coord, options).unwrap().unwrap();
     let mut world = world(slots);
     let coords: Vec<ChunkCoord> = world.resident_chunks().map(|(coord, _)| coord).collect();
-    let mut meshes: BTreeMap<ChunkCoord, MeshPayload> = coords
+    let mut meshes: BTreeMap<ChunkCoord, MeshedChunk> = coords
         .iter()
         .map(|coord| (*coord, whole(&world, *coord)))
         .collect();
@@ -246,7 +267,6 @@ fn check(slots: &[u16], options: &SurfaceMeshOptions) -> (usize, usize) {
                 None => meshes[coord].clone(),
             };
             let (left, right) = (drawn(mesh.clone()), drawn(fresh));
-            assert_eq!(left.indices.len(), right.indices.len(), "{context}");
             assert!(left == right, "{context}");
             meshes.insert(*coord, mesh);
         }
@@ -329,8 +349,9 @@ fn a_part_remeshes_to_the_whole_beside_cubes() {
         .unwrap(),
         ..shot_wall()
     };
+    // A chunk of cubes that no surface reaches is meshed whole.
     let (parts, wholes) = check(&[1, 2, 3], &options);
-    assert!(parts > EDITS && wholes == 0, "{parts} {wholes}");
+    assert!(parts > EDITS && parts > wholes, "{parts} {wholes}");
 }
 
 /// A layer that comes or goes changes every vertex's weights, so such a

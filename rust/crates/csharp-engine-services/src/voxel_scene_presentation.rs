@@ -1016,7 +1016,8 @@ impl RuntimeVoxelScenePresentationBridge {
             }
         }
         keys.extend(presentation.face_materials.keys().copied());
-        for group in scene.mesh_chunks().flat_map(|chunk| chunk.groups.iter()) {
+        let meshes = scene.mesh_chunks().flat_map(|chunk| chunk.parts());
+        for group in meshes.flat_map(|mesh| mesh.groups.iter()) {
             if let Some(direction) = group.direction {
                 keys.insert((group.material_slot, group.state >> 2, direction));
             }
@@ -1308,6 +1309,15 @@ fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &Spati
         let cubes = scene
             .filter(|scene| scene.cube_levels().is_some())
             .map(|scene| (scene.voxel_size(), scene.mesh_chunks().len()));
+        // Reconstructed surfaces, and cubes that carry terrain layers.
+        let smooth = viewer
+            .filter(|_| presentation.coarse_distance > 0.0)
+            .map(|viewer| VoxelLevelOfDetail {
+                viewer,
+                coarse_distance: presentation.coarse_distance,
+                relief_distance: 0.0,
+                zoom: None,
+            });
         let level = if let Some((size, chunks)) = cubes {
             match (viewer, state.viewer) {
                 (Some(viewer), Some(PresentationViewer { sight, .. })) => {
@@ -1329,18 +1339,13 @@ fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &Spati
                 _ => None,
             }
         } else {
-            viewer
-                .filter(|_| cubes.is_none() && presentation.coarse_distance > 0.0)
-                .map(|viewer| VoxelLevelOfDetail {
-                    viewer,
-                    coarse_distance: presentation.coarse_distance,
-                    relief_distance: 0.0,
-                    zoom: None,
-                })
+            smooth
         };
+        let instance = presentation_instance_id(*handle);
+        state.projector.set_level_of_detail(&instance, level);
         state
             .projector
-            .set_level_of_detail(&presentation_instance_id(*handle), level);
+            .set_smooth_level_of_detail(&instance, smooth);
         let field = viewer
             .filter(|_| !presentation.scatters.is_empty())
             .map(|viewer| VoxelScatterField {
@@ -1352,9 +1357,7 @@ fn set_levels_of_detail(state: &mut VoxelScenePresentationState, spatial: &Spati
                     .collect(),
                 exclusions: presentation.scatter_exclusions.clone(),
             });
-        state
-            .projector
-            .set_scatter(&presentation_instance_id(*handle), field);
+        state.projector.set_scatter(&instance, field);
     }
 }
 

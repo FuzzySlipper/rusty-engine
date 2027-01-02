@@ -13,17 +13,20 @@
 use std::collections::BTreeMap;
 
 use core_space::{ChunkCoord, Direction6, VoxelGridSpec};
+use core_voxel::VoxelValue;
 use svc_spatial::VoxelWorld;
 
 use crate::terrain_layers::{self, CHUNK_TERRAIN_LAYERS};
 use crate::{
-    occlusion_field, reconstructed_box, with_cube_faces, ChunkReach, MeshBounds, MeshError,
-    MeshGroup, MeshPayload, MeshStats, OwnedBox, SurfaceMeshOptions, SurfaceMode, TriangleSource,
-    VoxelMesh,
+    mesh_cubes_of_chunk, occlusion_field, reconstructed_box, ChunkReach, CubeFaces, MeshBounds,
+    MeshError, MeshGroup, MeshPayload, MeshStats, Neighbourhood, OwnedBox, SurfaceMeshOptions,
+    SurfaceMode, TriangleSource,
 };
 
-/// A chunk's mesh as it stood before an edit, from the voxels before it.
-#[derive(Debug, Clone, Copy)]
+/// A chunk's reconstructed surface as it stood before an edit, from the voxels
+/// before it: its mesh, or [`MeshedChunk::smooth`](crate::MeshedChunk::smooth)
+/// where that is apart. One that had none is empty.
+#[derive(Debug, Clone, Copy, Default)]
 pub struct ChunkMesh<'a> {
     pub positions: &'a [f32],
     pub normals: &'a [f32],
@@ -40,21 +43,26 @@ pub struct ChunkMesh<'a> {
 }
 
 /// What [`remesh_chunk_in_world`] made of a chunk.
+/// Without a distance field: that depends on other voxels than the surface, so
+/// its owner keeps or rebuilds it.
 #[derive(Debug)]
-pub enum Remesh {
-    /// The edit changed none of the chunk's triangles.
-    Same,
-    /// The chunk's mesh, without a distance field: the field depends on
-    /// other voxels than the surface, so its owner keeps or rebuilds it.
-    Mesh(VoxelMesh),
+pub struct Remesh {
+    /// The chunk's cubes, in a scene that keeps them apart
+    /// ([`SurfaceMeshOptions::cubes_apart`]): all of them, as that costs little.
+    pub cubes: Option<Box<CubeFaces>>,
+    /// Its reconstructed surface, which may have come to be empty. `None` when
+    /// the edit changed none of its triangles.
+    pub surface: Option<Box<MeshPayload>>,
 }
 
 /// The mesh of `coord` after an edit that reached `reach` of it, from its
 /// mesh before. `None` when the chunk is to be meshed whole: the edit reached
 /// from one end of it to the other along every axis, an exact block's
 /// faces merge across the chunk ([`crate::VertexPlacement::Blocky`] without
-/// roughness), a terrain layer came or went, cubes share the chunk with
-/// terrain layers, or the mesh is past a limit.
+/// roughness), a terrain layer came or went, the chunk has cubes that carry
+/// terrain layers, a chunk of cubes
+/// kept apart is reached by no reconstructed surface, or the mesh is past a
+/// limit.
 pub fn remesh_chunk_in_world(
     world: &VoxelWorld,
     coord: ChunkCoord,
@@ -76,18 +84,22 @@ pub fn remesh_chunk_in_world(
         return None;
     }
     let spec = world.grid();
-    let cubes = options.uses_mode(SurfaceMode::GreedyCubes)
-        && chunk.iter().any(|(_, value)| {
-            value.material().is_some_and(|material| {
-                options.surface(material.raw()).mode == SurfaceMode::GreedyCubes
-            })
-        });
-    let had_cubes = before
-        .groups
-        .iter()
-        .any(|group| group.surface_mode == SurfaceMode::GreedyCubes);
-    let cubes = cubes || had_cubes;
-    if cubes && options.terrain_layers.is_some() {
+    if options.uses_mode(SurfaceMode::GreedyCubes) && !options.cubes_apart() {
+        let has = |value: VoxelValue| {
+            value
+                .material()
+                .is_some_and(|slot| options.is_cube(slot.raw()))
+        };
+        if (before.groups.iter()).any(|group| options.is_cube(group.material_slot))
+            || chunk.iter().any(|(_, value)| has(value))
+        {
+            return None;
+        }
+    }
+    let around = Neighbourhood::around(world, &spec, coord);
+    // Cubes alone are quickly meshed.
+    let apart = options.cubes_apart();
+    if apart && before.indices.is_empty() && !around.smooth_reaches(1, options) {
         return None;
     }
     let patch = match patch(world, &spec, coord, options, reach) {
@@ -97,22 +109,12 @@ pub fn remesh_chunk_in_world(
     if exact_blocks(&patch.groups) {
         return None;
     }
-    let Some(smooth) = splice(&spec, coord, options, before, patch, reach, cubes)? else {
-        return Some(Ok(Remesh::Same));
-    };
-    if !cubes {
-        return Some(Ok(Remesh::Mesh(VoxelMesh::Triangles(Box::new(smooth)))));
-    }
-    let field = occlusion_field(
-        world,
-        &spec,
-        options,
-        spec.chunk_origin_voxel(coord).to_array(),
-        spec.chunk_dims().to_array().map(i64::from),
-    );
-    let cubes = (coord, chunk.iter());
-    let mesh = with_cube_faces(world, cubes, [0; 3], options, smooth, field.as_ref());
-    Some(mesh.map(Remesh::Mesh))
+    let surface = splice(&spec, coord, options, before, patch, reach)?.map(Box::new);
+    let cubes = apart.then(|| mesh_cubes_of_chunk(world, &spec, coord, chunk, &around, options));
+    Some(cubes.transpose().map(|cubes| Remesh {
+        cubes: cubes.map(Box::new),
+        surface,
+    }))
 }
 
 /// The reconstructed surface of the voxels `reach` reaches, as the whole
@@ -142,7 +144,7 @@ const GONE: u8 = 1;
 const BESIDE: u8 = 2;
 
 /// `patch` in place of the triangles of `before` that `reach` reaches; no mesh
-/// when neither holds any, unless `anyway`. `None` when only the whole chunk
+/// when neither holds any. `None` when only the whole chunk
 /// tells which layers it weighs, or the mesh is past a limit.
 fn splice(
     spec: &VoxelGridSpec,
@@ -151,7 +153,6 @@ fn splice(
     before: &ChunkMesh<'_>,
     patch: MeshPayload,
     reach: &ChunkReach,
-    anyway: bool,
 ) -> Option<Option<MeshPayload>> {
     let origin = spec.chunk_origin_voxel(coord).to_array();
     let size = spec.chunk_dims().to_array().map(|extent| extent as usize);
@@ -186,10 +187,7 @@ fn splice(
     // The reconstructed lanes of either mesh, in the order a chunk has them.
     let mut lanes = BTreeMap::<(u16, Option<Direction6>), [Option<&MeshGroup>; 2]>::new();
     for (side, groups) in [before.groups, &patch.groups].into_iter().enumerate() {
-        for group in groups
-            .iter()
-            .filter(|group| group.surface_mode.is_reconstructed())
-        {
+        for group in groups {
             lanes
                 .entry((group.material_slot, group.direction))
                 .or_default()[side] = Some(group);
@@ -215,8 +213,7 @@ fn splice(
     multi_loop_cells.sort_unstable();
     // A pinched cell on the chunk's side may have all its triangles in the
     // next chunk.
-    if !anyway
-        && multi_loop_cells == before.multi_loop_cells
+    if multi_loop_cells == before.multi_loop_cells
         && patch.indices.is_empty()
         && !lanes.values().any(|[old, _]| triangles(*old).any(gone))
     {

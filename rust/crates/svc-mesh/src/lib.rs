@@ -19,7 +19,7 @@ use core_space::{
 use core_voxel::VoxelValue;
 use svc_cube_faces::{in_plane_axes, CubeShape};
 use svc_spatial::VoxelWorld;
-use svc_volume::VoxelChunk;
+use svc_volume::{CellRow, VoxelChunk};
 
 mod binary;
 mod cube_faces;
@@ -302,9 +302,36 @@ impl SurfaceMeshOptions {
         neighbour == slot || !self.non_occluding.contains(&neighbour)
     }
 
+    /// Whether a slot is drawn as cubes.
+    fn is_cube(&self, slot: u16) -> bool {
+        self.surface(slot).mode == SurfaceMode::GreedyCubes
+    }
+
+    /// Whether some voxel of `chunk` is of a reconstructed material.
+    pub fn is_reconstructed_in(&self, chunk: &VoxelChunk) -> bool {
+        let wanted = |value: VoxelValue| {
+            let slot = value.material().map(|material| material.raw());
+            slot.is_some_and(|slot| !self.is_cube(slot))
+        };
+        let [_, height, depth] = chunk.dims().to_array();
+        chunk.may_hold(wanted)
+            && (0..depth)
+                .flat_map(|z| (0..height).map(move |y| (y, z)))
+                .any(|(y, z)| chunk.row(y, z).runs().any(|(value, _)| wanted(value)))
+    }
+
     /// Whether every material is drawn as cubes.
     pub fn all_greedy(&self) -> bool {
         !self.uses_mode(SurfaceMode::MarchingCubes) && !self.uses_mode(SurfaceMode::DualContouring)
+    }
+
+    /// Whether a scene keeps the cubes of a chunk apart from its reconstructed
+    /// surface: where there are both, and no terrain layers, which cubes carry
+    /// by the vertex.
+    pub fn cubes_apart(&self) -> bool {
+        !self.all_greedy()
+            && self.uses_mode(SurfaceMode::GreedyCubes)
+            && self.terrain_layers.is_none()
     }
 
     fn characters(&self) -> surface::Characters<'_> {
@@ -455,6 +482,15 @@ impl VoxelMesh {
             Self::Triangles(payload) => *payload,
         }
     }
+}
+
+/// A chunk's meshes as its scene keeps them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MeshedChunk {
+    pub mesh: VoxelMesh,
+    /// The chunk's reconstructed surface, where `mesh` is its cubes alone
+    /// ([`SurfaceMeshOptions::cubes_apart`]), if it has one.
+    pub smooth: Option<Box<MeshPayload>>,
 }
 
 /// A meshing failure.
@@ -1168,6 +1204,10 @@ fn bounds_of(points: impl Iterator<Item = [f32; 3]>) -> MeshBounds {
 
 /// Mesh one resident chunk with its materials' surface modes.
 ///
+/// A scene of both cubes and reconstructed materials gets them apart
+/// ([`MeshedChunk`]), and a chunk that no reconstructed surface reaches costs
+/// what it does in a scene of cubes.
+///
 /// Reconstructed materials sample the chunk and a one-voxel halo of its
 /// resident neighbours (absent neighbours read as empty), including their
 /// densities. A dual-contoured quad belongs to the chunk holding its edge's
@@ -1176,10 +1216,52 @@ fn bounds_of(points: impl Iterator<Item = [f32; 3]>) -> MeshBounds {
 /// duplicating a primitive. Cube materials keep their greedy faces; a cube
 /// face against a reconstructed material is kept, since that material's
 /// surface may not cover it, unless a non-occluding cube's surroundings
-/// leave nothing else to see there (`reconstructed_surface_covers`), and so is
+/// leave nothing else to see there, and so is
 /// a face against a different non-occluding material. Returned positions remain local to `coord`,
 /// matching the existing chunk transform contract.
 pub fn mesh_voxel_chunk(
+    world: &VoxelWorld,
+    coord: ChunkCoord,
+    options: &SurfaceMeshOptions,
+) -> Option<Result<MeshedChunk, MeshError>> {
+    let chunk = world.get(coord)?;
+    let spec = world.grid();
+    let around = Neighbourhood::around(world, &spec, coord);
+    let meshed = (|| {
+        let cubes = (options.uses_mode(SurfaceMode::GreedyCubes))
+            .then(|| mesh_cubes_of_chunk(world, &spec, coord, chunk, &around, options))
+            .transpose()?;
+        let smooth = || mesh_smooth_of_chunk(world, &spec, coord, options);
+        let (mesh, smooth) = match cubes {
+            None => (VoxelMesh::Triangles(Box::new(smooth()?)), None),
+            Some(cubes) if options.all_greedy() => (cubes.layered(options), None),
+            Some(cubes) if options.cubes_apart() => {
+                let smooth = (around.smooth_reaches(1, options))
+                    .then(smooth)
+                    .transpose()?
+                    .filter(|smooth| !smooth.indices.is_empty());
+                (VoxelMesh::Cubes(Box::new(cubes)), smooth.map(Box::new))
+            }
+            Some(cubes) => (with_smooth(cubes, Some(smooth()?), options)?, None),
+        };
+        Ok(MeshedChunk { mesh, smooth })
+    })();
+    Some(meshed.map(|mut meshed| {
+        let field = options.distance_fields.then(|| around.distance_field());
+        match &mut meshed.mesh {
+            VoxelMesh::Cubes(cubes) => cubes.distance_field = field.flatten(),
+            VoxelMesh::Triangles(payload) => {
+                payload.distance_field = field.flatten();
+                narrow_layer_weights(payload, options);
+            }
+        }
+        meshed
+    }))
+}
+
+/// The cubes alone of one resident chunk, as [`mesh_voxel_chunk`] has them in
+/// a scene that is all cubes or keeps them apart.
+pub fn mesh_cubes_in_world(
     world: &VoxelWorld,
     coord: ChunkCoord,
     options: &SurfaceMeshOptions,
@@ -1187,18 +1269,15 @@ pub fn mesh_voxel_chunk(
     let chunk = world.get(coord)?;
     let spec = world.grid();
     let around = Neighbourhood::around(world, &spec, coord);
-    let meshed = if options.all_greedy() {
-        mesh_greedy_chunk(world, &spec, coord, chunk, &around, options)
-            .map(|cubes| cubes.layered(options))
-    } else {
-        mesh_chunk_reconstructed(world, coord, chunk, options)
-    };
-    Some(meshed.map(|mut mesh| {
-        let field = options.distance_fields.then(|| around.distance_field());
+    let cubes = mesh_cubes_of_chunk(world, &spec, coord, chunk, &around, options);
+    Some(cubes.map(|cubes| {
+        let field = || around.distance_field();
+        let field = options.distance_fields.then(field).flatten();
+        let mut mesh = cubes.layered(options);
         match &mut mesh {
-            VoxelMesh::Cubes(cubes) => cubes.distance_field = field.flatten(),
+            VoxelMesh::Cubes(cubes) => cubes.distance_field = field,
             VoxelMesh::Triangles(payload) => {
-                payload.distance_field = field.flatten();
+                payload.distance_field = field;
                 narrow_layer_weights(payload, options);
             }
         }
@@ -1206,13 +1285,23 @@ pub fn mesh_voxel_chunk(
     }))
 }
 
-/// [`mesh_voxel_chunk`] as triangles.
+/// [`mesh_voxel_chunk`] as triangles, its cubes before its reconstructed
+/// surface.
 pub fn mesh_chunk_in_world_with_options(
     world: &VoxelWorld,
     coord: ChunkCoord,
     options: &SurfaceMeshOptions,
 ) -> Option<Result<MeshPayload, MeshError>> {
-    Some(mesh_voxel_chunk(world, coord, options)?.map(VoxelMesh::into_payload))
+    let meshed = mesh_voxel_chunk(world, coord, options)?;
+    Some(meshed.and_then(|MeshedChunk { mesh, smooth }| {
+        Ok(match mesh {
+            VoxelMesh::Cubes(cubes) if options.cubes_apart() => {
+                with_smooth(*cubes, smooth.map(|smooth| *smooth), options)?
+            }
+            mesh => mesh,
+        }
+        .into_payload())
+    }))
 }
 
 /// Narrows a chunk's terrain layer weights to the palette it draws
@@ -1300,29 +1389,61 @@ impl<'a> Neighbourhood<'a> {
 
     /// Put the chunk and the one-cell halo of its resident neighbours in the
     /// mesher's boards, which hold a chunk of its size.
-    fn put_cells(&self, boards: &mut binary::Boards, non_occluding: &BTreeSet<u16>) {
+    fn put_cells(&self, boards: &mut binary::Boards, options: &SurfaceMeshOptions) {
+        for index in 0..self.chunks.len() {
+            self.rows(index, 1, |at, row| boards.put_row(at, row, options));
+        }
+    }
+
+    /// Whether a reconstructed surface may own a triangle of the chunk. A
+    /// dual-contoured one is the chunk's where its own voxels are; a marched
+    /// one also where the first solid corner of a cell is a cube of the chunk.
+    /// Its cells are `cell` voxels wide.
+    fn smooth_reaches(&self, cell: u32, options: &SurfaceMeshOptions) -> bool {
+        let centre = self.chunks.len() / 2;
+        if self.chunks[centre].is_some_and(|chunk| options.is_reconstructed_in(chunk)) {
+            return true;
+        }
+        let wanted = |value: VoxelValue| {
+            let slot = value.material().map(|material| material.raw());
+            slot.is_some_and(|slot| !options.is_cube(slot))
+        };
+        options.uses_mode(SurfaceMode::MarchingCubes)
+            && (0..self.chunks.len()).any(|index| {
+                let mut holds = false;
+                if self.chunks[index].is_some_and(|chunk| chunk.may_hold(wanted)) {
+                    self.rows(index, cell, |_, row| {
+                        holds = holds || row.runs().any(|(value, _)| wanted(value));
+                    });
+                }
+                holds
+            })
+    }
+
+    /// The rows of one of the chunks that are within `halo` cells of the middle
+    /// one, each with its place in the padded box.
+    fn rows(&self, index: usize, halo: u32, mut each: impl FnMut([usize; 3], CellRow<'_>)) {
         // Where a neighbour's cells within the halo are: the first one's
         // place in the padded box, and those cells.
         let [width, height, depth] = self.size.map(|edge| edge as u32);
         let span = |offset: usize, edge: u32| match offset {
-            0 => (0, edge - 1..edge),
-            1 => (1, 0..edge),
-            _ => (edge as usize + 1, 0..1),
+            0 => (0, edge - halo..edge),
+            1 => (halo as usize, 0..edge),
+            _ => ((edge + halo) as usize, 0..halo),
         };
-        for (index, chunk) in self.chunks.iter().enumerate() {
-            let Some(chunk) = chunk else { continue };
-            let (x, columns) = span(index % 3, width);
-            let (y, rows) = span(index / 3 % 3, height);
-            let (z, layers) = span(index / 9, depth);
-            let columns = columns.start as usize..columns.end as usize;
-            for (layer_index, layer) in layers.enumerate() {
-                for (row_index, row) in rows.clone().enumerate() {
-                    boards.put_row(
-                        [x, y + row_index, z + layer_index],
-                        chunk.row(row, layer).columns(columns.clone()),
-                        non_occluding,
-                    );
-                }
+        let Some(chunk) = self.chunks[index] else {
+            return;
+        };
+        let (x, columns) = span(index % 3, width);
+        let (y, rows) = span(index / 3 % 3, height);
+        let (z, layers) = span(index / 9, depth);
+        let columns = columns.start as usize..columns.end as usize;
+        for (layer_index, layer) in layers.enumerate() {
+            for (row_index, row) in rows.clone().enumerate() {
+                each(
+                    [x, y + row_index, z + layer_index],
+                    chunk.row(row, layer).columns(columns.clone()),
+                );
             }
         }
     }
@@ -1353,9 +1474,9 @@ impl<'a> Neighbourhood<'a> {
     }
 }
 
-/// Mesh a chunk whose materials are all cubes: on bitboards, or, for a chunk
+/// Mesh a chunk's cubes: on bitboards, or, for a chunk
 /// whose rows do not fit a word with their halo, cell by cell.
-fn mesh_greedy_chunk(
+fn mesh_cubes_of_chunk(
     world: &VoxelWorld,
     spec: &VoxelGridSpec,
     coord: ChunkCoord,
@@ -1365,11 +1486,11 @@ fn mesh_greedy_chunk(
 ) -> Result<CubeFaces, MeshError> {
     let size = around.size.map(|edge| edge as usize);
     if size.iter().any(|edge| *edge > binary::MAX_EDGE) {
-        return mesh_greedy_chunk_by_cell(world, spec, coord, chunk, around, options);
+        return mesh_cubes_of_chunk_by_cell(world, spec, coord, chunk, around, options);
     }
     let occlusion = (options.vertex_occlusion > 0.0).then_some(options.vertex_occlusion);
     let faces = binary::with_boards(size, |boards| {
-        around.put_cells(boards, &options.non_occluding);
+        around.put_cells(boards, options);
         boards.faces(occlusion.is_some())
     });
     CubeFaces::of(
@@ -1430,7 +1551,7 @@ pub fn mesh_cube_region(
                 boards.put_row(
                     [padded(0, first[0]), padded(1, y), padded(2, z)],
                     cells.row(y, z).columns(first[0] as usize..end[0] as usize),
-                    &options.non_occluding,
+                    options,
                 );
             }
         }
@@ -1494,8 +1615,8 @@ pub fn mesh_cube_grid(
     CubeFaces::joined(meshes, foot, options.limits)
 }
 
-/// [`mesh_greedy_chunk`] cell by cell, for a chunk of any size.
-fn mesh_greedy_chunk_by_cell(
+/// [`mesh_cubes_of_chunk`] cell by cell, for a chunk of any size.
+fn mesh_cubes_of_chunk_by_cell(
     world: &VoxelWorld,
     spec: &VoxelGridSpec,
     coord: ChunkCoord,
@@ -1504,27 +1625,20 @@ fn mesh_greedy_chunk_by_cell(
     options: &SurfaceMeshOptions,
 ) -> Result<CubeFaces, MeshError> {
     let field = occlusion_field(world, spec, options, around.origin, around.size);
-    mesh_core(
-        spec,
-        coord,
-        chunk.iter(),
-        [0; 3],
-        |_| true,
-        |slot, voxel, _| around.slot(voxel).is_some_and(|n| options.hides(slot, n)),
-        field.as_ref(),
-    )
+    let voxels = chunk.iter();
+    mesh_cubes_by_cell(spec, coord, voxels, [0; 3], around, options, field.as_ref())
 }
 
-fn mesh_chunk_reconstructed(
+/// The reconstructed surface of one chunk, its terrain layer weights still wide.
+fn mesh_smooth_of_chunk(
     world: &VoxelWorld,
+    spec: &VoxelGridSpec,
     coord: ChunkCoord,
-    chunk: &VoxelChunk,
     options: &SurfaceMeshOptions,
-) -> Result<VoxelMesh, MeshError> {
-    let spec = world.grid();
+) -> Result<MeshPayload, MeshError> {
     let min = spec.chunk_origin_voxel(coord).to_array();
     let size = spec.chunk_dims().to_array().map(i64::from);
-    let occlusion = occlusion_field(world, &spec, options, min, size);
+    let occlusion = occlusion_field(world, spec, options, min, size);
     let owned = OwnedBox {
         coord,
         min,
@@ -1532,9 +1646,7 @@ fn mesh_chunk_reconstructed(
         cut_from: [0; 3],
         reach: None,
     };
-    let smooth = reconstructed_box(world, options, owned, occlusion.as_ref())?;
-    let cubes = (coord, chunk.iter());
-    with_cube_faces(world, cubes, [0; 3], options, smooth, occlusion.as_ref())
+    reconstructed_box(world, options, owned, occlusion.as_ref())
 }
 
 /// Voxels of one chunk whose reconstructed surface is wanted.
@@ -1648,8 +1760,14 @@ pub fn mesh_surface_region(
             (region.min.x..).map(cell).zip(row.iter())
         })
     });
-    let (cubes, base) = ((coord, within), region.min.to_array());
-    let mut mesh = with_cube_faces(&world, cubes, base, options, smooth, occlusion.as_ref())?;
+    let mut mesh = if options.uses_mode(SurfaceMode::GreedyCubes) {
+        let around = Neighbourhood::around(&world, &spec, coord);
+        let (base, field) = (region.min.to_array(), occlusion.as_ref());
+        let cubes = mesh_cubes_by_cell(&spec, coord, within, base, &around, options, field)?;
+        with_smooth(cubes, Some(smooth), options)?
+    } else {
+        VoxelMesh::Triangles(Box::new(smooth))
+    };
     if let VoxelMesh::Triangles(mesh) = &mut mesh {
         narrow_layer_weights(mesh, options);
     }
@@ -1663,23 +1781,34 @@ pub fn mesh_surface_region(
 /// other without seams, as fine ones do; a skirt below every open edge of the
 /// surface hides the gaps against a fine neighbour. Positions, tile
 /// coordinates and terrain layer weights are in the chunk's voxel units, as
-/// for [`mesh_voxel_chunk`]; cube materials keep their full
-/// resolution faces. `None` when the chunk is absent, every material is drawn
-/// as cubes, or the chunk edge is odd.
+/// for [`mesh_voxel_chunk`]. A scene that keeps cubes apart gets its
+/// reconstructed surface alone; in one with terrain layers cube materials keep
+/// their full resolution faces. `None` when the chunk is absent, every
+/// material is drawn as cubes, no reconstructed surface reaches a chunk whose
+/// cubes are kept apart, or the chunk edge is odd.
 pub fn mesh_chunk_coarse_in_world(
     world: &VoxelWorld,
     coord: ChunkCoord,
     options: &SurfaceMeshOptions,
-) -> Option<Result<VoxelMesh, MeshError>> {
+) -> Option<Result<MeshPayload, MeshError>> {
     let chunk = world.get(coord)?;
     let spec = world.grid();
     let size = spec.chunk_dims().to_array().map(i64::from);
     if options.all_greedy() || size.iter().any(|edge| edge % 2 != 0) {
         return None;
     }
+    let around = Neighbourhood::around(world, &spec, coord);
+    if options.cubes_apart() && !around.smooth_reaches(2, options) {
+        return None;
+    }
     Some((|| {
         let origin = spec.chunk_origin_voxel(coord).to_array();
-        let lattice = chunk_lattice(world, coord, 2, options.limits)?.coarsened(options.limits)?;
+        let is_cube = |slot: u16| options.is_cube(slot);
+        let is_cube = options
+            .cubes_apart()
+            .then_some(&is_cube as &dyn Fn(u16) -> bool);
+        let lattice =
+            chunk_lattice(world, coord, 2, options.limits)?.coarsened(is_cube, options.limits)?;
         let owner = surface::Owner {
             min: origin.map(|value| value / 2),
             max: std::array::from_fn(|axis| (origin[axis] + size[axis]) / 2),
@@ -1710,11 +1839,16 @@ pub fn mesh_chunk_coarse_in_world(
             field.as_ref(),
             None,
         )?;
-        let cubes = (coord, chunk.iter());
-        let mut mesh = with_cube_faces(world, cubes, [0; 3], options, smooth, None)?;
-        if let VoxelMesh::Triangles(mesh) = &mut mesh {
-            narrow_layer_weights(mesh, options);
+        let mut mesh = smooth;
+        if options.uses_mode(SurfaceMode::GreedyCubes) && !options.cubes_apart() {
+            let open = SurfaceMeshOptions {
+                vertex_occlusion: 0.0,
+                ..options.clone()
+            };
+            let cubes = mesh_cubes_of_chunk(world, &spec, coord, chunk, &around, &open)?;
+            mesh = with_smooth(cubes, Some(mesh), options)?.into_payload();
         }
+        narrow_layer_weights(&mut mesh, options);
         Ok(mesh)
     })())
 }
@@ -1812,66 +1946,53 @@ fn box_lattice(
     Ok(lattice)
 }
 
-/// Add the greedy faces of a chunk's `voxels` of cube materials, if any, to
-/// their reconstructed surface.
-fn with_cube_faces(
-    world: &VoxelWorld,
-    (coord, voxels): (
-        ChunkCoord,
-        impl Iterator<Item = (LocalVoxelCoord, VoxelValue)>,
-    ),
-    base: [u32; 3],
+/// Cubes and the reconstructed surface beside them as one mesh.
+fn with_smooth(
+    mut cubes: CubeFaces,
+    smooth: Option<MeshPayload>,
     options: &SurfaceMeshOptions,
-    smooth: MeshPayload,
-    occlusion: Option<&occlusion::OcclusionField>,
 ) -> Result<VoxelMesh, MeshError> {
-    if !options.uses_mode(SurfaceMode::GreedyCubes) {
-        return Ok(VoxelMesh::Triangles(Box::new(smooth)));
-    }
-    let spec = world.grid();
-    let greedy = |slot: u16| options.surface(slot).mode == SurfaceMode::GreedyCubes;
-    let around = Neighbourhood::around(world, &spec, coord);
-    let mut cubes = mesh_core(
-        &spec,
-        coord,
-        voxels,
-        base,
-        greedy,
-        |slot, voxel, dir| {
-            around.slot(voxel).is_some_and(|n| {
-                options.hides(slot, n)
-                    && (greedy(n)
-                        || reconstructed_surface_covers(&around, options, slot, voxel, dir))
-            })
-        },
-        occlusion,
-    )?;
-    if smooth.indices.is_empty() {
+    let Some(smooth) = smooth.filter(|smooth| !smooth.indices.is_empty()) else {
         cubes.surface_mode = options.mode;
         cubes.stats.surface_mode = options.mode;
         return Ok(cubes.layered(options));
-    }
+    };
     let cubes = cubes.layered(options).into_payload();
     let merged = merge_payloads(cubes, smooth, options.mode, options.limits)?;
     Ok(VoxelMesh::Triangles(Box::new(merged)))
 }
 
+/// The faces of those of a chunk's `voxels` that are cubes, cell by cell.
+fn mesh_cubes_by_cell(
+    spec: &VoxelGridSpec,
+    coord: ChunkCoord,
+    voxels: impl Iterator<Item = (LocalVoxelCoord, VoxelValue)>,
+    base: [u32; 3],
+    around: &Neighbourhood<'_>,
+    options: &SurfaceMeshOptions,
+    occlusion: Option<&occlusion::OcclusionField>,
+) -> Result<CubeFaces, MeshError> {
+    mesh_core(
+        spec,
+        coord,
+        voxels,
+        base,
+        |slot| options.is_cube(slot),
+        |slot, voxel, dir| {
+            around.slot(voxel).is_some_and(|n| {
+                options.hides(slot, n)
+                    && (options.is_cube(n)
+                        || reconstructed_surface_covers(around, options, slot, voxel, dir))
+            })
+        },
+        occlusion,
+    )
+}
+
 /// Whether a non-occluding cube's face toward a reconstructed solid at
-/// `voxel` (in direction `dir`) can go. Reconstructed surfaces meet a
-/// non-occluding material as they meet air, so the solid's surface lies at or
-/// near the face: exactly on it where both densities are equal, as on a flat
-/// bed under water, where the two would fight in depth.
-///
-/// A dual-contoured Blocky solid without roughness meshes its block exactly, so its surface
-/// is the face wherever it is drawn and stands in for it. Any other
-/// placement leaves some space between face and surface, which opens only
-/// into `voxel`'s neighbours across the face's plane. When each of those is
-/// solid or the cube's own material, nothing but the material can be seen
-/// there and the surface stands in for the face. A neighbour that is air or
-/// another see-through material (a shore) keeps the face: a Smooth or Sharp
-/// surface rounds away from it there, leaving it partly exposed rather than
-/// lying on it. Occluding cubes keep their faces: no reconstructed surface
-/// meets them.
+/// `voxel` (in direction `dir`) can go: the rule of
+/// `TypedBoards::covered_by_smooth`, cell by cell. Occluding cubes keep their
+/// faces: no reconstructed surface meets them.
 fn reconstructed_surface_covers(
     around: &Neighbourhood<'_>,
     options: &SurfaceMeshOptions,

@@ -29,8 +29,9 @@ pub struct VoxelProjectionInstance<'a> {
 }
 
 /// Draw an instance's distant chunks coarse: reconstructed ones from their
-/// coarse meshes ([`VoxelCollisionScene::coarse_mesh_chunk`]), those of a
-/// scene of cubes alone from its levels ([`VoxelCollisionScene::cube_levels`]).
+/// coarse meshes ([`VoxelCollisionScene::coarse_mesh_chunk`]), cubes from their
+/// levels ([`VoxelCollisionScene::cube_levels`]). A scene that keeps the two
+/// apart (`SurfaceMeshOptions::cubes_apart`) has one for each.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VoxelLevelOfDetail {
     /// The viewer, in the instance's scene space.
@@ -155,6 +156,9 @@ struct InstanceSnapshot {
     /// scenes so shadows, indirect probes, and ray-tracing stay on whole cubes
     /// while view nodes swap whole-cube and relief meshes.
     shadow_chunks: BTreeMap<[i64; 3], ChunkSnapshot>,
+    /// The reconstructed surfaces of a scene that keeps them apart from cubes
+    /// ([`VoxelMeshChunk::smooth`]), fine or coarse.
+    smooth_chunks: BTreeMap<[i64; 3], ChunkSnapshot>,
     /// Whether level-0 view chunks were last created with
     /// `ShadowCasting::ViewOnly` paired with `shadow_chunks`
     /// (`ShadowCasting::Only`).
@@ -194,6 +198,11 @@ pub(crate) enum VoxelRenderKey {
         instance: String,
         coord: [i64; 3],
     },
+    /// A chunk's reconstructed surface beside its cubes.
+    Smooth {
+        instance: String,
+        coord: [i64; 3],
+    },
     /// A chunk's patch of one scatter (`voxel_scatter`).
     Scatter {
         instance: String,
@@ -211,6 +220,13 @@ impl VoxelRenderKey {
         Self::Chunk {
             instance: instance.to_owned(),
             drawn: ((0, chunk), None),
+        }
+    }
+
+    pub(crate) fn smooth(instance: &str, coord: [i64; 3]) -> Self {
+        Self::Smooth {
+            instance: instance.to_owned(),
+            coord,
         }
     }
 }
@@ -236,6 +252,9 @@ struct InstancePlan<'a> {
     remapped: Remapped<'a>,
     visit: ChunkVisit,
     coarse: CoarsePlan,
+    /// Whether the scene keeps reconstructed surfaces apart from cubes: the
+    /// coarse meshes are of those alone then.
+    apart: bool,
 }
 
 /// Which chunks are sent again though their meshes are the ones sent.
@@ -316,6 +335,7 @@ pub struct VoxelRenderProjector {
     last_instances: BTreeMap<String, InstanceSnapshot>,
     last_materials: BTreeMap<u16, RenderMaterialDescriptor>,
     levels: BTreeMap<String, VoxelLevelOfDetail>,
+    smooth_levels: BTreeMap<String, VoxelLevelOfDetail>,
     scatter_fields: BTreeMap<String, VoxelScatterField>,
     /// Instances drawn in a layer other than the scene's.
     layers: BTreeMap<String, RenderLayer>,
@@ -334,22 +354,41 @@ impl VoxelRenderProjector {
             last_instances: BTreeMap::new(),
             last_materials: BTreeMap::new(),
             levels: BTreeMap::new(),
+            smooth_levels: BTreeMap::new(),
             scatter_fields: BTreeMap::new(),
             layers: BTreeMap::new(),
         }
     }
 
     /// Draw `instance_id`'s distant chunks coarse from the next projection
-    /// on, or every chunk at full resolution with `None`.
+    /// on, or every chunk at full resolution with `None`. In a scene that keeps
+    /// them apart from reconstructed surfaces, its cubes.
     pub fn set_level_of_detail(&mut self, instance_id: &str, level: Option<VoxelLevelOfDetail>) {
-        match level {
-            Some(level) => {
-                self.levels.insert(instance_id.to_owned(), level);
-            }
-            None => {
-                self.levels.remove(instance_id);
-            }
-        }
+        set_level(&mut self.levels, instance_id, level);
+    }
+
+    /// [`Self::set_level_of_detail`] for the reconstructed surfaces of a scene
+    /// that keeps them apart from cubes.
+    pub fn set_smooth_level_of_detail(
+        &mut self,
+        instance_id: &str,
+        level: Option<VoxelLevelOfDetail>,
+    ) {
+        set_level(&mut self.smooth_levels, instance_id, level);
+    }
+
+    /// The level an instance's chunks are drawn from their coarse meshes by.
+    fn chunk_level(
+        &self,
+        instance_id: &str,
+        scene: &VoxelCollisionScene,
+    ) -> Option<VoxelLevelOfDetail> {
+        let levels = if scene.mesh_options().cubes_apart() {
+            &self.smooth_levels
+        } else {
+            &self.levels
+        };
+        (levels.get(instance_id).copied()).filter(|_| scene.keeps_coarse_chunks())
     }
 
     /// Draw `instance_id` in `layer` from the next projection on: a change
@@ -409,7 +448,7 @@ impl VoxelRenderProjector {
             else {
                 continue;
             };
-            let coarse = drawn_coarse(&previous.coarse, &previous.pieces);
+            let coarse = drawn_coarse(instance.scene, &previous.coarse, &previous.pieces);
             if scatter_changed(
                 &mut previous.scatter,
                 instance.scene,
@@ -443,11 +482,9 @@ impl VoxelRenderProjector {
         let (mut chosen, mut changed) = (false, false);
         for instance in instances {
             let scene = instance.scene;
-            let level = self
-                .levels
-                .get(&instance.instance_id)
-                .filter(|_| scene.keeps_coarse_meshes())
-                .copied();
+            let level = self.chunk_level(&instance.instance_id, scene);
+            let piece_level = (self.levels.get(&instance.instance_id).copied())
+                .filter(|_| scene.cube_levels().is_some());
             let layer = self.layer_of(&instance.instance_id);
             let Some(previous) =
                 self.last_instances
@@ -459,14 +496,13 @@ impl VoxelRenderProjector {
                 continue;
             };
             if scene.cube_levels().is_some() || previous.pieces.is_chosen() {
-                let check = match &level {
+                let check = match &piece_level {
                     Some(level) => previous.pieces.check(scene, level, !chosen),
                     None if previous.pieces.is_chosen() => PieceCheck::Change,
                     None => PieceCheck::Stay,
                 };
                 chosen |= check == PieceCheck::Chosen;
                 changed |= check == PieceCheck::Change;
-                continue;
             }
             let at = (level, scene.mesh_state());
             if (previous.coarse_level, previous.mesh_state) == at
@@ -586,7 +622,7 @@ impl VoxelRenderProjector {
             let coarse = plan_coarse(
                 previous,
                 scene,
-                self.levels.get(&instance.instance_id),
+                self.chunk_level(&instance.instance_id, scene),
                 &visit,
             );
             plans.push(InstancePlan {
@@ -596,6 +632,7 @@ impl VoxelRenderProjector {
                 remapped,
                 visit,
                 coarse,
+                apart: scene.mesh_options().cubes_apart(),
             });
         }
 
@@ -635,6 +672,7 @@ impl VoxelRenderProjector {
         for instance_id in retired {
             if !current.contains_key(instance_id.as_str()) {
                 self.levels.remove(&instance_id);
+                self.smooth_levels.remove(&instance_id);
                 self.scatter_fields.remove(&instance_id);
                 self.layers.remove(&instance_id);
             }
@@ -653,6 +691,10 @@ impl VoxelRenderProjector {
                     instance: instance_id.clone(),
                     coord: *coord,
                 });
+            }
+            for coord in previous.smooth_chunks.keys() {
+                let key = VoxelRenderKey::smooth(&instance_id, *coord);
+                self.registry.remove(&key);
             }
             for (chunk, scatter) in previous.scatter.patches.keys() {
                 self.registry.remove(&VoxelRenderKey::Scatter {
@@ -730,6 +772,7 @@ impl VoxelRenderProjector {
                         relief: scene.reliefs().is_some(),
                         chunks: BTreeMap::new(),
                         shadow_chunks: BTreeMap::new(),
+                        smooth_chunks: BTreeMap::new(),
                         shadow_decoupled: false,
                         closed_solid: false,
                         pieces: DrawnPieces::default(),
@@ -752,18 +795,25 @@ impl VoxelRenderProjector {
             } = std::mem::take(&mut plan.coarse);
             snapshot.coarse_level = level;
             snapshot.unchanged_at = None;
-            let mut level_changes: BTreeSet<_> = drawn.keys().chain(&dropped).copied().collect();
+            let level_changes: BTreeSet<_> = drawn.keys().chain(&dropped).copied().collect();
             for coord in &dropped {
                 snapshot.coarse.remove(coord);
             }
             snapshot.coarse.extend(drawn);
             let coarse = &snapshot.coarse;
+            let apart = plan.apart;
             // A chunk drawn coarse shows its coarse mesh.
             let drawn = |coord: [i64; 3]| {
-                coarse
-                    .get(&coord)
-                    .map(Arc::as_ref)
-                    .or_else(|| scene.mesh_chunk(coord))
+                let coarse = coarse.get(&coord).filter(|_| !apart).map(Arc::as_ref);
+                coarse.or_else(|| scene.mesh_chunk(coord))
+            };
+            // Of the two meshes of a chunk, those that show something.
+            let drawn =
+                |coord: [i64; 3]| drawn(coord).filter(|chunk| !apart || !chunk.groups.is_empty());
+            let smooth = |coord: [i64; 3]| {
+                let chunk = scene.mesh_chunk(coord).filter(|_| apart)?;
+                let mesh = coarse.get(&coord).or(chunk.smooth.as_ref())?;
+                (!mesh.groups.is_empty()).then_some(&**mesh)
             };
             let non_occluding = &scene.mesh_options().non_occluding;
             let closed_solid =
@@ -777,6 +827,7 @@ impl VoxelRenderProjector {
                 root,
                 retained: &mut snapshot.chunks,
                 shadow_retained: &mut snapshot.shadow_chunks,
+                smooth_retained: &mut snapshot.smooth_chunks,
                 slots: plan.slots,
                 periods: &periods,
                 remapped: &plan.remapped,
@@ -787,8 +838,22 @@ impl VoxelRenderProjector {
                 published: 0,
                 unbound: BTreeSet::new(),
             };
-            // A scene of cubes with a level of detail is drawn in the pieces
-            // chosen for it, whichever of its chunks changed.
+            if apart || !chunks.smooth_retained.is_empty() {
+                let coords: BTreeSet<_> = match &plan.visit {
+                    ChunkVisit::None => level_changes.clone(),
+                    ChunkVisit::Dirty(dirty) => {
+                        level_changes.iter().chain(dirty).copied().collect()
+                    }
+                    ChunkVisit::All => (chunks.smooth_retained.keys().copied())
+                        .chain(scene.mesh_chunks().map(|chunk| chunk.chunk))
+                        .collect(),
+                };
+                for coord in coords {
+                    chunks.project_smooth(coord, smooth(coord));
+                }
+            }
+            // Cubes with a level of detail are drawn in the pieces chosen for
+            // them, whichever of the scene's chunks changed.
             let pieces = &mut snapshot.pieces;
             let decouple = scene.reliefs().is_some();
             let shadow_mode_changed = snapshot.shadow_decoupled != decouple;
@@ -903,6 +968,11 @@ impl VoxelRenderProjector {
                     chunks.project(coord, mesh);
                 }
             };
+            let mut level_changes = if apart {
+                BTreeSet::new()
+            } else {
+                level_changes
+            };
             match visit {
                 ChunkVisit::None => {}
                 ChunkVisit::Dirty(coords) => {
@@ -953,7 +1023,7 @@ impl VoxelRenderProjector {
             .project(
                 scene,
                 self.scatter_fields.get(&instance.instance_id),
-                &drawn_coarse(&snapshot.coarse, &snapshot.pieces),
+                &drawn_coarse(scene, &snapshot.coarse, &snapshot.pieces),
             );
             snapshot.last_projection.scatter_microseconds =
                 started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
@@ -968,7 +1038,7 @@ impl VoxelRenderProjector {
                 chunk_count: self
                     .last_instances
                     .values()
-                    .map(|value| value.chunks.len())
+                    .map(|value| value.chunks.len() + value.smooth_chunks.len())
                     .sum(),
                 source_revisions: self
                     .last_instances
@@ -1004,14 +1074,45 @@ impl VoxelRenderProjector {
         self.registry
             .handle_of(&VoxelRenderKey::chunk(instance_id, chunk))
     }
+
+    /// The node of a chunk's reconstructed surface, where that is apart from
+    /// its cubes.
+    pub fn smooth_handle(&self, instance_id: &str, chunk: [i64; 3]) -> Option<RenderHandle> {
+        self.registry
+            .handle_of(&VoxelRenderKey::smooth(instance_id, chunk))
+    }
 }
 
-/// Whether a chunk is drawn otherwise than from its own mesh.
+fn set_level(
+    levels: &mut BTreeMap<String, VoxelLevelOfDetail>,
+    instance_id: &str,
+    level: Option<VoxelLevelOfDetail>,
+) {
+    match level {
+        Some(level) => {
+            levels.insert(instance_id.to_owned(), level);
+        }
+        None => {
+            levels.remove(instance_id);
+        }
+    }
+}
+
+/// Whether a chunk is drawn otherwise than from its own mesh: its
+/// reconstructed surface, where it has one beside its cubes.
 fn drawn_coarse<'a>(
+    scene: &'a VoxelCollisionScene,
     coarse: &'a BTreeMap<[i64; 3], Arc<VoxelMeshChunk>>,
     pieces: &'a DrawnPieces,
 ) -> impl Fn([i64; 3]) -> bool + 'a {
-    |chunk| coarse.contains_key(&chunk) || pieces.is_chosen() && pieces.mesh((0, chunk)).is_none()
+    |coord| {
+        let has_smooth = || {
+            let chunk = scene.mesh_chunk(coord);
+            chunk.is_some_and(|chunk| chunk.smooth.is_some())
+        };
+        coarse.contains_key(&coord)
+            || pieces.is_chosen() && pieces.mesh((0, coord)).is_none() && !has_smooth()
+    }
 }
 
 /// What a projection did for one instance: a refresh after a local edit
@@ -1043,6 +1144,7 @@ struct ChunkProjection<'a> {
     root: RenderHandle,
     retained: &'a mut BTreeMap<DrawnMesh, ChunkSnapshot>,
     shadow_retained: &'a mut BTreeMap<[i64; 3], ChunkSnapshot>,
+    smooth_retained: &'a mut BTreeMap<[i64; 3], ChunkSnapshot>,
     slots: &'a VoxelMaterialSlotMapping,
     /// Each renderer slot's tile repeat (`voxel_tile_period`).
     periods: &'a BTreeMap<u16, f64>,
@@ -1107,46 +1209,78 @@ impl ChunkProjection<'_> {
             instance: self.instance_id.to_string(),
             drawn,
         };
-        let Some(chunk) = chunk else {
-            if self.retained.remove(&drawn).is_some() {
-                let handle = self
-                    .registry
-                    .remove(&key)
-                    .expect("retained voxel chunk has a render handle");
-                self.operations.push(RenderDiff::Destroy { handle });
-            }
-            return;
-        };
         // Single-sided LOD skirt seams are open strips, not closed volumes.
-        let chunk_closed = self.closed_solid && drawn.1.is_none();
-        let mut previous = self.retained.get(&drawn).copied();
-        if previous.is_some_and(|previous| previous.shadow_casting != shadow_casting) {
-            self.retained.remove(&drawn);
+        let closed = self.closed_solid && drawn.1.is_none();
+        let previous = self.retained.remove(&drawn);
+        let node = (key, drawn, shadow_casting);
+        if let Some(now) = self.bring(node, previous, chunk, closed) {
+            self.retained.insert(drawn, now);
+        }
+    }
+
+    fn project_shadow_chunk(&mut self, coord: [i64; 3], chunk: Option<&VoxelMeshChunk>) {
+        let key = VoxelRenderKey::ChunkShadow {
+            instance: self.instance_id.to_string(),
+            coord,
+        };
+        let previous = self.shadow_retained.remove(&coord);
+        let node = (key, ((0, coord), None), ShadowCasting::Only);
+        if let Some(now) = self.bring(node, previous, chunk, self.closed_solid) {
+            self.shadow_retained.insert(coord, now);
+        }
+    }
+
+    /// Bring a chunk's reconstructed surface to what is drawn of it beside its
+    /// cubes.
+    fn project_smooth(&mut self, coord: [i64; 3], chunk: Option<&VoxelMeshChunk>) {
+        self.visited += 1;
+        let key = VoxelRenderKey::smooth(self.instance_id, coord);
+        let previous = self.smooth_retained.remove(&coord);
+        let node = (key, ((0, coord), None), ShadowCasting::Cast);
+        if let Some(now) = self.bring(node, previous, chunk, false) {
+            self.smooth_retained.insert(coord, now);
+        }
+    }
+
+    /// Bring one node from what it was to `chunk`: create, replace, move or
+    /// destroy. Returns what it is now.
+    fn bring(
+        &mut self,
+        (key, drawn, shadow_casting): (VoxelRenderKey, DrawnMesh, ShadowCasting),
+        mut previous: Option<ChunkSnapshot>,
+        chunk: Option<&VoxelMeshChunk>,
+        closed_solid: bool,
+    ) -> Option<ChunkSnapshot> {
+        // One that casts otherwise is made anew.
+        let stays = chunk.is_some()
+            && previous.is_none_or(|previous| previous.shadow_casting == shadow_casting);
+        if !stays && previous.take().is_some() {
             let handle = self
                 .registry
                 .remove(&key)
                 .expect("retained voxel chunk has a render handle");
             self.operations.push(RenderDiff::Destroy { handle });
-            previous = None;
         }
-        self.retained.insert(
-            drawn,
-            ChunkSnapshot {
-                content_hash: chunk.content_hash,
-                field_hash: chunk.field_hash,
-                translation: chunk.translation,
-                closed_solid: chunk_closed,
-                shadow_casting,
-            },
-        );
+        let chunk = chunk?;
+        let now = ChunkSnapshot {
+            content_hash: chunk.content_hash,
+            field_hash: chunk.field_hash,
+            translation: chunk.translation,
+            closed_solid,
+            shadow_casting,
+        };
         let handle = match previous {
             Some(_) => self
                 .registry
                 .handle_of(&key)
                 .expect("retained voxel chunk has a render handle"),
             None => {
+                let is_smooth = matches!(key, VoxelRenderKey::Smooth { .. });
                 let handle = self.registry.allocate(key);
                 let mut node = chunk_node(self.instance_id, drawn, chunk);
+                if let Some(label) = node.metadata.label.as_mut().filter(|_| is_smooth) {
+                    label.push_str(" smooth");
+                }
                 node.shadow_casting = shadow_casting;
                 self.operations.push(RenderDiff::Create {
                     handle,
@@ -1156,24 +1290,28 @@ impl ChunkProjection<'_> {
                 handle
             }
         };
+        // A caster alone is its view node's twin, which counts for both.
+        let is_twin = shadow_casting == ShadowCasting::Only;
         if previous.is_none_or(|previous| {
             previous.content_hash != chunk.content_hash
-                || previous.closed_solid != chunk_closed
+                || previous.closed_solid != closed_solid
                 || self.remapped.redraws(chunk)
         }) {
-            self.published += 1;
+            self.published += u64::from(!is_twin);
             self.operations.push(RenderDiff::ReplaceMeshPayload {
                 handle,
                 payload: voxel_mesh_payload_with_material_slots(
                     chunk,
                     self.slots,
                     self.periods,
-                    chunk_closed,
+                    closed_solid,
                     self.non_occluding,
-                    self.mapped.then_some(&mut self.unbound),
+                    (self.mapped && !is_twin).then_some(&mut self.unbound),
                 ),
             });
-        } else if previous.is_some_and(|previous| previous.field_hash != chunk.field_hash) {
+        } else if !is_twin
+            && previous.is_some_and(|previous| previous.field_hash != chunk.field_hash)
+        {
             // A neighbour's edit reached the field, not the mesh; or the
             // scene started or stopped building fields.
             self.operations.push(RenderDiff::ReplaceMeshDistanceField {
@@ -1194,80 +1332,7 @@ impl ChunkProjection<'_> {
                 metadata: None,
             });
         }
-    }
-
-    fn project_shadow_chunk(&mut self, coord: [i64; 3], chunk: Option<&VoxelMeshChunk>) {
-        let key = VoxelRenderKey::ChunkShadow {
-            instance: self.instance_id.to_string(),
-            coord,
-        };
-        let Some(chunk) = chunk else {
-            if self.shadow_retained.remove(&coord).is_some() {
-                let handle = self
-                    .registry
-                    .remove(&key)
-                    .expect("retained voxel shadow chunk has a render handle");
-                self.operations.push(RenderDiff::Destroy { handle });
-            }
-            return;
-        };
-        let chunk_closed = self.closed_solid;
-        let previous = self.shadow_retained.insert(
-            coord,
-            ChunkSnapshot {
-                content_hash: chunk.content_hash,
-                field_hash: chunk.field_hash,
-                translation: chunk.translation,
-                closed_solid: chunk_closed,
-                shadow_casting: ShadowCasting::Only,
-            },
-        );
-        let handle = match previous {
-            Some(_) => self
-                .registry
-                .handle_of(&key)
-                .expect("retained voxel shadow chunk has a render handle"),
-            None => {
-                let handle = self.registry.allocate(key);
-                let mut node = chunk_node(self.instance_id, ((0, coord), None), chunk);
-                node.shadow_casting = ShadowCasting::Only;
-                self.operations.push(RenderDiff::Create {
-                    handle,
-                    parent: Some(self.root),
-                    node,
-                });
-                handle
-            }
-        };
-        if previous.is_none_or(|previous| {
-            previous.content_hash != chunk.content_hash
-                || previous.closed_solid != chunk_closed
-                || self.remapped.redraws(chunk)
-        }) {
-            self.operations.push(RenderDiff::ReplaceMeshPayload {
-                handle,
-                payload: voxel_mesh_payload_with_material_slots(
-                    chunk,
-                    self.slots,
-                    self.periods,
-                    chunk_closed,
-                    self.non_occluding,
-                    None,
-                ),
-            });
-        }
-        if previous.is_some_and(|previous| previous.translation != chunk.translation) {
-            self.operations.push(RenderDiff::Update {
-                handle,
-                transform: Some(Transform {
-                    translation: chunk.translation,
-                    ..Transform::IDENTITY
-                }),
-                material: None,
-                visible: None,
-                metadata: None,
-            });
-        }
+        Some(now)
     }
 }
 
@@ -1337,11 +1402,9 @@ fn coarse_mesh_drawn<'s>(
 fn plan_coarse(
     previous: Option<&InstanceSnapshot>,
     scene: &VoxelCollisionScene,
-    level: Option<&VoxelLevelOfDetail>,
+    level: Option<VoxelLevelOfDetail>,
     visit: &ChunkVisit,
 ) -> CoarsePlan {
-    let kept = scene.keeps_coarse_meshes() && scene.cube_levels().is_none();
-    let level = level.filter(|_| kept).copied();
     let empty = BTreeMap::new();
     let current = previous.map_or(&empty, |previous| &previous.coarse);
     let mut plan = CoarsePlan {
@@ -3402,12 +3465,17 @@ mod tests {
                 1.0,
                 4,
                 voxels,
-                SurfaceMeshOptions {
-                    mode,
-                    ..SurfaceMeshOptions::default()
-                },
+                SurfaceMeshOptions::with_mode(mode),
             )
             .unwrap()
+        };
+        let cubes = engine_spatial::MaterialSurface {
+            mode: SurfaceMode::GreedyCubes,
+            character: Default::default(),
+        };
+        let beside_cubes = SurfaceMeshOptions {
+            materials: engine_spatial::SurfaceMaterials::new([(2, cubes)]).unwrap(),
+            ..SurfaceMeshOptions::with_mode(SurfaceMode::DualContouring)
         };
         let terrain = |rng: &mut Rng| {
             (0..80)
@@ -3435,6 +3503,19 @@ mod tests {
                 present: true,
             })
             .collect();
+        let voxels = terrain(&mut rng);
+        placed.push(Placed {
+            id: "contoured beside cubes",
+            scene: VoxelCollisionScene::from_material_voxels_with_mesh_options(
+                1.0,
+                4,
+                voxels,
+                beside_cubes,
+            )
+            .unwrap(),
+            transform: Transform::IDENTITY,
+            present: true,
+        });
         let materials: BTreeMap<_, _> = (1..=3).map(|slot| (slot, material(slot))).collect();
         // A mapping names every slot the scenes use.
         let remapped = VoxelMaterialSlotMapping {
@@ -3450,7 +3531,7 @@ mod tests {
         let mut partial = 0;
 
         for step in 0..300 {
-            let target = rng.below(3) as usize;
+            let target = rng.below(4) as usize;
             let edits: Vec<_> = (0..=rng.below(4))
                 .map(|_| {
                     let address = rng.address();

@@ -1,8 +1,7 @@
 //! Chunk meshing, and collision that follows reconstructed surfaces.
 //!
-//! A chunk whose materials are all drawn as cubes keeps the established
-//! cuboid collider. When any material is reconstructed, each chunk collider
-//! is derived from what is drawn: a cuboid for every cube-material voxel and
+//! A chunk that no reconstructed surface is in has the cuboid collider of a
+//! scene of cubes. Any other's is derived from what is drawn: a cuboid for every cube-material voxel and
 //! for every reconstructed voxel no surface passes through (all 26
 //! neighbours solid), plus the chunk's reconstructed surface triangles, each
 //! owned by the voxel that produced it.
@@ -18,7 +17,9 @@ use svc_mesh::{ChunkReach, SurfaceMeshOptions};
 use svc_spatial::VoxelWorld;
 use svc_volume::CellRow;
 
-use crate::{build_mesh_chunk, CollisionSceneError, VoxelMeshChunk};
+use crate::{
+    build_mesh_chunk, CollisionSceneError, VoxelMeshChunk, VoxelMeshGroup, VoxelTriangles,
+};
 
 /// A rebuild asks for one thread for every so many chunks. The mesh and
 /// collider of a chunk of cubes together take a few hundred microseconds, so
@@ -286,7 +287,7 @@ pub(crate) fn collider_surface(
     world: &VoxelWorld,
     noncollidable: &BTreeSet<u16>,
     coordinate: ChunkCoord,
-    mesh: &VoxelMeshChunk,
+    (groups, surface): (&[VoxelMeshGroup], &VoxelTriangles),
     only: Option<&[u32]>,
 ) -> Vec<(u32, ChunkSurfaceCollider)> {
     let grid = world.grid();
@@ -312,9 +313,8 @@ pub(crate) fn collider_surface(
     // The part each vertex was last put in and its place there: a part's
     // triangles share their vertices, but for the odd one two parts use
     // in turn.
-    let surface = mesh.reconstructed();
     let mut placed = vec![(u32::MAX, 0_u32); surface.positions.len() / 3];
-    for group in mesh.groups.iter().filter(|group| {
+    for group in groups.iter().filter(|group| {
         group.surface_mode.is_reconstructed() && !noncollidable.contains(&group.material_slot)
     }) {
         for triangle in (group.start / 3) as usize..((group.start + group.count) / 3) as usize {

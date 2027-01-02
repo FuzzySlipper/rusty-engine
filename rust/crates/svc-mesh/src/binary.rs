@@ -3,7 +3,10 @@
 //! A box of cells and the one-cell halo around it become bitboards, one
 //! word per row of cells along each axis: which cells occlude, which are
 //! see-through, and the bits of each cell's kind (its material slot and
-//! state). A face is visible where a word of solid cells has a clear bit in
+//! state). A cell of a reconstructed material has no faces here, and shades
+//! corners. It hides no cube's face, for its surface need not cover that,
+//! but those a see-through cube shows it where nothing else is to be seen
+//! ([`TypedBoards::covered_by_smooth`]). A face is visible where a word of solid cells has a clear bit in
 //! the word across the face, a corner's occlusion level is two bits worked
 //! out for a whole row at a time, and faces merge where a row's words agree
 //! with themselves one cell along and with the next row.
@@ -27,7 +30,7 @@ use core_voxel::{SideCover, VoxelShape, VoxelValue};
 use svc_cube_faces::{in_plane_axes, Cut};
 use svc_volume::CellRow;
 
-use crate::{Quad, OPEN_CORNERS};
+use crate::{Quad, SurfaceMeshOptions, OPEN_CORNERS};
 
 /// The longest edge of a box of cells whose rows fit a 64-bit word with their
 /// halo.
@@ -217,6 +220,9 @@ struct TypedBoards<W: Word> {
     occluding: Board<W>,
     see_through: Board<W>,
     any_see_through: bool,
+    /// The occluding cells of reconstructed materials.
+    shading: Board<W>,
+    any_shading: bool,
     /// The bits of each solid cell's index into `kinds`.
     kind_bits: Vec<Board<W>>,
     kind_boards: usize,
@@ -245,6 +251,8 @@ impl<W: Word> Default for TypedBoards<W> {
             occluding: Board::default(),
             see_through: Board::default(),
             any_see_through: false,
+            shading: Board::default(),
+            any_shading: false,
             kind_bits: Vec::new(),
             kind_boards: 0,
             kinds: Vec::new(),
@@ -276,11 +284,11 @@ impl Boards<'_> {
         &mut self,
         at: [usize; 3],
         cells: CellRow<'_>,
-        non_occluding: &BTreeSet<u16>,
+        options: &SurfaceMeshOptions,
     ) {
         match &mut self.0 {
-            BoardsKind::Narrow(boards) => boards.put_row(at, cells, non_occluding),
-            BoardsKind::Wide(boards) => boards.put_row(at, cells, non_occluding),
+            BoardsKind::Narrow(boards) => boards.put_row(at, cells, options),
+            BoardsKind::Wide(boards) => boards.put_row(at, cells, options),
         }
     }
 
@@ -324,6 +332,9 @@ struct Kind {
     slot: u16,
     state: u16,
     see_through: bool,
+    reconstructed: bool,
+    /// [`MaterialSurface::draws_exact_blocks`](crate::MaterialSurface).
+    exact: bool,
 }
 
 const RECENT: usize = 64;
@@ -354,41 +365,54 @@ impl<W: Word> TypedBoards<W> {
         self.size = size;
         self.padded = size.map(|edge| edge + 2);
         self.any_see_through = false;
+        self.any_shading = false;
         self.kind_boards = 0;
         self.kinds.clear();
         self.kind_index.clear();
         self.recent.clear();
         self.recent.resize(RECENT, (0, 0));
         let words = self.padded[1] * self.padded[2];
-        for board in [&mut self.occluding, &mut self.see_through] {
+        for board in [
+            &mut self.occluding,
+            &mut self.see_through,
+            &mut self.shading,
+        ] {
             board.across_z.clear();
             board.across_z.resize(words, W::ZERO);
         }
         self.cut_cells.clear();
     }
 
-    fn put_row(
-        &mut self,
-        [x, y, z]: [usize; 3],
-        cells: CellRow<'_>,
-        non_occluding: &BTreeSet<u16>,
-    ) {
+    fn put_row(&mut self, [x, y, z]: [usize; 3], cells: CellRow<'_>, options: &SurfaceMeshOptions) {
         let word = z * self.padded[1] + y;
         let mut start = 0;
         for (value, length) in cells.runs() {
             if value.is_solid() {
                 let run = low_bits::<W>(length) << (x + start);
                 if value.state().is_cut() {
-                    self.put_cut([x + start, y, z], length, value, non_occluding);
+                    self.put_cut([x + start, y, z], length, value, options);
                     start += length;
                     continue;
                 }
-                let kind = self.kind_of(value, non_occluding);
-                self.put_whole(kind, word, run);
+                let kind = self.kind_of(value, options);
                 self.put_kind(kind, word, run);
+                if !self.put_shading(kind, word, run) {
+                    self.put_whole(kind, word, run);
+                }
             }
             start += length;
         }
+    }
+
+    /// Puts in a run of a reconstructed kind; false for another.
+    #[inline]
+    fn put_shading(&mut self, kind: u32, word: usize, run: W) -> bool {
+        let kind = self.kinds[kind as usize];
+        if kind.reconstructed && !kind.see_through {
+            self.shading.across_z[word] |= run;
+            self.any_shading = true;
+        }
+        kind.reconstructed
     }
 
     #[inline]
@@ -418,11 +442,14 @@ impl<W: Word> TypedBoards<W> {
         [x, y, z]: [usize; 3],
         length: usize,
         value: VoxelValue,
-        non_occluding: &BTreeSet<u16>,
+        options: &SurfaceMeshOptions,
     ) {
         let (word, run) = (z * self.padded[1] + y, low_bits::<W>(length) << x);
-        let kind = self.kind_of(value.with_state(value.state().plain()), non_occluding);
+        let kind = self.kind_of(value.with_state(value.state().plain()), options);
         self.put_kind(kind, word, run);
+        if self.put_shading(kind, word, run) {
+            return;
+        }
         let mut shapes = CUT_SIDES.iter();
         let shape = shapes.find(|sides| sides.shape == value.state().shape());
         let Some(shape) = shape.filter(|_| !self.kinds[kind as usize].see_through) else {
@@ -448,7 +475,7 @@ impl<W: Word> TypedBoards<W> {
         }
     }
 
-    fn kind_of(&mut self, value: VoxelValue, non_occluding: &BTreeSet<u16>) -> u32 {
+    fn kind_of(&mut self, value: VoxelValue, options: &SurfaceMeshOptions) -> u32 {
         // A solid cell never encodes as 0, so an empty entry matches none.
         let encoded = value.to_encoded();
         let at = (encoded.wrapping_mul(0x9e37_79b1) >> 26) as usize;
@@ -459,10 +486,13 @@ impl<W: Word> TypedBoards<W> {
         let kind = *self.kind_index.entry(encoded).or_insert(next);
         if kind == next {
             let slot = value.material().map_or(0, |material| material.raw());
+            let surface = options.surface(slot);
             self.kinds.push(Kind {
                 slot,
                 state: value.state().raw(),
-                see_through: non_occluding.contains(&slot),
+                see_through: options.non_occluding.contains(&slot),
+                reconstructed: surface.mode.is_reconstructed(),
+                exact: surface.draws_exact_blocks(),
             });
             let boards = (u32::BITS - next.leading_zeros()) as usize;
             while self.kind_boards < boards {
@@ -491,8 +521,12 @@ impl<W: Word> TypedBoards<W> {
 
     fn faces(&mut self, occluded: bool) -> MergedFaces {
         let padded = self.padded;
+        if self.any_shading && !self.cut_cells.is_empty() {
+            self.make_whole_beside_smooth();
+        }
         for board in std::iter::once(&mut self.occluding)
             .chain(self.any_see_through.then_some(&mut self.see_through))
+            .chain(self.any_shading.then_some(&mut self.shading))
             .chain(&mut self.kind_bits[..self.kind_boards])
         {
             board.turn(padded);
@@ -550,6 +584,41 @@ impl<W: Word> TypedBoards<W> {
         }
     }
 
+    /// Makes cells whole that are cut open toward a reconstructed material: its
+    /// surface goes round a cube as one that is whole, so there would be a hole.
+    #[cold]
+    fn make_whole_beside_smooth(&mut self) {
+        let mut cells = std::mem::take(&mut self.cut_cells);
+        cells.retain(|cell| {
+            let open = Direction6::ALL.into_iter().any(|side| {
+                let mut beside = cell.at;
+                let axis = side.axis().index();
+                let step = if side.is_positive() { 1 } else { -1 };
+                let Some(to) = beside[axis].checked_add_signed(step) else {
+                    return false;
+                };
+                beside[axis] = to;
+                cell.shape.sides[side as usize] != SideCover::Whole
+                    && to < self.padded[axis]
+                    && self.holds(&self.shading, beside)
+            });
+            if open {
+                let word = cell.at[2] * self.padded[1] + cell.at[1];
+                let bit = W::ONE << cell.at[0];
+                self.occluding.across_z[word] |= bit;
+                for board in self.whole_sides.iter_mut().chain(&mut self.covered_sides) {
+                    board.across_z[word] &= !bit;
+                }
+            }
+            !open
+        });
+        self.cut_cells = cells;
+    }
+
+    fn holds(&self, board: &Board<W>, [x, y, z]: [usize; 3]) -> bool {
+        board.across_z[z * self.padded[1] + y].low_bit(x as u32) != 0
+    }
+
     /// The box's solid cells, without the halo.
     fn solid_cells(&self) -> u32 {
         let within = low_bits::<W>(self.size[0]) << 1;
@@ -587,6 +656,11 @@ impl<W: Word> TypedBoards<W> {
                 faces |= see_through[own + step];
                 let beside = see_through[own + step] & see_through[across + step] & within;
                 faces &= !self.same_slot(axis, own + step, across + step, beside);
+                if self.any_shading {
+                    let smooth = self.shading.across(axis)[across + step];
+                    let beside = see_through[own + step] & smooth & within;
+                    faces &= !self.covered_by_smooth(axis, own + step, across + step, beside);
+                }
             }
             faces &= !occluding[across + step] & within;
             *open = faces;
@@ -618,6 +692,65 @@ impl<W: Word> TypedBoards<W> {
             visible += open.count_ones();
         }
         visible
+    }
+
+    /// The bits of `cells`, see-through cubes of row `own` before a
+    /// reconstructed material in row `across`, whose faces toward it can go.
+    ///
+    /// Reconstructed surfaces meet a see-through cube as they meet air, so
+    /// that surface lies at or near the face: exactly on it where both
+    /// densities are equal, as on a flat bed under water, where the two would
+    /// fight in depth.
+    ///
+    /// A dual-contoured Blocky solid without roughness meshes its block
+    /// exactly, so its surface is the face wherever it is drawn and stands in
+    /// for it. Any other placement leaves some space between face and surface,
+    /// which opens only into that solid's neighbours across the face's plane.
+    /// When each of those is solid or the cube's own material, nothing but the
+    /// material can be seen there and the surface stands in for the face. A
+    /// neighbour that is air or another see-through material (a shore) keeps
+    /// the face: a Smooth or Sharp surface rounds away from it there, leaving
+    /// it partly exposed rather than lying on it.
+    fn covered_by_smooth(&self, axis: usize, own: usize, across: usize, cells: W) -> W {
+        let mut covered = W::ZERO;
+        let mut left = cells;
+        let to_row = self.row_steps(axis).1;
+        while left != W::ZERO {
+            let bit = left.trailing_zeros();
+            left &= !(W::ONE << bit as usize);
+            let kind = |at, bit| self.kinds[self.kind_at(axis, at, bit) as usize];
+            let slot = kind(own, bit).slot;
+            let closed = |at: usize, bit: u32| {
+                let holds = |board: &Board<W>| board.across(axis)[at].low_bit(bit) != 0;
+                holds(&self.occluding)
+                    || holds(&self.shading)
+                    || (holds(&self.see_through) && kind(at, bit).slot == slot)
+                    || self.holds_cut(axis, at, bit)
+            };
+            let around = [across - to_row, across, across + to_row];
+            if kind(across, bit).exact
+                || around
+                    .iter()
+                    .all(|at| (bit - 1..=bit + 1).all(|bit| closed(*at, bit)))
+            {
+                covered |= W::ONE << bit as usize;
+            }
+        }
+        covered
+    }
+
+    /// Whether the cell at `bit` of row `at` across `axis` is one that is cut.
+    fn holds_cut(&self, axis: usize, at: usize, bit: u32) -> bool {
+        !self.cut_cells.is_empty() && {
+            let [_, y_cells, z_cells] = self.padded;
+            let bit = bit as usize;
+            self.cut_at(match axis {
+                0 => [at / z_cells, bit, at % z_cells],
+                1 => [at / y_cells, at % y_cells, bit],
+                _ => [bit, at % y_cells, at / y_cells],
+            })
+            .is_some()
+        }
     }
 
     /// The bits of `cells` whose cells in two rows have the same slot.
@@ -663,9 +796,13 @@ impl<W: Word> TypedBoards<W> {
         if occluded {
             let above = across(dir, plane) * to_plane;
             let occluding = self.occluding.across(axis);
+            let shading = self.any_shading.then(|| self.shading.across(axis));
             for row in 1..=rows {
                 if faces.open[row] != W::ZERO {
-                    let around = [row - 1, row, row + 1].map(|row| occluding[above + row * to_row]);
+                    let around = [row - 1, row, row + 1].map(|row| {
+                        let at = above + row * to_row;
+                        shading.map_or(occluding[at], |shading| occluding[at] | shading[at])
+                    });
                     faces.levels[row] = corner_level_bits(around, dir.is_positive());
                 }
             }
@@ -927,10 +1064,11 @@ impl<W: Word> TypedBoards<W> {
                 at[axis] as isize + (to(corner, axis) + to(*cell, axis)) as isize / 2
             });
             let inside = (0..3).all(|axis| (0..self.padded[axis] as isize).contains(&place[axis]));
-            inside
-                && self.occluding.across_z[place[2] as usize * self.padded[1] + place[1] as usize]
-                    .low_bit(place[0] as u32)
-                    != 0
+            inside && {
+                let row = place[2] as usize * self.padded[1] + place[1] as usize;
+                let closing = self.occluding.across_z[row] | self.shading.across_z[row];
+                closing.low_bit(place[0] as u32) != 0
+            }
         });
         3 - closed.count().min(3) as u8
     }
