@@ -252,6 +252,9 @@ pub struct VoxelMeshChunk {
     /// All else here but the distance field and `multi_loop_cells` is of the
     /// cubes alone then. It carries the distance field where there are none.
     pub smooth: Option<Arc<VoxelMeshChunk>>,
+    /// Whether its cubes touch a reconstructed surface
+    /// (`svc_mesh::CubeFaces::touches_smooth`): both are drawn fine there.
+    pub touches_smooth: bool,
     /// Sixteen unorm8 terrain layer weights per vertex when the session has
     /// terrain layers (`svc_mesh::MeshPayload::layer_weights`); empty
     /// otherwise.
@@ -472,6 +475,9 @@ pub struct VoxelCollisionScene {
     noncollidable_bits: Arc<[u64]>,
     /// Shared so an unchanged chunk's mesh is never copied.
     mesh_chunks: BTreeMap<ChunkCoord, Arc<VoxelMeshChunk>>,
+    /// How many of `mesh_chunks` each section of [`Self::cube_levels`] covers
+    /// whose cubes touch a reconstructed surface.
+    sections_touching: BTreeMap<(u32, [i64; 3]), u32>,
     /// The sum of `mesh_chunks`' `multi_loop_cells`, kept as meshes are
     /// installed and removed.
     multi_loop_cells: u64,
@@ -791,6 +797,10 @@ impl VoxelCollisionScene {
             .values()
             .map(|chunk| chunk.multi_loop_cells.len() as u64)
             .sum();
+        let mut sections_touching = BTreeMap::new();
+        for (coordinate, _) in mesh_chunks.iter().filter(|(_, mesh)| mesh.touches_smooth) {
+            count_touching(&mut sections_touching, *coordinate, true);
+        }
         let projection = CollisionProjection::build(&VoxelWorld::new(grid));
         let mut scene = Self {
             projection,
@@ -801,6 +811,7 @@ impl VoxelCollisionScene {
             noncollidable_materials: BTreeSet::new(),
             noncollidable_bits: Arc::from([]),
             mesh_chunks,
+            sections_touching,
             multi_loop_cells,
             mesh_update: VoxelChunkMeshUpdate {
                 source_revision: revisions.source,
@@ -2045,10 +2056,13 @@ impl VoxelCollisionScene {
                     // Built before a world-origin rebase, it goes where this
                     // frame places it.
                     self.multi_loop_cells += mesh.multi_loop_cells.len() as u64;
-                    if let Some(replaced) =
-                        self.mesh_chunks.insert(coordinate, placed_in(grid, mesh))
-                    {
+                    let touches = mesh.touches_smooth;
+                    let replaced = self.mesh_chunks.insert(coordinate, placed_in(grid, mesh));
+                    if let Some(replaced) = &replaced {
                         self.multi_loop_cells -= replaced.multi_loop_cells.len() as u64;
+                    }
+                    if touches != replaced.is_some_and(|mesh| mesh.touches_smooth) {
+                        count_touching(&mut self.sections_touching, coordinate, touches);
                     }
                     rebuilt_chunks += 1;
                     rebuilt.push(coordinate);
@@ -2056,6 +2070,9 @@ impl VoxelCollisionScene {
                 None => {
                     if let Some(removed) = self.mesh_chunks.remove(&coordinate) {
                         self.multi_loop_cells -= removed.multi_loop_cells.len() as u64;
+                        if removed.touches_smooth {
+                            count_touching(&mut self.sections_touching, coordinate, false);
+                        }
                         removed_chunks += 1;
                     }
                 }
@@ -2481,7 +2498,9 @@ impl RebuildSource<'_> {
                 (None, Some(surface)) => surface,
                 (Some(cubes), surface) => {
                     let cubes = place_mesh(grid, coordinate, VoxelMesh::Cubes(cubes));
-                    if surface.is_none() && cubes.content_hash == before.content_hash {
+                    let same = cubes.content_hash == before.content_hash
+                        && cubes.touches_smooth == before.touches_smooth;
+                    if surface.is_none() && same {
                         return RebuiltMesh::Same;
                     }
                     let smooth = match surface {
@@ -2686,6 +2705,23 @@ fn placed_in(grid: VoxelGridSpec, mesh: Arc<VoxelMeshChunk>) -> Arc<VoxelMeshChu
     })
 }
 
+/// Counts a chunk whose cubes touch a reconstructed surface in the sections
+/// over it, or no longer.
+fn count_touching(sections: &mut BTreeMap<(u32, [i64; 3]), u32>, chunk: ChunkCoord, touches: bool) {
+    for level in 1..=CUBE_LEVELS {
+        let section = (level, chunk.to_array().map(|edge| edge >> level));
+        let count = sections.entry(section).or_default();
+        if touches {
+            *count += 1;
+        } else {
+            *count -= 1;
+            if *count == 0 {
+                sections.remove(&section);
+            }
+        }
+    }
+}
+
 fn build_mesh_chunks(
     world: &VoxelWorld,
     options: &SurfaceMeshOptions,
@@ -2719,10 +2755,12 @@ fn place_mesh(grid: VoxelGridSpec, coordinate: ChunkCoord, mesh: VoxelMesh) -> V
     let (origin_voxel, size) = (first.to_array(), grid.chunk_dims().to_array());
     let (mut layer_weights, mut layer_palette) = (Vec::new(), Vec::new());
     let mut multi_loop_cells = Vec::new();
+    let mut touches_smooth = false;
     let (content_hash, surface);
     let (surface_mode, groups, bounds, stats, field) = match mesh {
         VoxelMesh::Cubes(cubes) => {
             content_hash = cube_faces_hash(&cubes);
+            touches_smooth = cubes.touches_smooth;
             surface = VoxelSurface::Cubes {
                 faces: Arc::new(cubes.faces),
                 shape: cubes.shape,
@@ -2763,6 +2801,7 @@ fn place_mesh(grid: VoxelGridSpec, coordinate: ChunkCoord, mesh: VoxelMesh) -> V
         size,
         surface,
         smooth: None,
+        touches_smooth,
         layer_weights: Arc::new(layer_weights),
         layer_palette: Arc::new(layer_palette),
         distance_field: Arc::new(distance_field),

@@ -22,10 +22,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use core_space::Direction6;
 
 use super::{
-    levels, reach::ChunkReach, terrain_layers::LayerField,
-    texture_mapping::voxel_surface_texture_basis, MaterialSurface, MeshBounds, MeshError,
-    MeshGroup, MeshPayload, MeshStats, SurfaceMaterials, SurfaceMeshLimits, SurfaceMode,
-    VertexPlacement,
+    reach::ChunkReach, terrain_layers::LayerField, texture_mapping::voxel_surface_texture_basis,
+    MaterialSurface, MeshBounds, MeshError, MeshGroup, MeshPayload, MeshStats, SurfaceMaterials,
+    SurfaceMeshLimits, SurfaceMode, VertexPlacement,
 };
 
 const CORNERS: [[usize; 3]; 8] = [
@@ -261,15 +260,7 @@ impl Lattice {
     /// block, solid only where the whole block is, at the block's smallest
     /// value in coarse units and with its majority material. The origin and
     /// dimensions are even.
-    ///
-    /// With `is_cube`, which says what slots are cubes drawn apart, a block of
-    /// both is a cube's where the wide cube there is drawn
-    /// ([`levels::cubes_show`]), and the surface leaves out what that one shows.
-    pub(super) fn coarsened(
-        &self,
-        is_cube: Option<&dyn Fn(u16) -> bool>,
-        limits: SurfaceMeshLimits,
-    ) -> Result<Self, MeshError> {
+    pub(super) fn coarsened(&self, limits: SurfaceMeshLimits) -> Result<Self, MeshError> {
         debug_assert!(self.origin.iter().all(|value| value % 2 == 0));
         debug_assert!(self.dims.iter().all(|value| value % 2 == 0));
         let dims = self.dims.map(|value| value / 2);
@@ -288,17 +279,9 @@ impl Lattice {
                     coarse.values[index] =
                         value.signum() * (value.abs() / 2.0).max(MINIMUM_MAGNITUDE);
                     if value > 0.0 {
-                        let slots = block.map(|index| self.materials[index]);
-                        let wanted = is_cube.map(|is_cube| {
-                            let cubes = slots.map(is_cube);
-                            (is_cube, levels::cubes_show(cubes, [true; 8]))
-                        });
-                        let of_kind = |slot: &u16| {
-                            wanted.is_none_or(|(is_cube, cubes)| is_cube(*slot) == cubes)
-                        };
-                        let counted = slots.map(|slot| Some(slot).filter(of_kind));
                         coarse.materials[index] =
-                            majority_material(counted).expect("a solid block has materials");
+                            majority_material(block.map(|index| Some(self.materials[index])))
+                                .expect("a solid block has materials");
                     }
                 }
             }

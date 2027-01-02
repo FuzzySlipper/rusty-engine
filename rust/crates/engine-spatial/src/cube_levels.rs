@@ -438,6 +438,13 @@ impl VoxelCollisionScene {
             .map(|chunk| chunk.to_array())
     }
 
+    /// Whether cubes touch a reconstructed surface in a section of `level`. It
+    /// has no wide cubes to draw then: the surface ends at the cubes as they
+    /// are, and would be open where a wide one does not stand.
+    pub fn touches_smooth(&self, level: u32, section: [i64; 3]) -> bool {
+        self.sections_touching.contains_key(&(level, section))
+    }
+
     /// The faces missing on one `side` of a drawn piece, a section of
     /// `level` or, at 0, a chunk of the scene, where what is drawn beside it
     /// is of the wider level `beside` (`svc_mesh::mesh_level_seam`): a mesh

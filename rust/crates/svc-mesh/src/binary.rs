@@ -223,6 +223,9 @@ struct TypedBoards<W: Word> {
     /// The occluding cells of reconstructed materials.
     shading: Board<W>,
     any_shading: bool,
+    /// All reconstructed cells, as rows along x.
+    smooth: Vec<W>,
+    any_smooth: bool,
     /// The bits of each solid cell's index into `kinds`.
     kind_bits: Vec<Board<W>>,
     kind_boards: usize,
@@ -253,6 +256,8 @@ impl<W: Word> Default for TypedBoards<W> {
             any_see_through: false,
             shading: Board::default(),
             any_shading: false,
+            smooth: Vec::new(),
+            any_smooth: false,
             kind_bits: Vec::new(),
             kind_boards: 0,
             kinds: Vec::new(),
@@ -289,6 +294,15 @@ impl Boards<'_> {
         match &mut self.0 {
             BoardsKind::Narrow(boards) => boards.put_row(at, cells, options),
             BoardsKind::Wide(boards) => boards.put_row(at, cells, options),
+        }
+    }
+
+    /// Whether cubes and a reconstructed material touch in the box or at it
+    /// ([`crate::CubeFaces::touches_smooth`]).
+    pub(crate) fn touches_smooth(&self) -> bool {
+        match &self.0 {
+            BoardsKind::Narrow(boards) => boards.touches_smooth(),
+            BoardsKind::Wide(boards) => boards.touches_smooth(),
         }
     }
 
@@ -366,6 +380,7 @@ impl<W: Word> TypedBoards<W> {
         self.padded = size.map(|edge| edge + 2);
         self.any_see_through = false;
         self.any_shading = false;
+        self.any_smooth = false;
         self.kind_boards = 0;
         self.kinds.clear();
         self.kind_index.clear();
@@ -408,11 +423,21 @@ impl<W: Word> TypedBoards<W> {
     #[inline]
     fn put_shading(&mut self, kind: u32, word: usize, run: W) -> bool {
         let kind = self.kinds[kind as usize];
-        if kind.reconstructed && !kind.see_through {
+        if !kind.reconstructed {
+            return false;
+        }
+        if !self.any_smooth {
+            self.any_smooth = true;
+            self.smooth.clear();
+            let words = self.padded[1] * self.padded[2];
+            self.smooth.resize(words, W::ZERO);
+        }
+        self.smooth[word] |= run;
+        if !kind.see_through {
             self.shading.across_z[word] |= run;
             self.any_shading = true;
         }
-        kind.reconstructed
+        true
     }
 
     #[inline]
@@ -507,6 +532,36 @@ impl<W: Word> TypedBoards<W> {
         }
         self.recent[at] = (encoded, kind);
         kind
+    }
+
+    /// Whether a cube in the box touches a reconstructed cell, or such a cell in
+    /// the box a cube ([`crate::CubeFaces::touches_smooth`]). See-through cubes
+    /// do not count: a surface goes on beneath them.
+    fn touches_smooth(&self) -> bool {
+        if !self.any_smooth {
+            return false;
+        }
+        let mut cubes = self.occluding.across_z.clone();
+        for cell in &self.cut_cells {
+            cubes[cell.at[2] * self.padded[1] + cell.at[1]] |= W::ONE << cell.at[0];
+        }
+        let within = low_bits::<W>(self.size[0]) << 1;
+        let touch = |row: W, others: &[W], at: usize| {
+            let row = row & within;
+            if row == W::ZERO {
+                return false;
+            }
+            let layers = [at - self.padded[1], at, at + self.padded[1]];
+            let near = layers.iter().flat_map(|at| &others[at - 1..=at + 1]);
+            let near = near.fold(W::ZERO, |near, row| near | *row);
+            row & (near | near << 1 | near >> 1) != W::ZERO
+        };
+        (1..=self.size[2]).any(|z| {
+            (1..=self.size[1]).any(|y| {
+                let at = z * self.padded[1] + y;
+                touch(cubes[at], &self.smooth, at) || touch(self.smooth[at], &cubes, at)
+            })
+        })
     }
 
     /// Where the rows across `axis` are in a board: the steps to the next

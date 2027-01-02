@@ -4,6 +4,9 @@
 //! levels meet, a seam, a mesh of the faces neither has
 //! (`VoxelCollisionScene::level_seam`), goes with the finer.
 //!
+//! A section in which cubes touch a reconstructed surface is not drawn: that
+//! surface ends at the cubes as they are.
+//!
 //! Nearest of all, chunks have their relief (`VoxelCollisionScene::relief`),
 //! once a worker made it.
 
@@ -902,7 +905,9 @@ impl<'a> Choice<'a> {
         }
         let held = self.held.contains_key(&piece);
         let nearness = self.nearness(piece);
-        if nearness > 1.0 {
+        if self.scene.touches_smooth(level, coord) {
+            // Of its chunks those are drawn as they are, however far.
+        } else if nearness > 1.0 {
             // Enough others turn wider: this one's pieces stay.
             let full = self.some && !held && !ahead && self.joins >= JOINS;
             if !(full && self.is_drawn_finer(piece)) {

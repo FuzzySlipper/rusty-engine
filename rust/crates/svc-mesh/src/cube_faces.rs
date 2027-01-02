@@ -24,6 +24,11 @@ pub struct CubeFaces {
     pub stats: MeshStats,
     /// [`MeshPayload::distance_field`].
     pub distance_field: Option<distance_field::DistanceField>,
+    /// Whether, in a chunk of a world, a cube is beside a cell of a
+    /// reconstructed material by a side, an edge or a corner. That one's
+    /// surface ends at such cubes, and they close it as they stand, so both
+    /// are drawn fine there.
+    pub touches_smooth: bool,
 }
 
 impl CubeFaces {
@@ -155,6 +160,7 @@ impl CubeFaces {
             groups,
             bounds,
             distance_field: None,
+            touches_smooth: false,
         })
     }
 
@@ -231,6 +237,7 @@ impl CubeFaces {
                 ..first.stats
             },
             distance_field: None,
+            touches_smooth: false,
         };
         let mut last = None;
         for (like, (region, at), faces) in runs {

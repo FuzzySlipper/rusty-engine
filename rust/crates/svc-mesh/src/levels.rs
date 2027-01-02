@@ -12,8 +12,9 @@
 //! lit window narrower than its frame the light is left.
 //!
 //! In a world that has reconstructed materials too, the cells of those stay
-//! what they are, and show no face: their surface is drawn apart. Where a wider
-//! cell covers both, [`cubes_show`] says which it is.
+//! what they are, and show no face: their surface is drawn apart. That one has
+//! no triangles where a cube stands, so a wider cube, which may stand elsewhere,
+//! is not drawn where cubes touch it ([`crate::CubeFaces::touches_smooth`]).
 
 use std::cell::RefCell;
 
@@ -44,30 +45,6 @@ const GLOW_COUNTS: u32 = 4;
 /// and over it, where the block that stood on them is and what covers that.
 const LOOKS_BESIDE: i64 = 1;
 const LOOKS_ABOVE: i64 = 3;
-
-/// Whether a block of cubes and cells of a reconstructed material is a cube:
-/// where at least as many of its four columns end in one above as in that
-/// material. The ground directly beneath a cube counts as that one's, so the
-/// foot of a wall one cube thick reaches into it, and a post's goes.
-///
-/// `cubes` and `solid` are by cell: along x, then y (up), then z.
-pub(crate) fn cubes_show(cubes: [bool; 8], solid: [bool; 8]) -> bool {
-    if cubes == solid {
-        return true;
-    }
-    let (mut cube, mut other, mut stands) = (0, 0, 0);
-    for column in [0, 1, 4, 5] {
-        let [low, high] = [column, column + 2];
-        let top = if solid[high] { high } else { low };
-        if cubes[top] {
-            cube += 1;
-            stands += 1 + usize::from(top == high && solid[low]);
-        } else if solid[top] {
-            other += 1;
-        }
-    }
-    cube >= other && stands >= STANDS_FROM
-}
 
 /// Cells of a chunk, by their places in it: from `low` up to `high`, which is
 /// past the last.
@@ -240,7 +217,6 @@ pub fn coarser_chunk(
     if children.iter().all(|(_, _, made)| made.is_none()) {
         return None;
     }
-    let mixed = !options.all_greedy();
     COARSER_SCRATCH.with(|scratch| {
         let mut scratch = scratch.borrow_mut();
         let CoarserScratch {
@@ -268,7 +244,7 @@ pub fn coarser_chunk(
         let mut differs: Option<CellBox> = None;
         for (child, offset, made) in children {
             let Some(made) = made else { continue };
-            let padded = Padded::around(finer, child, made, mixed, padded_buf, rows_buf);
+            let padded = Padded::around(finer, child, made, padded_buf, rows_buf);
             if padded.is_none() && held.is_none() {
                 continue;
             }
@@ -359,8 +335,6 @@ struct Padded<'a> {
     /// By y and z as the cells are, what each row of them holds from end to
     /// end, where it is one value: of the chunk's own and those over it.
     rows: &'a mut Vec<Option<Code>>,
-    /// Whether some cells may be of a reconstructed material.
-    mixed: bool,
 }
 
 impl<'a> Padded<'a> {
@@ -369,7 +343,6 @@ impl<'a> Padded<'a> {
         world: &VoxelWorld,
         coord: ChunkCoord,
         made: CellBox,
-        mixed: bool,
         buf: &'a mut Vec<Code>,
         rows: &'a mut Vec<Option<Code>>,
     ) -> Option<Self> {
@@ -387,7 +360,6 @@ impl<'a> Padded<'a> {
             steps: [width, width * height],
             cells: buf,
             rows,
-            mixed,
         };
         for around in chunks_around(coord) {
             let offset = cells_between(around, coord, size);
@@ -475,17 +447,6 @@ impl<'a> Padded<'a> {
         if !grown && block.iter().all(|cell| self.cells[first + cell] == any) {
             return any;
         }
-        // Of cubes and a reconstructed material, it is one of the two.
-        let cubes = self.mixed.then(|| {
-            // By cell as `cubes_show` has them: the block's upper are first.
-            let slots: [_; 8] = std::array::from_fn(|cell| {
-                let (x, y, z) = (cell & 1, cell >> 1 & 1, cell >> 2);
-                slot_of(self.cells[first + block[x | z << 1 | (1 - y) << 2]])
-            });
-            let cube = |slot: Option<u16>| slot.is_some_and(|slot| options.is_cube(slot));
-            cubes_show(slots.map(cube), slots.map(|slot| slot.is_some()))
-        });
-        let is_wanted = |slot: u16| cubes.is_none_or(|cubes| options.is_cube(slot) == cubes);
         let mut votes = Votes::default();
         let steps = [1, self.steps[0], self.steps[1]].map(|step| step as isize);
         let mut open = [(0, [0; 2], 0); 8 * 6];
@@ -493,7 +454,7 @@ impl<'a> Padded<'a> {
         for (index, cell) in block.iter().enumerate() {
             let at = first + cell;
             let value = self.cells[at];
-            let Some(slot) = slot_of(value).filter(|slot| is_wanted(*slot)) else {
+            let Some(slot) = slot_of(value) else {
                 continue;
             };
             // Where nothing is seen, what most of it is.
@@ -517,7 +478,7 @@ impl<'a> Padded<'a> {
                 let look = |step: isize| {
                     let at = at.wrapping_add_signed(step);
                     let value = self.cells[at];
-                    let slot = slot_of(value).filter(|slot| is_wanted(*slot))?;
+                    let slot = slot_of(value)?;
                     self.shows(slot, at.wrapping_add_signed(side), options)
                         .then_some(value)
                 };
@@ -530,7 +491,7 @@ impl<'a> Padded<'a> {
             for cell in &block {
                 let at = above + cell;
                 let value = self.cells[at];
-                if let Some(slot) = slot_of(value).filter(|slot| is_wanted(*slot)) {
+                if let Some(slot) = slot_of(value) {
                     if self.shows(slot, at + self.steps[0], options) {
                         votes.add(value, OWN_VOTE);
                     }
@@ -926,63 +887,6 @@ mod tests {
         };
         assert_eq!(meadow(0), 0);
         assert!(meadow(60) > meadow(35) && meadow(35) > 0);
-    }
-
-    /// The wide cubes and the coarse surface beside them, which another mesher
-    /// makes, take each cell of their world for the same.
-    #[test]
-    fn a_wide_cell_is_a_cube_or_the_coarse_surface_and_never_both_or_neither() {
-        const SOIL: u16 = 4;
-        let soil = crate::MaterialSurface {
-            mode: crate::SurfaceMode::DualContouring,
-            character: Default::default(),
-        };
-        let options = SurfaceMeshOptions {
-            materials: crate::SurfaceMaterials::new([(SOIL, soil)]).unwrap(),
-            ..SurfaceMeshOptions::default()
-        };
-        // A wall, a post, a floor let into the ground, and soil in heaps.
-        let cells = |[x, y, z]: [i64; 3]| {
-            let wall = x == 5 && y < 14 || z == 10 && x > 6 && y < 12;
-            let post = (x, z) == (2, 3) && y < 15;
-            let floor = x > 9 && z < 7 && y == 6;
-            if wall || post || floor {
-                TURF
-            } else if y < 7 + (x / 3 + z / 4) % 3 {
-                SOIL
-            } else {
-                0
-            }
-        };
-        let fine = world([0; 3], [EDGE * 2; 3], cells);
-        let wide = halved(&fine, &options);
-        let is_cube = |slot: u16| slot != SOIL;
-        let (mut cubes, mut soils) = (0, 0);
-        for chunk in 0..8_i64 {
-            let coord = ChunkCoord::new(chunk & 1, chunk >> 1 & 1, chunk >> 2);
-            let origin = coord.to_array().map(|edge| edge * EDGE);
-            let lattice = crate::chunk_lattice(&fine, coord, 0, options.limits).unwrap();
-            let lattice = (lattice.coarsened(Some(&is_cube), options.limits)).unwrap();
-            let edge = EDGE / 2;
-            for at in 0..edge * edge * edge {
-                let cell = [at % edge, at / edge % edge, at / edge / edge];
-                let solid = lattice.values[at as usize] > 0.0;
-                let material = lattice.materials[at as usize];
-                let place = std::array::from_fn(|axis| origin[axis] / 2 + cell[axis]);
-                let other = slot(&wide, place);
-                // The surface takes a block for solid only where all of it is.
-                if solid {
-                    assert_eq!(is_cube(material), is_cube(other), "{place:?}");
-                    assert!(other != 0, "{place:?}");
-                    *(if is_cube(other) {
-                        &mut cubes
-                    } else {
-                        &mut soils
-                    }) += 1;
-                }
-            }
-        }
-        assert!(cubes > 20 && soils > 50, "{cubes} {soils}");
     }
 
     #[test]

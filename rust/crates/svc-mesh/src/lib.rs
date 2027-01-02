@@ -1420,6 +1420,15 @@ impl<'a> Neighbourhood<'a> {
             })
     }
 
+    /// [`CubeFaces::touches_smooth`] of the chunk.
+    fn cubes_touch_smooth(&self, options: &SurfaceMeshOptions) -> bool {
+        let size = self.size.map(|edge| edge as usize);
+        binary::with_boards(size, |boards| {
+            self.put_cells(boards, options);
+            boards.touches_smooth()
+        })
+    }
+
     /// The rows of one of the chunks that are within `halo` cells of the middle
     /// one, each with its place in the padded box.
     fn rows(&self, index: usize, halo: u32, mut each: impl FnMut([usize; 3], CellRow<'_>)) {
@@ -1489,11 +1498,11 @@ fn mesh_cubes_of_chunk(
         return mesh_cubes_of_chunk_by_cell(world, spec, coord, chunk, around, options);
     }
     let occlusion = (options.vertex_occlusion > 0.0).then_some(options.vertex_occlusion);
-    let faces = binary::with_boards(size, |boards| {
+    let (touches_smooth, faces) = binary::with_boards(size, |boards| {
         around.put_cells(boards, options);
-        boards.faces(occlusion.is_some())
+        (boards.touches_smooth(), boards.faces(occlusion.is_some()))
     });
-    CubeFaces::of(
+    let cubes = CubeFaces::of(
         &faces.quads,
         CubeShape {
             base: [0; 3],
@@ -1506,7 +1515,11 @@ fn mesh_cubes_of_chunk(
         around.origin,
         [faces.source_faces, faces.faces_culled],
         SurfaceMeshLimits::default(),
-    )
+    )?;
+    Ok(CubeFaces {
+        touches_smooth,
+        ..cubes
+    })
 }
 
 /// The longest edge of a region [`mesh_cube_region`] meshes.
@@ -1784,8 +1797,9 @@ pub fn mesh_surface_region(
 /// for [`mesh_voxel_chunk`]. A scene that keeps cubes apart gets its
 /// reconstructed surface alone; in one with terrain layers cube materials keep
 /// their full resolution faces. `None` when the chunk is absent, every
-/// material is drawn as cubes, no reconstructed surface reaches a chunk whose
-/// cubes are kept apart, or the chunk edge is odd.
+/// material is drawn as cubes, or the chunk edge is odd, and where cubes are
+/// kept apart when no reconstructed surface reaches the chunk or cubes touch it
+/// there ([`CubeFaces::touches_smooth`]).
 pub fn mesh_chunk_coarse_in_world(
     world: &VoxelWorld,
     coord: ChunkCoord,
@@ -1798,17 +1812,14 @@ pub fn mesh_chunk_coarse_in_world(
         return None;
     }
     let around = Neighbourhood::around(world, &spec, coord);
-    if options.cubes_apart() && !around.smooth_reaches(2, options) {
+    if options.cubes_apart()
+        && (!around.smooth_reaches(2, options) || around.cubes_touch_smooth(options))
+    {
         return None;
     }
     Some((|| {
         let origin = spec.chunk_origin_voxel(coord).to_array();
-        let is_cube = |slot: u16| options.is_cube(slot);
-        let is_cube = options
-            .cubes_apart()
-            .then_some(&is_cube as &dyn Fn(u16) -> bool);
-        let lattice =
-            chunk_lattice(world, coord, 2, options.limits)?.coarsened(is_cube, options.limits)?;
+        let lattice = chunk_lattice(world, coord, 2, options.limits)?.coarsened(options.limits)?;
         let owner = surface::Owner {
             min: origin.map(|value| value / 2),
             max: std::array::from_fn(|axis| (origin[axis] + size[axis]) / 2),

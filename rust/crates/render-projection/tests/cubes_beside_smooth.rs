@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use core_space::Direction6;
 use engine_spatial::{
-    MaterialSurface, MaterialVoxel, SurfaceCharacter, SurfaceMaterials, SurfaceMeshOptions,
-    SurfaceMode, VoxelCollisionScene, VoxelEdit, VoxelEditService,
+    DeferredChunkRebuild, MaterialSurface, MaterialVoxel, SurfaceCharacter, SurfaceMaterials,
+    SurfaceMeshOptions, SurfaceMode, VoxelCollisionScene, VoxelEdit, VoxelEditService,
 };
 use render_model::{
     MeshPayloadDescriptor, MeshPayloadSource, RenderDiff, RenderHandle, RenderMaterialDescriptor,
@@ -141,7 +141,7 @@ impl Drawn {
 
     /// The faces of cubes, each as those of half cubes, and the triangles of
     /// what is not cubes by their corners, in cells.
-    fn read(&self) -> (Vec<HalfFace>, Vec<[[i64; 3]; 3]>) {
+    fn read(&self) -> Faces {
         let (mut faces, mut triangles) = (Vec::new(), Vec::new());
         for (place, payload) in self.nodes.values() {
             let Some(payload) = payload else { continue };
@@ -178,6 +178,9 @@ const UNITS: f64 = 4096.0;
 
 /// A half cube and the side of it that shows.
 type HalfFace = ([i64; 3], Direction6);
+
+/// What [`Drawn::read`] gives.
+type Faces = (Vec<HalfFace>, Vec<[[i64; 3]; 3]>);
 
 fn half_faces(
     face: &CubeFace,
@@ -336,14 +339,107 @@ fn check(scene: &VoxelCollisionScene, drawn: &mut Drawn, cells: &BTreeMap<[i64; 
     assert!(faces == fresh.read().0 && triangles == others);
 }
 
-/// Each has the distance it is given: one drawn coarse or wide leaves the other
-/// as it was.
-#[test]
-fn soil_and_cubes_are_drawn_coarser_each_by_its_own_distance() {
-    let mut scene = scene(&whole_land(), SurfaceMode::DualContouring);
-    if let Some(rebuild) = scene.rebuild_cube_levels() {
-        rebuild.install(&mut scene);
+/// What lines along the axes, two to a cell each way, meet: the first thing is
+/// something that faces them, and nothing else lies in its plane. Where a mesh
+/// leaves a hole, that is the far side of something, seen from within. Ground
+/// that is `coarse` in parts has its rim a little further in there, so of that
+/// only what is seen from above is told, a cell from the land's edge.
+fn assert_no_hole(coarse: bool, faces: &[HalfFace], triangles: &[[[i64; 3]; 3]], context: &str) {
+    /// By line: how far along it, and whether what is there faces up it.
+    type Met = BTreeMap<[i64; 2], Vec<(f64, bool)>>;
+    // Beside the middle of a half cell, and so beside corners and diagonals.
+    let beside = [0.27, 0.22];
+    for axis in if coarse { 1..2 } else { 0..3 } {
+        let [u, v] = [(axis + 1) % 3, (axis + 2) % 3];
+        let mut met = Met::new();
+        for (at, side) in faces.iter().filter(|(_, side)| side.axis().index() == axis) {
+            let plane = at[axis] + i64::from(side.is_positive());
+            let line = met.entry([at[u], at[v]]).or_default();
+            line.push((plane as f64 / 2.0, side.is_positive()));
+        }
+        for corners in triangles {
+            let [a, b, c] = corners.map(|corner| corner.map(|at| at as f64 / UNITS));
+            let cross = |from: [f64; 3], to: [f64; 3], at: [f64; 2]| {
+                (to[u] - from[u]) * (at[1] - from[v]) - (to[v] - from[v]) * (at[0] - from[u])
+            };
+            let area = cross(a, b, [c[u], c[v]]);
+            if area.abs() < 1.0e-6 {
+                continue;
+            }
+            let span = |axis: usize| {
+                let (low, high) = (
+                    a[axis].min(b[axis]).min(c[axis]),
+                    a[axis].max(b[axis]).max(c[axis]),
+                );
+                (low * 2.0).floor() as i64..=(high * 2.0).floor() as i64
+            };
+            for along in span(u) {
+                for across in span(v) {
+                    let at = [
+                        along as f64 / 2.0 + beside[0],
+                        across as f64 / 2.0 + beside[1],
+                    ];
+                    let shares = [cross(b, c, at), cross(c, a, at), cross(a, b, at)];
+                    let shares = shares.map(|share| share / area);
+                    if shares.iter().all(|share| *share > 0.0) {
+                        let depth = shares[0] * a[axis] + shares[1] * b[axis] + shares[2] * c[axis];
+                        met.entry([along, across])
+                            .or_default()
+                            .push((depth, area > 0.0));
+                    }
+                }
+            }
+        }
+        for (line, mut met) in met {
+            let inside = |at: i64| (2..2 * WIDE - 2).contains(&at);
+            if coarse && !line.into_iter().all(inside) {
+                continue;
+            }
+            met.sort_by(|one, other| one.0.total_cmp(&other.0));
+            for up in if coarse {
+                vec![true]
+            } else {
+                vec![false, true]
+            } {
+                let first = if up { met[met.len() - 1] } else { met[0] };
+                assert_eq!(
+                    first.1, up,
+                    "{context}: a hole on line {line:?} along {axis}: {met:?}"
+                );
+                let there = met
+                    .iter()
+                    .filter(|(at, faces)| *faces == up && (at - first.0).abs() < 1.0e-3);
+                assert_eq!(
+                    there.count(),
+                    1,
+                    "{context}: twice on line {line:?} along {axis}: {met:?}"
+                );
+            }
+        }
     }
+}
+
+/// The land with its levels built, and it drawn with cubes and soil each from
+/// its own distance.
+fn settled(cells: &BTreeMap<[i64; 3], u16>) -> VoxelCollisionScene {
+    let mut scene = scene(cells, SurfaceMode::DualContouring);
+    settle_levels(&mut scene);
+    scene
+}
+
+/// Take the edits into the wide cubes and the coarse ground.
+fn settle_levels(scene: &mut VoxelCollisionScene) {
+    while let Some(rebuild) = DeferredChunkRebuild::coarse(scene) {
+        rebuild.install(scene).unwrap();
+    }
+    while let Some(rebuild) = scene.rebuild_cube_levels() {
+        rebuild.install(scene);
+    }
+}
+
+const FAR: f64 = 1.0e4;
+
+fn set_distances(drawn: &mut Drawn, [cubes, soil]: [f64; 2]) {
     let level = |coarse_distance| {
         Some(VoxelLevelOfDetail {
             viewer: [0.0, 2.0, 0.0],
@@ -352,25 +448,129 @@ fn soil_and_cubes_are_drawn_coarser_each_by_its_own_distance() {
             zoom: None,
         })
     };
-    const FAR: f64 = 1.0e4;
-    let drawn = |cubes: f64, soil: f64| {
-        let mut drawn = Drawn::default();
-        drawn.projector.set_level_of_detail("land", level(cubes));
-        drawn
-            .projector
-            .set_smooth_level_of_detail("land", level(soil));
-        drawn.project(&scene);
-        let (faces, mut triangles) = drawn.read();
-        triangles.sort_unstable();
-        (faces, triangles)
-    };
-    let fine = drawn(FAR, FAR);
-    let (soil_coarse, cubes_wide) = (drawn(FAR, 6.0), drawn(6.0, FAR));
+    drawn.projector.set_level_of_detail("land", level(cubes));
+    drawn
+        .projector
+        .set_smooth_level_of_detail("land", level(soil));
+}
+
+fn drawn_from(scene: &VoxelCollisionScene, distances: [f64; 2]) -> Faces {
+    let mut drawn = Drawn::default();
+    set_distances(&mut drawn, distances);
+    drawn.project(scene);
+    let (faces, mut triangles) = drawn.read();
+    triangles.sort_unstable();
+    (faces, triangles)
+}
+
+/// Each has the distance it is given: one drawn coarse or wide leaves the other
+/// as it was, and where they meet both stay fine, so that no hole opens there.
+#[test]
+fn soil_and_cubes_are_drawn_coarser_each_by_its_own_distance() {
+    let scene = settled(&whole_land());
+    let fine = drawn_from(&scene, [FAR, FAR]);
+    assert_no_hole(false, &fine.0, &fine.1, "fine");
+    let (soil_coarse, cubes_wide) = (
+        drawn_from(&scene, [FAR, 6.0]),
+        drawn_from(&scene, [6.0, FAR]),
+    );
     assert!(soil_coarse.0 == fine.0 && cubes_wide.1 == fine.1);
-    assert!(soil_coarse.1.len() * 3 < fine.1.len() * 2);
+    assert!(soil_coarse.1.len() * 6 < fine.1.len() * 5);
     assert!(cubes_wide.0 != fine.0);
-    let both = drawn(6.0, 6.0);
-    assert!(both.0 == cubes_wide.0 && both.1 == soil_coarse.1);
+    // The top of the wall is drawn of wide cubes, and its foot of its own.
+    let at_the_foot = |faces: &[HalfFace]| {
+        let low = faces.iter().filter(|(at, _)| at[1] < 2 * i64::from(EDGE));
+        low.copied().collect::<Vec<_>>()
+    };
+    assert!(at_the_foot(&cubes_wide.0) == at_the_foot(&fine.0));
+    for distances in [[6.0, FAR], [0.5, FAR], [FAR, 6.0], [6.0, 6.0], [0.5, 0.5]] {
+        let (faces, triangles) = drawn_from(&scene, distances);
+        assert_no_hole(
+            distances[1] < FAR,
+            &faces,
+            &triangles,
+            &format!("{distances:?}"),
+        );
+    }
+}
+
+/// Paths one cube wide let into flat ground, across chunks: wide cubes have
+/// nothing of it, and the ground has no surface under it. Where the ground ends
+/// inside a wide cube, and where at its top.
+#[test]
+fn ground_keeps_what_is_let_into_it_at_every_distance() {
+    for top in [6, 7] {
+        path_in_ground(top);
+    }
+}
+
+fn path_in_ground(top: i64) {
+    let places = (0..WIDE * 16 * WIDE).map(|at| [at % WIDE, at / WIDE % 16, at / WIDE / 16]);
+    // Over it a beam, and in its chunk some soil that does not touch it.
+    let cell = |[x, y, z]: [i64; 3]| match [x, y, z] {
+        [16, 12, 33..39] => Some(WALL),
+        [22, 12, 38] => Some(SOIL),
+        // Paths that begin and end inside a wide cube each way, and paving with
+        // a strip of soil one wide in it.
+        _ if y == top && [4, 13].contains(&x) => Some(WALL),
+        _ if y == top && (28..36).contains(&x) && x != 31 => Some(WALL),
+        _ => (y <= top).then_some(SOIL),
+    };
+    let mut cells: BTreeMap<_, _> = places.filter_map(|at| Some((at, cell(at)?))).collect();
+    let mut scene = settled(&cells);
+    let distances = [[FAR, FAR], [6.0, FAR], [0.5, FAR], [FAR, 0.5], [0.5, 0.5]];
+    let mut drawn = distances.map(|distances| {
+        let mut drawn = Drawn::default();
+        set_distances(&mut drawn, distances);
+        drawn
+    });
+    let mut check = |scene: &VoxelCollisionScene, context: &str| {
+        let each = drawn.iter_mut().zip(distances);
+        let each = each.map(|(drawn, distances)| {
+            drawn.project(scene);
+            let (faces, mut triangles) = drawn.read();
+            triangles.sort_unstable();
+            let context = format!("{top}: {context}, {distances:?}");
+            assert_no_hole(distances[1] < FAR, &faces, &triangles, &context);
+            (faces, triangles)
+        });
+        each.collect::<Vec<_>>()
+    };
+    check(&scene, "at first");
+    // At the border of the chunks at 8: a stone beside the path, one on soil
+    // alone whose chunk had none, a gap in the path, and soil in place of it.
+    let edits = [
+        ("a stone", [7, top, 8], Some(WALL)),
+        ("a stone in the next chunk", [8, top, 7], Some(WALL)),
+        ("a stone far off", [20, top, 24], Some(WALL)),
+        ("a gap", [4, top, 8], None),
+        ("soil in it", [4, top, 7], Some(SOIL)),
+        ("the stone gone", [20, top, 24], Some(SOIL)),
+        ("soil at the beam", [15, 12, 35], Some(SOIL)),
+    ];
+    for (name, address, slot) in edits {
+        let edit = match slot {
+            Some(material_slot) => VoxelEdit::Set {
+                address,
+                material_slot,
+            },
+            None => VoxelEdit::Clear { address },
+        };
+        VoxelEditService::apply(&mut scene, &[edit]).unwrap();
+        match slot {
+            Some(slot) => cells.insert(address, slot),
+            None => cells.remove(&address),
+        };
+        check(&scene, name);
+        settle_levels(&mut scene);
+        let drawn = check(&scene, &format!("{name}, in the levels"));
+        // As it is drawn from the start.
+        let fresh = settled(&cells);
+        assert!(
+            drawn == distances.map(|distances| drawn_from(&fresh, distances)),
+            "{name}"
+        );
+    }
 }
 
 #[test]
