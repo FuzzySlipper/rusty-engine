@@ -75,6 +75,10 @@ const SAW: f64 = 1.4;
 /// Over how many updates the seams of pieces chosen again are made.
 const SHARES: usize = 4;
 
+/// Seams a helping thread is asked in for: one between two levels takes some
+/// hundredths of a millisecond, most of the others nothing.
+const SEAMS_PER_THREAD: usize = 16;
+
 /// How long an update waits for the relief of chunks whose cells changed, so
 /// that a wall does not lose it for a moment with every shot: 4 ms are enough
 /// for those a shot changes. What takes longer is there some frames later, and
@@ -249,19 +253,23 @@ impl Next {
             awaited_relief,
             ..
         } = Choice::of(scene, level, drawn, some);
-        let mut changed = BTreeSet::new();
+        // Both are in the order of the pieces, and gone through side by side.
+        let (mut changed, mut gone) = (BTreeSet::new(), BTreeSet::new());
+        let mut held = drawn.pieces.iter().peekable();
         for (piece, mesh) in &pieces {
-            let same = match (drawn.pieces.get(piece), mesh) {
-                (Some(Some(held)), Some(mesh)) => Arc::ptr_eq(held, mesh),
-                (Some(None), None) => true,
+            while let Some((before, _)) = held.next_if(|(held, _)| *held < piece) {
+                gone.insert(*before);
+            }
+            let same = match (held.next_if(|(held, _)| *held == piece), mesh) {
+                (Some((_, Some(held))), Some(mesh)) => Arc::ptr_eq(held, mesh),
+                (Some((_, None)), None) => true,
                 _ => false,
             };
             if !same {
                 changed.insert(*piece);
             }
         }
-        let gone = (drawn.pieces.keys()).filter(|piece| !pieces.contains_key(piece));
-        let gone: BTreeSet<Piece> = gone.copied().collect();
+        gone.extend(held.map(|(piece, _)| *piece));
         changed.extend(&gone);
         let mut refined = gone;
         refined.retain(|(level, coord)| {
@@ -306,11 +314,14 @@ impl Next {
 
     /// Make at most `count` more seams. Returns whether all are made.
     fn make(&mut self, scene: &VoxelCollisionScene, count: usize) -> bool {
-        for (piece, side) in self.sides.iter().skip(self.seams.len()).take(count) {
+        let left = &self.sides[self.seams.len()..];
+        let left = &left[..count.min(left.len())];
+        let helpers = (left.len() / SEAMS_PER_THREAD).saturating_sub(1);
+        let seams = core_threads::share(helpers, left, |(piece, side)| {
             let beside = (self.pieces.contains_key(piece))
                 .then(|| wider_beside(&self.pieces, *piece, *side))
                 .flatten();
-            let seam = beside
+            beside
                 .and_then(|beside| scene.level_seam(*piece, *side, beside))
                 .map(|mesh| DrawnSeam {
                     kind: SeamKind::Level,
@@ -321,9 +332,9 @@ impl Next {
                         kind: SeamKind::Relief,
                         mesh,
                     })
-                });
-            self.seams.push(seam);
-        }
+                })
+        });
+        self.seams.extend(seams);
         self.seams.len() == self.sides.len()
     }
 
@@ -764,6 +775,9 @@ struct Choice<'a> {
     /// The sections over chunks that changed since the levels were built,
     /// which may not have them yet: a chunk near the viewer is drawn at once.
     ahead: BTreeSet<Piece>,
+    /// Those chosen, in no order: thousands, which a map takes in at once in
+    /// less time than one by one.
+    chosen: Vec<(Piece, Option<Arc<VoxelMeshChunk>>)>,
     pieces: Pieces,
     /// Whether only some of the held pieces are to change.
     some: bool,
@@ -799,6 +813,7 @@ impl<'a> Choice<'a> {
             awaited_relief: BTreeSet::new(),
             near: BTreeSet::new(),
             ahead,
+            chosen: Vec::with_capacity(drawn.pieces.len()),
             pieces: BTreeMap::new(),
             some,
             splits: Vec::new(),
@@ -813,6 +828,7 @@ impl<'a> Choice<'a> {
         for section in widest {
             choice.choose((CUBE_LEVELS, section));
         }
+        choice.pieces = std::mem::take(&mut choice.chosen).into_iter().collect();
         choice.split();
         choice.carve();
         choice
@@ -878,6 +894,7 @@ impl<'a> Choice<'a> {
                 }
             }
         }
+        self.pieces.extend(std::mem::take(&mut self.chosen));
     }
 
     /// The mesh of a section its level has.
@@ -896,7 +913,7 @@ impl<'a> Choice<'a> {
                 if mesh.is_some() && self.relief_nearness(piece) < 1.0 {
                     self.near.insert(coord);
                 }
-                self.pieces.insert(piece, mesh);
+                self.chosen.push((piece, mesh));
             }
             return;
         }
@@ -919,12 +936,12 @@ impl<'a> Choice<'a> {
             let full = self.some && !held && !ahead && self.joins >= JOINS;
             if !(full && self.is_drawn_finer(piece)) {
                 self.joins += usize::from(!held);
-                self.pieces.extend(built.map(|mesh| (piece, mesh)));
+                self.chosen.extend(built.map(|mesh| (piece, mesh)));
                 return;
             }
             self.unfinished = true;
         } else if let (true, true, false, Some(mesh)) = (self.some, held, ahead, built) {
-            self.pieces.insert(piece, mesh);
+            self.chosen.push((piece, mesh));
             self.splits.push((nearness, piece));
             return;
         }

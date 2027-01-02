@@ -278,19 +278,17 @@ struct Selection<'a> {
 /// The selection for one scatter, counting each chunk with `count`; `None`
 /// when `count` cannot count a chunk.
 fn select<'a>(
-    scene: &'a VoxelCollisionScene,
-    field: &VoxelScatterField,
-    scatter: usize,
-    coarse: &impl Fn(&VoxelMeshChunk) -> bool,
+    around: &[(f64, &'a VoxelMeshChunk)],
+    scatter: &VoxelScatter,
     held: &impl Fn(&[i64; 3]) -> bool,
     mut count: impl FnMut(&'a VoxelMeshChunk) -> Option<u64>,
 ) -> Option<Selection<'a>> {
-    let mut budget = u64::from(field.scatters[scatter].maximum_instances);
+    let mut budget = u64::from(scatter.maximum_instances);
     let mut selection = Selection {
         grown: Vec::new(),
         bare: Vec::new(),
     };
-    for (_, chunk) in reached(scene, field, scatter, coarse, held) {
+    for chunk in reached(around, scatter, held) {
         let copies = count(chunk)?;
         if copies > budget {
             selection.bare.push((chunk, copies));
@@ -338,28 +336,38 @@ fn chunk_distance(chunk: &VoxelMeshChunk, viewer: [f64; 3]) -> f64 {
         .sqrt()
 }
 
-/// The chunks a scatter reaches, nearest first: those within its radius,
-/// and placed ones until they are past the hysteresis.
-fn reached<'a>(
+/// The chunks with ground that any of a field's scatters may reach, nearest
+/// first, and how far each is: gathered once for all of them.
+fn ground_around<'a>(
     scene: &'a VoxelCollisionScene,
     field: &VoxelScatterField,
-    scatter: usize,
     coarse: &impl Fn(&VoxelMeshChunk) -> bool,
-    placed: &impl Fn(&[i64; 3]) -> bool,
 ) -> Vec<(f64, &'a VoxelMeshChunk)> {
-    let radius = f64::from(field.scatters[scatter].radius);
-    let mut chunks: Vec<_> = chunks_within(scene, field.viewer, radius * SCATTER_HYSTERESIS)
+    let radii = (field.scatters.iter()).map(|scatter| f64::from(scatter.radius));
+    let reach = radii.fold(0.0, f64::max) * SCATTER_HYSTERESIS;
+    let mut chunks: Vec<_> = chunks_within(scene, field.viewer, reach)
         .into_iter()
-        .filter(|chunk| chunk.parts().any(|mesh| !mesh.groups.is_empty()))
         .map(|chunk| (chunk_distance(chunk, field.viewer), chunk))
-        .filter(|(distance, chunk)| {
-            *distance <= radius
-                || (*distance <= radius * SCATTER_HYSTERESIS && placed(&chunk.chunk))
-        })
+        .filter(|(distance, _)| *distance <= reach)
+        .filter(|(_, chunk)| chunk.parts().any(|mesh| !mesh.groups.is_empty()))
         .filter(|(_, chunk)| !coarse(chunk))
         .collect();
     chunks.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.chunk.cmp(&b.1.chunk)));
     chunks
+}
+
+/// Of the chunks `around`, those a scatter reaches: within its radius, and
+/// placed ones until they are past the hysteresis.
+fn reached<'a, 'b, P: Fn(&[i64; 3]) -> bool>(
+    around: &'b [(f64, &'a VoxelMeshChunk)],
+    scatter: &VoxelScatter,
+    placed: &'b P,
+) -> impl Iterator<Item = &'a VoxelMeshChunk> + use<'a, 'b, P> {
+    let radius = f64::from(scatter.radius);
+    (around.iter())
+        .take_while(move |(distance, _)| *distance <= radius * SCATTER_HYSTERESIS)
+        .filter(move |(distance, chunk)| *distance <= radius || placed(&chunk.chunk))
+        .map(|(_, chunk)| *chunk)
 }
 
 /// The meshed chunks that may lie within `reach` of `viewer`: those in the
@@ -421,9 +429,10 @@ pub(crate) fn scatter_changed(
     }
     #[cfg(test)]
     SELECTION_CHECKS.with(|count| count.set(count.get() + 1));
+    let around = ground_around(scene, field, coarse);
     let changed = (0..field.scatters.len()).any(|scatter| {
         let held = |coord: &[i64; 3]| snapshot.holds(*coord, scatter);
-        let Some(selection) = select(scene, field, scatter, coarse, &held, |chunk| {
+        let Some(selection) = select(&around, &field.scatters[scatter], &held, |chunk| {
             snapshot.known_count(chunk, scatter)
         }) else {
             return true;
@@ -470,14 +479,25 @@ pub(crate) struct ScatterProjection<'a> {
 
 impl ScatterProjection<'_> {
     /// Bring the patches to the field: remove those whose chunk went, out of
-    /// reach or remeshed, and place the ones newly in reach.
+    /// reach or remeshed, and place the ones newly in reach. Of a scene whose
+    /// nodes are `as_before`, seen from where it was, they are right.
     pub(crate) fn project(
         &mut self,
         scene: &VoxelCollisionScene,
         field: Option<&VoxelScatterField>,
         coarse: &impl Fn(&VoxelMeshChunk) -> bool,
+        as_before: bool,
     ) {
         let scatters = field.map_or(&[][..], |field| &field.scatters[..]);
+        if let Some(field) = field.filter(|_| as_before) {
+            let at = Some((field.viewer.map(f64::to_bits), scene.mesh_state()));
+            if (self.snapshot.projected_at == at || self.snapshot.unchanged_at == at)
+                && scatters == self.snapshot.scatters
+                && same_exclusions(&field.exclusions, &self.snapshot.exclusions)
+            {
+                return;
+            }
+        }
         let rebuilt = scatters != self.snapshot.scatters;
         if rebuilt {
             self.snapshot.scatters = scatters.to_vec();
@@ -501,10 +521,11 @@ impl ScatterProjection<'_> {
         let mut placed = BTreeMap::<([i64; 3], usize), Vec<ScatterInstance>>::new();
         let mut over_budget = BTreeMap::new();
         if let Some(field) = field {
+            let around = ground_around(scene, field, coarse);
             for (index, scatter) in scatters.iter().enumerate() {
                 let snapshot = &*self.snapshot;
                 let held = |coord: &[i64; 3]| !rebuilt && snapshot.holds(*coord, index);
-                let selection = select(scene, field, index, coarse, &held, |chunk| {
+                let selection = select(&around, scatter, &held, |chunk| {
                     Some(
                         match snapshot
                             .known_count(chunk, index)

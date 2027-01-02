@@ -619,7 +619,7 @@ pub fn mesh_level_seam(
     let (u_axis, v_axis) = svc_cube_faces::in_plane_axes(side);
     let reader = |world, coord: ChunkCoord| Cells {
         chunk: VoxelWorld::get(world, coord),
-        size,
+        origin: [coord.x * size[0], coord.y * size[1], coord.z * size[2]],
     };
     let across = coord.neighbor(side);
     let covering = |chunk: ChunkCoord| {
@@ -728,12 +728,12 @@ fn opposite(direction: Direction6) -> Direction6 {
 /// One chunk's cells by their place in its world, which is in the chunk.
 struct Cells<'a> {
     chunk: Option<&'a VoxelChunk>,
-    size: [i64; 3],
+    origin: [i64; 3],
 }
 
 impl Cells<'_> {
     fn at(&self, voxel: [i64; 3]) -> Option<VoxelValue> {
-        let [x, y, z] = std::array::from_fn(|axis| voxel[axis].rem_euclid(self.size[axis]) as u32);
+        let [x, y, z] = std::array::from_fn(|axis| (voxel[axis] - self.origin[axis]) as u32);
         self.chunk?.get(LocalVoxelCoord::new(x, y, z))
     }
 }

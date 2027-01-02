@@ -717,6 +717,7 @@ impl VoxelRenderProjector {
             let scene = instance.scene;
             let root_key = VoxelRenderKey::Root(instance.instance_id.clone());
             let layer = self.layer_of(&instance.instance_id);
+            let earlier = operations.len();
             let (snapshot, root) = match self.last_instances.entry(instance.instance_id.clone()) {
                 Entry::Occupied(entry) => {
                     let snapshot = entry.into_mut();
@@ -849,8 +850,12 @@ impl VoxelRenderProjector {
                         .chain(scene.mesh_chunks().map(|chunk| chunk.chunk))
                         .collect(),
                 };
-                for coord in coords {
-                    chunks.project_smooth(coord, smooth(coord));
+                let meshes: Vec<_> = (coords.into_iter())
+                    .map(|coord| (coord, smooth(coord)))
+                    .collect();
+                let payloads = chunks.smooth_payloads(&meshes);
+                for ((coord, mesh), payload) in meshes.into_iter().zip(payloads) {
+                    chunks.project_smooth(coord, mesh, payload);
                 }
             }
             // Cubes with a level of detail are drawn in the pieces chosen for
@@ -1015,6 +1020,7 @@ impl VoxelRenderProjector {
                 scatter_microseconds: 0,
             };
             let started = std::time::Instant::now();
+            let as_before = operations.len() == earlier;
             ScatterProjection {
                 registry: &mut self.registry,
                 instance_id: &instance.instance_id,
@@ -1025,6 +1031,7 @@ impl VoxelRenderProjector {
                 scene,
                 self.scatter_fields.get(&instance.instance_id),
                 &drawn_coarse(&snapshot.coarse, &snapshot.pieces),
+                as_before,
             );
             snapshot.last_projection.scatter_microseconds =
                 started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64;
@@ -1160,6 +1167,27 @@ struct ChunkProjection<'a> {
     unbound: BTreeSet<u16>,
 }
 
+/// A mesh's payload, and its groups' source slots that no renderer slot is
+/// mapped to.
+struct SentPayload {
+    payload: MeshPayloadDescriptor,
+    unbound: BTreeSet<u16>,
+}
+
+/// Whether `chunk` is sent to a node that was as `previous`, or to a new one.
+fn is_sent(
+    previous: Option<&ChunkSnapshot>,
+    chunk: &VoxelMeshChunk,
+    closed_solid: bool,
+    remapped: &Remapped<'_>,
+) -> bool {
+    previous.is_none_or(|previous| {
+        previous.content_hash != chunk.content_hash
+            || previous.closed_solid != closed_solid
+            || remapped.redraws(chunk)
+    })
+}
+
 impl ChunkProjection<'_> {
     fn handle_of(&self, drawn: DrawnMesh) -> Option<RenderHandle> {
         self.registry.handle_of(&VoxelRenderKey::Chunk {
@@ -1211,7 +1239,7 @@ impl ChunkProjection<'_> {
         let closed = self.closed_solid && drawn.1.is_none();
         let previous = self.retained.remove(&drawn);
         let node = (key, drawn, shadow_casting);
-        if let Some(now) = self.bring(node, previous, chunk, closed) {
+        if let Some(now) = self.bring(node, previous, chunk, closed, None) {
             self.retained.insert(drawn, now);
         }
     }
@@ -1223,19 +1251,53 @@ impl ChunkProjection<'_> {
         };
         let previous = self.shadow_retained.remove(&coord);
         let node = (key, ((0, coord), None), ShadowCasting::Only);
-        if let Some(now) = self.bring(node, previous, chunk, self.closed_solid) {
+        if let Some(now) = self.bring(node, previous, chunk, self.closed_solid, None) {
             self.shadow_retained.insert(coord, now);
         }
     }
 
+    /// The payloads of those reconstructed surfaces that [`Self::bring`] will
+    /// send. A chunk's tiles take some tenths of a millisecond to place, and
+    /// dozens of chunks come at once.
+    fn smooth_payloads(
+        &self,
+        meshes: &[([i64; 3], Option<&VoxelMeshChunk>)],
+    ) -> Vec<Option<SentPayload>> {
+        let (retained, remapped) = (&*self.smooth_retained, self.remapped);
+        let (slots, periods, non_occluding) = (self.slots, self.periods, self.non_occluding);
+        let sent = |(coord, mesh): &([i64; 3], Option<&VoxelMeshChunk>)| {
+            let previous = retained.get(coord);
+            mesh.is_some_and(|mesh| is_sent(previous, mesh, false, remapped))
+        };
+        let helpers = meshes.iter().filter(|mesh| sent(mesh)).count();
+        core_threads::share(helpers.saturating_sub(1), meshes, |mesh| {
+            let chunk = mesh.1.filter(|_| sent(mesh))?;
+            let mut unbound = BTreeSet::new();
+            let payload = voxel_mesh_payload_with_material_slots(
+                chunk,
+                slots,
+                periods,
+                false,
+                non_occluding,
+                Some(&mut unbound),
+            );
+            Some(SentPayload { payload, unbound })
+        })
+    }
+
     /// Bring a chunk's reconstructed surface to what is drawn of it beside its
-    /// cubes.
-    fn project_smooth(&mut self, coord: [i64; 3], chunk: Option<&VoxelMeshChunk>) {
+    /// cubes, with its payload if one is sent.
+    fn project_smooth(
+        &mut self,
+        coord: [i64; 3],
+        chunk: Option<&VoxelMeshChunk>,
+        payload: Option<SentPayload>,
+    ) {
         self.visited += 1;
         let key = VoxelRenderKey::smooth(self.instance_id, coord);
         let previous = self.smooth_retained.remove(&coord);
         let node = (key, ((0, coord), None), ShadowCasting::Cast);
-        if let Some(now) = self.bring(node, previous, chunk, false) {
+        if let Some(now) = self.bring(node, previous, chunk, false, payload) {
             self.smooth_retained.insert(coord, now);
         }
     }
@@ -1248,6 +1310,7 @@ impl ChunkProjection<'_> {
         mut previous: Option<ChunkSnapshot>,
         chunk: Option<&VoxelMeshChunk>,
         closed_solid: bool,
+        payload: Option<SentPayload>,
     ) -> Option<ChunkSnapshot> {
         // One that casts otherwise is made anew.
         let stays = chunk.is_some()
@@ -1290,23 +1353,25 @@ impl ChunkProjection<'_> {
         };
         // A caster alone is its view node's twin, which counts for both.
         let is_twin = shadow_casting == ShadowCasting::Only;
-        if previous.is_none_or(|previous| {
-            previous.content_hash != chunk.content_hash
-                || previous.closed_solid != closed_solid
-                || self.remapped.redraws(chunk)
-        }) {
+        if is_sent(previous.as_ref(), chunk, closed_solid, self.remapped) {
             self.published += u64::from(!is_twin);
-            self.operations.push(RenderDiff::ReplaceMeshPayload {
-                handle,
-                payload: voxel_mesh_payload_with_material_slots(
+            let SentPayload { payload, unbound } = payload.unwrap_or_else(|| {
+                let mut unbound = BTreeSet::new();
+                let payload = voxel_mesh_payload_with_material_slots(
                     chunk,
                     self.slots,
                     self.periods,
                     closed_solid,
                     self.non_occluding,
-                    (self.mapped && !is_twin).then_some(&mut self.unbound),
-                ),
+                    Some(&mut unbound),
+                );
+                SentPayload { payload, unbound }
             });
+            if self.mapped && !is_twin {
+                self.unbound.extend(unbound);
+            }
+            self.operations
+                .push(RenderDiff::ReplaceMeshPayload { handle, payload });
         } else if !is_twin
             && previous.is_some_and(|previous| previous.field_hash != chunk.field_hash)
         {
@@ -1769,28 +1834,28 @@ pub(crate) fn placed_tile_coordinates(
     origin: [i64; 3],
     periods: &BTreeMap<u16, f64>,
 ) -> MeshStream<f32> {
-    let directed = |group: TiledGroup| group.direction.map(|direction| (group, direction));
-    let mut groups = groups.into_iter().filter_map(directed).peekable();
-    if groups.peek().is_none() {
+    let offsets = |group: TiledGroup| {
+        let start = tile_origin(group.slot, origin, periods);
+        let offset = voxel_tile_offset(group.direction?, group.state, start);
+        Some((group, offset))
+    };
+    let groups: Vec<_> = groups.into_iter().filter_map(offsets).collect();
+    if groups.iter().all(|(_, offset)| *offset == [0.0; 2]) {
         return relative;
     }
-    let mut drawn = relative.to_vec();
-    let mut placed = vec![false; relative.len() / 2];
-    for (group, direction) in groups {
-        let start = tile_origin(group.slot, origin, periods);
-        let offset = voxel_tile_offset(direction, group.state, start);
+    let (from, _) = relative.as_chunks::<2>();
+    let mut drawn = from.to_vec();
+    let mut placed = vec![false; from.len()];
+    for (group, offset) in groups {
         for &index in &indices[group.start as usize..][..group.count as usize] {
             let vertex = index as usize;
-            if std::mem::replace(&mut placed[vertex], true) {
-                continue;
-            }
-            for (axis, offset) in offset.iter().enumerate() {
-                let at = vertex * 2 + axis;
-                drawn[at] = (f64::from(relative[at]) + offset) as f32;
+            if !std::mem::replace(&mut placed[vertex], true) {
+                let [u, v] = from[vertex].map(f64::from);
+                drawn[vertex] = [(u + offset[0]) as f32, (v + offset[1]) as f32];
             }
         }
     }
-    drawn.into()
+    drawn.into_flattened().into()
 }
 
 /// A mesh of cubes with its groups' tiles placed ([`tile_origin`]). It shares
@@ -2565,7 +2630,7 @@ mod tests {
         // builds none.
         let (_, rebuild) = VoxelChunkResidencyService::apply_deferred(
             &mut scene,
-            &[VoxelChunkResidencyOperation::Admit {
+            vec![VoxelChunkResidencyOperation::Admit {
                 chunk: VoxelChunkIdentity::new(3, 0, 0),
                 payload: solid_block(),
             }],
@@ -2587,7 +2652,7 @@ mod tests {
         // it had beside it.
         let (_, rebuild) = VoxelChunkResidencyService::apply_deferred(
             &mut scene,
-            &[VoxelChunkResidencyOperation::Evict {
+            vec![VoxelChunkResidencyOperation::Evict {
                 chunk: VoxelChunkIdentity::new(3, 0, 0),
             }],
         )

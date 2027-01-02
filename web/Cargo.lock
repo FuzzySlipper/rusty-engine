@@ -4102,6 +4102,7 @@ dependencies = [
  "asset-catalog",
  "core-assets",
  "core-space",
+ "core-threads",
  "core-voxel",
  "engine-spatial",
  "render-model",
