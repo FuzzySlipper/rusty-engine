@@ -662,6 +662,12 @@ its slice size; larger, contiguous slices leave fewer resident neighbours to
 remesh. Reconstructed vertices are split per texture face and crease, so a
 smooth chunk draws more vertices than its cell count suggests. A coarse mesh
 draws a fraction of its fine mesh's triangles, skirts included.
+
+A chunk of cubes that no reconstructed surface is in costs the same in a scene with
+smooth ground as in one without: 0.12 ms on one thread and 9 kB for 32³ cells of halls with
+doors (a Ryzen AI Max+ 395). In a wooded valley of 32³ chunks whose soil is dual contoured, a chunk
+with both took 1.9 ms on average and 75 kB, and one of soil alone 1.7 ms and 71 kB.
+
 `VoxelSceneReadout.MeshMicroseconds`, and the same field on edit, residency
 and density receipts, report the meshing time of the chunks the last change
 rebuilt, summed over chunks. The `svc-mesh` example `smooth_chunk_meshing`
