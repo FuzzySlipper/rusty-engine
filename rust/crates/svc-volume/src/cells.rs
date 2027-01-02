@@ -287,18 +287,26 @@ impl Cells {
             });
             Some(VoxelValue::solid_raw(material).with_state(state.unwrap_or_default()))
         };
-        let run = |from: usize| {
-            let count = equal_from(slots, from);
-            if states.is_empty() {
-                count
-            } else {
-                equal_from(&states[..from + count], from)
+        // Where the slots' run and the states' end. Each is looked for again
+        // only from its own end, so that many short runs of one within a long
+        // run of the other do not read the long one each time.
+        let (mut slots_to, mut states_to) = (0, 0);
+        let mut run_to = |from: usize| {
+            if from == slots_to {
+                slots_to += equal_from(slots, from);
             }
+            if states.is_empty() {
+                return slots_to;
+            }
+            if from == states_to {
+                states_to += equal_from(states, from);
+            }
+            slots_to.min(states_to)
         };
         if slots.is_empty() {
             return Some(Self::One(VoxelValue::EMPTY));
         }
-        let (first, mut from) = (value(0)?, run(0));
+        let (first, mut from) = (value(0)?, run_to(0));
         if from == slots.len() {
             return Some(Self::One(first));
         }
@@ -309,9 +317,9 @@ impl Cells {
                 let all = (0..slots.len()).map(value).collect::<Option<Vec<_>>>()?;
                 return Some(Self::from_values(all.into_iter()));
             };
-            let count = run(from);
-            names[from..from + count].fill(name);
-            from += count;
+            let to = run_to(from);
+            names[from..to].fill(name);
+            from = to;
         }
         let values = named.values;
         // Slots without a material may have differed in their states alone.
@@ -836,6 +844,33 @@ mod tests {
         cells(|cell| cell * cell % 89, |cell| cell % 7);
         cells(|cell| cell % 700, |_| 0xffff);
         assert!(Cells::from_slots(&[1_u32, 65_536], &[]).is_none());
+    }
+
+    #[test]
+    fn long_runs_are_read_once_however_short_the_others_are() {
+        thread_local!(static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+        #[derive(Clone, Copy)]
+        struct Counted(u32);
+        impl PartialEq for Counted {
+            fn eq(&self, other: &Self) -> bool {
+                COMPARED.set(COMPARED.get() + 1);
+                self.0 == other.0
+            }
+        }
+        impl From<Counted> for u32 {
+            fn from(value: Counted) -> Self {
+                value.0
+            }
+        }
+        const COUNT: u32 = 32 * 32 * 32;
+        let same: Vec<_> = (0..COUNT).map(|_| Counted(7)).collect();
+        let other: Vec<_> = (0..COUNT).map(|cell| Counted(1 + cell % 3)).collect();
+        for (slots, states) in [(&same, &other), (&other, &same)] {
+            COMPARED.set(0);
+            Cells::from_slots(slots, states).unwrap();
+            // A short run may look at a row of 16 twice.
+            assert!(COMPARED.get() <= 34 * COUNT as usize, "{}", COMPARED.get());
+        }
     }
 
     #[test]
