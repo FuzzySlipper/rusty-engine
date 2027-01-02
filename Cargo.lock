@@ -9598,7 +9598,6 @@ dependencies = [
  "libc",
  "libmimalloc-sys",
  "mimalloc",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

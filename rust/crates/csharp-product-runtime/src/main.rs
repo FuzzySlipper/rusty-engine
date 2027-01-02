@@ -50,13 +50,16 @@ pub(crate) const RELOAD_CONTENT_COMMAND: &str = "reload-content";
 pub(crate) const PRODUCT_STOPPED_EXIT_CODE: u8 = 79;
 use product_bundle::{ProductBundle, WindowUi};
 
-/// glibc's malloc keeps what a large scene frees in the arenas of the threads
-/// that built it, so the process grew with each scene shown. mimalloc gives it
-/// back. A program can name only one allocator, and Servo's crate names one:
-/// in a build with Servo, `rust/vendor/servo-allocator` names this same one.
-/// Windows' own heap gives the memory back, and there mimalloc holds more of it
-/// than the frames it saves are worth.
-#[cfg(all(target_os = "linux", not(feature = "servo")))]
+/// On Linux glibc's malloc keeps what a large scene frees in the arenas of the
+/// threads that built it, so the process grew with each scene shown. mimalloc
+/// gives it back. Windows' own heap has one lock for blocks over some 16 KB,
+/// which a voxel chunk's are: the update stood behind the threads that build
+/// chunks, several times as long as it worked. mimalloc holds some more memory
+/// there than that heap.
+///
+/// A program can name only one allocator, and Servo's crate names one: in a
+/// build with Servo, `rust/vendor/servo-allocator` names this same one.
+#[cfg(all(any(target_os = "linux", windows), not(feature = "servo")))]
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
